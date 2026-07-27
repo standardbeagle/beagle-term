@@ -1,0 +1,352 @@
+import type { BrowserContext, Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import os from 'os';
+import path from 'path';
+import {
+  gotoAppWithConnection, resetAppState,
+  textarea, ptyLayer, xtermContainer, ptyHeader, checkSshFixture,
+  getDefaultWslDistro, checkWslFixture, checkWorkspaceServer, focusXterm,
+  isWindows,
+} from '../fixtures';
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+/**
+ * Helper to check if a command is available on the system.
+ */
+async function isCommandAvailable(command: string): Promise<boolean> {
+  try {
+    const { execSync } = await import('child_process');
+    const checkCmd = process.platform === 'win32' ? 'where' : 'which';
+    execSync(`${checkCmd} ${command}`, { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test.describe('htop (via /x PTY)', () => {
+  test('htop exits cleanly and restores shell with history', async ({ localPage: page }) => {
+    let htopCmd: string;
+    let htopAvailable: boolean;
+
+    if (process.platform === 'win32') {
+      try {
+        const { execSync } = await import('child_process');
+        execSync('wsl which htop', { stdio: 'ignore' });
+        htopAvailable = true;
+        htopCmd = '/x wsl htop';
+      } catch {
+        htopAvailable = false;
+        htopCmd = '';
+      }
+    } else {
+      htopAvailable = await isCommandAvailable('htop');
+      htopCmd = '/x htop';
+    }
+
+    test.skip(!htopAvailable, 'htop not available');
+
+    await textarea(page).fill('Write-Output "before-htop"');
+    await textarea(page).press('Enter');
+    await expect(page.locator('.output-block')).toBeVisible({ timeout: 15_000 });
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+
+    await textarea(page).fill(htopCmd);
+    await textarea(page).press('Enter');
+
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await focusXterm(page);
+    await page.waitForTimeout(1000);
+
+    await page.keyboard.press('q');
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
+    await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
+
+    const firstOutput = page.locator('.output-block').first();
+    await expect(firstOutput).toBeVisible({ timeout: 5_000 });
+    await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });
+  });
+});
+
+test.describe('vim (via /x PTY)', () => {
+  test('vim basic edit/save workflow', async ({ localPage: page }) => {
+    test.skip(!(await isCommandAvailable('vim')), 'vim not installed');
+
+    const testFile = path.join(os.tmpdir(), `beagle-test-${Date.now()}.txt`).replace(/\\/g, '/');
+    const testContent = 'Hello from BeagleTerm E2E test';
+
+    await textarea(page).fill(`/x vim ${testFile}`);
+    await textarea(page).press('Enter');
+
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+
+    await focusXterm(page);
+
+    await page.keyboard.type('i');
+    await page.waitForTimeout(200);
+    await page.keyboard.type(testContent);
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await page.keyboard.type(':wq');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(500);
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
+
+    await textarea(page).fill(`cat ${testFile}`);
+    await textarea(page).press('Enter');
+    await page.waitForTimeout(1000);
+
+    const pageContent = await page.content();
+    expect(pageContent).toContain(testContent);
+
+    await textarea(page).fill(`rm ${testFile}`);
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 5000 });
+  });
+
+  test('nano basic edit/save workflow', async ({ localPage: page }) => {
+    test.skip(!(await isCommandAvailable('nano')), 'nano not installed');
+
+    const testFile = path.join(os.tmpdir(), `beagle-nano-test-${Date.now()}.txt`).replace(/\\/g, '/');
+    const testContent = 'Nano test content';
+
+    await textarea(page).fill(`/x nano ${testFile}`);
+    await textarea(page).press('Enter');
+
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+
+    await focusXterm(page);
+
+    await page.keyboard.type(testContent);
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Control+X');
+    await page.waitForTimeout(1000);
+    await page.keyboard.type('Y');
+    await page.waitForTimeout(800);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(1000);
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
+
+    await textarea(page).fill(`cat ${testFile}`);
+    await textarea(page).press('Enter');
+    await page.waitForTimeout(1000);
+
+    const pageContent = await page.content();
+    expect(pageContent).toContain(testContent);
+
+    await textarea(page).fill(`rm ${testFile}`);
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 5000 });
+  });
+});
+
+test.describe('PTY keystroke handling', () => {
+  test('Arrow keys work in PTY bash', async ({ localPage: page }) => {
+    test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
+
+    await textarea(page).fill('/x bash');
+    await textarea(page).press('Enter');
+
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+
+    await focusXterm(page);
+
+    await page.keyboard.type('echo "hello');
+    await page.waitForTimeout(200);
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await page.waitForTimeout(100);
+    await page.keyboard.type('"');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(500);
+
+    await page.keyboard.type('exit');
+    await page.keyboard.press('Enter');
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+  });
+
+  test('Tab completion works in PTY pwsh', async ({ localPage: page }) => {
+    await textarea(page).fill('/x pwsh');
+    await textarea(page).press('Enter');
+
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+
+    await focusXterm(page);
+    await page.waitForTimeout(1000);
+
+    // Use Get-Lo (completes to Get-Location) — core cmdlet, no module scan needed.
+    // Get-Com triggers heavy module scanning that can leave pwsh busy after Ctrl+C.
+    await page.keyboard.type('Get-Lo');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Tab');
+    await page.waitForTimeout(1_000);
+    await page.keyboard.press('Control+C');
+    // Wait long enough for pwsh to cancel any in-progress completion and restore prompt.
+    await page.waitForTimeout(2000);
+
+    await page.keyboard.type('exit');
+    await page.keyboard.press('Enter');
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 30_000 });
+  });
+
+  test('Ctrl+C interrupts command in PTY', async ({ localPage: page }) => {
+    test.skip(!(await isCommandAvailable('bash')), 'bash not installed');
+
+    await textarea(page).fill('/x bash');
+    await textarea(page).press('Enter');
+
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+
+    await focusXterm(page);
+
+    await page.keyboard.type('sleep 60');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(500);
+    await page.keyboard.press('Control+C');
+    await page.waitForTimeout(500);
+
+    await page.keyboard.type('exit');
+    await page.keyboard.press('Enter');
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+  });
+});
+
+// ── Workspace session htop tests (own contexts — run AFTER all local-page tests) ──
+// NOTE: These must come LAST. The beforeAll calls gotoAppWithConnection which calls
+// closeAllSessions(), killing the local page's session. Running them last ensures
+// vim, nano, and PTY tests complete before the local session is interrupted.
+
+/** Shared helper: launch htop without /x, verify auto-PTY, quit, check shell+history restored. */
+async function runHtopAutoptyTest(p: Page) {
+  await textarea(p).fill('Write-Output "before-htop"');
+  await textarea(p).press('Enter');
+  await expect(p.locator('.output-block')).toBeVisible({ timeout: 15_000 });
+  await expect(textarea(p)).toBeEnabled({ timeout: 15_000 });
+
+  await textarea(p).fill('htop');
+  await textarea(p).press('Enter');
+
+  await expect(xtermContainer(p)).toBeVisible({ timeout: 20_000 });
+  await expect(ptyHeader(p)).toBeVisible({ timeout: 20_000 });
+  await focusXterm(p);
+  await p.waitForTimeout(1000);
+
+  await p.keyboard.press('q');
+
+  await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+  await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
+
+  const firstOutput = p.locator('.output-block').first();
+  await expect(firstOutput).toBeVisible({ timeout: 5_000 });
+  await expect(firstOutput).toContainText('before-htop', { timeout: 5_000 });
+}
+
+test.describe('htop (auto-PTY in workspace sessions)', () => {
+  // These describe blocks need their own connections — each navigates once in beforeAll.
+
+  test.describe('WSL htop', () => {
+    let wslCtx: BrowserContext;
+    let wslPage: Page;
+    let htopInWsl = false;
+
+    test.beforeAll(async ({ browser }) => {
+      if (!isWindows) return;
+      try {
+        const { execSync } = await import('child_process');
+        execSync('wsl which htop', { stdio: 'ignore' });
+        htopInWsl = true;
+      } catch { }
+      if (!htopInWsl) return;
+
+      const distro = await (async () => {
+        const { execSync } = await import('child_process');
+        const buf = execSync('wsl -l -q', { encoding: 'buffer', stdio: 'pipe' });
+        const list = buf.toString('utf16le').replace(/\0/g, '').trim();
+        return list.split(/\r?\n/).find((d) => d.trim()) ?? null;
+      })();
+      if (!distro) return;
+
+      const { waitForSession: ws } = await import('../fixtures');
+      wslCtx = await browser.newContext();
+      wslPage = await wslCtx.newPage();
+      try {
+        await ws(wslPage, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
+      } catch {
+        await wslCtx.close();
+        wslCtx = undefined!;
+        wslPage = undefined!;
+        htopInWsl = false;
+      }
+    });
+
+    test.afterAll(async () => {
+      await wslCtx?.close();
+    });
+
+    test('WSL: htop auto-detects as TUI and restores shell with history', async () => {
+      test.skip(process.platform !== 'win32', 'WSL only available on Windows');
+      test.skip(!htopInWsl, 'htop not installed in WSL');
+      await resetAppState(wslPage);
+      await runHtopAutoptyTest(wslPage);
+    });
+  });
+
+  test.describe('SSH workspace htop', () => {
+    let sshCtx: BrowserContext;
+    let sshPage: Page;
+    let sshAvailable = false;
+    let workspaceServerDeployed = false;
+
+    test.beforeAll(async ({ browser }) => {
+      sshAvailable = await checkSshFixture();
+      if (!sshAvailable) return;
+
+      workspaceServerDeployed = await checkWorkspaceServer();
+      if (!workspaceServerDeployed) return;
+
+      sshCtx = await browser.newContext();
+      sshPage = await sshCtx.newPage();
+      const { waitForSession: ws } = await import('../fixtures');
+      try {
+        await ws(sshPage, `/?auto-session=${encodeURIComponent('workspace://testuser@beagle-test-ssh')}`);
+      } catch {
+        await sshCtx.close();
+        sshCtx = undefined!;
+        sshPage = undefined!;
+        sshAvailable = false;
+      }
+    });
+
+    test.afterAll(async () => {
+      await sshCtx?.close();
+    });
+
+    test('SSH workspace: htop auto-detects as TUI and restores shell with history', async () => {
+      test.skip(!sshAvailable, 'SSH workspace fixture not available (cd tests/playwright/fixtures/ssh && ./setup.sh)');
+      test.skip(!workspaceServerDeployed, 'Workspace server not deployed in SSH fixture (run ./scripts/build.sh first)');
+      await resetAppState(sshPage);
+      await runHtopAutoptyTest(sshPage);
+    });
+  });
+});

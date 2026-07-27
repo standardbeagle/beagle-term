@@ -1,0 +1,102 @@
+<script lang="ts">
+  interface Props {
+    stagedCount: number;
+    committing: boolean;
+    onCommit: (message: string) => void;
+  }
+
+  let { stagedCount, committing, onCommit }: Props = $props();
+
+  let commitMessage = $state('');
+
+  function handleCommit() {
+    if (!commitMessage.trim()) return;
+    onCommit(commitMessage.trim());
+    commitMessage = '';
+  }
+
+  function handleKeydown(event: KeyboardEvent) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      handleCommit();
+    }
+  }
+</script>
+
+<div class="commit-area">
+  <div class="commit-form">
+    <textarea
+      class="commit-input"
+      bind:value={commitMessage}
+      placeholder="Commit message..."
+      rows="2"
+      onkeydown={handleKeydown}
+      disabled={committing}
+    ></textarea>
+    <button
+      type="button"
+      class="commit-btn"
+      onclick={handleCommit}
+      disabled={!commitMessage.trim() || committing || stagedCount === 0}
+    >
+      {committing ? '...' : 'Commit'}
+    </button>
+  </div>
+</div>
+
+<style>
+  .commit-area {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .commit-form {
+    display: flex;
+    gap: 6px;
+  }
+
+  .commit-input {
+    flex: 1;
+    padding: 4px 8px;
+    background-color: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    resize: vertical;
+    min-height: 32px;
+  }
+
+  .commit-input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  .commit-input:disabled {
+    opacity: 0.5;
+  }
+
+  .commit-btn {
+    align-self: flex-end;
+    padding: 4px 12px;
+    background-color: var(--intent-success);
+    border: none;
+    border-radius: 4px;
+    color: white;
+    font-size: 0.85em;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .commit-btn:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .commit-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+</style>

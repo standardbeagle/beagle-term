@@ -1,0 +1,156 @@
+// BeagleTerm Terminal Socket Protocol v1
+// JSON-RPC 2.0 over newline-delimited Unix domain sockets
+//
+// Child processes connect to the terminal host to:
+// - Display rich HTML content in an iframe overlay
+// - Start background processes
+// - Publish/subscribe to typed events
+// - Exchange postMessage data with iframe content
+
+protocol "beagle-terminal" version="1.0.0" {
+    transport "unix-domain-socket" {
+        // Socket path provided via environment variable
+        env-socket "BEAGLE_TERMINAL_SOCKET"
+        // Auth key provided via environment variable
+        env-auth "BEAGLE_TERMINAL_AUTH"
+        // Wire format: newline-delimited JSON (one JSON object per line)
+        framing "ndjson"
+        // Protocol: JSON-RPC 2.0
+        wire-protocol "jsonrpc" version="2.0"
+    }
+
+    // JSON-RPC 2.0 error codes
+    errors {
+        parse-error -32700 "Parse error"
+        invalid-request -32600 "Invalid request"
+        method-not-found -32601 "Method not found"
+        invalid-params -32602 "Invalid params"
+        internal-error -32603 "Internal error"
+        auth-required -32000 "Authentication required"
+        auth-failed -32001 "Authentication failed"
+    }
+
+    // Authentication - must be the first call after connecting
+    method "auth" {
+        description "Authenticate with the terminal host using the session key"
+        params {
+            key type="string" required=true \
+                description="Base64url-encoded 32-byte authentication key from BEAGLE_TERMINAL_AUTH"
+        }
+        result {
+            authenticated type="boolean" description="Always true on success"
+        }
+        errors "auth-failed"
+        notes "Must be called before any other method. Unauthenticated calls return error -32000."
+    }
+
+    // Session introspection
+    method "session.info" {
+        description "Get information about the current terminal session"
+        params { }
+        result {
+            sessionId type="string" description="Unique session identifier"
+            socketPath type="string" description="Filesystem path of the socket"
+            connectedClients type="integer" description="Number of connected clients"
+        }
+    }
+
+    // Iframe display - show rich HTML content in the terminal overlay
+    method "iframe.request" {
+        description "Request an iframe overlay in the terminal UI"
+        params {
+            mode type="string" required=true enum="srcdoc,src" \
+                description="'srcdoc' for inline HTML content, 'src' for localhost URL"
+            content type="string" required-when="mode=srcdoc" \
+                description="HTML content for srcdoc mode"
+            url type="string" required-when="mode=src" \
+                description="Localhost HTTP(S) URL for src mode (must be localhost/127.0.0.1/::1)"
+            title type="string" \
+                description="Optional title for the iframe overlay"
+        }
+        result {
+            requested type="boolean" description="Always true on success"
+        }
+    }
+
+    method "iframe.release" {
+        description "Release (close) the iframe overlay"
+        params { }
+        result {
+            released type="boolean" description="Always true on success"
+        }
+    }
+
+    method "iframe.postMessage" {
+        description "Send a postMessage to the iframe content"
+        params {
+            data type="any" required=true \
+                description="JSON-serializable data to send via postMessage"
+        }
+        result {
+            sent type="boolean" description="Always true on success"
+        }
+    }
+
+    // Background process management
+    method "background.start" {
+        description "Start a background process managed by the terminal"
+        params {
+            command type="string" required=true description="Command to execute"
+            args type="string[]" description="Command arguments"
+            cwd type="string" description="Working directory"
+        }
+        result {
+            requestId type="string" description="Unique identifier for the background request"
+        }
+    }
+
+    // Pub/sub event system
+    method "event.publish" {
+        description "Publish an event to all subscribed clients"
+        params {
+            topic type="string" required=true description="Event topic name"
+            data type="any" description="Event payload (JSON-serializable)"
+        }
+        result {
+            published type="boolean" description="Always true on success"
+        }
+        notes "The publishing client does NOT receive its own event."
+    }
+
+    method "event.subscribe" {
+        description "Subscribe to events on a topic"
+        params {
+            topic type="string" required=true description="Event topic to subscribe to"
+        }
+        result {
+            subscribed type="string" description="The topic subscribed to"
+        }
+    }
+
+    method "event.unsubscribe" {
+        description "Unsubscribe from events on a topic"
+        params {
+            topic type="string" required=true description="Event topic to unsubscribe from"
+        }
+        result {
+            unsubscribed type="string" description="The topic unsubscribed from"
+        }
+    }
+
+    // Notifications (server -> client, no response expected)
+    notification "event.delivery" {
+        description "Delivered when a subscribed event is published"
+        params {
+            topic type="string" description="The event topic"
+            data type="any" description="The event payload"
+        }
+    }
+
+    notification "iframe.message" {
+        description "Delivered when the iframe sends a postMessage to the host"
+        params {
+            data type="any" description="The postMessage data from the iframe"
+        }
+    }
+}

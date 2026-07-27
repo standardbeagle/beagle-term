@@ -1,0 +1,1192 @@
+using System.Text;
+using System.Text.Json;
+using System.Diagnostics;
+using BeagleTerm.Capabilities;
+using BeagleTerm.PowerShell.Git;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Capabilities;
+
+public sealed class GitRpcHandlerTests
+{
+    [Fact]
+    public void RegistersTheCompleteLegacyGitMessageSurface()
+    {
+        // 45 migrated legacy operations plus the capability's version probe.
+        Assert.Equal(46, GitRpcHandler.AllMethods.Count);
+        Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
+        Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
+        Assert.Contains(GitCapabilityMethods.RebaseEditTodo, GitRpcHandler.AllMethods);
+        Assert.Contains(GitCapabilityMethods.CheckoutConflict, GitRpcHandler.AllMethods);
+        Assert.Contains(GitCapabilityMethods.Version, GitRpcHandler.AllMethods);
+        Assert.Equal(GitRpcHandler.AllMethods, GitRpcHandler.ValidatedMethods);
+    }
+
+    [Fact]
+    public async Task IsAvailableAsync_IsTrueOnlyWhenGitProbeSucceeds()
+    {
+        var available = new GitRpcHandler(new GitService(
+            (_, _, _, _) => Task.FromResult(("git version 2.51.0", "", 0))));
+        var missing = new GitRpcHandler(new GitService(
+            (_, _, _, _) => Task.FromResult(("", "not found", 127))));
+
+        Assert.True(await available.IsAvailableAsync(CancellationToken.None));
+        Assert.False(await missing.IsAvailableAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task IsAvailableAsync_IsFalseWhenStartingGitThrows()
+    {
+        var handler = new GitRpcHandler(new GitService(
+            (_, _, _, _) => throw new InvalidOperationException("not found")));
+
+        Assert.False(await handler.IsAvailableAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Stage_PreservesWorkingDirectoryArgumentsAndFailure()
+    {
+        string? command = null, cwd = null;
+        IReadOnlyList<string>? arguments = null;
+        var handler = new GitRpcHandler(new GitService((cmd, args, workDir, _) =>
+        {
+            command = cmd; arguments = args; cwd = workDir;
+            return Task.FromResult(("", "permission denied", 128));
+        }));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Stage,
+            new GitPathsRequest("/repo", ["a file.txt"]));
+
+        Assert.Equal("git", command);
+        Assert.Equal("/repo", cwd);
+        Assert.NotNull(arguments);
+        Assert.Contains("a file.txt", arguments);
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Equal("Git command failed", result.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task RequestCancellation_IsPropagatedToGitRunner()
+    {
+        var observed = CancellationToken.None;
+        var handler = new GitRpcHandler(new GitService((_, _, _, ct) =>
+        {
+            observed = ct;
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(("", "", 0));
+        }));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            DispatchAsync(handler, GitCapabilityMethods.Status, new GitCwdRequest("/repo"), cts.Token));
+        Assert.Equal(cts.Token, observed);
+    }
+
+    [Fact]
+    public async Task Status_ParsesPorcelainOutputOnTheServer()
+    {
+        const string output = "# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n? new.txt\n";
+        var handler = new GitRpcHandler(new GitService((_, args, cwd, _) =>
+        {
+        Assert.Equal(["status", "--porcelain=v2", "--branch"], args);
+            Assert.Equal("/repo", cwd);
+            return Task.FromResult((output, "", 0));
+        }));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Status,
+            new GitCwdRequest("/repo"));
+
+        Assert.Equal("main", result.GetProperty("branch").GetString());
+        Assert.Equal("origin/main", result.GetProperty("trackingBranch").GetString());
+        Assert.Equal(2, result.GetProperty("ahead").GetInt32());
+        Assert.Equal(1, result.GetProperty("behind").GetInt32());
+        Assert.Equal("new.txt", result.GetProperty("untracked")[0].GetProperty("path").GetString());
+    }
+
+    [Theory]
+    [InlineData("../outside")]
+    [InlineData("https://example.invalid/repo.git")]
+    [InlineData("ext::helper payload")]
+    [InlineData("-oProxyCommand=calc")]
+    public async Task RemoteOperations_RejectNonNameTransports(string remote)
+    {
+        var ranGit = false;
+        var git = new GitService((_, _, _, _) =>
+        {
+            ranGit = true;
+            return Task.FromResult(("", "", 0));
+        });
+
+        await Assert.ThrowsAsync<ArgumentException>(() => git.Fetch("/repo", remote));
+        Assert.False(ranGit);
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.CommitDetail, "{\"cwd\":\"/repo\",\"hash\":\"--help\"}")]
+    [InlineData(GitCapabilityMethods.CherryPick, "{\"cwd\":\"/repo\",\"hash\":\"-n\"}")]
+    [InlineData(GitCapabilityMethods.Merge, "{\"cwd\":\"/repo\",\"branch\":\"-s ours\"}")]
+    [InlineData(GitCapabilityMethods.Rebase, "{\"cwd\":\"/repo\",\"onto\":\"HEAD\\nexec calc\"}")]
+    [InlineData(GitCapabilityMethods.BisectStart, "{\"cwd\":\"/repo\",\"bad\":\"--no-checkout\",\"good\":\"main\"}")]
+    [InlineData(GitCapabilityMethods.Fetch, "{\"cwd\":\"/repo\",\"remote\":\"ext::sh -c calc\"}")]
+    [InlineData(GitCapabilityMethods.Pull, "{\"cwd\":\"/repo\",\"remote\":\"https://attacker.invalid/x\"}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"remote\":\"../outside\"}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"exec\",\"hash\":\"abc\",\"subject\":\"calc\"}]}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"pick\",\"hash\":\"abc\",\"subject\":\"ok\\nexec calc\"}]}")]
+    public async Task AdversarialRefsRemotesAndTodoEntries_AreRejectedBeforeAuthorityOrSideEffects(
+        string method, string rawParameters)
+    {
+        var processCalls = 0;
+        var authorityCalls = 0;
+        var fileCalls = 0;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) =>
+            {
+                processCalls++;
+                return Task.FromResult(("", "", 0));
+            }),
+            (_, _, _, _) =>
+            {
+                fileCalls++;
+                return Task.FromResult((true, (string?)null));
+            },
+            (_, _) =>
+            {
+                authorityCalls++;
+                return Task.FromResult("/repo");
+            });
+
+        var response = await DispatchRawAsync(handler, method, rawParameters, CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(0, processCalls);
+        Assert.Equal(0, authorityCalls);
+        Assert.Equal(0, fileCalls);
+    }
+
+    [Fact]
+    public async Task HostileLookingPathsAndCommitMessage_RemainSingleOpaqueArgumentTokens()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var git = new GitService((_, args, _, _) =>
+        {
+            calls.Add(args.ToArray());
+            return Task.FromResult(("", "", 0));
+        });
+
+        await git.StageFiles("/repo", ["--config", "../../outside file", "name;touch marker"]);
+        await git.Commit("/repo", "subject\n$(touch marker); & calc", amend: false);
+
+        Assert.Equal(["add", "--", "--config", "../../outside file", "name;touch marker"], calls[0]);
+        Assert.Equal(["commit", "-m", "subject\n$(touch marker); & calc"], calls[1]);
+    }
+
+    [Theory]
+    [InlineData("../outside.txt")]
+    [InlineData("../../outside.txt")]
+    public async Task ResolveFile_EscapeAttemptPerformsNoGitOrFilesystemAction(string path)
+    {
+        var gitCalls = 0;
+        var writeCalls = 0;
+        var root = Directory.CreateTempSubdirectory("git-resolve-boundary-").FullName;
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) =>
+                {
+                    gitCalls++;
+                    return Task.FromResult(("", "", 0));
+                }),
+                (_, _, _, _) =>
+                {
+                    writeCalls++;
+                    return Task.FromResult((true, (string?)null));
+                },
+                (_, _) => Task.FromResult(root));
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, path, "owned"), CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.Equal(0, gitCalls);
+            Assert.Equal(0, writeCalls);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ConflictFile_RootedAndTraversalPathsCannotReadOutsideWorktree()
+    {
+        const string secret = "outside-secret";
+        var root = Directory.CreateTempSubdirectory("git-conflict-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-conflict-outside-").FullName;
+        var outsideFile = Path.Combine(outside, "conflict.txt");
+        await File.WriteAllTextAsync(outsideFile,
+            $"<<<<<<< ours\n{secret}\n=======\ntheirs\n>>>>>>> theirs\n");
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(root));
+
+            foreach (var path in new[] { outsideFile, Path.GetRelativePath(root, outsideFile) })
+            {
+                var response = await DispatchAsync(handler, GitCapabilityMethods.ConflictFile,
+                    new GitConflictRequest(root, path), CancellationToken.None);
+
+                Assert.Equal(JsonRpcProtocol.InvalidParams,
+                    response.GetProperty("error").GetProperty("code").GetInt32());
+                Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [SkippableFact]
+    public async Task ConflictFile_SymlinkCannotReadOutsideWorktree()
+    {
+        const string secret = "linked-outside-secret";
+        var root = Directory.CreateTempSubdirectory("git-conflict-link-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-conflict-link-outside-").FullName;
+        var outsideFile = Path.Combine(outside, "conflict.txt");
+        await File.WriteAllTextAsync(outsideFile,
+            $"<<<<<<< ours\n{secret}\n=======\ntheirs\n>>>>>>> theirs\n");
+        var link = Path.Combine(root, "conflict-link.txt");
+        try
+        {
+            try { File.CreateSymbolicLink(link, outsideFile); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+            { Skip.If(true, $"File symlink creation unavailable: {ex.Message}"); }
+
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(root));
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ConflictFile,
+                new GitConflictRequest(root, "conflict-link.txt"), CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WriteContainedFile_MissingTargetDoesNotCreateOutsideOrInsideAuthority()
+    {
+        var root = Directory.CreateTempSubdirectory("git-contained-write-root-").FullName;
+        var missing = Path.Combine(root, "missing.txt");
+        try
+        {
+            var result = await GitRpcHandler.WriteContainedFile(
+                "missing.txt", root, "must-not-be-created", CancellationToken.None);
+
+            Assert.False(result.Success);
+            Assert.Equal("Failed to write file", result.Error);
+            Assert.False(File.Exists(missing));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task RebaseEditTodo_MissingTargetIsNotCreated()
+    {
+        var root = Directory.CreateTempSubdirectory("git-todo-missing-").FullName;
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(root));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo,
+                new GitRebaseTodoRequest(root,
+                    [new GitRebaseTodoItem("pick", "abc123", "subject")]));
+
+            Assert.False(result.GetProperty("success").GetBoolean());
+            Assert.False(File.Exists(Path.Combine(root, ".git", "rebase-merge", "git-rebase-todo")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [SkippableFact]
+    public async Task RebaseEditTodo_SymlinkedStateDirectoryCannotWriteOutsideWorktree()
+    {
+        const string original = "pick abc123 original\n";
+        var root = Directory.CreateTempSubdirectory("git-todo-link-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-todo-link-outside-").FullName;
+        Directory.CreateDirectory(Path.Combine(root, ".git"));
+        var link = Path.Combine(root, ".git", "rebase-merge");
+        var outsideTodo = Path.Combine(outside, "git-rebase-todo");
+        await File.WriteAllTextAsync(outsideTodo, original);
+        try
+        {
+            try { Directory.CreateSymbolicLink(link, outside); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(root));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo,
+                new GitRebaseTodoRequest(root,
+                    [new GitRebaseTodoItem("drop", "abc123", "replacement")]));
+
+            Assert.False(result.GetProperty("success").GetBoolean());
+            Assert.Equal(original, await File.ReadAllTextAsync(outsideTodo));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [SkippableFact]
+    public async Task ResolveFile_SymlinkEscapeInAuthorizedWorktreePerformsNoGitOrWrite()
+    {
+        var root = Directory.CreateTempSubdirectory("git-handler-link-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-handler-link-outside-").FullName;
+        var link = Path.Combine(root, "escape");
+        try
+        {
+            try { Directory.CreateSymbolicLink(link, outside); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+
+            var gitCalls = 0;
+            var writeCalls = 0;
+            var authorityCalls = 0;
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) =>
+                {
+                    gitCalls++;
+                    return Task.FromResult(("", "", 0));
+                }),
+                (_, _, _, _) =>
+                {
+                    writeCalls++;
+                    return Task.FromResult((true, (string?)null));
+                },
+                (_, _) =>
+                {
+                    authorityCalls++;
+                    return Task.FromResult(root);
+                });
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, Path.Combine("escape", "owned.txt"), "owned"),
+                CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.Equal(1, authorityCalls);
+            Assert.Equal(0, gitCalls);
+            Assert.Equal(0, writeCalls);
+            Assert.False(File.Exists(Path.Combine(outside, "owned.txt")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.Diff, "{\"cwd\":\"/repo\",\"path\":{}}")]
+    [InlineData(GitCapabilityMethods.Blame, "{\"cwd\":\"/repo\",\"path\":null}")]
+    [InlineData(GitCapabilityMethods.Blame, "{\"cwd\":\"/repo\",\"path\":\"\"}")]
+    [InlineData(GitCapabilityMethods.ConflictFile, "{\"cwd\":\"/repo\",\"path\":null}")]
+    [InlineData(GitCapabilityMethods.CheckoutConflict, "{\"cwd\":\"/repo\",\"path\":null,\"side\":\"--ours\"}")]
+    [InlineData(GitCapabilityMethods.ResolveFile, "{\"cwd\":\"/repo\",\"path\":null,\"content\":\"owned\"}")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\",\"paths\":null}")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\",\"paths\":[]}")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\",\"paths\":[null]}")]
+    [InlineData(GitCapabilityMethods.Unstage, "{\"cwd\":\"/repo\",\"paths\":[\"\"]}")]
+    [InlineData(GitCapabilityMethods.StageHunk, "{\"cwd\":\"/repo\",\"patch\":null}")]
+    [InlineData(GitCapabilityMethods.StageHunk, "{\"cwd\":\"/repo\",\"patch\":\"\"}")]
+    public async Task PathAndPatchDtos_RejectMalformedValuesBeforeAuthorityProcessOrFilesystem(
+        string method, string rawParameters)
+    {
+        var processCalls = 0;
+        var authorityCalls = 0;
+        var fileCalls = 0;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) =>
+            {
+                processCalls++;
+                return Task.FromResult(("", "", 0));
+            }),
+            (_, _, _, _) =>
+            {
+                fileCalls++;
+                return Task.FromResult((true, (string?)null));
+            },
+            (_, _) =>
+            {
+                authorityCalls++;
+                return Task.FromResult("/repo");
+            });
+
+        var response = await DispatchRawAsync(handler, method, rawParameters, CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(0, authorityCalls);
+        Assert.Equal(0, processCalls);
+        Assert.Equal(0, fileCalls);
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.Status, "[]")]
+    [InlineData(GitCapabilityMethods.Status, "true")]
+    [InlineData(GitCapabilityMethods.Status, "\"string\"")]
+    [InlineData(GitCapabilityMethods.Status, "{\"cwd\":null}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"setUpstream\":\"yes\"}")]
+    [InlineData(GitCapabilityMethods.Log, "{\"cwd\":\"/repo\",\"count\":1.5}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[null]}")]
+    public async Task MalformedDtoShapes_ReturnInvalidParamsWithZeroDispatch(string method, string rawParameters)
+    {
+        var processCalls = 0;
+        var authorityCalls = 0;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) =>
+            {
+                processCalls++;
+                return Task.FromResult(("", "", 0));
+            }),
+            (_, _, _, _) => throw new InvalidOperationException("file callback must not run"),
+            (_, _) =>
+            {
+                authorityCalls++;
+                return Task.FromResult("/repo");
+            });
+
+        var response = await DispatchRawAsync(handler, method, rawParameters, CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(0, authorityCalls);
+        Assert.Equal(0, processCalls);
+    }
+
+    [Fact]
+    public async Task ConcurrentRequests_DoNotMixWorkingDirectoriesOrArguments()
+    {
+        var observed = new List<(string Cwd, string Path)>();
+        var git = new GitService(async (_, args, cwd, ct) =>
+        {
+            await Task.Delay(args[^1] == "slow.txt" ? 30 : 1, ct);
+            lock (observed) observed.Add((cwd, args[^1]));
+            return ("", "", 0);
+        });
+        var handler = new GitRpcHandler(git, (_, _, _, _) =>
+            Task.FromResult((true, (string?)null)), (cwd, _) => Task.FromResult(cwd));
+
+        var responses = await Task.WhenAll(
+            DispatchAsync(handler, GitCapabilityMethods.Stage,
+                new GitPathsRequest("/repo-a", ["slow.txt"]), CancellationToken.None),
+            DispatchAsync(handler, GitCapabilityMethods.Stage,
+                new GitPathsRequest("/repo-b", ["fast.txt"]), CancellationToken.None));
+
+        Assert.All(responses, response => Assert.False(response.TryGetProperty("error", out _)));
+        Assert.Contains(("/repo-a", "slow.txt"), observed);
+        Assert.Contains(("/repo-b", "fast.txt"), observed);
+    }
+
+    [Fact]
+    public async Task BisectStart_PreservesRevisionGrammarAsDiscreteTokens()
+    {
+        IReadOnlyList<string>? observed = null;
+        var git = new GitService((_, args, _, _) =>
+        {
+            observed = args;
+            return Task.FromResult(("", "", 0));
+        });
+
+        await git.StartBisect("/repo", "bad-ref", "good-ref");
+
+        Assert.Equal(["bisect", "start", "bad-ref", "good-ref"], observed);
+    }
+
+    [Fact]
+    public async Task MissingParameters_ReturnsInvalidParams()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(("", "", 0))));
+
+        var response = await DispatchAsync(handler, GitCapabilityMethods.Stage, null,
+            CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.Status, "{}", "cwd")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\"}", "paths")]
+    [InlineData(GitCapabilityMethods.ResolveFile, "{\"cwd\":\"/repo\"}", "path")]
+    [InlineData(GitCapabilityMethods.CheckoutConflict, "{\"cwd\":\"/repo\",\"side\":\"--ours\"}", "path")]
+    public async Task OmittedRequiredDtoField_ReturnsInvalidParamsWithoutRunningGit(
+        string method, string rawParameters, string missingField)
+    {
+        var ranGit = false;
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+        {
+            ranGit = true;
+            return Task.FromResult(("", "", 0));
+        }));
+
+        var response = await DispatchRawAsync(handler, method, rawParameters,
+            CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains(missingField,
+            response.GetProperty("error").GetProperty("message").GetString(),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.False(ranGit);
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.Status, "{\"cwd\":null}")]
+    [InlineData(GitCapabilityMethods.Status, "{\"cwd\":\"   \"}")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\",\"paths\":null}")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\",\"paths\":[null]}")]
+    [InlineData(GitCapabilityMethods.Stage, "{\"cwd\":\"/repo\",\"paths\":[\"\"]}")]
+    [InlineData(GitCapabilityMethods.Commit, "{\"cwd\":\"/repo\",\"message\":null}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":null}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[null]}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":null,\"hash\":\"abc\",\"subject\":\"s\"}]}")]
+    public async Task ExplicitNullOrEmptyRequiredValue_ReturnsInvalidParamsWithoutRunningGit(
+        string method, string rawParameters)
+    {
+        var ranGit = false;
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+        {
+            ranGit = true;
+            return Task.FromResult(("", "", 0));
+        }));
+
+        var response = await DispatchRawAsync(handler, method, rawParameters,
+            CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(ranGit);
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.CommitDetail, "{\"cwd\":\"/repo\",\"hash\":\"--help\"}")]
+    [InlineData(GitCapabilityMethods.BisectStart, "{\"cwd\":\"/repo\",\"bad\":\"bad\\nref\",\"good\":\"main\"}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"remote\":\"https://attacker/repo\"}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"exec\",\"hash\":\"abc\",\"subject\":\"calc\"}]}")]
+    [InlineData(GitCapabilityMethods.RebaseEditTodo, "{\"cwd\":\"/repo\",\"entries\":[{\"action\":\"pick\",\"hash\":\"abc\",\"subject\":\"line\\nexec calc\"}]}")]
+    public async Task SemanticValidation_PrecedesAuthorityAndSideEffects(string method, string rawParameters)
+    {
+        var authorized = false;
+        var ranGit = false;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => { ranGit = true; return Task.FromResult(("", "", 0)); }),
+            (_, _, _, _) => throw new InvalidOperationException("file write must not run"),
+            (_, _) => { authorized = true; return Task.FromResult("/repo"); });
+
+        var response = await DispatchRawAsync(handler, method, rawParameters, CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(authorized);
+        Assert.False(ranGit);
+    }
+
+    [Fact]
+    public async Task BasicCommandFailure_HasExactLegacyShape()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(("ignored", "denied", 1))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Stage,
+            new GitPathsRequest("/repo", ["file.txt"]));
+
+        Assert.Equal(["success", "error"], result.EnumerateObject().Select(p => p.Name));
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Equal("Git command failed", result.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task BisectCommandFailure_HasErrorOnlyLegacyShape()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(("", "bad revision", 1))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.BisectStart,
+            new GitBisectStartRequest("/repo", "bad", "good"));
+
+        Assert.Equal(["error"], result.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("Git command failed", result.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task OutputCommandFailure_OmitsLegacyNullOutput()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(("ignored", "rejected", 1))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Push,
+            new GitPushRequest("/repo"));
+
+        Assert.Equal(["success", "error"], result.EnumerateObject().Select(p => p.Name));
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.False(result.TryGetProperty("output", out _));
+        Assert.Equal("Git command failed", result.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task OutputCommandSuccess_PreservesEmptyLegacyOutput()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(("", "", 0))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Commit,
+            new GitCommitRequest("/repo", "message"));
+
+        Assert.Equal(["success", "output"], result.EnumerateObject().Select(p => p.Name));
+        Assert.Equal("", result.GetProperty("output").GetString());
+    }
+
+    [Fact]
+    public async Task BasicCommandFailure_PreservesEmptyLegacyError()
+    {
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(("", "", 1))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Stage,
+            new GitPathsRequest("/repo", ["file.txt"]));
+
+        Assert.True(result.TryGetProperty("error", out var error));
+        Assert.Equal("Git command failed", error.GetString());
+    }
+
+    [Fact]
+    public async Task InternalException_DoesNotDiscloseHostDetails()
+    {
+        const string secret = @"C:\Users\customer\private-repository";
+        var handler = new GitRpcHandler(new GitService(
+            (_, _, _, _) => throw new InvalidOperationException($"Access denied: {secret}")));
+
+        var response = await DispatchAsync(handler, GitCapabilityMethods.Status,
+            new GitCwdRequest("/repo"), CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InternalError,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal("Git request failed",
+            response.GetProperty("error").GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GitFailure_DoesNotDiscloseStdoutOrStderr()
+    {
+        const string secret = "/home/customer/private-repository";
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+            Task.FromResult(($"stdout: {secret}", $"stderr: {secret}", 128))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.CherryPick,
+            new GitRefRequest("/repo", "abc123"));
+
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Equal("", result.GetProperty("output").GetString());
+        Assert.Equal("Git command failed", result.GetProperty("error").GetString());
+        Assert.DoesNotContain(secret, result.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FileWriteFailure_DoesNotDiscloseCallbackError()
+    {
+        const string secret = "/srv/customer/private-repository";
+        var root = Directory.CreateTempSubdirectory("git-write-disclosure-").FullName;
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => Task.FromResult((false, $"Cannot write {secret}")),
+                (_, _) => Task.FromResult(root));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, "file.txt", "content"));
+
+            Assert.False(result.GetProperty("success").GetBoolean());
+            Assert.Equal("Failed to write file", result.GetProperty("error").GetString());
+            Assert.DoesNotContain(secret, result.GetRawText(), StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task GitArgumentException_DoesNotMasqueradeAsPublicValidation()
+    {
+        const string secret = "/home/customer/private-git-error";
+        var handler = new GitRpcHandler(new GitService(
+            (_, _, _, _) => throw new ArgumentException(secret)));
+
+        var response = await DispatchAsync(handler, GitCapabilityMethods.Status,
+            new GitCwdRequest("/repo"), CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InternalError,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal("Git request failed",
+            response.GetProperty("error").GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CallbackJsonException_DoesNotMasqueradeAsPublicValidation()
+    {
+        const string secret = "/home/customer/private-json-error";
+        var handler = new GitRpcHandler(new GitService(
+            (_, _, _, _) => throw new JsonException(secret)));
+
+        var response = await DispatchAsync(handler, GitCapabilityMethods.Status,
+            new GitCwdRequest("/repo"), CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InternalError,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal("Git request failed",
+            response.GetProperty("error").GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AuthorityArgumentException_DoesNotMasqueradeAsPublicValidation()
+    {
+        const string secret = "/srv/customer/private-authority-error";
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+            (_, _, _, _) => Task.FromResult((true, (string?)null)),
+            (_, _) => throw new ArgumentException(secret));
+
+        var response = await DispatchAsync(handler, GitCapabilityMethods.Status,
+            new GitCwdRequest("/repo"), CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InternalError,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FileWriteArgumentException_DoesNotMasqueradeAsPublicValidation()
+    {
+        const string secret = "/srv/customer/private-write-error";
+        var root = Directory.CreateTempSubdirectory("git-write-exception-").FullName;
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) => throw new ArgumentException(secret),
+                (_, _) => Task.FromResult(root));
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, "file.txt", "content"), CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InternalError,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task RebaseContinue_HasExactLegacyShapeAndCompletionFlag()
+    {
+        var root = Directory.CreateTempSubdirectory("git-rebase-complete-").FullName;
+        try
+        {
+            var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+                Task.FromResult(("continued", "", 0))));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseContinue,
+                new GitCwdRequest(root));
+
+            Assert.Equal(["success", "output", "rebaseComplete"],
+                result.EnumerateObject().Select(p => p.Name));
+            Assert.True(result.GetProperty("success").GetBoolean());
+            Assert.True(result.GetProperty("rebaseComplete").GetBoolean());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("123")]
+    [InlineData("true")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    public async Task NonStringCwd_ReturnsInvalidParamsWithoutGitOrFileMutation(string rawCwd)
+    {
+        var ranGit = false;
+        var wroteFile = false;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) => { ranGit = true; return Task.FromResult(("", "", 0)); }),
+            (_, _, _, _) => { wroteFile = true; return Task.FromResult((true, (string?)null)); },
+            (_, _) => throw new InvalidOperationException("authority must not run"));
+
+        var response = await DispatchRawAsync(handler, GitCapabilityMethods.ResolveFile,
+            $"{{\"cwd\":{rawCwd},\"path\":\"file.txt\",\"content\":\"content\"}}",
+            CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(ranGit);
+        Assert.False(wroteFile);
+    }
+
+    [Theory]
+    [InlineData(GitCapabilityMethods.Log, 0)]
+    [InlineData(GitCapabilityMethods.Log, 501)]
+    [InlineData(GitCapabilityMethods.Reflog, -1)]
+    [InlineData(GitCapabilityMethods.Reflog, 10000)]
+    public async Task LogCounts_RequireSensiblePositiveBound(string method, int count)
+    {
+        var ranGit = false;
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) =>
+        {
+            ranGit = true;
+            return Task.FromResult(("", "", 0));
+        }));
+
+        var response = await DispatchAsync(handler, method,
+            new GitCountRequest("/repo", count), CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(ranGit);
+    }
+
+    [Fact]
+    public async Task ResolveFile_WritesProvidedContentBeforeStaging()
+    {
+        var calls = new List<string>();
+        var git = new GitService((_, args, cwd, _) =>
+        {
+            calls.Add($"git:{string.Join(' ', args)}");
+            Assert.Equal("/repo", cwd);
+            return Task.FromResult(("", "", 0));
+        });
+        var handler = new GitRpcHandler(git, (path, cwd, content, _) =>
+        {
+            calls.Add("write");
+            Assert.Equal("conflicted.txt", path);
+            Assert.Equal("/repo", cwd);
+            Assert.Equal("resolved", content);
+            return Task.FromResult((true, (string?)null));
+        });
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.ResolveFile,
+            new GitResolveFileRequest("/repo", "conflicted.txt", "resolved"));
+
+        Assert.True(result.GetProperty("success").GetBoolean());
+        Assert.Equal("write", calls[0]);
+        Assert.StartsWith("git:add", calls[1]);
+    }
+
+    [Fact]
+    public async Task TrustedCwd_IsCanonicalizedBeforeGitDispatch()
+    {
+        var root = Directory.CreateTempSubdirectory("git-authority-").FullName;
+        try
+        {
+            var requested = Path.Combine(root, ".", "child", "..");
+            string? observed = null;
+            var handler = new GitRpcHandler(
+                new GitService((_, _, cwd, _) => { observed = cwd; return Task.FromResult(("", "", 0)); }),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (cwd, _) => Task.FromResult(Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd))));
+
+            await InvokeAsync(handler, GitCapabilityMethods.Status, new GitCwdRequest(requested));
+
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)), observed);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task ProductionAuthority_CanonicalizesARealGitWorktree()
+    {
+        var root = Directory.CreateTempSubdirectory("git-real-authority-").FullName;
+        try
+        {
+            InitGit(root);
+            var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+
+            var actual = await GitRpcHandler.AuthorizeCwd(new GitService(),
+                Path.Combine(child, "..", "child", "."), CancellationToken.None);
+
+            Assert.Equal(Path.TrimEndingDirectorySeparator(Path.GetFullPath(child)), actual);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProductionAuthority_RejectsNonRepositoryAndDeletedDirectoryWithoutDownstreamMutation(bool delete)
+    {
+        var root = Directory.CreateTempSubdirectory("git-invalid-authority-").FullName;
+        if (delete) Directory.Delete(root);
+        try
+        {
+            var ranMutatingGit = false;
+            var wroteFile = false;
+            var realGit = new GitService();
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => { ranMutatingGit = true; return Task.FromResult(("", "", 0)); }),
+                (_, _, _, _) => { wroteFile = true; return Task.FromResult((true, (string?)null)); },
+                (cwd, ct) => GitRpcHandler.AuthorizeCwd(realGit, cwd, ct));
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, "file.txt", "content"), CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.False(ranMutatingGit);
+            Assert.False(wroteFile);
+            Assert.False(File.Exists(Path.Combine(root, "file.txt")));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void ResolveContainedChild_RejectsRootedAndLexicalTraversal()
+    {
+        var root = Directory.CreateTempSubdirectory("git-child-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-child-outside-").FullName;
+        try
+        {
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.GetFullPath(Path.Combine(outside, "file.txt"))));
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("..", "file.txt")));
+            var siblingPrefix = root + "-sibling";
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root,
+                Path.GetRelativePath(root, Path.Combine(siblingPrefix, "file.txt"))));
+
+            if (OperatingSystem.IsWindows())
+            {
+                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "C:file.txt"));
+                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"\\server\share\file.txt"));
+                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"..\file.txt"));
+                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "../file.txt"));
+                Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, @"folder/../../file.txt"));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    [SkippableFact]
+    public void ResolveContainedChild_RejectsDirectorySymlink()
+    {
+        var root = Directory.CreateTempSubdirectory("git-dir-link-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-dir-link-outside-").FullName;
+        try
+        {
+            var link = Path.Combine(root, "escape");
+            try { Directory.CreateSymbolicLink(link, outside); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+            { Skip.If(true, $"Directory symlink creation unavailable: {ex.Message}"); }
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("escape", "file.txt")));
+        }
+        finally { Directory.Delete(root, recursive: true); Directory.Delete(outside, recursive: true); }
+    }
+
+    [SkippableFact]
+    public void ResolveContainedChild_RejectsFileSymlink()
+    {
+        var root = Directory.CreateTempSubdirectory("git-file-link-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-file-link-outside-").FullName;
+        try
+        {
+            var outsideFile = Path.Combine(outside, "outside.txt");
+            File.WriteAllText(outsideFile, "outside");
+            var link = Path.Combine(root, "file-link.txt");
+            try { File.CreateSymbolicLink(link, outsideFile); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or PlatformNotSupportedException or IOException)
+            { Skip.If(true, $"File symlink creation unavailable: {ex.Message}"); }
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, "file-link.txt"));
+        }
+        finally { Directory.Delete(root, recursive: true); Directory.Delete(outside, recursive: true); }
+    }
+
+    [SkippableFact]
+    public void ResolveContainedChild_RejectsWindowsJunction()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows junctions are only available on Windows");
+        var root = Directory.CreateTempSubdirectory("git-junction-root-").FullName;
+        var outside = Directory.CreateTempSubdirectory("git-junction-outside-").FullName;
+        var junction = Path.Combine(root, "junction");
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{outside}\"")
+            { CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true });
+            process!.WaitForExit();
+            Skip.If(process.ExitCode != 0, $"Junction creation unavailable: {process.StandardError.ReadToEnd()}");
+            Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("junction", "file.txt")));
+        }
+        finally
+        {
+            if (Directory.Exists(junction)) Directory.Delete(junction);
+            Directory.Delete(root, recursive: true);
+            Directory.Delete(outside, recursive: true);
+        }
+    }
+
+    private static void InitGit(string directory)
+    {
+        using var process = Process.Start(new ProcessStartInfo("git", "init --quiet")
+        {
+            WorkingDirectory = directory,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+        process!.WaitForExit();
+        Assert.True(process.ExitCode == 0, process.StandardError.ReadToEnd());
+    }
+
+    [Theory]
+    [InlineData("ours")]
+    [InlineData("--force")]
+    [InlineData("")]
+    public async Task CheckoutConflict_RejectsEverySideExceptOursOrTheirs(string side)
+    {
+        var ranGit = false;
+        var authorized = false;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) =>
+            {
+                ranGit = true;
+                return Task.FromResult(("", "", 0));
+            }),
+            (_, _, _, _) => throw new InvalidOperationException("write must not run"),
+            (_, _) => { authorized = true; return Task.FromResult("/repo"); });
+
+        var response = await DispatchAsync(handler, GitCapabilityMethods.CheckoutConflict,
+            new GitConflictRequest("/repo", "file.txt", side), CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(ranGit);
+        Assert.False(authorized);
+    }
+
+    [Fact]
+    public async Task Branches_UsesLegacyAheadBehindFieldNames()
+    {
+        const string sep = "\x1f";
+        var line = $"*{sep}main{sep}abc123{sep}subject{sep}2026-01-02T03:04:05Z{sep}origin/main{sep}ahead 3, behind 2\n";
+        var handler = new GitRpcHandler(new GitService((_, _, _, _) => Task.FromResult((line, "", 0))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Branches,
+            new GitBranchesRequest("/repo"));
+        var branch = result.GetProperty("branches")[0];
+
+        Assert.Equal(3, branch.GetProperty("ahead").GetInt32());
+        Assert.Equal(2, branch.GetProperty("behind").GetInt32());
+        Assert.False(branch.TryGetProperty("aheadCount", out _));
+        Assert.False(branch.TryGetProperty("behindCount", out _));
+    }
+
+    [Fact]
+    public async Task RebaseState_FlattensLegacyActivePayload()
+    {
+        var root = Directory.CreateTempSubdirectory("git-rebase-state-").FullName;
+        try
+        {
+            var stateDir = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
+            File.WriteAllText(Path.Combine(stateDir, "interactive"), "");
+            File.WriteAllText(Path.Combine(stateDir, "msgnum"), "2");
+            File.WriteAllText(Path.Combine(stateDir, "end"), "5");
+            var handler = new GitRpcHandler(new GitService((_, _, _, _) => Task.FromResult(("", "", 0))));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseState,
+                new GitCwdRequest(root));
+
+            Assert.True(result.GetProperty("active").GetBoolean());
+            Assert.True(result.GetProperty("isInteractive").GetBoolean());
+            Assert.Equal(2, result.GetProperty("currentStep").GetInt32());
+            Assert.Equal(5, result.GetProperty("totalSteps").GetInt32());
+            Assert.False(result.TryGetProperty("state", out _));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("git.merge", "main")]
+    [InlineData("git.rebase", "main")]
+    public async Task MergeAndRebase_UseLegacyConflictFields(string method, string target)
+    {
+        var root = Directory.CreateTempSubdirectory("git-operation-").FullName;
+        try
+        {
+            var handler = new GitRpcHandler(new GitService((_, _, _, _) => Task.FromResult(("ok", "", 0))));
+            object request = method == GitCapabilityMethods.Merge
+                ? new GitMergeRequest(root, target)
+                : new GitRebaseRequest(root, target);
+
+            var result = await InvokeAsync(handler, method, request);
+
+            Assert.True(result.GetProperty("success").GetBoolean());
+            Assert.False(result.GetProperty("hasConflicts").GetBoolean());
+            Assert.False(result.TryGetProperty("mergeState", out _));
+            if (method == GitCapabilityMethods.Merge)
+                Assert.Equal(0, result.GetProperty("conflictedFiles").GetArrayLength());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task<JsonElement> InvokeAsync(GitRpcHandler handler, string method, object parameters)
+    {
+        var response = await DispatchAsync(handler, method, parameters, CancellationToken.None);
+        Assert.False(response.TryGetProperty("error", out _));
+        return response.GetProperty("result");
+    }
+
+    private static async Task<JsonElement> DispatchAsync(GitRpcHandler handler, string method,
+        object? parameters, CancellationToken cancellationToken)
+    {
+        var rawParameters = parameters is null ? null : JsonSerializer.Serialize(parameters);
+        return await DispatchRawAsync(handler, method, rawParameters, cancellationToken);
+    }
+
+    private static async Task<JsonElement> DispatchRawAsync(GitRpcHandler handler, string method,
+        string? rawParameters, CancellationToken cancellationToken)
+    {
+        var output = new MemoryStream();
+        var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+        var requestJson = rawParameters is null
+            ? $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{JsonSerializer.Serialize(method)}}}"
+            : $"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{JsonSerializer.Serialize(method)},\"params\":{rawParameters}}}";
+        var request = JsonRpcProtocol.TryParseRequest(requestJson)!;
+        await handler.HandleAsync(method, client, request, cancellationToken);
+        return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement.Clone();
+    }
+}

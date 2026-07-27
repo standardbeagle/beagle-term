@@ -1,0 +1,157 @@
+import { describe, it, expect } from 'vitest';
+import { keybindingsStore, KEYMAP } from './keybindings.svelte';
+import type { KeybindingAction, TreeAction } from './keybindings.svelte';
+
+/**
+ * Build a minimal KeyboardEvent-like object. The store only reads `key` and the
+ * four modifier flags, so a plain object cast is sufficient (no jsdom needed).
+ */
+function kev(opts: {
+  key: string;
+  ctrl?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+  meta?: boolean;
+}): KeyboardEvent {
+  return {
+    key: opts.key,
+    ctrlKey: !!opts.ctrl,
+    shiftKey: !!opts.shift,
+    altKey: !!opts.alt,
+    metaKey: !!opts.meta,
+  } as unknown as KeyboardEvent;
+}
+
+describe('keybindings — alias resolution', () => {
+  it('Space binding matches an event whose key is a literal space', () => {
+    // Tree binding `Space` → tree:activate; KEY_ALIASES maps space → ' '.
+    expect(keybindingsStore.matchTreeAction(kev({ key: ' ' }))).toBe('tree:activate');
+  });
+
+  it('Left binding matches an event whose key is ArrowLeft', () => {
+    // Tree binding `Left` → tree:collapse; KEY_ALIASES maps left → 'arrowleft'.
+    expect(keybindingsStore.matchTreeAction(kev({ key: 'ArrowLeft' }))).toBe('tree:collapse');
+  });
+
+  it('arrow + ctrl resolves the global desktop-navigation binding', () => {
+    // Global `Ctrl+Left` → desktop:prev (distinct from the bare tree `Left`).
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'ArrowLeft', ctrl: true }))).toBe('desktop:prev');
+  });
+});
+
+describe('keybindings — modifier handling', () => {
+  it('matches a multi-modifier combo (Ctrl+Shift+Tab) regardless of source ordering', () => {
+    // The signature builder emits modifiers in a fixed order (c,s,a,m) for BOTH the
+    // config parse and the live event, so however a binding string lists its
+    // modifiers, an event with the same flags set produces the identical signature.
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'Tab', ctrl: true, shift: true }))).toBe(
+      'desktop:cycle-prev',
+    );
+    // Ctrl+Tab (one fewer modifier) is a different, distinct binding.
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'Tab', ctrl: true }))).toBe('desktop:cycle-next');
+  });
+
+  it('canonicalises key case: Shift+Alt+N matches an uppercase event key', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'N', shift: true, alt: true }))).toBe('process:new');
+    // Same combo with a lowercase key (e.g. CapsLock semantics) is equivalent.
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'n', shift: true, alt: true }))).toBe('process:new');
+  });
+
+  it('a bare key binding matches both lowercase and uppercase (CapsLock) keys', () => {
+    // Tree `I` → tree:info. canonicalKey lowercases, so 'i' and 'I' (no shift,
+    // CapsLock) both canonicalise to ':i'.
+    expect(keybindingsStore.matchTreeAction(kev({ key: 'i' }))).toBe('tree:info');
+    expect(keybindingsStore.matchTreeAction(kev({ key: 'I' }))).toBe('tree:info');
+  });
+
+  it('does NOT strip shift: a Shift+key event differs from the bare binding', () => {
+    // Shift IS part of the signature, so Shift+i (signature s:i) is not the bare i (:i).
+    expect(keybindingsStore.matchTreeAction(kev({ key: 'i', shift: true }))).toBeNull();
+  });
+
+  it('an extra modifier prevents a match (Ctrl+Shift+T does not match Ctrl+T)', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'T', ctrl: true }))).toBe('desktop:new');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'T', ctrl: true, shift: true }))).toBeNull();
+  });
+});
+
+describe('keybindings — generated desktop-switch bindings', () => {
+  it('Ctrl+1..Ctrl+9 each resolve to the zero-based desktop:switch-N action', () => {
+    for (let n = 1; n <= 9; n++) {
+      const action = keybindingsStore.processKeyEvent(kev({ key: String(n), ctrl: true }));
+      expect(action).toBe(`desktop:switch-${n - 1}` as KeybindingAction);
+    }
+  });
+
+  it('Ctrl+0 is not bound (range is 1..9)', () => {
+    expect(keybindingsStore.processKeyEvent(kev({ key: '0', ctrl: true }))).toBeNull();
+  });
+});
+
+describe('keybindings — context separation', () => {
+  it('a tree-context binding is matched by matchTreeAction but NOT by processKeyEvent', () => {
+    const treeEvent = kev({ key: 'i' });
+    expect(keybindingsStore.matchTreeAction(treeEvent)).toBe('tree:info');
+    expect(keybindingsStore.processKeyEvent(treeEvent)).toBeNull();
+  });
+
+  it('a global binding is matched by processKeyEvent but NOT by matchTreeAction', () => {
+    const globalEvent = kev({ key: 'T', ctrl: true });
+    expect(keybindingsStore.processKeyEvent(globalEvent)).toBe('desktop:new');
+    expect(keybindingsStore.matchTreeAction(globalEvent)).toBeNull();
+  });
+
+  it('Enter activates a tree item but is inert globally', () => {
+    expect(keybindingsStore.matchTreeAction(kev({ key: 'Enter' }))).toBe('tree:activate');
+    expect(keybindingsStore.processKeyEvent(kev({ key: 'Enter' }))).toBeNull();
+  });
+});
+
+describe('keybindings — getKeysForAction', () => {
+  it('returns the display combo for a known global action', () => {
+    expect(keybindingsStore.getKeysForAction('command:focus')).toBe('Ctrl+/');
+    expect(keybindingsStore.getKeysForAction('desktop:new')).toBe('Ctrl+T');
+  });
+
+  it('returns the display combo for a known tree action', () => {
+    expect(keybindingsStore.getKeysForAction('tree:info')).toBe('I');
+  });
+
+  it('returns null for an action with no binding', () => {
+    expect(keybindingsStore.getKeysForAction('does:not-exist' as TreeAction)).toBeNull();
+  });
+});
+
+describe('keybindings — KEYMAP integrity', () => {
+  it('every config binding maps to a unique signature within its context (no collisions)', () => {
+    // A duplicate signature would mean one binding silently shadows another in the
+    // compiled lookup map. Recompute signatures the same way the store does.
+    const MODS: Record<string, string> = { ctrl: 'c', control: 'c', shift: 's', alt: 'a', option: 'a', meta: 'm', cmd: 'm', command: 'm', win: 'm', super: 'm' };
+    const ALIASES: Record<string, string> = { left: 'arrowleft', right: 'arrowright', up: 'arrowup', down: 'arrowdown', esc: 'escape', space: ' ', spacebar: ' ' };
+    const sig = (keys: string) => {
+      const m = { c: false, s: false, a: false, mm: false };
+      let key = '';
+      for (const raw of keys.split('+')) {
+        const t = raw.trim().toLowerCase();
+        if (MODS[t]) {
+          const f = MODS[t];
+          if (f === 'c') m.c = true; else if (f === 's') m.s = true; else if (f === 'a') m.a = true; else m.mm = true;
+        } else {
+          key = ALIASES[t] ?? t;
+        }
+      }
+      return `${m.c ? 'c' : ''}${m.s ? 's' : ''}${m.a ? 'a' : ''}${m.mm ? 'm' : ''}:${key}`;
+    };
+
+    for (const context of ['global', 'tree'] as const) {
+      const seen = new Map<string, string>();
+      for (const b of KEYMAP[context]) {
+        const s = sig(b.keys);
+        // tree:activate is intentionally bound to both Enter and Space — different
+        // signatures, same action, which is fine. We only guard signature collisions.
+        expect(seen.has(s), `duplicate signature ${s} in ${context} (${b.keys} vs ${seen.get(s)})`).toBe(false);
+        seen.set(s, b.keys);
+      }
+    }
+  });
+});

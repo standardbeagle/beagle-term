@@ -1,0 +1,477 @@
+using BeagleTerm.Store;
+
+namespace BeagleTerm.Layout;
+
+/// <summary>
+/// Authoritative owner of the desktop layout (desktops, their ordering, the
+/// active desktop, and each desktop's process membership + foreground).
+///
+/// Per the tmux-like architecture, layout state lives on the backend, not the
+/// GUI. The frontend issues intent commands (create/close/rename/reorder/
+/// setActive/setForeground/addProcess/removeProcess) and renders the full
+/// <see cref="LayoutSnapshot"/> that this service broadcasts after every change.
+///
+/// State is held in memory as the source of truth and mirrored to
+/// <see cref="SessionStore"/> for durability across app restarts. The local
+/// SessionServer is an ephemeral child process, so durability must live with
+/// the GUI-side .NET layer rather than the session server.
+/// </summary>
+public sealed class LayoutService
+{
+    private readonly SessionStore _store;
+    private readonly object _lock = new();
+
+    // Ordered authoritative model. List index == sort order.
+    private readonly List<DesktopEntry> _desktops = new();
+    private string? _activeDesktopId;
+
+    /// <summary>
+    /// Raised after any mutation with the full current layout snapshot.
+    /// The handler bridges this to the <c>desktop:layout</c> broadcast.
+    /// </summary>
+    public event EventHandler<LayoutSnapshot>? LayoutChanged;
+
+    public LayoutService(SessionStore store)
+    {
+        _store = store;
+        Load();
+    }
+
+    private sealed class DesktopEntry
+    {
+        public required string Id { get; init; }
+        public required string Name { get; set; }
+        public DateTime CreatedAt { get; init; }
+        public string? ForegroundProcessId { get; set; }
+        public List<DesktopProcess> Processes { get; } = new();
+        public DesktopLayout? Layout { get; set; }
+    }
+
+    /// <summary>
+    /// Ensures the entry has a tile layout. Absent one (fresh desktop, or a
+    /// pre-migration desktop with no <c>layout_json</c>), synthesize the default
+    /// single-stream center canvas so the GUI renders exactly as it does today.
+    /// The stream surface id is derived from the desktop id so it is stable across
+    /// reloads.
+    /// </summary>
+    private static DesktopLayout EnsureLayout(DesktopEntry d)
+    {
+        if (d.Layout is not null) return d.Layout;
+        var streamSurfaceId = $"stream-{d.Id}";
+        d.Layout = new DesktopLayout(
+            new CanvasLayout("left", null, null),
+            LayoutPresets.BuildDefault(streamSurfaceId),
+            new CanvasLayout("right", null, null),
+            new List<SurfaceRef>(),
+            "center");
+        return d.Layout;
+    }
+
+    // -- Read -----------------------------------------------------------------
+
+    /// <summary>
+    /// Returns the current layout snapshot, ensuring at least one desktop exists
+    /// so the GUI always has something to render after a fresh install.
+    /// </summary>
+    public LayoutSnapshot GetLayout()
+    {
+        lock (_lock)
+        {
+            // Read durable truth from the store rather than trusting the in-memory
+            // model. The dev/Photino host shares one LayoutService across many
+            // overlapping WebSocket connections; a lingering connection's snapshot
+            // or a reset on another connection can leave the in-memory model out of
+            // step with SQLite. SQLite (written through by every mutation) is the
+            // single source of truth, so restore always reflects it.
+            Load();
+            EnsureAtLeastOneDesktop();
+            return SnapshotLocked();
+        }
+    }
+
+    // -- Desktop mutations ----------------------------------------------------
+
+    /// <summary>
+    /// Creates a desktop and makes it active. An optional <paramref name="id"/>
+    /// lets the GUI supply a client-generated id so it can render the new desktop
+    /// optimistically and have the subsequent broadcast reconcile in place
+    /// (matching by id) rather than producing a duplicate. A duplicate id is a
+    /// no-op create that still activates the existing desktop.
+    /// </summary>
+    public string CreateDesktop(string? name, string? id = null)
+    {
+        lock (_lock)
+        {
+            if (id is not null && _desktops.Any(d => d.Id == id))
+            {
+                _activeDesktopId = id;
+                PersistLocked();
+                RaiseLocked();
+                return id;
+            }
+
+            id ??= Guid.NewGuid().ToString("N");
+            var resolvedName = string.IsNullOrWhiteSpace(name) ? NextDesktopName() : name!;
+            _desktops.Add(new DesktopEntry
+            {
+                Id = id,
+                Name = resolvedName,
+                CreatedAt = DateTime.UtcNow,
+            });
+            _activeDesktopId = id;
+            PersistLocked();
+            RaiseLocked();
+            return id;
+        }
+    }
+
+    public void CloseDesktop(string id)
+    {
+        lock (_lock)
+        {
+            var idx = _desktops.FindIndex(d => d.Id == id);
+            if (idx < 0) return;
+
+            _desktops.RemoveAt(idx);
+
+            if (_activeDesktopId == id)
+            {
+                if (_desktops.Count > 0)
+                {
+                    var newIdx = Math.Min(idx, _desktops.Count - 1);
+                    _activeDesktopId = _desktops[newIdx].Id;
+                }
+                else
+                {
+                    _activeDesktopId = null;
+                }
+            }
+
+            EnsureAtLeastOneDesktop();
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    public void RenameDesktop(string id, string name)
+    {
+        lock (_lock)
+        {
+            var entry = _desktops.FirstOrDefault(d => d.Id == id);
+            if (entry is null || string.IsNullOrWhiteSpace(name)) return;
+            entry.Name = name;
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    /// <summary>Reorders a desktop from one index to another (drag-and-drop).</summary>
+    public void ReorderDesktop(int fromIndex, int toIndex)
+    {
+        lock (_lock)
+        {
+            if (fromIndex == toIndex) return;
+            if (fromIndex < 0 || fromIndex >= _desktops.Count) return;
+            if (toIndex < 0 || toIndex >= _desktops.Count) return;
+
+            var moved = _desktops[fromIndex];
+            _desktops.RemoveAt(fromIndex);
+            _desktops.Insert(toIndex, moved);
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    public void SetActiveDesktop(string id)
+    {
+        lock (_lock)
+        {
+            if (_activeDesktopId == id) return;
+            if (_desktops.All(d => d.Id != id)) return;
+            _activeDesktopId = id;
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    // -- Process membership ---------------------------------------------------
+
+    /// <summary>
+    /// Adds (or updates) a process within a desktop. If a process with the same
+    /// id already exists on any desktop it is moved/updated in place.
+    /// </summary>
+    public void AddProcess(string desktopId, DesktopProcess process)
+    {
+        lock (_lock)
+        {
+            var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
+            if (target is null) return;
+
+            // Remove any existing copy (possibly on a different desktop).
+            foreach (var d in _desktops)
+                d.Processes.RemoveAll(p => p.Id == process.Id);
+
+            var stored = process with { DesktopId = desktopId };
+            target.Processes.Add(stored);
+
+            if (stored.IsForeground || target.ForegroundProcessId is null)
+                target.ForegroundProcessId = stored.Id;
+
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    public void RemoveProcess(string processId)
+    {
+        lock (_lock)
+        {
+            var changed = false;
+            foreach (var d in _desktops)
+            {
+                var removed = d.Processes.RemoveAll(p => p.Id == processId) > 0;
+                if (!removed) continue;
+                changed = true;
+                if (d.ForegroundProcessId == processId)
+                    d.ForegroundProcessId = d.Processes.Count > 0 ? d.Processes[0].Id : null;
+            }
+            if (!changed) return;
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    public void SetForeground(string desktopId, string processId)
+    {
+        lock (_lock)
+        {
+            var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
+            if (target is null) return;
+            if (target.Processes.All(p => p.Id != processId)) return;
+            if (target.ForegroundProcessId == processId) return;
+            target.ForegroundProcessId = processId;
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    /// <summary>
+    /// Updates mutable fields of a process (state, pid, cwd, sessionManager
+    /// linkage is GUI-side so not stored here). No-op if the process is unknown.
+    /// </summary>
+    public void UpdateProcess(string processId, string? state = null, int? pid = null, string? cwd = null)
+    {
+        lock (_lock)
+        {
+            foreach (var d in _desktops)
+            {
+                var idx = d.Processes.FindIndex(p => p.Id == processId);
+                if (idx < 0) continue;
+                var p = d.Processes[idx];
+                d.Processes[idx] = p with
+                {
+                    State = state ?? p.State,
+                    Pid = pid ?? p.Pid,
+                    Cwd = cwd ?? p.Cwd,
+                };
+                PersistLocked();
+                RaiseLocked();
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Replaces the entire layout from a bulk snapshot. Used during the
+    /// migration window and for explicit "restore from this layout" flows.
+    /// The incoming order is authoritative.
+    /// </summary>
+    public void ReplaceLayout(IReadOnlyList<DesktopInput> desktops, string? activeDesktopId)
+    {
+        lock (_lock)
+        {
+            // Build the new model in a LOCAL list first; only swap it in once the
+            // whole build succeeds. A clear-then-rebuild that throws partway (e.g.
+            // a malformed process) would otherwise leave the authoritative model
+            // empty and lose the layout — exactly the kind of silent data loss this
+            // service must not produce.
+            var rebuilt = new List<DesktopEntry>(desktops.Count);
+            foreach (var d in desktops)
+            {
+                var entry = new DesktopEntry
+                {
+                    Id = d.Id,
+                    Name = d.Name,
+                    CreatedAt = DateTime.UtcNow,
+                };
+                foreach (var p in d.Processes)
+                {
+                    entry.Processes.Add(p with { DesktopId = d.Id });
+                    if (p.IsForeground) entry.ForegroundProcessId = p.Id;
+                }
+                if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
+                    entry.ForegroundProcessId = entry.Processes[0].Id;
+                rebuilt.Add(entry);
+            }
+
+            _desktops.Clear();
+            _desktops.AddRange(rebuilt);
+
+            _activeDesktopId = activeDesktopId is not null && _desktops.Any(d => d.Id == activeDesktopId)
+                ? activeDesktopId
+                : _desktops.FirstOrDefault()?.Id;
+
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    /// <summary>
+    /// Clears all desktops from both memory and the backing store. Used by the
+    /// closeAllSessions / E2E reset path so the next <see cref="GetLayout"/>
+    /// starts fresh with a single default desktop. Keeps the authoritative
+    /// in-memory model in sync with the cleared store (otherwise restore would
+    /// return stale desktops held only in memory).
+    /// </summary>
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _desktops.Clear();
+            _activeDesktopId = null;
+            _store.ClearAllDesktops();
+        }
+    }
+
+    // -- Internals ------------------------------------------------------------
+
+    private void Load()
+    {
+        lock (_lock)
+        {
+            _desktops.Clear();
+            foreach (var d in _store.GetAllDesktops())
+            {
+                var entry = new DesktopEntry
+                {
+                    Id = d.Id,
+                    Name = d.Name,
+                    CreatedAt = d.CreatedAt,
+                };
+                foreach (var p in _store.GetProcessesForDesktop(d.Id))
+                {
+                    entry.Processes.Add(p);
+                    if (p.IsForeground) entry.ForegroundProcessId = p.Id;
+                }
+                if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
+                    entry.ForegroundProcessId = entry.Processes[0].Id;
+                entry.Layout = LayoutJson.Deserialize(_store.GetDesktopLayoutJson(d.Id));
+                _desktops.Add(entry);
+
+                if (d.IsActive) _activeDesktopId = d.Id;
+            }
+
+            if (_activeDesktopId is null && _desktops.Count > 0)
+                _activeDesktopId = _desktops[0].Id;
+        }
+    }
+
+    private void EnsureAtLeastOneDesktop()
+    {
+        if (_desktops.Count > 0)
+        {
+            if (_activeDesktopId is null || _desktops.All(d => d.Id != _activeDesktopId))
+                _activeDesktopId = _desktops[0].Id;
+            return;
+        }
+
+        var id = Guid.NewGuid().ToString("N");
+        _desktops.Add(new DesktopEntry
+        {
+            Id = id,
+            Name = "Desktop 1",
+            CreatedAt = DateTime.UtcNow,
+        });
+        _activeDesktopId = id;
+        PersistLocked();
+    }
+
+    private string NextDesktopName()
+    {
+        var existing = _desktops.Select(d => d.Name).ToHashSet();
+        var n = _desktops.Count + 1;
+        while (existing.Contains($"Desktop {n}")) n++;
+        return $"Desktop {n}";
+    }
+
+    private LayoutSnapshot SnapshotLocked()
+    {
+        var desktops = new List<DesktopSnapshot>(_desktops.Count);
+        for (var i = 0; i < _desktops.Count; i++)
+        {
+            var d = _desktops[i];
+            var procs = new List<ProcessSnapshot>(d.Processes.Count);
+            for (var j = 0; j < d.Processes.Count; j++)
+            {
+                var p = d.Processes[j];
+                procs.Add(new ProcessSnapshot(
+                    p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
+                    p.SourceKind, p.SourceUri, p.Cwd, p.State,
+                    p.Id == d.ForegroundProcessId, j));
+            }
+            desktops.Add(new DesktopSnapshot(
+                d.Id, d.Name, i, d.Id == _activeDesktopId,
+                d.ForegroundProcessId, d.CreatedAt, procs,
+                EnsureLayout(d)));
+        }
+        return new LayoutSnapshot(desktops, _activeDesktopId);
+    }
+
+    private void RaiseLocked() => LayoutChanged?.Invoke(this, SnapshotLocked());
+
+    /// <summary>
+    /// Mirrors the in-memory model to SessionStore. Full rewrite is acceptable:
+    /// layouts are tiny (handful of desktops/processes) and mutations are
+    /// human-paced, so simplicity beats incremental diffing here.
+    /// </summary>
+    private void PersistLocked()
+    {
+        var keptDesktops = new HashSet<string>();
+        for (var i = 0; i < _desktops.Count; i++)
+        {
+            var d = _desktops[i];
+            keptDesktops.Add(d.Id);
+            _store.UpsertDesktop(new Desktop
+            {
+                Id = d.Id,
+                Name = d.Name,
+                SortOrder = i,
+                IsActive = d.Id == _activeDesktopId,
+                CreatedAt = d.CreatedAt,
+                UpdatedAt = DateTime.UtcNow,
+            });
+            _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));
+
+            var keptProcesses = new HashSet<string>();
+            for (var j = 0; j < d.Processes.Count; j++)
+            {
+                var p = d.Processes[j];
+                keptProcesses.Add(p.Id);
+                _store.UpsertDesktopProcess(p with
+                {
+                    DesktopId = d.Id,
+                    IsForeground = p.Id == d.ForegroundProcessId,
+                    SortOrder = j,
+                });
+            }
+
+            foreach (var existing in _store.GetProcessesForDesktop(d.Id))
+                if (!keptProcesses.Contains(existing.Id))
+                    _store.DeleteDesktopProcess(existing.Id);
+        }
+
+        foreach (var existing in _store.GetAllDesktops())
+            if (!keptDesktops.Contains(existing.Id))
+                _store.DeleteDesktop(existing.Id);
+    }
+}

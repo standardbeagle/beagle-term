@@ -1,0 +1,268 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Unit tests for the ConnectionDoctor diagnostic flow: validates message handler
+/// routing, input validation, diagnostic result structure, and progress delivery.
+/// Live SSH/WSL connectivity tests are in the Integration folder.
+/// </summary>
+public class ConnectionDoctorTests
+{
+    private readonly RecordingTransport _transport;
+    private readonly MessageSender _sender;
+    private readonly WorkspaceMessageHandler _handler;
+    private readonly Dictionary<string, Func<JsonElement, Task>> _routes;
+
+    public ConnectionDoctorTests()
+    {
+        _transport = new RecordingTransport();
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        _sender = new MessageSender(_transport, jsonOptions);
+        _handler = new WorkspaceMessageHandler(
+            _sender, null!, null!,
+            new TransportResolver(new NullBridgeManager(), new NullBridgeManager()),
+            new ConcurrentDictionary<string, int?>(),
+            new ConcurrentDictionary<string, long>(),
+            new ConcurrentDictionary<string, byte>());
+
+        _routes = new Dictionary<string, Func<JsonElement, Task>>();
+        _handler.Register((type, handler) => _routes[type] = handler);
+    }
+
+    private Task Dispatch(string type, object payload)
+    {
+        var json = JsonSerializer.Serialize(payload);
+        var element = JsonDocument.Parse(json).RootElement;
+        return _routes[type](element);
+    }
+
+    private List<(string Type, JsonElement Payload)> GetMessages()
+    {
+        var results = new List<(string, JsonElement)>();
+        foreach (var raw in _transport.Messages)
+        {
+            var doc = JsonDocument.Parse(raw);
+            var type = doc.RootElement.GetProperty("type").GetString()!;
+            var payload = doc.RootElement.GetProperty("payload");
+            results.Add((type, payload));
+        }
+        return results;
+    }
+
+    private void AssertDoctorError(string expectedSubstring)
+    {
+        var errors = GetMessages()
+            .Where(m => m.Type == "workspace:doctor:error" || m.Type == "workspace:error")
+            .ToList();
+        Assert.NotEmpty(errors);
+        var error = errors[0].Payload.GetProperty("error").GetString()!;
+        Assert.Contains(expectedSubstring, error);
+    }
+
+    // ---- Handler registration ----
+
+    [Fact]
+    public void Register_IncludesDoctorAndFixRoutes()
+    {
+        Assert.True(_routes.ContainsKey("workspace:doctor"));
+        Assert.True(_routes.ContainsKey("workspace:doctor:fix"));
+    }
+
+    // ---- workspace:doctor input validation ----
+
+    [Fact]
+    public async Task Doctor_EmptyHost_SendsError()
+    {
+        await Dispatch("workspace:doctor", new { host = "" });
+        AssertDoctorError("requires a host URI");
+    }
+
+    [Fact]
+    public async Task Doctor_NullHost_SendsError()
+    {
+        await Dispatch("workspace:doctor", new { });
+        AssertDoctorError("requires a host URI");
+    }
+
+    [Fact]
+    public async Task Doctor_InvalidScheme_SendsError()
+    {
+        await Dispatch("workspace:doctor", new { host = "http://badhost" });
+        // TransportConfig.Parse throws ArgumentException for unknown aliases
+        // which TryParseTransport catches and sends as workspace:error
+        var msgs = GetMessages();
+        Assert.NotEmpty(msgs);
+    }
+
+    [Fact]
+    public async Task Doctor_WorkspaceHost_SendsDoctorMessages()
+    {
+        // Use localhost with a port that should fail fast (SSH refused).
+        // This verifies the handler catches the exception and sends doctor messages.
+        await Dispatch("workspace:doctor", new { host = "workspace://testuser@127.0.0.1:1" });
+
+        var msgs = GetMessages();
+        var doctorMsgs = msgs.Where(m =>
+            m.Type.StartsWith("workspace:doctor:")).ToList();
+        Assert.NotEmpty(doctorMsgs);
+
+        // First doctor message should be a check for the ssh stage (failing fast)
+        // or an error/done message from the handler's catch block.
+        var firstDoctor = doctorMsgs[0];
+        Assert.True(
+            firstDoctor.Type == "workspace:doctor:check" ||
+            firstDoctor.Type == "workspace:doctor:done" ||
+            firstDoctor.Type == "workspace:doctor:error",
+            $"Expected a doctor message type, got: {firstDoctor.Type}");
+    }
+
+    // ---- workspace:doctor:fix input validation ----
+
+    [Fact]
+    public async Task DoctorFix_EmptyHost_SendsError()
+    {
+        await Dispatch("workspace:doctor:fix", new { host = "", fixAction = "redeploy" });
+        AssertDoctorError("requires a host URI");
+    }
+
+    [Fact]
+    public async Task DoctorFix_MissingFixAction_SendsError()
+    {
+        await Dispatch("workspace:doctor:fix", new { host = "workspace://user@host" });
+        AssertDoctorError("requires a fixAction");
+    }
+
+    [Fact]
+    public async Task DoctorFix_EmptyFixAction_SendsError()
+    {
+        await Dispatch("workspace:doctor:fix", new { host = "workspace://user@host", fixAction = "" });
+        AssertDoctorError("requires a fixAction");
+    }
+
+    // ---- DiagnosticResult structure ----
+
+    [Fact]
+    public void DiagnosticResult_BasicConstruction()
+    {
+        var result = new DiagnosticResult("ssh", DiagnosticStatus.Ok, "Connected");
+        Assert.Equal("ssh", result.Stage);
+        Assert.Equal(DiagnosticStatus.Ok, result.Status);
+        Assert.Equal("Connected", result.Message);
+        Assert.Null(result.Fix);
+        Assert.Null(result.FixAction);
+    }
+
+    [Fact]
+    public void DiagnosticResult_WithFix()
+    {
+        var result = new DiagnosticResult("deploy", DiagnosticStatus.Warning,
+            "Version mismatch", "Redeploy server", "redeploy");
+        Assert.Equal("deploy", result.Stage);
+        Assert.Equal(DiagnosticStatus.Warning, result.Status);
+        Assert.Equal("Redeploy server", result.Fix);
+        Assert.Equal("redeploy", result.FixAction);
+    }
+
+    [Fact]
+    public void DiagnosticStatus_HasExpectedValues()
+    {
+        Assert.Equal(0, (int)DiagnosticStatus.Ok);
+        Assert.Equal(1, (int)DiagnosticStatus.Warning);
+        Assert.Equal(2, (int)DiagnosticStatus.Error);
+    }
+
+    // ---- SyncProgress integration ----
+
+    [Fact]
+    public void SyncProgress_DeliversDiagnosticResults()
+    {
+        var delivered = new List<DiagnosticResult>();
+        var progress = new SyncProgress<DiagnosticResult>(r => delivered.Add(r));
+
+        var r1 = new DiagnosticResult("ssh", DiagnosticStatus.Ok, "Connected");
+        var r2 = new DiagnosticResult("arch", DiagnosticStatus.Ok, "x86_64");
+        progress.Report(r1);
+        progress.Report(r2);
+
+        Assert.Equal(2, delivered.Count);
+        Assert.Equal("ssh", delivered[0].Stage);
+        Assert.Equal("arch", delivered[1].Stage);
+    }
+
+    // ---- Architecture mapping ----
+
+    [Fact]
+    public void MapArchToRid_X86_64()
+    {
+        Assert.Equal("linux-x64", WorkspaceConnection.MapArchToRid("x86_64"));
+    }
+
+    [Fact]
+    public void MapArchToRid_Aarch64()
+    {
+        Assert.Equal("linux-arm64", WorkspaceConnection.MapArchToRid("aarch64"));
+    }
+
+    [Fact]
+    public void MapArchToRid_Unsupported_Throws()
+    {
+        Assert.Throws<PlatformNotSupportedException>(
+            () => WorkspaceConnection.MapArchToRid("mips64"));
+    }
+
+    // ---- ServerDeployment compatibility checks ----
+
+    [Fact]
+    public void IsDotNetCompatible_Version10_ReturnsTrue()
+    {
+        Assert.True(Utilities.ServerDeployment.IsDotNetCompatible("10.0.100"));
+    }
+
+    [Fact]
+    public void IsDotNetCompatible_Version8_ReturnsFalse()
+    {
+        Assert.False(Utilities.ServerDeployment.IsDotNetCompatible("8.0.300"));
+    }
+
+    [Fact]
+    public void IsDotNetCompatible_Missing_ReturnsFalse()
+    {
+        Assert.False(Utilities.ServerDeployment.IsDotNetCompatible("MISSING"));
+    }
+
+    [Fact]
+    public void IsDotNetCompatible_Empty_ReturnsFalse()
+    {
+        Assert.False(Utilities.ServerDeployment.IsDotNetCompatible(""));
+    }
+
+    // ---- Recording transport (shared with WorkspaceMessageHandlerTests pattern) ----
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        public List<string> Messages { get; } = new();
+        public event Action<string>? MessageReceived;
+
+        public void Send(string message) => Messages.Add(message);
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        internal void SuppressWarnings() => MessageReceived?.Invoke("");
+    }
+
+    private sealed class NullBridgeManager : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => throw new NotSupportedException("Should not be called in error path tests");
+        public void RemoveBridge(TransportConfig config) { }
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+}

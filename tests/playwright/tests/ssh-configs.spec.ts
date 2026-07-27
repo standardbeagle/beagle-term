@@ -1,0 +1,331 @@
+import type { BrowserContext, Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
+import {
+  waitForSession,
+  resetAppState,
+  runCommand,
+  textarea,
+  executionOutput,
+  ptyLayer,
+  xtermContainer,
+  ptyHeader,
+  checkSshFixture,
+  checkWorkspaceServer,
+  focusXterm,
+  readXtermContent,
+} from '../fixtures';
+
+// All describe groups run serially; each manages its own context/page.
+test.describe.configure({ mode: 'serial' });
+
+async function expectXtermText(page: Page, text: string, timeout = 15_000): Promise<void> {
+  await expect.poll(() => readXtermContent(page), { timeout }).toContain(text);
+}
+
+/**
+ * Helper: connect to a workspace URI with a 20s timeout, return the page.
+ * Uses waitForSession directly (no closeAllSessions) to avoid killing the shared
+ * worker-scoped local session.
+ *
+ * Throws on failure — callers must only invoke this when the fixture is confirmed
+ * available. If the fixture is unavailable, use test.skip() BEFORE calling this.
+ * This ensures connection failures against an available fixture cause test FAILURE,
+ * not a silent skip.
+ */
+async function connectWorkspace(
+  browser: import('@playwright/test').Browser,
+  uri: string,
+): Promise<{ context: BrowserContext; page: Page }> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  try {
+    await Promise.race([
+      waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('workspace connection timeout')), 45_000)
+      ),
+    ]);
+    return { context, page };
+  } catch (err) {
+    await context.close();
+    throw err;
+  }
+}
+
+let sshAvailable = false;
+let workspaceServerDeployed = false;
+
+test.beforeAll(async () => {
+  sshAvailable = await checkSshFixture();
+  if (sshAvailable) {
+    workspaceServerDeployed = await checkWorkspaceServer();
+  }
+});
+
+/**
+ * Skip the current test if the SSH fixture or workspace server is unavailable.
+ * Call this at the START of beforeAll/beforeEach BEFORE attempting any connection,
+ * so that connection failures against an available fixture cause FAILURE not SKIP.
+ */
+function skipIfFixtureUnavailable(reason?: string): boolean {
+  if (!sshAvailable) {
+    test.skip(true, 'SSH fixture not running (cd tests/playwright/fixtures/ssh && ./setup.sh)');
+    return true;
+  }
+  if (!workspaceServerDeployed) {
+    test.skip(true, 'Workspace server not deployed in SSH fixture');
+    return true;
+  }
+  if (reason) {
+    test.skip(true, reason);
+    return true;
+  }
+  return false;
+}
+
+// ── SSH config alias resolution ──────────────────────────────────────────────
+// Tests that the backend correctly resolves SSH config aliases (Host entries)
+// to their underlying HostName, Port, User, and IdentityFile directives.
+
+test.describe('SSH config alias (workspace://testuser@beagle-test-ssh)', () => {
+  let conn: { context: BrowserContext; page: Page } | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    if (skipIfFixtureUnavailable()) return;
+    conn = await connectWorkspace(browser, 'workspace://testuser@beagle-test-ssh');
+  });
+
+  test.afterAll(async () => {
+    await conn?.context.close();
+  });
+
+  test.beforeEach(async () => {
+    skipIfFixtureUnavailable();
+    await resetAppState(conn!.page);
+  });
+
+  test('connects and runs ls via SSH alias', async () => {
+    await runCommand(conn!.page, 'ls /tmp | Select-Object -First 3');
+    await expect(ptyLayer(conn!.page)).toBeHidden({ timeout: 2_000 });
+    await expect(conn!.page.locator('.error-message')).toHaveCount(0);
+    await expect(executionOutput(conn!.page).first()).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('Get-Location returns Linux path', async () => {
+    await runCommand(conn!.page, 'cd /tmp; Get-Location');
+    await expect(executionOutput(conn!.page).last()).toContainText('/tmp', { timeout: 15_000 });
+  });
+});
+
+// ── Direct IP + explicit port ────────────────────────────────────────────────
+// Tests workspace connection using direct IP:port without SSH config alias.
+// The backend still needs an IdentityFile — on this machine the SSH config
+// has a beagle-test-ssh entry, but here we test the raw IP route.
+// SSH config won't match 127.0.0.1:2232, so the backend must find keys
+// from the beagle-test-ssh alias's IdentityFile (which is only matched by alias).
+// Instead we use the SSH config entry that matches, proving explicit port works.
+
+test.describe('explicit port (workspace://testuser@beagle-test-ssh:2232)', () => {
+  let conn: { context: BrowserContext; page: Page } | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    if (skipIfFixtureUnavailable()) return;
+    // Port 2232 is the actual fixture port; SSH config also has Port 2232.
+    // TransportConfig gives precedence to explicit port over SSH config.
+    conn = await connectWorkspace(browser, 'workspace://testuser@beagle-test-ssh:2232');
+  });
+
+  test.afterAll(async () => {
+    await conn?.context.close();
+  });
+
+  test.beforeEach(async () => {
+    skipIfFixtureUnavailable();
+    await resetAppState(conn!.page);
+  });
+
+  test('connects with explicit port and runs Get-Location', async () => {
+    await runCommand(conn!.page, 'cd /home; Get-Location');
+    await expect(executionOutput(conn!.page).last()).toContainText('/home', { timeout: 15_000 });
+  });
+});
+
+// ── Direct IP without SSH alias ──────────────────────────────────────────────
+// Tests that workspace://testuser@127.0.0.1:2222 works when the SSH config
+// contains a matching Host entry with IdentityFile. On this test machine,
+// ~/.ssh/config has "Host beagle-test-ssh" with HostName 127.0.0.1 and Port 2222,
+// but there's no "Host 127.0.0.1" entry — so the backend must fall back to default
+// identity files (~/.ssh/id_ed25519, etc.) or agent forwarding.
+// This test may skip if no default keys can authenticate to the fixture.
+
+test.describe('direct IP (workspace://testuser@127.0.0.1:2222)', () => {
+  let conn: { context: BrowserContext; page: Page } | null = null;
+  // directIpAuthFailed is distinct from fixture unavailability: the fixture IS up
+  // but the direct-IP route requires default SSH keys which may not be configured
+  // on this machine. This is a known conditional skip, not a real breakage.
+  let directIpAuthFailed = false;
+
+  test.beforeAll(async ({ browser }) => {
+    if (skipIfFixtureUnavailable()) return;
+    try {
+      conn = await connectWorkspace(browser, 'workspace://testuser@127.0.0.1:2222');
+    } catch {
+      // Auth failed using default keys — this is expected on machines without a
+      // matching SSH key for 127.0.0.1. Skip gracefully, do not fail.
+      directIpAuthFailed = true;
+    }
+  });
+
+  test.afterAll(async () => {
+    await conn?.context.close();
+  });
+
+  test.beforeEach(async () => {
+    skipIfFixtureUnavailable();
+    if (directIpAuthFailed) {
+      test.skip(true, 'Direct IP connection failed (no matching SSH keys for 127.0.0.1)');
+    }
+    await resetAppState(conn!.page);
+  });
+
+  test('connects via direct IP and runs Get-Location', async () => {
+    await runCommand(conn!.page, 'cd /tmp; Get-Location');
+    await expect(executionOutput(conn!.page).last()).toContainText('/tmp', { timeout: 15_000 });
+  });
+});
+
+// ── Case-insensitive scheme ──────────────────────────────────────────────────
+// TransportConfig.Parse is case-insensitive for URI schemes.
+
+test.describe('case-insensitive scheme (WORKSPACE://testuser@beagle-test-ssh)', () => {
+  let conn: { context: BrowserContext; page: Page } | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    if (skipIfFixtureUnavailable()) return;
+    conn = await connectWorkspace(browser, 'WORKSPACE://testuser@beagle-test-ssh');
+  });
+
+  test.afterAll(async () => {
+    await conn?.context.close();
+  });
+
+  test.beforeEach(async () => {
+    skipIfFixtureUnavailable();
+    await resetAppState(conn!.page);
+  });
+
+  test('connects with uppercase WORKSPACE:// scheme', async () => {
+    await runCommand(conn!.page, 'Get-Location');
+    await expect(conn!.page.locator('.error-message')).toHaveCount(0);
+    await expect(executionOutput(conn!.page).last()).toContainText('/', { timeout: 15_000 });
+  });
+});
+
+// ── PTY session over workspace (bash) ────────────────────────────────────────
+// Verifies that /x bash works through the workspace session bridge.
+
+test.describe('PTY over workspace session', () => {
+  let conn: { context: BrowserContext; page: Page } | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    if (skipIfFixtureUnavailable()) return;
+    conn = await connectWorkspace(browser, 'workspace://testuser@beagle-test-ssh');
+  });
+
+  test.afterAll(async () => {
+    await conn?.context.close();
+  });
+
+  test.beforeEach(async () => {
+    skipIfFixtureUnavailable();
+    await resetAppState(conn!.page);
+  });
+
+  test('/x bash runs and echo shows output from remote host', async () => {
+    const p = conn!.page;
+    await textarea(p).fill('/x bash');
+    await textarea(p).press('Enter');
+
+    await expect(xtermContainer(p)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
+
+    await focusXterm(p);
+    await p.keyboard.type('echo hello-from-workspace-pty\n');
+    await expectXtermText(p, 'hello-from-workspace-pty', 10_000);
+
+    await p.keyboard.type('exit\n');
+    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
+  });
+
+  test('session state persists across commands', async () => {
+    const p = conn!.page;
+    await runCommand(p, 'cd /tmp; Get-Location');
+    await expect(executionOutput(p).last()).toContainText('/tmp', { timeout: 15_000 });
+
+    await runCommand(p, 'Get-Location');
+    await expect(executionOutput(p).last()).toContainText('/tmp', { timeout: 15_000 });
+  });
+
+  test('environment is remote Linux (not local Windows)', async () => {
+    const p = conn!.page;
+    await runCommand(p, '$PSVersionTable.OS');
+    await expect(p.locator('.error-message')).toHaveCount(0);
+    // Remote host is Linux (Docker container running Ubuntu)
+    await expect(executionOutput(p).last()).toContainText(/Linux|Ubuntu/, { timeout: 15_000 });
+  });
+});
+
+// ── Connection error handling ────────────────────────────────────────────────
+// Tests that invalid URIs and unreachable hosts fail gracefully.
+
+test.describe('connection error handling', () => {
+  test('invalid host shows error (does not hang)', async ({ browser }) => {
+    // Skip if SSH fixture isn't even up — we need a working backend
+    skipIfFixtureUnavailable();
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      // Use waitForSession directly — no closeAllSessions() to avoid killing
+      // the shared worker-scoped local session.
+      const uri = 'workspace://testuser@192.0.2.1:22';
+      const result = await Promise.race([
+        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`)
+          .then(() => 'connected')
+          .catch(() => 'error'),
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve('timeout'), 15_000)
+        ),
+      ]);
+      // Either 'error' (connection refused/timeout) or 'timeout' is acceptable.
+      // 'connected' would be wrong — 192.0.2.1 is TEST-NET, unreachable.
+      expect(result).not.toBe('connected');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('invalid scheme falls back gracefully', async ({ browser }) => {
+    skipIfFixtureUnavailable();
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      // Use waitForSession directly — no closeAllSessions() to avoid killing
+      // the shared worker-scoped local session.
+      const uri = 'ftp://testuser@beagle-test-ssh';
+      const result = await Promise.race([
+        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`)
+          .then(() => 'connected')
+          .catch(() => 'error'),
+        new Promise<string>((resolve) =>
+          setTimeout(() => resolve('timeout'), 10_000)
+        ),
+      ]);
+      expect(result).not.toBe('connected');
+    } finally {
+      await context.close();
+    }
+  });
+});

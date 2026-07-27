@@ -1,0 +1,94 @@
+---
+paths:
+  - "tests/playwright/**/*.ts"
+---
+
+# E2E 試之要
+
+## 強制 E2E 之律 (MANDATORY)
+
+**凡涉下列之修，必附 E2E 試。非 unit test 可代。**
+
+| 修域 | 必要 E2E 治具 |
+|------|--------------|
+| WSL 連接 / bootstrap / deploy | WSL (`checkWslFixture`) — 可跳然需可見跳 |
+| SSH 連接 / session server deploy | `beagle-test-ssh` Docker (port 2232) — 可跳然需可見跳 |
+| session bridge / sm.connect / sm.* | 上兩者之一 |
+| 會話重連 / stale binary / upgrade | WSL + SSH Docker 兩者 |
+| 認證 / credential prompt | `beagle-test-ssh-passphrase` (port 2228) |
+| PTY 行為 | Docker PTY 治具 |
+| SC 部署路（linux-x64，無 dotnet） | `beagleterm-ssh-nodotnet` Docker (port 2229) — 可跳然需可見跳 |
+| FD 部署路（linux-x64-fd，需 dotnet） | `beagle-test-ssh` Docker (port 2232) — 可跳然需可見跳 |
+
+**「DLL 鎖」非跳 E2E 之由。** dev server 已跑。E2E 試連現跑後端，不需重建。
+
+**「WSL/SSH 不可得」非跳 E2E 之由。** 用 `Skip.If` / `test.skip` 明跳。試存。治具缺時跳。
+
+## 可見跳之律
+
+```typescript
+// GOOD — 明跳，CI 可見
+test.skip(!isWindows || !await checkWslFixture(), 'WSL fixture unavailable');
+
+// BAD — 無試，無覆蓋
+// (不寫試)
+```
+
+## SessionServer 之二進制
+
+LocalSessionBridge 索 `BeagleTerm.SessionServer.dll` 於後端出處。試前必建：
+
+```bash
+dotnet build src/BeagleTerm.SessionServer -o src/BeagleTerm/bin/Debug/net10.0/
+```
+
+無此檔。後端啟。然 `createSession` 皆敗。報「Local bridge is not available」。
+
+## 大跑之間重啟
+
+連試七十餘。PowerShell runspace 枯。健檢點仍返 200。雖會話不可生。故整跑之間重啟後端。
+
+## Claude 之仿
+
+指 `BEAGLE_CLAUDE_PATH` 於仿：
+
+```bash
+BEAGLE_CLAUDE_PATH="node tests/playwright/fixtures/mock-claude.js" dotnet run ...
+```
+
+## ACP 之仿
+
+指 `BEAGLE_ACP_COMMAND` 於仿 ACP 代理（`mock-acp.js` 說真 ACP JSON-RPC）：
+
+```bash
+BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run ...
+```
+
+`acp.spec.ts` 依 `BEAGLE_ACP_COMMAND` 之有無明跳（`test.skip`）。同仿亦供 C# `AcpServiceLifecycleTests`（經 `command` 參注入），故單一仿覆單元與 E2E 二層。無 node 則 `SkippableFact` 明跳。
+
+## 治具自啟
+
+`global-setup.ts` 自啟 SSH Docker 及 Docker PTY 治具。敗不阻 — 試則優雅跳。然若需 workspace 試。確治具已啟。
+
+## Docker SSH 治具拓撲
+
+| 埠 | 容器 | .NET | 二進制路 |
+|----|------|------|----------|
+| 2232 | beagleterm-ssh-fixture | 有 | linux-x64-fd（FD）— 埠 2232 非 2222：避主機 portproxy 佔 2222 |
+| 2223 | beagleterm-ssh-password | 有 | linux-x64-fd（FD） |
+| 2224 | beagleterm-ssh-multiauth | 有 | linux-x64-fd（FD） |
+| 2225 | beagleterm-ssh-noserver | 有 | 無（測無服端） |
+| 2226 | beagleterm-ssh-ed25519 | 有 | linux-x64-fd（FD） |
+| 2227 | beagleterm-ssh-ecdsa | 有 | linux-x64-fd（FD） |
+| 2228 | beagleterm-ssh-passphrase | 有 | linux-x64-fd（FD） |
+| 2229 | beagleterm-ssh-nodotnet | 無 | linux-x64（SC） |
+
+SSH config host aliases（`~/.ssh/config` 中）：`beagle-test-ssh`（2232）、`beagle-test-ssh-password`（2223）、`beagle-test-ssh-multiauth`（2224）、`beagle-test-ssh-noserver`（2225）、`beagle-test-ssh-ed25519`（2226）、`beagle-test-ssh-ecdsa`（2227）、`beagle-test-ssh-passphrase`（2228）、`beagle-test-ssh-nodotnet`（2229）。
+
+FD 路需遠端有 .NET 10+。SC 路自足，無需 dotnet。連時後端探針自擇路（`IsDotNetCompatible`）。
+
+## 選擇器陷阱
+
+- `.sidebar` 中二元 — 桌 `div.sidebar` 與 背景 `aside.sidebar`。背景板。用 `aside.sidebar`。
+- `.execution-block` 乃真。非 `.execution`。Svelte 混組件樣式。然類名存於 DOM。
+- `.tab-new` 鈕居 DesktopSidebar。非 TabBar。

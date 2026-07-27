@@ -1,0 +1,567 @@
+<script lang="ts">
+  import Terminal from '$lib/components/Terminal.svelte';
+  import FileEditor from '$lib/components/FileEditor.svelte';
+  import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
+  import ClaudeChat from '$lib/components/ClaudeChat.svelte';
+  import CopilotChat from '$lib/components/CopilotChat.svelte';
+  import AcpChat from '$lib/components/AcpChat.svelte';
+  import IframeView from '$lib/components/IframeView.svelte';
+  import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
+  import { untrack } from 'svelte';
+  import { onMount } from 'svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
+  import { on } from '$lib/stores/messages';
+  import { connectionKeyFromUri, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+
+  const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
+  const activeSessionManager = $derived(activeSessionManagerId ? sessionManagerStore.getSessionManager(activeSessionManagerId) : undefined);
+  const activeSessionEnv = $derived(environmentStore.getInfo(desktopStore.activeSessionId));
+  const activeSmIsLocal = $derived(!activeSessionManager || activeSessionManager.connectionKind === 'local');
+  const activeCwd = $derived(activeSmIsLocal ? activeSessionEnv?.cwd : (activeSessionManager?.cwd ?? activeSessionEnv?.cwd));
+
+  interface ConnectionSelection {
+    kind: string;
+    name: string;
+    uri?: string;
+  }
+
+  interface Props {
+    overlay: DesktopOverlayState;
+    isEmptyDesktop: boolean;
+    isActive?: boolean;
+    /** The desktop this stack renders — forwarded to Terminal so its execution
+     * list is scoped to this desktop (stable across other desktops' switches). */
+    desktopId?: string;
+    onSelectConnection: (connection: ConnectionSelection) => void;
+    onRunCommand: (command: string) => void;
+    onCopilotInsertCommand: (command: string) => void;
+  }
+
+  let {
+    overlay,
+    isEmptyDesktop,
+    isActive = true,
+    desktopId,
+    onSelectConnection,
+    onRunCommand,
+    onCopilotInsertCommand
+  }: Props = $props();
+
+  const overlayManager = getOverlayManager();
+
+  // Doctor results by connectionKey — populated by workspace:doctor-result events
+  let doctorResults = $state<Map<string, { stage: string; status: string; message: string; fix?: string; fixAction?: string }[]>>(new Map());
+  let doctorExpanded = $state<Map<string, boolean>>(new Map());
+
+  onMount(() => {
+    const unsub = on<{ connectionKey: string; results: { stage: string; status: string; message: string; fix?: string; fixAction?: string }[] }>(
+      'workspace:doctor-result',
+      (payload) => {
+        const next = new Map(doctorResults);
+        next.set(payload.connectionKey, payload.results);
+        doctorResults = next;
+      }
+    );
+    return () => {
+      unsub();
+    };
+  });
+
+  // Derive connectionKey for the active foreground process
+  const activeConnectionKey = $derived.by(() => {
+    const proc = desktopStore.activeForegroundProcess;
+    if (!proc?.sessionManagerId) return undefined;
+    const sm = sessionManagerStore.getSessionManager(proc.sessionManagerId);
+    return connectionKeyFromUri(sm?.connectionUri ?? undefined);
+  });
+
+  // Provide desktop lifecycle context so descendant components can register
+  // onHide/onShow callbacks that fire on desktop visibility changes.
+  const lifecycle = provideDesktopLifecycle(() => isActive);
+
+  // Track previous isActive to detect transitions (hide/show).
+  // Use untrack() around the fire calls so that any $state mutations
+  // inside onShow/onHide callbacks don't create a dependency cycle
+  // back to this effect (prevents effect_update_depth_exceeded).
+  let lifecycleInitialized = false;
+  $effect(() => {
+    const active = isActive;
+    if (!lifecycleInitialized) {
+      lifecycleInitialized = true;
+      return;
+    }
+    untrack(() => {
+      if (active) {
+        lifecycle.fireShow();
+      } else {
+        lifecycle.fireHide();
+      }
+    });
+  });
+
+  // Derive overlay visibility — use $derived instead of $effect + $state
+  // to avoid effect_update_depth_exceeded on desktop switch.
+  const hasOverlay = $derived(
+    overlay.editingFilePath != null ||
+    overlay.viewerFilePath != null ||
+    overlay.claude.isForeground ||
+    overlay.copilot.isForeground ||
+    overlay.acp.isForeground ||
+    overlay.iframeState != null
+  );
+
+  // Connection state for the active foreground process
+  const foregroundProcess = $derived(desktopStore.activeForegroundProcess);
+  const activeSmState = $derived(
+    foregroundProcess ? sessionManagerStore.getStateForProcess(foregroundProcess) : undefined
+  );
+  const showReconnectBanner = $derived(
+    activeSmState === 'disconnected' ||
+    activeSmState === 'failed' ||
+    activeSmState === 'reconnecting'
+  );
+
+  // Stage progress from connection store — used to show upload progress in reconnect banner
+  const activeConnectionState = $derived(
+    activeConnectionKey ? connectionStore.getConnectionState(activeConnectionKey) : undefined
+  );
+  const activeStageMessage = $derived(
+    activeConnectionState?.stageMessage ?? null
+  );
+  const isUploadStage = $derived(
+    activeConnectionState?.stage === 'bootstrap:upload'
+  );
+  const uploadPct = $derived.by(() => {
+    if (!isUploadStage || !activeStageMessage) return null;
+    const match = activeStageMessage.match(/\((\d+)%\)/);
+    return match ? parseInt(match[1], 10) : null;
+  });
+</script>
+
+<!-- View switching: CSS-based hiding preserves state and avoids jarring transitions -->
+{#if isEmptyDesktop && !hasOverlay}
+  <ConnectionAutocomplete
+    mode="empty-desktop"
+    onSelectConnection={onSelectConnection}
+    onRunCommand={onRunCommand}
+    onClose={() => {}}
+  />
+{:else}
+  <div class="overlay-layer" class:hidden={hasOverlay}>
+    {#if showReconnectBanner && activeSessionManagerId}
+      <div
+        class="reconnect-banner"
+        class:reconnecting={activeSmState === 'reconnecting'}
+        class:failed={activeSmState === 'failed'}
+        class:disconnected={activeSmState === 'disconnected'}
+      >
+        <span class="reconnect-icon">
+          {#if activeSmState === 'reconnecting'}
+            <span class="spinner"></span>
+          {:else}
+            !
+          {/if}
+        </span>
+        <span class="reconnect-message">
+          {#if activeSmState === 'reconnecting'}
+            {#if activeStageMessage}
+              {activeStageMessage}
+            {:else}
+              Reconnecting...
+            {/if}
+          {:else if activeSmState === 'failed'}
+            {activeConnectionState ? formatFailureReason(activeConnectionState) : 'Connection failed'}
+          {:else}
+            Connection lost
+          {/if}
+        </span>
+        {#if isUploadStage && uploadPct !== null}
+          <span class="upload-progress-bar">
+            <span class="upload-progress-fill" style="width: {uploadPct}%"></span>
+          </span>
+        {/if}
+        <div class="reconnect-actions">
+          {#if activeSmState === 'reconnecting'}
+            <button
+              type="button"
+              class="reconnect-btn cancel"
+              onclick={() => sessionManagerStore.cancelReconnect(activeSessionManagerId!)}
+            >
+              Cancel
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="reconnect-btn primary"
+              onclick={() => sessionManagerStore.reconnect(activeSessionManagerId!)}
+            >
+              Reconnect
+            </button>
+          {/if}
+        </div>
+      </div>
+      {#if activeSmState === 'failed' && activeConnectionKey && doctorResults.has(activeConnectionKey)}
+        {@const results = doctorResults.get(activeConnectionKey)!}
+        {@const expanded = doctorExpanded.get(activeConnectionKey) ?? false}
+        <div class="doctor-section">
+          <button
+            type="button"
+            class="doctor-toggle"
+            onclick={() => {
+              const next = new Map(doctorExpanded);
+              next.set(activeConnectionKey, !expanded);
+              doctorExpanded = next;
+            }}
+          >
+            <span class="doctor-toggle-icon">{expanded ? '▼' : '►'}</span>
+            Diagnostics
+          </button>
+          {#if expanded}
+            <ul class="doctor-results">
+              {#each results as result (result.stage)}
+                <li class="doctor-result doctor-result--{result.status}">
+                  <span class="doctor-stage">{result.stage}</span>
+                  <span class="doctor-message">{result.message}</span>
+                  {#if result.fix}
+                    <span class="doctor-fix">{result.fix}</span>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
+    {/if}
+    <Terminal
+      bind:this={overlay.terminalRef}
+      {desktopId}
+      onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
+      onViewRequest={(filePath) => overlayManager.openViewer(overlay, filePath)}
+    />
+  </div>
+{/if}
+
+<!-- File Editor overlay (for /edit command) -->
+{#if overlay.editingFilePath}
+  <div class="overlay-layer editor-layer">
+    <FileEditor
+      filePath={overlay.editingFilePath}
+      cwd={activeCwd}
+      sessionManagerId={activeSessionManagerId}
+      sessionId={desktopStore.activeSessionId}
+      savedContent={overlay.editorContent}
+      savedDirty={overlay.editorDirty}
+      onClose={() => overlayManager.closeEditor(overlay)}
+      onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
+    />
+  </div>
+{/if}
+
+<!-- File Viewer overlay (for /view command) -->
+{#if overlay.viewerFilePath}
+  <div class="overlay-layer viewer-layer">
+    <ViewerOverlay
+      filePath={overlay.viewerFilePath}
+      cache={overlay.viewerCache}
+      onCacheChange={(cache) => { overlay.viewerCache = cache; }}
+      onClose={() => overlayManager.closeViewer(overlay)}
+    />
+  </div>
+{/if}
+
+<!-- Claude Chat overlay (for /claude command) - kept alive when backgrounded -->
+{#if overlay.claude.active}
+  <div class="overlay-layer claude-layer" class:hidden={overlay.claude.backgrounded}>
+    <ClaudeChat
+      session={overlay.claude}
+      args={overlay.claude.init?.args as string[] ?? []}
+      initialPrompt={overlay.claude.init?.initialPrompt}
+      cwd={activeCwd}
+      terminalSessionId={desktopStore.activeSessionId}
+      sessionManagerId={overlay.claude.init?.sessionManagerId as string | undefined}
+      onClose={() => overlay.claude.close()}
+      onBackground={() => overlay.claude.background(() => overlay.terminalRef?.focusInput())}
+    />
+  </div>
+{/if}
+
+<!-- Copilot Chat overlay (for /pilot command) - kept alive when backgrounded -->
+{#if overlay.copilot.active}
+  <div class="overlay-layer copilot-layer" class:hidden={overlay.copilot.backgrounded}>
+    <CopilotChat
+      session={overlay.copilot}
+      initialPrompt={overlay.copilot.init?.initialPrompt}
+      model={overlay.copilot.init?.model as string | undefined}
+      sessionManagerId={overlay.copilot.init?.sessionManagerId as string | undefined}
+      onClose={() => overlay.copilot.close()}
+      onBackground={() => overlay.copilot.background(() => overlay.terminalRef?.focusInput())}
+      onInsertCommand={onCopilotInsertCommand}
+    />
+  </div>
+{/if}
+
+<!-- ACP Chat overlay (for /acp command) - kept alive when backgrounded -->
+{#if overlay.acp.active}
+  <div class="overlay-layer acp-layer" class:hidden={overlay.acp.backgrounded}>
+    <AcpChat
+      session={overlay.acp}
+      initialPrompt={overlay.acp.init?.initialPrompt}
+      sessionManagerId={overlay.acp.init?.sessionManagerId as string | undefined}
+      onClose={() => overlay.acp.close()}
+      onBackground={() => overlay.acp.background(() => overlay.terminalRef?.focusInput())}
+      onInsertCommand={onCopilotInsertCommand}
+    />
+  </div>
+{/if}
+
+<!-- Iframe overlay (from terminal socket API) -->
+{#if overlay.iframeState}
+  <div class="overlay-layer iframe-layer">
+    <IframeView
+      sessionId={overlay.iframeState.sessionId}
+      mode={overlay.iframeState.mode}
+      content={overlay.iframeState.content}
+      url={overlay.iframeState.url}
+      title={overlay.iframeState.title}
+      onRelease={() => overlayManager.releaseIframe(overlay)}
+    />
+  </div>
+{/if}
+
+<style>
+  .overlay-layer {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    transition: opacity 0.15s ease-in-out;
+    position: absolute;
+    inset: 0;
+  }
+
+  .overlay-layer.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .overlay-layer:not(.hidden) {
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 1;
+  }
+
+  .claude-layer {
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    transition: none;
+    opacity: 1;
+  }
+
+  .copilot-layer {
+    z-index: 4;
+    display: flex;
+    flex-direction: column;
+    transition: none;
+    opacity: 1;
+  }
+
+  .iframe-layer {
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    transition: none;
+    opacity: 1;
+  }
+
+  .editor-layer {
+    z-index: 2;
+  }
+
+  .viewer-layer {
+    z-index: 2;
+  }
+
+  /* Reconnect banner */
+  .reconnect-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm, 8px);
+    padding: var(--spacing-xs, 4px) var(--spacing-md, 12px);
+    flex-shrink: 0;
+    font-size: 0.85em;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .reconnect-banner.disconnected,
+  .reconnect-banner.failed {
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-primary));
+    color: var(--intent-error);
+  }
+
+  .reconnect-banner.reconnecting {
+    background-color: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-primary));
+    color: var(--intent-warning);
+  }
+
+  .reconnect-icon {
+    font-weight: bold;
+    font-size: 1.1em;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .reconnect-message {
+    flex: 1;
+  }
+
+  .upload-progress-bar {
+    flex-shrink: 0;
+    width: 80px;
+    height: 6px;
+    border-radius: 3px;
+    background-color: color-mix(in srgb, currentColor 20%, transparent);
+    overflow: hidden;
+    display: inline-block;
+    vertical-align: middle;
+  }
+
+  .upload-progress-fill {
+    display: block;
+    height: 100%;
+    background-color: currentColor;
+    border-radius: 3px;
+    transition: width 0.3s ease;
+  }
+
+  .reconnect-actions {
+    display: flex;
+    gap: var(--spacing-xs, 4px);
+    flex-shrink: 0;
+  }
+
+  .reconnect-btn {
+    padding: 3px 12px;
+    border: none;
+    border-radius: 4px;
+    font-size: 0.85em;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .reconnect-btn.primary {
+    background-color: var(--accent);
+    color: white;
+  }
+
+  .reconnect-btn.primary:hover {
+    background-color: color-mix(in srgb, var(--accent) 85%, white);
+  }
+
+  .reconnect-btn.cancel {
+    background-color: var(--bg-tertiary);
+    color: var(--fg-secondary);
+  }
+
+  .reconnect-btn.cancel:hover {
+    background-color: var(--bg-secondary);
+  }
+
+  .spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .doctor-section {
+    flex-shrink: 0;
+    border-top: 1px solid var(--border-color);
+    background-color: color-mix(in srgb, var(--intent-error) 8%, var(--bg-primary));
+    font-size: 0.8em;
+  }
+
+  .doctor-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 4px var(--spacing-md, 12px);
+    background: none;
+    border: none;
+    cursor: pointer;
+    color: var(--fg-secondary);
+    font-size: inherit;
+    text-align: left;
+  }
+
+  .doctor-toggle:hover {
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--bg-primary));
+  }
+
+  .doctor-toggle-icon {
+    font-size: 0.75em;
+    flex-shrink: 0;
+  }
+
+  .doctor-results {
+    list-style: none;
+    margin: 0;
+    padding: 0 var(--spacing-md, 12px) var(--spacing-xs, 4px);
+  }
+
+  .doctor-result {
+    display: grid;
+    grid-template-columns: 80px 1fr;
+    gap: 4px 8px;
+    padding: 2px 0;
+    align-items: baseline;
+  }
+
+  .doctor-result--error .doctor-stage {
+    color: var(--intent-error);
+  }
+
+  .doctor-result--warning .doctor-stage {
+    color: var(--intent-warning);
+  }
+
+  .doctor-result--ok .doctor-stage {
+    color: var(--intent-success);
+  }
+
+  .doctor-stage {
+    font-weight: 600;
+    font-size: 0.9em;
+    font-family: monospace;
+  }
+
+  .doctor-message {
+    color: var(--fg-primary);
+  }
+
+  .doctor-fix {
+    grid-column: 2;
+    color: var(--fg-secondary);
+    font-style: italic;
+  }
+</style>

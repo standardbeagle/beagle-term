@@ -1,0 +1,173 @@
+using System.Text.Json;
+using BeagleTerm.App.Capabilities;
+using BeagleTerm.Capabilities;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Services.Diagnostics;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// Preserves the legacy frontend <c>git:*</c> message surface while forwarding every
+/// operation to the active session bridge. Git execution and response shaping live on
+/// the session server's Git capability handler.
+/// </summary>
+internal sealed class GitMessageHandler : IMessageHandler
+{
+    private static readonly IReadOnlyDictionary<string, string> Methods =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["git:stage"] = GitCapabilityMethods.Stage,
+            ["git:unstage"] = GitCapabilityMethods.Unstage,
+            ["git:stageHunk"] = GitCapabilityMethods.StageHunk,
+            ["git:commit"] = GitCapabilityMethods.Commit,
+            ["git:statusRefresh"] = GitCapabilityMethods.Status,
+            ["git:diff"] = GitCapabilityMethods.Diff,
+            ["git:blame"] = GitCapabilityMethods.Blame,
+            ["git:stash:list"] = GitCapabilityMethods.StashList,
+            ["git:stash:show"] = GitCapabilityMethods.StashShow,
+            ["git:stash:push"] = GitCapabilityMethods.StashPush,
+            ["git:stash:pop"] = GitCapabilityMethods.StashPop,
+            ["git:stash:drop"] = GitCapabilityMethods.StashDrop,
+            ["git:stash:apply"] = GitCapabilityMethods.StashApply,
+            ["git:reflog"] = GitCapabilityMethods.Reflog,
+            ["git:tag:list"] = GitCapabilityMethods.TagList,
+            ["git:tag:create"] = GitCapabilityMethods.TagCreate,
+            ["git:tag:delete"] = GitCapabilityMethods.TagDelete,
+            ["git:commitDetail"] = GitCapabilityMethods.CommitDetail,
+            ["git:bisect:start"] = GitCapabilityMethods.BisectStart,
+            ["git:bisect:good"] = GitCapabilityMethods.BisectGood,
+            ["git:bisect:bad"] = GitCapabilityMethods.BisectBad,
+            ["git:bisect:skip"] = GitCapabilityMethods.BisectSkip,
+            ["git:bisect:reset"] = GitCapabilityMethods.BisectReset,
+            ["git:bisect:status"] = GitCapabilityMethods.BisectStatus,
+            ["git:push"] = GitCapabilityMethods.Push,
+            ["git:pull"] = GitCapabilityMethods.Pull,
+            ["git:fetch"] = GitCapabilityMethods.Fetch,
+            ["git:branches"] = GitCapabilityMethods.Branches,
+            ["git:log"] = GitCapabilityMethods.Log,
+            ["git:mergeState"] = GitCapabilityMethods.MergeState,
+            ["git:rebaseState"] = GitCapabilityMethods.RebaseState,
+            ["git:conflictFile"] = GitCapabilityMethods.ConflictFile,
+            ["git:merge"] = GitCapabilityMethods.Merge,
+            ["git:merge:abort"] = GitCapabilityMethods.MergeAbort,
+            ["git:merge:continue"] = GitCapabilityMethods.MergeContinue,
+            ["git:rebase"] = GitCapabilityMethods.Rebase,
+            ["git:rebase:continue"] = GitCapabilityMethods.RebaseContinue,
+            ["git:rebase:abort"] = GitCapabilityMethods.RebaseAbort,
+            ["git:rebase:skip"] = GitCapabilityMethods.RebaseSkip,
+            ["git:rebase:editTodo"] = GitCapabilityMethods.RebaseEditTodo,
+            ["git:cherryPick"] = GitCapabilityMethods.CherryPick,
+            ["git:cherryPick:abort"] = GitCapabilityMethods.CherryPickAbort,
+            ["git:cherryPick:continue"] = GitCapabilityMethods.CherryPickContinue,
+            ["git:resolveFile"] = GitCapabilityMethods.ResolveFile,
+            ["git:checkoutConflict"] = GitCapabilityMethods.CheckoutConflict
+        };
+
+    private readonly MessageSender _sender;
+    private readonly Func<string?, Task<(ISessionBridge Bridge, string Cwd)?>> _resolveSession;
+
+    public GitMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
+        : this(sender, async sessionId =>
+        {
+            var resolved = sessionId is null
+                ? sessionContextManager.GetLocalContext()
+                : sessionContextManager.TryGetContext(sessionId);
+            if (resolved is not BridgeSessionContext context)
+                return null;
+            return (await context.GetSessionBridgeAsync().ConfigureAwait(false),
+                context.GetCurrentDirectory());
+        })
+    {
+    }
+
+    internal GitMessageHandler(
+        MessageSender sender,
+        Func<string?, Task<(ISessionBridge Bridge, string Cwd)?>> resolveSession)
+    {
+        _sender = sender;
+        _resolveSession = resolveSession;
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        foreach (var route in Methods)
+        {
+            var frontendMethod = route.Key;
+            var capabilityMethod = route.Value;
+            register(frontendMethod, payload => ForwardAsync(frontendMethod, capabilityMethod, payload));
+        }
+    }
+
+    private async Task ForwardAsync(string frontendMethod, string capabilityMethod, JsonElement payload)
+    {
+        var sessionIdElement = default(JsonElement);
+        var hasSessionId = payload.ValueKind == JsonValueKind.Object
+            && payload.TryGetProperty("sessionId", out sessionIdElement);
+        var sessionId = hasSessionId && sessionIdElement.ValueKind == JsonValueKind.String
+            ? sessionIdElement.GetString()
+            : null;
+        var correlationId = GetString(payload, "correlationId");
+        GitProxyResult outcome;
+
+        if (hasSessionId && string.IsNullOrWhiteSpace(sessionId))
+        {
+            outcome = new GitProxyResult(null, "Invalid sessionId");
+        }
+        else try
+        {
+            var session = await _resolveSession(sessionId).ConfigureAwait(false);
+            outcome = session is null
+                ? new GitProxyResult(null, sessionId is null
+                    ? "No session bridge available"
+                    : "Session not found")
+                : await new GitProxy(session.Value.Bridge)
+                    .InvokeAsync(
+                        capabilityMethod,
+                        payload,
+                        GetString(payload, "cwd") ?? session.Value.Cwd)
+                    .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[GitMessageHandler] {capabilityMethod} failed: {ex.Message}");
+            outcome = new GitProxyResult(null, "Git request failed");
+        }
+
+        var response = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (outcome.Payload is { ValueKind: JsonValueKind.Object } result)
+        {
+            foreach (var property in result.EnumerateObject())
+                response[property.Name] = property.Value.Clone();
+        }
+        else if (outcome.Payload is { } scalar)
+        {
+            response["result"] = scalar.Clone();
+        }
+
+        if (outcome.Error is not null)
+            response["error"] = outcome.Error;
+        if (sessionId is not null)
+            response["sessionId"] = sessionId;
+        if (correlationId is not null)
+            response["correlationId"] = correlationId;
+
+        _sender.Send(ResultEvent(frontendMethod), response);
+    }
+
+    private static string ResultEvent(string frontendMethod)
+    {
+        if (frontendMethod == "git:commitDetail")
+            return "git:commitDetailData";
+        if (frontendMethod.StartsWith("git:bisect:", StringComparison.Ordinal))
+            return "git:bisect:result";
+        return $"{frontendMethod}:result";
+    }
+
+    private static string? GetString(JsonElement payload, string name) =>
+        payload.ValueKind == JsonValueKind.Object
+        && payload.TryGetProperty(name, out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+}

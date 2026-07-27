@@ -1,0 +1,308 @@
+using System.Collections.Concurrent;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.PowerShell;
+
+/// <summary>
+/// Manages multiple PowerShell sessions
+/// </summary>
+public sealed class SessionManager : IDisposable
+{
+    private readonly ConcurrentDictionary<string, Session> _sessions = new();
+    private Session? _defaultSession;
+    private readonly object _defaultLock = new();
+    private readonly BeagleJobManager _jobManager;
+    private bool _disposed;
+
+    /// <summary>
+    /// Shared job manager for all sessions
+    /// </summary>
+    public BeagleJobManager JobManager => _jobManager;
+
+    public SessionManager()
+    {
+        // Create job manager with a function to get the current working directory
+        _jobManager = new BeagleJobManager(() => GetOrCreateDefaultSession().GetCurrentDirectory());
+    }
+
+    /// <summary>
+    /// Create a new session
+    /// </summary>
+    public Session CreateSession(string? name = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var session = new Session(name, _jobManager);
+        _sessions[session.Id] = session;
+        return session;
+    }
+
+    /// <summary>
+    /// Get the default session, creating it if needed
+    /// </summary>
+    public Session GetOrCreateDefaultSession()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (_defaultSession != null)
+            return _defaultSession;
+
+        lock (_defaultLock)
+        {
+            _defaultSession ??= CreateSession("Default");
+            return _defaultSession;
+        }
+    }
+
+    /// <summary>
+    /// Replace the default session with a new one, returning the old session.
+    /// Used when backgrounding a process so the user gets a fresh session.
+    /// </summary>
+    public Session ReplaceDefaultSession()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        lock (_defaultLock)
+        {
+            var oldSession = _defaultSession ?? CreateSession("Default");
+            _defaultSession = CreateSession("Default");
+            return oldSession;
+        }
+    }
+
+    /// <summary>
+    /// Get a session by ID
+    /// </summary>
+    public Session? GetSession(string id)
+    {
+        return _sessions.TryGetValue(id, out var session) ? session : null;
+    }
+
+    /// <summary>
+    /// List all sessions
+    /// </summary>
+    public IReadOnlyList<Session> ListSessions()
+    {
+        return _sessions.Values.ToList();
+    }
+
+    /// <summary>
+    /// Close and dispose a session
+    /// </summary>
+    public void CloseSession(string id)
+    {
+        if (_sessions.TryRemove(id, out var session))
+        {
+            session.Dispose();
+
+            lock (_defaultLock)
+            {
+                if (_defaultSession?.Id == id)
+                {
+                    _defaultSession = null;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Dispose all sessions
+    /// </summary>
+    public void DisposeAll()
+    {
+        foreach (var session in _sessions.Values)
+        {
+            session.Dispose();
+        }
+        _sessions.Clear();
+
+        lock (_defaultLock)
+        {
+            _defaultSession = null;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        DisposeAll();
+        _jobManager.Dispose();
+    }
+}
+
+/// <summary>
+/// Represents a single PowerShell session with history backed by PSReadLine
+/// </summary>
+public sealed class Session : IDisposable
+{
+    private readonly PowerShellHost _host;
+    private readonly string? _historyFilePath;
+    private bool _disposed;
+
+    public string Id => _host.Id;
+    public string Name => _host.Name;
+    public bool PsBashModuleLoaded => _host.PsBashModuleLoaded;
+    public string? PsBashLoadError => _host.PsBashLoadError;
+
+    public Session(string? name = null, BeagleJobManager? jobManager = null, string? historyFilePath = null)
+    {
+        _host = new PowerShellHost(name, jobManager,
+            converters: BeagleServices.Converters,
+            services: BeagleServices.Registrations,
+            environmentVariables: ResolveSessionEnvironment());
+        _historyFilePath = historyFilePath;
+    }
+
+    private static Dictionary<string, string>? ResolveSessionEnvironment()
+    {
+        var path = ShellResolver.GetCurrentPath()       // Windows: registry
+                ?? ShellResolver.GetLoginShellPath();    // Unix: login+interactive shell
+        if (path == null) return null;
+        return new Dictionary<string, string> { ["PATH"] = path };
+    }
+
+    /// <summary>
+    /// Execute a command in this session
+    /// </summary>
+    public async Task ExecuteAsync(
+        string command,
+        Action<OutputBlock> onOutput,
+        Action<ObjectData> onObject,
+        Action<string> onError,
+        CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        try
+        {
+            await _host.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken);
+        }
+        finally
+        {
+            // Append to PSReadLine history file for persistence across sessions
+            PowerShellHost.AppendToHistoryFile(command, _historyFilePath);
+        }
+    }
+
+    /// <summary>
+    /// Cancel the current execution
+    /// </summary>
+    public void Cancel()
+    {
+        _host.Cancel();
+    }
+
+    /// <summary>
+    /// Get command history from PSReadLine history file
+    /// </summary>
+    public IReadOnlyList<HistoryEntry> GetHistory()
+    {
+        var commands = PowerShellHost.ReadHistoryFile(historyFilePath: _historyFilePath);
+        return commands
+            .Select((cmd, idx) => new HistoryEntry
+            {
+                Index = idx + 1,
+                Command = cmd,
+                Timestamp = DateTime.MinValue // PSReadLine doesn't store timestamps
+            })
+            .ToList();
+    }
+
+    /// <summary>
+    /// Get current working directory
+    /// </summary>
+    public string GetCurrentDirectory()
+    {
+        return _host.GetCurrentDirectory();
+    }
+
+    /// <summary>
+    /// Get the underlying runspace for advanced operations (like job management)
+    /// </summary>
+    public System.Management.Automation.Runspaces.Runspace GetRunspace()
+    {
+        return _host.GetRunspace();
+    }
+
+    /// <summary>
+    /// Get tab completions for the given input
+    /// </summary>
+    public TabCompletionResult? GetCompletions(string input, int cursorPosition,
+        CancellationToken cancellationToken = default)
+    {
+        return _host.GetCompletions(input, cursorPosition, cancellationToken);
+    }
+
+    /// <summary>
+    /// Get children of a directory
+    /// </summary>
+    public List<ObjectData> GetChildren(string directoryPath)
+    {
+        return _host.GetChildren(directoryPath);
+    }
+
+    /// <summary>
+    /// Get all environment variables from the PowerShell session
+    /// </summary>
+    public Dictionary<string, string> GetEnvironmentVariables()
+    {
+        return _host.GetEnvironmentVariables();
+    }
+
+    /// <summary>
+    /// Set an environment variable in the PowerShell session
+    /// </summary>
+    public bool SetEnvironmentVariable(string name, string value)
+    {
+        return _host.SetEnvironmentVariable(name, value);
+    }
+
+    /// <summary>
+    /// Delete an environment variable from the PowerShell session
+    /// </summary>
+    public bool DeleteEnvironmentVariable(string name)
+    {
+        return _host.DeleteEnvironmentVariable(name);
+    }
+
+    /// <summary>
+    /// Clear the screen registry (remove all tracked widget objects)
+    /// </summary>
+    public void ClearScreen()
+    {
+        _host.ClearScreen();
+    }
+
+    /// <summary>
+    /// Get a PowerShell variable value by name
+    /// </summary>
+    public object? GetVariable(string name)
+    {
+        return _host.GetVariable(name);
+    }
+
+    /// <summary>
+    /// Set a PowerShell variable value by name
+    /// </summary>
+    public void SetVariable(string name, object? value)
+    {
+        _host.SetVariable(name, value);
+    }
+
+    /// <summary>
+    /// Get the screen objects registry
+    /// </summary>
+    public IReadOnlyDictionary<string, ObjectData> GetScreenObjects()
+    {
+        return _host.GetScreenObjects();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _host.Dispose();
+    }
+}

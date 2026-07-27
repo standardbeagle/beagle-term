@@ -1,0 +1,61 @@
+// Desktop session model types
+// Each tab is a "desktop" that hosts multiple processes with a unified output stream.
+
+export type ProcessType = 'powershell' | 'pty';
+export type ProcessState = 'running' | 'backgrounded' | 'suspended' | 'detached' | 'exited';
+export type SourceKind = 'local' | 'ssh' | 'workspace' | 'wsl' | 'docker';
+
+export interface ProcessSource {
+  kind: SourceKind;
+  uri?: string;
+  hostname?: string;
+  cwd?: string;
+}
+
+export interface DesktopProcess {
+  id: string;
+  sessionId?: string;
+  sessionManagerId?: string;
+  // Correlation id for a PTY process created before its sessionId is known, so the pty:created
+  // event binds to the exact pending process rather than "the first pending one" (see the
+  // pty:created handler in desktop.svelte.ts and .claude/rules/correlation-ids.md).
+  correlationId?: string;
+  type: ProcessType;
+  name: string;
+  command: string;
+  state: ProcessState;
+  source?: ProcessSource;
+  startedAt: string;
+  exitCode?: number;
+  pid?: number;
+  connectionProfileId?: string;
+  connectionStatus?: string;
+}
+
+export type OutputBlockType = 'rich' | 'xterm-snapshot' | 'system';
+
+export interface XtermSnapshot {
+  command: string;
+  duration: number;
+  exitCode: number | null;
+  ansiBuffer: string;
+}
+
+export interface OutputBlock {
+  id: string;
+  type: OutputBlockType;
+  processId: string;
+  timestamp: string;
+  executionId?: string;
+  snapshot?: XtermSnapshot;
+  message?: string;
+}
+
+export interface Desktop {
+  id: string;
+  name: string;
+  processes: DesktopProcess[];
+  foregroundProcessId: string | null;
+  outputStream: OutputBlock[];
+  createdAt: string;
+}

@@ -1,0 +1,305 @@
+import { flushSync } from 'svelte';
+import { send, on } from '$lib/stores/messages';
+import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
+import type { DesktopProcess } from '$lib/types/desktop';
+
+/**
+ * Severity ranking for session manager states (higher = worse).
+ */
+const stateSeverity: Record<SessionManagerState, number> = {
+  connected: 0,
+  reconnecting: 1,
+  disconnected: 2,
+  failed: 3
+};
+
+interface SmConnectedPayload {
+  correlationId: string;
+  sessionManagerId: string;
+  cwd: string;
+  env: Record<string, string>;
+  shell: string;
+  warning?: string;
+}
+
+interface SmStateChangedPayload {
+  sessionManagerId: string;
+  state: SessionManagerState;
+  attempt?: number;
+}
+
+interface SmCompletePayload {
+  // Backend sends sessionId (= sessionManagerId) via DESIGN-1a CorrelationTuple injection.
+  sessionId: string;
+  executionId: string;
+  exitCode: number;
+  cwd?: string;
+}
+
+interface SmEnvPayload {
+  sessionManagerId: string;
+  env: Record<string, string>;
+}
+
+export interface CreateSessionManagerResult {
+  sessionManagerId: string;
+  warning?: string;
+}
+
+interface PendingCreate {
+  connectionKind: ConnectionKind;
+  connectionUri: string | null;
+  resolve: (result: CreateSessionManagerResult) => void;
+  reject: (error: Error) => void;
+}
+
+function createSessionManagerStore() {
+  let managers = $state<Map<string, SessionManagerModel>>(new Map());
+  let connectingMessage = $state<string | null>(null);
+  let unsubscribes: (() => void)[] = [];
+  const pendingCreates = new Map<string, PendingCreate>();
+
+  function getSessionManager(id: string): SessionManagerModel | undefined {
+    return managers.get(id);
+  }
+
+  function createSessionManager(
+    kind: ConnectionKind,
+    uri: string | null,
+    requestedCwd?: string,
+    sessionKey?: string
+  ): Promise<CreateSessionManagerResult> {
+    const correlationId = crypto.randomUUID();
+
+    // Local sessions all share the canonical local://localhost URI, so without a
+    // distinguishing key the server reattaches every desktop to one shared runspace
+    // (cwd + variables leak across desktops). Each local desktop passes its stable
+    // per-process key (the process id) so it gets its OWN isolated runspace AND
+    // reattaches to it across a page reload (the local daemon outlives the page).
+    // Callers that don't supply one (PTY, ad-hoc) get a fresh random key — still
+    // isolated, just not reattachable. Remote keeps URI-based reattach (no key).
+    const key = sessionKey ?? (kind === 'local' ? crypto.randomUUID() : undefined);
+
+    return new Promise<CreateSessionManagerResult>((resolve, reject) => {
+      pendingCreates.set(correlationId, { connectionKind: kind, connectionUri: uri, resolve, reject });
+      send('sm:connect', { connectionKind: kind, connectionUri: uri, correlationId, requestedCwd, sessionKey: key });
+    });
+  }
+
+  function reconnect(sessionManagerId: string): void {
+    send('sm:reconnect', { sessionManagerId });
+  }
+
+  function cancelReconnect(sessionManagerId: string): void {
+    send('sm:cancel-reconnect', { sessionManagerId });
+  }
+
+  function disconnect(sessionManagerId: string): void {
+    send('sm:disconnect', { sessionManagerId });
+  }
+
+  function initialize(): void {
+    cleanup();
+
+    unsubscribes.push(
+      on<{ error: string; correlationId?: string }>('sm:error', (payload) => {
+        if (!payload.correlationId) {
+          console.error('[sm:error] unrouted (no correlationId):', payload.error);
+          return;
+        }
+        const pending = pendingCreates.get(payload.correlationId);
+        if (!pending) return;
+        pendingCreates.delete(payload.correlationId);
+        flushSync(() => { connectingMessage = null; });
+        pending.reject(new Error(payload.error));
+      })
+    );
+
+    unsubscribes.push(
+      on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string }>(
+        'sm:connecting',
+        (payload) => {
+          flushSync(() => { connectingMessage = payload.message; });
+        }
+      )
+    );
+
+    unsubscribes.push(
+      on<SmConnectedPayload>('sm:connected', (payload) => {
+        const pending = pendingCreates.get(payload.correlationId);
+        if (!pending) return;
+        pendingCreates.delete(payload.correlationId);
+
+        const model: SessionManagerModel = {
+          id: payload.sessionManagerId,
+          connectionKind: pending.connectionKind,
+          connectionUri: pending.connectionUri,
+          cwd: payload.cwd,
+          env: payload.env,
+          shellPath: payload.shell,
+          state: 'connected'
+        };
+
+        flushSync(() => {
+          connectingMessage = null;
+          const next = new Map(managers);
+          next.set(payload.sessionManagerId, model);
+          managers = next;
+        });
+
+        pending.resolve({
+          sessionManagerId: payload.sessionManagerId,
+          warning: payload.warning
+        });
+      })
+    );
+
+    unsubscribes.push(
+      on<SmStateChangedPayload>('sm:state-changed', (payload) => {
+        const existing = managers.get(payload.sessionManagerId);
+        if (!existing) return;
+
+        flushSync(() => {
+          if (payload.state !== 'reconnecting') connectingMessage = null;
+          const next = new Map(managers);
+          next.set(payload.sessionManagerId, { ...existing, state: payload.state });
+          managers = next;
+        });
+      })
+    );
+
+    unsubscribes.push(
+      on<SmCompletePayload>('sm:complete', (payload) => {
+        const existing = managers.get(payload.sessionId);
+        if (!existing || payload.cwd === undefined) return;
+
+        flushSync(() => {
+          const next = new Map(managers);
+          next.set(payload.sessionId, { ...existing, cwd: payload.cwd! });
+          managers = next;
+        });
+      })
+    );
+
+    unsubscribes.push(
+      on<SmEnvPayload>('sm:env', (payload) => {
+        const existing = managers.get(payload.sessionManagerId);
+        if (!existing) return;
+
+        flushSync(() => {
+          const next = new Map(managers);
+          next.set(payload.sessionManagerId, { ...existing, env: payload.env });
+          managers = next;
+        });
+      })
+    );
+  }
+
+  /**
+   * Adopt a session manager that already exists in the backend registry.
+   * Used during restore to pre-populate known remote sessions without a full
+   * sm:connect round-trip, so the sidebar shows correct connection info immediately.
+   */
+  function adoptSessionManager(model: SessionManagerModel): void {
+    flushSync(() => {
+      const next = new Map(managers);
+      next.set(model.id, model);
+      managers = next;
+    });
+  }
+
+  function cleanup(): void {
+    for (const unsub of unsubscribes) {
+      unsub();
+    }
+    unsubscribes = [];
+    managers = new Map();
+    connectingMessage = null;
+    pendingCreates.clear();
+  }
+
+  /**
+   * Get the session manager state for a process via its sessionManagerId.
+   * Returns undefined for processes without a sessionManagerId (local, not yet migrated).
+   */
+  function getStateForProcess(process: DesktopProcess): SessionManagerState | undefined {
+    if (!process.sessionManagerId) return undefined;
+    return managers.get(process.sessionManagerId)?.state;
+  }
+
+  /**
+   * Get the worst session manager state across all processes.
+   * Returns undefined if no process has a tracked session manager.
+   * Processes without a sessionManagerId are treated as connected.
+   */
+  function getWorstStateForProcesses(processes: DesktopProcess[]): SessionManagerState | undefined {
+    let worst: SessionManagerState | undefined;
+    const seen = new Set<string>();
+
+    for (const proc of processes) {
+      const smId = proc.sessionManagerId;
+      if (!smId || seen.has(smId)) continue;
+      seen.add(smId);
+
+      const sm = managers.get(smId);
+      if (!sm) continue;
+
+      if (!worst || stateSeverity[sm.state] > stateSeverity[worst]) {
+        worst = sm.state;
+      }
+    }
+    return worst;
+  }
+
+  /**
+   * Check whether a process has a session manager with a remote connection kind.
+   */
+  function isRemoteProcess(process: DesktopProcess): boolean {
+    if (!process.sessionManagerId) return false;
+    const sm = managers.get(process.sessionManagerId);
+    if (!sm) return false;
+    return sm.connectionKind !== 'local';
+  }
+
+  /**
+   * Check whether any process in the list is remote (has a non-local session manager).
+   */
+  function hasRemoteProcesses(processes: DesktopProcess[]): boolean {
+    return processes.some((p) => isRemoteProcess(p));
+  }
+
+  /**
+   * Get all session manager IDs that are currently in a 'connected' state.
+   */
+  function getConnectedSessionManagerIds(): string[] {
+    const ids: string[] = [];
+    for (const [id, sm] of managers) {
+      if (sm.state === 'connected') ids.push(id);
+    }
+    return ids;
+  }
+
+  return {
+    get sessionManagers() {
+      return managers;
+    },
+    get connectingMessage() {
+      return connectingMessage;
+    },
+    getSessionManager,
+    createSessionManager,
+    adoptSessionManager,
+    reconnect,
+    cancelReconnect,
+    disconnect,
+    getStateForProcess,
+    getWorstStateForProcesses,
+    isRemoteProcess,
+    hasRemoteProcesses,
+    getConnectedSessionManagerIds,
+    initialize,
+    cleanup
+  };
+}
+
+export const sessionManagerStore = createSessionManagerStore();

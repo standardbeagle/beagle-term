@@ -1,0 +1,485 @@
+using Xunit;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Store;
+
+namespace BeagleTerm.Tests.Pty;
+
+public class TransportConfigTests
+{
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("local")]
+    public void Parse_LocalOrEmpty_ReturnsNull(string? input)
+    {
+        Assert.Null(TransportConfig.Parse(input));
+    }
+
+    [Fact]
+    public void Parse_SshUri_BasicUserHost()
+    {
+        var config = TransportConfig.Parse("ssh://alice@example.com") as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("example.com", config.Hostname);
+        Assert.Equal("alice", config.Username);
+        Assert.Equal(22, config.Port);
+    }
+
+    [Fact]
+    public void Parse_SshUri_WithPort()
+    {
+        var config = TransportConfig.Parse("ssh://bob@myhost:2222") as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("myhost", config.Hostname);
+        Assert.Equal("bob", config.Username);
+        Assert.Equal(2222, config.Port);
+    }
+
+    [Fact]
+    public void Parse_SshUri_HostOnly()
+    {
+        var config = TransportConfig.Parse("ssh://server.local") as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("server.local", config.Hostname);
+        Assert.Null(config.Username);
+        Assert.Equal(22, config.Port);
+    }
+
+    [Fact]
+    public void Parse_SshUri_IPv6()
+    {
+        var config = TransportConfig.Parse("ssh://user@[::1]:22") as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("::1", config.Hostname);
+        Assert.Equal("user", config.Username);
+        Assert.Equal(22, config.Port);
+    }
+
+    [Fact]
+    public void Parse_BareUserAtHost_InterpretedAsSsh()
+    {
+        var config = TransportConfig.Parse("deploy@prod-server") as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("prod-server", config.Hostname);
+        Assert.Equal("deploy", config.Username);
+        Assert.Equal(22, config.Port);
+    }
+
+    [Fact]
+    public void Parse_DockerUri_Basic()
+    {
+        var config = TransportConfig.Parse("docker://my-container") as DockerTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("my-container", config.Container);
+    }
+
+    [Fact]
+    public void Parse_DockerUri_TrailingSlash()
+    {
+        var config = TransportConfig.Parse("docker://webapp/") as DockerTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("webapp", config.Container);
+    }
+
+    [Fact]
+    public void Parse_DockerUri_EmptyContainer_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse("docker://"));
+    }
+
+    [Fact]
+    public void Parse_WslUri_WithDistro()
+    {
+        var config = TransportConfig.Parse("wsl://Ubuntu") as WslTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("Ubuntu", config.Distro);
+    }
+
+    [Fact]
+    public void Parse_WslUri_DefaultDistro()
+    {
+        var config = TransportConfig.Parse("wsl://") as WslTransportConfig;
+        Assert.NotNull(config);
+        Assert.Null(config.Distro);
+    }
+
+    [Fact]
+    public void Parse_WorkspaceUri_BasicUserHost()
+    {
+        var config = TransportConfig.Parse("workspace://alice@devbox") as WorkspaceTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("devbox", config.Hostname);
+        Assert.Equal("alice", config.Username);
+        Assert.Equal(22, config.Port);
+        Assert.Null(config.ServerVersion);
+    }
+
+    [Fact]
+    public void Parse_WorkspaceUri_WithPort()
+    {
+        var config = TransportConfig.Parse("workspace://bob@myhost:2222") as WorkspaceTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("myhost", config.Hostname);
+        Assert.Equal("bob", config.Username);
+        Assert.Equal(2222, config.Port);
+    }
+
+    [Fact]
+    public void Parse_WorkspaceUri_HostOnly()
+    {
+        var config = TransportConfig.Parse("workspace://server.local") as WorkspaceTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("server.local", config.Hostname);
+        Assert.Null(config.Username);
+        Assert.Equal(22, config.Port);
+    }
+
+    [Fact]
+    public void Parse_WorkspaceUri_DefaultsSshAuthAgent()
+    {
+        var config = TransportConfig.Parse("workspace://user@host") as WorkspaceTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal(SshAuthMethod.Agent, config.AuthMethod);
+        Assert.Null(config.IdentityFiles);
+    }
+
+    [Fact]
+    public void Parse_UnknownScheme_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse("ftp://server"));
+    }
+
+    [Fact]
+    public void Parse_CaseInsensitiveScheme()
+    {
+        Assert.IsType<SshTransportConfig>(TransportConfig.Parse("SSH://host.test"));
+        Assert.IsType<DockerTransportConfig>(TransportConfig.Parse("DOCKER://box"));
+        Assert.IsType<WslTransportConfig>(TransportConfig.Parse("WSL://Ubuntu"));
+        Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("WORKSPACE://host.test"));
+    }
+
+    [Theory]
+    [InlineData("ssh://user@host:0")]
+    [InlineData("ssh://user@host:99999")]
+    [InlineData("ssh://user@host:-1")]
+    public void Parse_SshUri_InvalidPort_Throws(string input)
+    {
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse(input));
+    }
+
+    [Fact]
+    public void Parse_WorkspaceUri_IPv6()
+    {
+        var config = TransportConfig.Parse("workspace://admin@[::1]:8022") as WorkspaceTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("::1", config.Hostname);
+        Assert.Equal("admin", config.Username);
+        Assert.Equal(8022, config.Port);
+    }
+
+    [Fact]
+    public void Parse_WorkspaceUri_DefaultAuthMethod()
+    {
+        var config = TransportConfig.Parse("workspace://user@host") as WorkspaceTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal(SshAuthMethod.Agent, config.AuthMethod);
+        Assert.Null(config.IdentityFiles);
+        Assert.Null(config.ServerVersion);
+    }
+
+    [Theory]
+    [InlineData("workspace://user@host:0")]
+    [InlineData("workspace://user@host:99999")]
+    [InlineData("workspace://user@host:-1")]
+    public void Parse_WorkspaceUri_InvalidPort_Throws(string input)
+    {
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse(input));
+    }
+
+    #region SSH Config Integration
+
+    private static string WriteTempConfig(string content)
+    {
+        var path = Path.GetTempFileName();
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    [Fact]
+    public void Parse_BareAlias_ResolvesViaSshConfig()
+    {
+        var config = WriteTempConfig("""
+            Host devbox
+              HostName 10.0.0.5
+              User alice
+              Port 2222
+            """);
+        try
+        {
+            var result = TransportConfig.Parse("devbox", config) as SshTransportConfig;
+            Assert.NotNull(result);
+            Assert.Equal("10.0.0.5", result!.Hostname);
+            Assert.Equal("alice", result.Username);
+            Assert.Equal(2222, result.Port);
+        }
+        finally
+        {
+            File.Delete(config);
+        }
+    }
+
+    [Fact]
+    public void Parse_BareAlias_NoConfig_Throws()
+    {
+        var bogusPath = "/tmp/nonexistent-ssh-config-" + Guid.NewGuid();
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse("devbox", bogusPath));
+    }
+
+    [Fact]
+    public void Parse_SshAlias_EnrichedBySshConfig()
+    {
+        var config = WriteTempConfig("""
+            Host myserver
+              HostName real.server.com
+              User deploy
+              Port 3022
+              IdentityFile ~/.ssh/id_deploy
+            """);
+        try
+        {
+            var result = TransportConfig.Parse("ssh://myserver", config) as SshTransportConfig;
+            Assert.NotNull(result);
+            Assert.Equal("real.server.com", result!.Hostname);
+            Assert.Equal("deploy", result.Username);
+            Assert.Equal(3022, result.Port);
+            Assert.NotNull(result.IdentityFiles);
+            Assert.Single(result.IdentityFiles!);
+        }
+        finally
+        {
+            File.Delete(config);
+        }
+    }
+
+    [Fact]
+    public void Parse_WorkspaceAlias_EnrichedBySshConfig()
+    {
+        var config = WriteTempConfig("""
+            Host devbox
+              HostName 10.0.0.5
+              User alice
+              Port 2222
+            """);
+        try
+        {
+            var result = TransportConfig.Parse("workspace://devbox", config) as WorkspaceTransportConfig;
+            Assert.NotNull(result);
+            Assert.Equal("10.0.0.5", result!.Hostname);
+            Assert.Equal("alice", result.Username);
+            Assert.Equal(2222, result.Port);
+        }
+        finally
+        {
+            File.Delete(config);
+        }
+    }
+
+    [Fact]
+    public void Parse_ExplicitPort_OverridesSshConfig()
+    {
+        var config = WriteTempConfig("""
+            Host myserver
+              HostName real.server.com
+              Port 3022
+            """);
+        try
+        {
+            var result = TransportConfig.Parse("ssh://user@myserver:4444", config) as SshTransportConfig;
+            Assert.NotNull(result);
+            Assert.Equal("real.server.com", result!.Hostname);
+            Assert.Equal(4444, result.Port); // explicit wins
+        }
+        finally
+        {
+            File.Delete(config);
+        }
+    }
+
+    [Fact]
+    public void Parse_ExplicitUser_OverridesSshConfig()
+    {
+        var config = WriteTempConfig("""
+            Host myserver
+              HostName real.server.com
+              User configuser
+            """);
+        try
+        {
+            var result = TransportConfig.Parse("ssh://explicituser@myserver", config) as SshTransportConfig;
+            Assert.NotNull(result);
+            Assert.Equal("explicituser", result!.Username); // explicit wins
+        }
+        finally
+        {
+            File.Delete(config);
+        }
+    }
+
+    [Fact]
+    public void Parse_IdentityFiles_PopulatedFromSshConfig()
+    {
+        var config = WriteTempConfig("""
+            Host myserver
+              HostName real.server.com
+              IdentityFile ~/.ssh/id_ed25519
+              IdentityFile ~/.ssh/id_rsa
+            """);
+        try
+        {
+            var result = TransportConfig.Parse("ssh://myserver", config) as SshTransportConfig;
+            Assert.NotNull(result);
+            Assert.NotNull(result!.IdentityFiles);
+            Assert.Equal(2, result.IdentityFiles!.Count);
+        }
+        finally
+        {
+            File.Delete(config);
+        }
+    }
+
+    #endregion
+
+    #region FromProfile
+
+    [Fact]
+    public void FromProfile_LocalProfile_ReturnsNull()
+    {
+        var profile = MakeProfile("local");
+        Assert.Null(TransportConfigProfileFactory.FromProfile(profile));
+    }
+
+    [Fact]
+    public void FromProfile_SshProfile_ReturnsSshTransportConfig()
+    {
+        var profile = MakeProfile("ssh") with
+        {
+            Hostname = "server.example.com",
+            Port = 2222,
+            Username = "deploy",
+            AuthMethod = "keyfile",
+            IdentityFiles = "~/.ssh/id_ed25519;~/.ssh/id_rsa",
+        };
+
+        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("server.example.com", config.Hostname);
+        Assert.Equal(2222, config.Port);
+        Assert.Equal("deploy", config.Username);
+        Assert.Equal(SshAuthMethod.KeyFile, config.AuthMethod);
+        Assert.NotNull(config.IdentityFiles);
+        Assert.Equal(2, config.IdentityFiles!.Count);
+        Assert.Equal("~/.ssh/id_ed25519", config.IdentityFiles[0]);
+        Assert.Equal("~/.ssh/id_rsa", config.IdentityFiles[1]);
+    }
+
+    [Fact]
+    public void FromProfile_SshProfile_DefaultAuthMethod()
+    {
+        var profile = MakeProfile("ssh") with { AuthMethod = null };
+        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal(SshAuthMethod.Agent, config.AuthMethod);
+    }
+
+    [Fact]
+    public void FromProfile_SshProfile_NoHostname_Throws()
+    {
+        var profile = MakeProfile("ssh") with { Hostname = null };
+        Assert.Throws<ArgumentException>(() => TransportConfigProfileFactory.FromProfile(profile));
+    }
+
+    [Fact]
+    public void FromProfile_WslProfile_ReturnsWslTransportConfig()
+    {
+        var profile = MakeProfile("wsl") with { Distro = "Ubuntu" };
+        var config = TransportConfigProfileFactory.FromProfile(profile) as WslTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("Ubuntu", config.Distro);
+    }
+
+    [Fact]
+    public void FromProfile_WslProfile_NullDistro()
+    {
+        var profile = MakeProfile("wsl") with { Distro = null };
+        var config = TransportConfigProfileFactory.FromProfile(profile) as WslTransportConfig;
+        Assert.NotNull(config);
+        Assert.Null(config.Distro);
+    }
+
+    [Fact]
+    public void FromProfile_DockerProfile_ReturnsDockerTransportConfig()
+    {
+        var profile = MakeProfile("docker") with { Container = "my-container" };
+        var config = TransportConfigProfileFactory.FromProfile(profile) as DockerTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal("my-container", config.Container);
+    }
+
+    [Fact]
+    public void FromProfile_DockerProfile_NoContainer_Throws()
+    {
+        var profile = MakeProfile("docker") with { Container = null };
+        Assert.Throws<ArgumentException>(() => TransportConfigProfileFactory.FromProfile(profile));
+    }
+
+    [Fact]
+    public void FromProfile_UnknownKind_Throws()
+    {
+        var profile = MakeProfile("ftp");
+        Assert.Throws<ArgumentException>(() => TransportConfigProfileFactory.FromProfile(profile));
+    }
+
+    [Fact]
+    public void FromProfile_NullProfile_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => TransportConfigProfileFactory.FromProfile(null!));
+    }
+
+    [Fact]
+    public void FromProfile_SshProfile_NullIdentityFiles()
+    {
+        var profile = MakeProfile("ssh") with { IdentityFiles = null };
+        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Null(config.IdentityFiles);
+    }
+
+    [Fact]
+    public void FromProfile_SshProfile_PasswordAuthMethod()
+    {
+        var profile = MakeProfile("ssh") with { AuthMethod = "password" };
+        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        Assert.NotNull(config);
+        Assert.Equal(SshAuthMethod.Password, config.AuthMethod);
+    }
+
+    private static ConnectionProfile MakeProfile(string transportKind)
+    {
+        var now = DateTime.UtcNow;
+        return new ConnectionProfile
+        {
+            Id = "test-id",
+            Name = "Test",
+            TransportKind = transportKind,
+            Hostname = "example.com",
+            Port = 22,
+            Username = "user",
+            Container = "test-container",
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+    }
+
+    #endregion
+}

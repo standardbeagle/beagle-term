@@ -1,0 +1,391 @@
+import { flushSync } from 'svelte';
+import {
+  send,
+  on,
+  onConnectionChange,
+  getConnectionStatus,
+  type BridgeConnectionStatus
+} from '$lib/stores/messages';
+import { desktopStore } from '$lib/stores/desktop.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+
+export type ConnectionStateName =
+  | 'connected'
+  | 'connecting'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'failed';
+
+/**
+ * Specific failure reason for state === 'failed'. Mirrors
+ * BeagleTerm.Pty.Transport.ConnectionFailureReason (lowercased by the backend).
+ */
+export type ConnectionFailureReason =
+  | 'unknown'
+  | 'timeout'
+  | 'cancelled'
+  | 'authfailed'
+  | 'hostunreachable'
+  | 'bootstrapfailed'
+  | 'probefailed'
+  | 'uploadfailed'
+  | 'deployfailed'
+  | 'daemonstartfailed'
+  | 'bridgefailed'
+  | 'disconnected';
+
+export interface ConnectionState {
+  state: ConnectionStateName;
+  attempt?: number;
+  maxAttempts?: number | null;
+  error?: string;
+  failureReason?: ConnectionFailureReason;
+  /** Wall-clock ms when the state entered its current value; set for Connecting. */
+  since?: number;
+  /** Current bootstrap stage identifier (e.g. "bootstrap:upload"). */
+  stage?: string;
+  /** Human-readable progress message for the current stage. */
+  stageMessage?: string;
+}
+
+interface ConnectionStateChangedPayload {
+  connectionKey: string;
+  state: ConnectionStateName;
+  attempt?: number;
+  maxAttempts?: number | null;
+  error?: string;
+  failureReason?: ConnectionFailureReason;
+  stage?: string;
+  stageMessage?: string;
+}
+
+/**
+ * Derive a connectionKey from a ConnectionProfile-shaped object, mirroring
+ * the backend BuildKey rules (WorkspaceConnectionManager.BuildKey /
+ * WslConnectionManager.BuildKey). Returns undefined for local/docker profiles,
+ * or when the hostname/distro is missing. When the username is absent on an
+ * SSH profile the caller should treat the result as a suffix match (see
+ * `findConnectionStateForProfile`).
+ */
+export function connectionKeyFromProfile(profile: {
+  transportKind: string;
+  hostname?: string;
+  port?: number;
+  username?: string;
+  distro?: string;
+}): string | undefined {
+  if (profile.transportKind === 'wsl') {
+    return profile.distro ?? 'default';
+  }
+  if (profile.transportKind === 'ssh' && profile.hostname) {
+    const user = profile.username ?? '';
+    const port = profile.port ?? 22;
+    return `${user}@${profile.hostname}:${port}`;
+  }
+  return undefined;
+}
+
+/**
+ * Derive a connectionKey from a process source URI.
+ * workspace://user@host:port  ->  user@host:port
+ * wsl://Ubuntu                ->  Ubuntu
+ * Returns undefined for local processes or missing URIs.
+ */
+export function connectionKeyFromUri(uri?: string): string | undefined {
+  if (!uri) return undefined;
+  const match = uri.match(/^(?:workspace|wsl|ssh):\/\/(.+)$/);
+  return match?.[1];
+}
+
+/**
+ * Derive the connection URI for a process via its sessionManagerId.
+ */
+function getProcessConnectionUri(proc: { sessionManagerId?: string }): string | undefined {
+  if (!proc.sessionManagerId) return undefined;
+  return sessionManagerStore.getSessionManager(proc.sessionManagerId)?.connectionUri ?? undefined;
+}
+
+function createConnectionStore() {
+  let connectionStates = $state<Map<string, ConnectionState>>(new Map());
+  // Status of the GUI↔backend transport link itself (distinct from per-host remote state above).
+  // This is the single subscribe point for "did the backend link drop?" — the UI reads it for a
+  // disconnected indicator, and it seeds from the bridge's current status at construction.
+  let bridgeStatus = $state<BridgeConnectionStatus>(getConnectionStatus());
+  let unsubscribes: (() => void)[] = [];
+
+  /**
+   * Get connection state for a given connectionKey.
+   */
+  function getConnectionState(connectionKey: string): ConnectionState | undefined {
+    return connectionStates.get(connectionKey);
+  }
+
+  /**
+   * Look up the connection state for a profile. Uses exact-match when a
+   * username is known; falls back to a suffix match on `@host:port` when the
+   * profile's username is absent (the backend fills it from Environment.UserName
+   * so the frontend can't predict it offline).
+   * Returns the matched connectionKey along with the state so callers can
+   * wire a cancel button to it.
+   */
+  function findConnectionStateForProfile(profile: {
+    transportKind: string;
+    hostname?: string;
+    port?: number;
+    username?: string;
+    distro?: string;
+  }): { connectionKey: string; state: ConnectionState } | undefined {
+    const derived = connectionKeyFromProfile(profile);
+    if (!derived) return undefined;
+
+    const exact = connectionStates.get(derived);
+    if (exact) return { connectionKey: derived, state: exact };
+
+    // SSH profile with unknown username → suffix match.
+    if (profile.transportKind === 'ssh' && !profile.username && derived.startsWith('@')) {
+      for (const [key, state] of connectionStates) {
+        if (key.endsWith(derived)) {
+          return { connectionKey: key, state };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Get connection state for a process by looking up its session manager's URI.
+   */
+  function getProcessConnectionState(processId: string): ConnectionState | undefined {
+    for (const desktop of desktopStore.desktops) {
+      const proc = desktop.processes.find((p) => p.id === processId);
+      if (proc) {
+        const key = connectionKeyFromUri(getProcessConnectionUri(proc));
+        return key ? connectionStates.get(key) : undefined;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Get connection state for the active desktop's foreground process.
+   */
+  function getActiveDesktopConnectionState(): ConnectionState | undefined {
+    const proc = desktopStore.activeForegroundProcess;
+    if (!proc) return undefined;
+    const key = connectionKeyFromUri(getProcessConnectionUri(proc));
+    return key ? connectionStates.get(key) : undefined;
+  }
+
+  /**
+   * Get all processIds affected by a given connectionKey.
+   */
+  function getAffectedProcessIds(connectionKey: string): string[] {
+    const ids: string[] = [];
+    for (const desktop of desktopStore.desktops) {
+      for (const proc of desktop.processes) {
+        if (connectionKeyFromUri(getProcessConnectionUri(proc)) === connectionKey) {
+          ids.push(proc.id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Get all desktopIds that have at least one process affected by a given connectionKey.
+   */
+  function getAffectedDesktopIds(connectionKey: string): string[] {
+    const ids: string[] = [];
+    for (const desktop of desktopStore.desktops) {
+      const hasAffected = desktop.processes.some(
+        (p) => connectionKeyFromUri(getProcessConnectionUri(p)) === connectionKey
+      );
+      if (hasAffected) {
+        ids.push(desktop.id);
+      }
+    }
+    return ids;
+  }
+
+  /**
+   * Request a manual reconnect for a connectionKey.
+   */
+  function reconnect(connectionKey: string): void {
+    send('connection:reconnect', { connectionKey });
+  }
+
+  /**
+   * Request cancellation of an in-progress reconnect.
+   */
+  function cancelReconnect(connectionKey: string): void {
+    send('connection:cancelReconnect', { connectionKey });
+  }
+
+  /**
+   * Request cancellation of an in-progress initial bootstrap (Connecting state).
+   * The backend interrupts the bootstrap CTS and emits Failed(Cancelled).
+   */
+  function cancelConnect(connectionKey: string): void {
+    send('workspace:cancel', { connectionKey });
+  }
+
+  /**
+   * Initialize the store by subscribing to backend messages.
+   */
+  function initialize(): void {
+    cleanup();
+
+    // Track the transport-link status so the UI has one authoritative place to read it.
+    unsubscribes.push(
+      onConnectionChange((change) => {
+        flushSync(() => {
+          bridgeStatus = change.status;
+        });
+      })
+    );
+
+    unsubscribes.push(
+      on<ConnectionStateChangedPayload>('connection:stateChanged', (payload) => {
+        flushSync(() => {
+          const newStates = new Map(connectionStates);
+          const prev = newStates.get(payload.connectionKey);
+          // Preserve `since` across re-emissions of the same state (no reset on
+          // every Reconnecting attempt); reset on a distinct state transition.
+          const since =
+            prev && prev.state === payload.state ? prev.since : Date.now();
+          newStates.set(payload.connectionKey, {
+            state: payload.state,
+            attempt: payload.attempt,
+            maxAttempts: payload.maxAttempts,
+            error: payload.error,
+            failureReason: payload.failureReason,
+            since,
+            stage: payload.stage,
+            stageMessage: payload.stageMessage
+          });
+          connectionStates = newStates;
+        });
+      })
+    );
+  }
+
+  /**
+   * Cleanup subscriptions and reset state.
+   */
+  function cleanup(): void {
+    for (const unsub of unsubscribes) {
+      unsub();
+    }
+    unsubscribes = [];
+    connectionStates = new Map();
+  }
+
+  /**
+   * Severity ranking for connection states (higher = worse).
+   */
+  const stateSeverity: Record<ConnectionStateName, number> = {
+    connected: 0,
+    connecting: 1,
+    reconnecting: 2,
+    disconnected: 3,
+    failed: 4
+  };
+
+  /**
+   * Get the worst connection state across all remote processes in a desktop.
+   * Returns undefined if the desktop has no remote processes.
+   */
+  function getDesktopWorstState(desktopId: string): ConnectionState | undefined {
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    if (!desktop) return undefined;
+
+    let worst: ConnectionState | undefined;
+    const seenKeys = new Set<string>();
+
+    for (const proc of desktop.processes) {
+      const key = connectionKeyFromUri(getProcessConnectionUri(proc));
+      if (!key || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      const cs = connectionStates.get(key);
+      if (!cs) continue;
+
+      if (!worst || stateSeverity[cs.state] > stateSeverity[worst.state]) {
+        worst = cs;
+      }
+    }
+    return worst;
+  }
+
+  /**
+   * Check whether a desktop has any remote processes (with a connection key).
+   */
+  function desktopHasRemoteProcesses(desktopId: string): boolean {
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    if (!desktop) return false;
+    return desktop.processes.some((p) => !!connectionKeyFromUri(getProcessConnectionUri(p)));
+  }
+
+  return {
+    get activeDesktopConnectionState() {
+      return getActiveDesktopConnectionState();
+    },
+    get connectionStates() {
+      return connectionStates;
+    },
+    /** Status of the GUI↔backend transport link ('connecting' | 'connected' | 'disconnected'). */
+    get bridgeStatus() {
+      return bridgeStatus;
+    },
+
+    getConnectionState,
+    findConnectionStateForProfile,
+    getProcessConnectionState,
+    getAffectedProcessIds,
+    getAffectedDesktopIds,
+    getDesktopWorstState,
+    desktopHasRemoteProcesses,
+    reconnect,
+    cancelReconnect,
+    cancelConnect,
+    initialize,
+    cleanup
+  };
+}
+
+export const connectionStore = createConnectionStore();
+
+/**
+ * Return a user-facing message for a Failed connection state. Falls back to
+ * the backend-provided `error` text, and finally to a generic default.
+ */
+export function formatFailureReason(state: ConnectionState): string {
+  const err = state.error?.trim();
+  switch (state.failureReason) {
+    case 'timeout':
+      return err || 'Connection timed out';
+    case 'authfailed':
+      return err || 'Authentication failed';
+    case 'hostunreachable':
+      return err || 'Host unreachable';
+    case 'bootstrapfailed':
+      return err || 'Remote bootstrap failed';
+    case 'probefailed':
+      return err || 'Remote environment probe failed';
+    case 'uploadfailed':
+      return err || 'Session server upload failed';
+    case 'deployfailed':
+      return err || 'Session server deployment failed';
+    case 'daemonstartfailed':
+      return err || 'Remote daemon did not start';
+    case 'bridgefailed':
+      return err || 'Session bridge failed';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'disconnected':
+      return err || 'Disconnected';
+    case 'unknown':
+    default:
+      return err || 'Connection failed';
+  }
+}

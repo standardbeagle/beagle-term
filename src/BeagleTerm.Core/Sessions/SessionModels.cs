@@ -1,0 +1,181 @@
+namespace BeagleTerm.Sessions;
+
+/// <summary>
+/// Connection transport for a session manager.
+/// </summary>
+public enum ConnectionKind
+{
+    Local,
+    Ssh,
+    Wsl,
+    Docker
+}
+
+/// <summary>
+/// Lifecycle state of a session manager connection.
+/// </summary>
+public enum SessionManagerState
+{
+    Connected,
+    Reconnecting,
+    Disconnected,
+    Failed
+}
+
+/// <summary>
+/// The kind of process within a session manager.
+/// </summary>
+public enum ProcessKind
+{
+    Pty,
+    Job,
+    Console
+}
+
+/// <summary>
+/// Lifecycle state of a process. Exited is terminal and irreversible.
+/// </summary>
+public enum ProcessModelState
+{
+    Running,
+    Backgrounded,
+    Exited,
+    Detached
+}
+
+/// <summary>
+/// The kind of data in a history entry.
+/// </summary>
+public enum HistoryEntryKind
+{
+    Output,
+    Object,
+    Error,
+    Snapshot,
+    System
+}
+
+/// <summary>
+/// Shell environment configuration extracted once at session manager creation.
+/// Contains the detected login shell, PATH from the login shell, and locale.
+/// </summary>
+public sealed class ShellConfig
+{
+    /// <summary>
+    /// The user's login shell (from $SHELL or /etc/passwd on Unix, resolved executable on Windows).
+    /// </summary>
+    public required string LoginShell { get; init; }
+
+    /// <summary>
+    /// PATH extracted from the login shell via -lic (Unix) or registry (Windows).
+    /// Null if extraction failed; callers fall back to the process PATH.
+    /// </summary>
+    public string? ExtractedPath { get; init; }
+
+    /// <summary>
+    /// Whether the login shell profile was successfully sourced to extract PATH.
+    /// False on Windows or when GetLoginShellPath() returns null.
+    /// </summary>
+    public bool ProfileSourced { get; init; }
+
+    /// <summary>
+    /// The $LANG locale from the server environment, or null if not set.
+    /// </summary>
+    public string? Locale { get; init; }
+
+    /// <summary>
+    /// Shell version string (e.g., "5.1.16" for bash, "5.9" for zsh).
+    /// Null if version detection failed.
+    /// </summary>
+    public string? ShellVersion { get; init; }
+}
+
+/// <summary>
+/// A session manager owns a shell connection and its processes.
+/// Maps to a single connection (local, SSH, WSL, Docker).
+/// </summary>
+public sealed class SessionManagerModel
+{
+    public required string Id { get; init; }
+    public required ConnectionKind ConnectionKind { get; init; }
+    public string? ConnectionUri { get; init; }
+    public required string Cwd { get; set; }
+    public Dictionary<string, string> Env { get; init; } = new();
+    public required string ShellPath { get; init; }
+    public SessionManagerState State { get; set; } = SessionManagerState.Connected;
+}
+
+/// <summary>
+/// A process running within a session manager (PTY, background job, or console).
+/// </summary>
+public sealed class ProcessModel
+{
+    public required string Id { get; init; }
+    public required string SessionManagerId { get; init; }
+    public int? Pid { get; set; }
+    public required ProcessKind Kind { get; init; }
+    public required string Command { get; init; }
+    public required string Name { get; set; }
+    public ProcessModelState State { get; set; } = ProcessModelState.Running;
+    public int? ExitCode { get; set; }
+    public int Cols { get; set; }
+    public int Rows { get; set; }
+    public List<HistoryEntryModel> History { get; init; } = new();
+    public required DateTime StartedAt { get; init; }
+    public DateTime? ExitedAt { get; set; }
+}
+
+/// <summary>
+/// A single entry in a process's output timeline.
+/// </summary>
+public sealed class HistoryEntryModel
+{
+    public required string Id { get; init; }
+    public required long Seq { get; init; }
+    public required DateTime Timestamp { get; init; }
+    public required HistoryEntryKind Kind { get; init; }
+    public object? Data { get; init; }
+}
+
+/// <summary>
+/// Validates and applies ProcessModelState transitions.
+/// </summary>
+public static class ProcessModelStateTransitions
+{
+    private static readonly HashSet<(ProcessModelState From, ProcessModelState To)> ValidTransitions = new()
+    {
+        (ProcessModelState.Running, ProcessModelState.Backgrounded),
+        (ProcessModelState.Running, ProcessModelState.Exited),
+        (ProcessModelState.Running, ProcessModelState.Detached),
+        (ProcessModelState.Backgrounded, ProcessModelState.Running),
+        (ProcessModelState.Backgrounded, ProcessModelState.Exited),
+        (ProcessModelState.Backgrounded, ProcessModelState.Detached),
+        (ProcessModelState.Detached, ProcessModelState.Running),
+        (ProcessModelState.Detached, ProcessModelState.Exited),
+    };
+
+    /// <summary>
+    /// Returns true if the transition from one state to another is valid.
+    /// </summary>
+    public static bool IsValid(ProcessModelState from, ProcessModelState to)
+    {
+        return ValidTransitions.Contains((from, to));
+    }
+
+    /// <summary>
+    /// Attempts to transition the process to the given state.
+    /// Returns true and updates state if valid; returns false and leaves state unchanged if not.
+    /// Sets ExitedAt when transitioning to Exited.
+    /// </summary>
+    public static bool TryTransition(ProcessModel process, ProcessModelState to)
+    {
+        if (!IsValid(process.State, to))
+            return false;
+
+        process.State = to;
+        if (to == ProcessModelState.Exited)
+            process.ExitedAt = DateTime.UtcNow;
+
+        return true;
+    }
+}

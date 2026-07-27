@@ -1,0 +1,42 @@
+using BeagleTerm.Pty.Transport;
+
+namespace BeagleTerm.App;
+
+/// <summary>
+/// Resolves host URIs into transport configurations and bridge managers.
+/// Centralizes transport parsing that was previously duplicated across handlers.
+/// </summary>
+internal interface ITransportResolver
+{
+    /// <summary>
+    /// Parse a host URI into a <see cref="TransportConfig"/>.
+    /// Returns false when the URI is invalid, with <paramref name="config"/> set to null.
+    /// </summary>
+    bool TryParse(string? host, out TransportConfig? config);
+
+    /// <summary>
+    /// Resolve the appropriate <see cref="ISessionBridgeManager"/> for a transport config.
+    /// Returns null for transport kinds that do not have a bridge manager (e.g., SSH, Docker, local).
+    /// </summary>
+    ISessionBridgeManager? GetBridgeManager(TransportConfig? config);
+
+    /// <summary>
+    /// Returns true when the transport config represents a remote daemon
+    /// (workspace or WSL session server).
+    /// </summary>
+    bool IsRemoteDaemon(TransportConfig? config);
+
+    /// <summary>
+    /// Triggers a manual reconnect for the given connection key.
+    /// Cancels any in-progress auto-reconnect loop first and starts a fresh attempt.
+    /// Returns false if the connection key is unknown or reconnect is not supported
+    /// for the manager that owns this key.
+    /// </summary>
+    bool TriggerReconnect(string connectionKey);
+
+    /// <summary>
+    /// Cancels an in-progress connect or reconnect for the given connection key.
+    /// Returns true if a bootstrap or reconnect loop was in flight and was cancelled.
+    /// </summary>
+    bool CancelConnect(string connectionKey);
+}

@@ -1,0 +1,154 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BeagleTerm.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BeagleTerm.Capabilities\BeagleTerm.Capabilities.csproj" />
+    <ProjectReference Include="..\BeagleTerm.Core\BeagleTerm.Core.csproj" />
+    <ProjectReference Include="..\BeagleTerm.Services\BeagleTerm.Services.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Photino.NET" Version="4.*" />
+    <PackageReference Include="Porta.Pty" Version="1.0.7" />
+    <PackageReference Include="Tmds.Ssh" Version="0.19.*" />
+    <PackageReference Include="Docker.DotNet" Version="3.*" />
+    <PackageReference Include="GitHub.Copilot.SDK" Version="0.1.*" />
+  </ItemGroup>
+
+  <!-- The SDK default content glob evaluates before Vite rewrites hashed asset
+       names. Remove it here; IncludeWwwrootContent adds the current files after
+       BuildFrontend has finished. -->
+  <ItemGroup>
+    <Content Remove="wwwroot\**\*" />
+  </ItemGroup>
+
+  <!-- Inputs that determine whether the frontend bundle is stale. -->
+  <ItemGroup>
+    <_FrontendInput Include="..\BeagleTerm.Frontend\src\**\*" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\public\**\*" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\package.json" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\pnpm-lock.yaml" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\index.html" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\vite.config.*" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\svelte.config.*" />
+    <_FrontendInput Include="..\BeagleTerm.Frontend\tsconfig*.json" />
+  </ItemGroup>
+
+  <!-- Build frontend before .NET build (skip with -p:SkipFrontend=true).
+       Incremental via Inputs/Outputs: `pnpm run build` empties wwwroot/assets and rewrites
+       content-hashed files on every run. A single `dotnet test` invokes BeagleTerm's Build
+       target more than once (the main reference build plus the transitive
+       GetCopyToOutputDirectoryItems pass), so without incrementality each invocation reran
+       pnpm and deleted the previous run's assets while they were still queued for copy into
+       the dependent's output — intermittent MSB3030 "could not copy ... not found". The stamp
+       lives in obj/ (shared across those invocations) so only the first run executes pnpm; the
+       rest are skipped and the assets stay put. -->
+  <Target Name="BuildFrontend" BeforeTargets="Build"
+          Condition="Exists('..\BeagleTerm.Frontend\package.json') AND '$(SkipFrontend)' != 'true'"
+          Inputs="@(_FrontendInput)"
+          Outputs="$(IntermediateOutputPath)frontend.build.stamp">
+    <Exec Command="pnpm install" WorkingDirectory="..\BeagleTerm.Frontend" />
+    <Exec Command="pnpm run build" WorkingDirectory="..\BeagleTerm.Frontend" />
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Touch Files="$(IntermediateOutputPath)frontend.build.stamp" AlwaysCreate="true" />
+  </Target>
+
+  <!-- Copy wwwroot files alongside binary.
+       The glob is populated lazily inside a target (after BuildFrontend regenerates the
+       content-hashed asset names, before AssignTargetPaths captures the copy list) rather
+       than at static project-evaluation. A static <Content Include> is evaluated at project
+       load — before BuildFrontend's `pnpm build` deletes the old hashed assets and writes new
+       ones — so the captured filenames point at files that no longer exist by copy time,
+       producing intermittent MSB3030 "could not copy ... not found" failures (most visibly
+       when a dependent project like BeagleTerm.Tests triggers the frontend rebuild). Running
+       AfterTargets="BuildFrontend" guarantees the disk and the item list agree. -->
+  <Target Name="IncludeWwwrootContent" AfterTargets="BuildFrontend" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <Content Include="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Build session server for LocalSessionBridge (dev mode).
+       In dev, FindServerBinary() looks in the sibling project's own build output
+       (../BeagleTerm.SessionServer/bin/Debug/net10.0/) to avoid assembly conflicts.
+       This target just ensures the SessionServer is built — no DLL copying needed.
+       Skip with -p:SkipSessionServer=true. -->
+  <Target Name="BuildLocalSessionServer" BeforeTargets="Build"
+          Condition="'$(SkipSessionServer)' != 'true'">
+    <PropertyGroup>
+      <_SSProj>$(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj</_SSProj>
+    </PropertyGroup>
+
+    <!-- Build via the MSBuild task, NOT `Exec dotnet build`. A nested `dotnet build` starts a
+         second MSBuild that contends with this parallel build for the build-server / worker
+         nodes and deadlocks (scheduler waits, all worker nodes idle in RunReadLoop, 0 CPU).
+         The MSBuild task runs the child build on the existing engine, properly scheduled. -->
+    <!-- RuntimeIdentifier= (empty) so a parent build invoked with an explicit -r <rid> does not
+         propagate its RID to this child and shift the output into a RID subdirectory that the
+         dev-mode FindServerBinary() probe (bin/$(Configuration)/net10.0/) would miss. The old
+         isolated `Exec dotnet build` did not inherit the parent RID; this preserves that. -->
+    <MSBuild Projects="$(_SSProj)" Targets="Build"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=;SkipSessionServer=true;SkipFrontend=true" />
+  </Target>
+
+  <!-- Sources whose change can affect the published linux-x64 session server: the SessionServer
+       itself plus every project it references (Capabilities, Core, Services). Listed so
+       PublishSessionServer can be incremental — see the Inputs/Outputs on that target. Anything
+       added to the SessionServer's ProjectReference set must be added here too, or the publish
+       will go stale against that project's edits. -->
+  <ItemGroup>
+    <SessionServerPublishInput
+        Include="$(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\**\*.cs;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\*.csproj;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Capabilities\**\*.cs;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Capabilities\*.csproj;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Core\**\*.cs;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Core\*.csproj;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Services\**\*.cs;
+                 $(MSBuildThisFileDirectory)..\BeagleTerm.Services\*.csproj"
+        Exclude="$(MSBuildThisFileDirectory)..\**\bin\**;$(MSBuildThisFileDirectory)..\**\obj\**" />
+  </ItemGroup>
+
+  <!-- Auto-publish session server for WSL/SSH remoting (skip with -p:SkipSessionServer=true).
+       Only publishes linux-x64; release builds use scripts/build.sh for all RIDs.
+
+       Inputs/Outputs make this incremental. Both `dotnet publish` invocations below cost ~30s
+       combined and used to run on EVERY build of this project — including no-op rebuilds and
+       every unit-test gate, none of which need the linux binaries. With incrementality they
+       re-run only when the SessionServer or one of its referenced projects actually changes. -->
+  <Target Name="PublishSessionServer" BeforeTargets="Build"
+          Condition="'$(SkipSessionServer)' != 'true'"
+          Inputs="@(SessionServerPublishInput)"
+          Outputs="$(OutputPath)session-server\linux-x64\BeagleTerm.SessionServer.dll;$(OutputPath)session-server\linux-x64-fd\BeagleTerm.SessionServer.dll">
+    <PropertyGroup>
+      <_SSProj>$(MSBuildThisFileDirectory)..\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj</_SSProj>
+      <_SSDest>$(OutputPath)session-server</_SSDest>
+    </PropertyGroup>
+
+    <!-- Publish stays on `Exec dotnet publish` (the MSBuild Publish task would force a
+         RID-specific Restore that rewrites the shared dependency projects' committed
+         packages.lock.json — NU1005 blocks suppressing it once a lock exists). The CLI restore
+         resolves the linux-x64 runtime packages without churning those locks.
+         The deadlock that motivated this fix (a nested `dotnet` contending with the parent's
+         parallel build for the MSBuild build-server / worker nodes) is broken by forcing the
+         nested invocation single-node (-m:1, the path that completes clean) and disabling the
+         shared MSBuild server so the child spawns its own isolated process. -->
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
+          EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
+          EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
+  </Target>
+
+</Project>

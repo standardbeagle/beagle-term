@@ -1,0 +1,597 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+// vi.hoisted runs before vi.mock hoisting, so these are available in mock factories
+const { handlers, mockSend, mockDesktops, mockActiveForegroundProcess, mockGetSessionManager } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  mockDesktops: vi.fn((): any[] => []),
+  mockActiveForegroundProcess: vi.fn((): any => null),
+  mockGetSessionManager: vi.fn((..._args: any[]): any => undefined)
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
+    if (!handlers.has('__connectionChange')) handlers.set('__connectionChange', new Set());
+    handlers.get('__connectionChange')!.add(handler as (payload: unknown) => void);
+    return () => { handlers.get('__connectionChange')?.delete(handler as (payload: unknown) => void); };
+  }),
+  getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+// Svelte's server-side flushSync is a no-op -- replace with pass-through
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+// Mock the desktop store for process/desktop lookups
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: {
+    get desktops() { return mockDesktops(); },
+    get activeForegroundProcess() { return mockActiveForegroundProcess(); }
+  }
+}));
+
+// Mock session manager store
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: {
+    getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+  }
+}));
+
+function emit(type: string, payload: unknown) {
+  const set = handlers.get(type);
+  if (set) set.forEach((h) => h(payload));
+}
+
+// Helper: configure session manager mock to return the right model for an ID
+function setupSessionManager(id: string, connectionKind: string, connectionUri: string | null) {
+  const prev = mockGetSessionManager.getMockImplementation();
+  mockGetSessionManager.mockImplementation((smId: string) => {
+    if (smId === id) return { id, connectionKind, connectionUri };
+    return prev ? prev(smId) : undefined;
+  });
+}
+
+function setupSessionManagers(managers: Array<{ id: string; connectionKind: string; connectionUri: string | null }>) {
+  const map = new Map(managers.map(m => [m.id, m]));
+  mockGetSessionManager.mockImplementation((smId: string) => map.get(smId));
+}
+
+import {
+  connectionStore,
+  connectionKeyFromUri,
+  connectionKeyFromProfile,
+  formatFailureReason
+} from './connection.svelte';
+
+describe('connectionKeyFromUri', () => {
+  it('extracts key from workspace URI', () => {
+    expect(connectionKeyFromUri('workspace://alice@myhost:22')).toBe('alice@myhost:22');
+  });
+
+  it('extracts key from wsl URI', () => {
+    expect(connectionKeyFromUri('wsl://Ubuntu')).toBe('Ubuntu');
+  });
+
+  it('extracts key from ssh URI', () => {
+    expect(connectionKeyFromUri('ssh://bob@server:2222')).toBe('bob@server:2222');
+  });
+
+  it('returns undefined for local/missing URIs', () => {
+    expect(connectionKeyFromUri(undefined)).toBeUndefined();
+    expect(connectionKeyFromUri('')).toBeUndefined();
+    expect(connectionKeyFromUri('local')).toBeUndefined();
+  });
+});
+
+describe('connectionStore', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockDesktops.mockReturnValue([]);
+    mockActiveForegroundProcess.mockReturnValue(null);
+    mockGetSessionManager.mockReset();
+    connectionStore.cleanup();
+    connectionStore.initialize();
+  });
+
+  describe('bridge link status', () => {
+    it('reflects transport-link status changes', () => {
+      // Seeded from getConnectionStatus() mock ('connected') at construction.
+      expect(connectionStore.bridgeStatus).toBe('connected');
+
+      emit('__connectionChange', { status: 'disconnected', reconnected: false });
+      expect(connectionStore.bridgeStatus).toBe('disconnected');
+
+      emit('__connectionChange', { status: 'connecting', reconnected: false });
+      expect(connectionStore.bridgeStatus).toBe('connecting');
+
+      emit('__connectionChange', { status: 'connected', reconnected: true });
+      expect(connectionStore.bridgeStatus).toBe('connected');
+    });
+  });
+
+  describe('state tracking via connection:stateChanged', () => {
+    it('stores connection state on stateChanged message', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'connected'
+      });
+
+      const state = connectionStore.getConnectionState('user@host:22');
+      expect(state).toBeDefined();
+      expect(state!.state).toBe('connected');
+    });
+
+    it('updates state through transitions', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'connected'
+      });
+
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'disconnected'
+      });
+
+      expect(connectionStore.getConnectionState('user@host:22')!.state).toBe('disconnected');
+
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'reconnecting',
+        attempt: 3
+      });
+
+      const state = connectionStore.getConnectionState('user@host:22');
+      expect(state!.state).toBe('reconnecting');
+      expect(state!.attempt).toBe(3);
+    });
+
+    it('tracks failed state with error', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'failed',
+        error: 'Connection refused'
+      });
+
+      const state = connectionStore.getConnectionState('user@host:22');
+      expect(state!.state).toBe('failed');
+      expect(state!.error).toBe('Connection refused');
+    });
+
+    it('tracks multiple connections independently', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host1:22',
+        state: 'connected'
+      });
+      emit('connection:stateChanged', {
+        connectionKey: 'Ubuntu',
+        state: 'reconnecting',
+        attempt: 1
+      });
+
+      expect(connectionStore.getConnectionState('user@host1:22')!.state).toBe('connected');
+      expect(connectionStore.getConnectionState('Ubuntu')!.state).toBe('reconnecting');
+    });
+  });
+
+  describe('getConnectionState', () => {
+    it('returns undefined for unknown keys', () => {
+      expect(connectionStore.getConnectionState('nonexistent')).toBeUndefined();
+    });
+  });
+
+  describe('getProcessConnectionState', () => {
+    it('looks up process sessionManagerId to find connection state', () => {
+      setupSessionManager('sm-ws', 'ssh', 'workspace://alice@myhost:22');
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [{ id: 'p1', sessionManagerId: 'sm-ws' }]
+      }]);
+
+      emit('connection:stateChanged', {
+        connectionKey: 'alice@myhost:22',
+        state: 'connected'
+      });
+
+      const state = connectionStore.getProcessConnectionState('p1');
+      expect(state).toBeDefined();
+      expect(state!.state).toBe('connected');
+    });
+
+    it('returns undefined for local processes', () => {
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [{ id: 'p1' }]
+      }]);
+
+      expect(connectionStore.getProcessConnectionState('p1')).toBeUndefined();
+    });
+
+    it('returns undefined for unknown process ID', () => {
+      expect(connectionStore.getProcessConnectionState('unknown')).toBeUndefined();
+    });
+  });
+
+  describe('activeDesktopConnectionState', () => {
+    it('returns connection state for active foreground process', () => {
+      setupSessionManager('sm-ws', 'ssh', 'workspace://user@server:22');
+      mockActiveForegroundProcess.mockReturnValue({
+        id: 'p1',
+        sessionManagerId: 'sm-ws'
+      });
+
+      emit('connection:stateChanged', {
+        connectionKey: 'user@server:22',
+        state: 'reconnecting',
+        attempt: 2
+      });
+
+      const state = connectionStore.activeDesktopConnectionState;
+      expect(state).toBeDefined();
+      expect(state!.state).toBe('reconnecting');
+      expect(state!.attempt).toBe(2);
+    });
+
+    it('returns undefined when no active foreground process', () => {
+      mockActiveForegroundProcess.mockReturnValue(null);
+      expect(connectionStore.activeDesktopConnectionState).toBeUndefined();
+    });
+
+    it('returns undefined for local foreground process', () => {
+      mockActiveForegroundProcess.mockReturnValue({
+        id: 'p1'
+      });
+      expect(connectionStore.activeDesktopConnectionState).toBeUndefined();
+    });
+  });
+
+  describe('getAffectedProcessIds', () => {
+    it('finds all processes sharing a connectionKey', () => {
+      setupSessionManagers([
+        { id: 'sm-ws', connectionKind: 'ssh', connectionUri: 'workspace://user@host:22' },
+      ]);
+      mockDesktops.mockReturnValue([
+        {
+          id: 'd1',
+          processes: [
+            { id: 'p1', sessionManagerId: 'sm-ws' },
+            { id: 'p2' }
+          ]
+        },
+        {
+          id: 'd2',
+          processes: [
+            { id: 'p3', sessionManagerId: 'sm-ws' }
+          ]
+        }
+      ]);
+
+      const ids = connectionStore.getAffectedProcessIds('user@host:22');
+      expect(ids).toEqual(['p1', 'p3']);
+    });
+
+    it('returns empty array for no matches', () => {
+      mockDesktops.mockReturnValue([]);
+      expect(connectionStore.getAffectedProcessIds('nope')).toEqual([]);
+    });
+  });
+
+  describe('getAffectedDesktopIds', () => {
+    it('finds all desktops with affected processes', () => {
+      setupSessionManagers([
+        { id: 'sm-ws', connectionKind: 'ssh', connectionUri: 'workspace://user@host:22' },
+        { id: 'sm-wsl', connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu' },
+      ]);
+      mockDesktops.mockReturnValue([
+        {
+          id: 'd1',
+          processes: [{ id: 'p1', sessionManagerId: 'sm-ws' }]
+        },
+        {
+          id: 'd2',
+          processes: [{ id: 'p2' }]
+        },
+        {
+          id: 'd3',
+          processes: [{ id: 'p3', sessionManagerId: 'sm-wsl' }]
+        }
+      ]);
+
+      expect(connectionStore.getAffectedDesktopIds('user@host:22')).toEqual(['d1']);
+      expect(connectionStore.getAffectedDesktopIds('Ubuntu')).toEqual(['d3']);
+    });
+  });
+
+  describe('reconnect / cancelReconnect', () => {
+    it('sends connection:reconnect message', () => {
+      connectionStore.reconnect('user@host:22');
+      expect(mockSend).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'user@host:22' });
+    });
+
+    it('sends connection:cancelReconnect message', () => {
+      connectionStore.cancelReconnect('user@host:22');
+      expect(mockSend).toHaveBeenCalledWith('connection:cancelReconnect', { connectionKey: 'user@host:22' });
+    });
+  });
+
+  describe('cleanup', () => {
+    it('clears state and unsubscribes from messages', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'connected'
+      });
+      expect(connectionStore.getConnectionState('user@host:22')).toBeDefined();
+
+      connectionStore.cleanup();
+
+      expect(connectionStore.getConnectionState('user@host:22')).toBeUndefined();
+      expect(connectionStore.connectionStates.size).toBe(0);
+
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'failed'
+      });
+      expect(connectionStore.getConnectionState('user@host:22')).toBeUndefined();
+    });
+  });
+
+  describe('connectionStates getter', () => {
+    it('exposes the full map', () => {
+      emit('connection:stateChanged', { connectionKey: 'a', state: 'connected' });
+      emit('connection:stateChanged', { connectionKey: 'b', state: 'failed', error: 'timeout' });
+
+      const states = connectionStore.connectionStates;
+      expect(states.size).toBe(2);
+      expect(states.get('a')!.state).toBe('connected');
+      expect(states.get('b')!.state).toBe('failed');
+    });
+  });
+
+  describe('getDesktopWorstState', () => {
+    it('returns undefined for desktop with no remote processes', () => {
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [{ id: 'p1' }]
+      }]);
+      expect(connectionStore.getDesktopWorstState('d1')).toBeUndefined();
+    });
+
+    it('returns undefined for unknown desktop', () => {
+      expect(connectionStore.getDesktopWorstState('nonexistent')).toBeUndefined();
+    });
+
+    it('returns the single remote connection state', () => {
+      setupSessionManager('sm-ws', 'ssh', 'workspace://user@host:22');
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [{ id: 'p1', sessionManagerId: 'sm-ws' }]
+      }]);
+      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'connected' });
+
+      const state = connectionStore.getDesktopWorstState('d1');
+      expect(state).toBeDefined();
+      expect(state!.state).toBe('connected');
+    });
+
+    it('returns the worst state across multiple connections', () => {
+      setupSessionManagers([
+        { id: 'sm-ws', connectionKind: 'ssh', connectionUri: 'workspace://user@host1:22' },
+        { id: 'sm-wsl', connectionKind: 'wsl', connectionUri: 'wsl://Ubuntu' },
+      ]);
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [
+          { id: 'p1', sessionManagerId: 'sm-ws' },
+          { id: 'p2', sessionManagerId: 'sm-wsl' }
+        ]
+      }]);
+      emit('connection:stateChanged', { connectionKey: 'user@host1:22', state: 'connected' });
+      emit('connection:stateChanged', { connectionKey: 'Ubuntu', state: 'failed', error: 'timeout' });
+
+      const state = connectionStore.getDesktopWorstState('d1');
+      expect(state!.state).toBe('failed');
+    });
+
+    it('ranks severity: failed > disconnected > reconnecting > connected', () => {
+      setupSessionManagers([
+        { id: 'sm-a', connectionKind: 'ssh', connectionUri: 'workspace://a:22' },
+        { id: 'sm-b', connectionKind: 'ssh', connectionUri: 'workspace://b:22' },
+        { id: 'sm-c', connectionKind: 'ssh', connectionUri: 'workspace://c:22' },
+      ]);
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [
+          { id: 'p1', sessionManagerId: 'sm-a' },
+          { id: 'p2', sessionManagerId: 'sm-b' },
+          { id: 'p3', sessionManagerId: 'sm-c' }
+        ]
+      }]);
+      emit('connection:stateChanged', { connectionKey: 'a:22', state: 'connected' });
+      emit('connection:stateChanged', { connectionKey: 'b:22', state: 'reconnecting', attempt: 1 });
+      emit('connection:stateChanged', { connectionKey: 'c:22', state: 'disconnected' });
+
+      expect(connectionStore.getDesktopWorstState('d1')!.state).toBe('disconnected');
+    });
+
+    it('deduplicates processes sharing the same connectionKey', () => {
+      setupSessionManager('sm-ws', 'ssh', 'workspace://user@host:22');
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [
+          { id: 'p1', sessionManagerId: 'sm-ws' },
+          { id: 'p2', sessionManagerId: 'sm-ws' }
+        ]
+      }]);
+      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'reconnecting', attempt: 2 });
+
+      const state = connectionStore.getDesktopWorstState('d1');
+      expect(state!.state).toBe('reconnecting');
+    });
+  });
+
+  describe('desktopHasRemoteProcesses', () => {
+    it('returns false for unknown desktop', () => {
+      expect(connectionStore.desktopHasRemoteProcesses('nonexistent')).toBe(false);
+    });
+
+    it('returns false for desktop with only local processes', () => {
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [{ id: 'p1' }]
+      }]);
+      expect(connectionStore.desktopHasRemoteProcesses('d1')).toBe(false);
+    });
+
+    it('returns true for desktop with remote processes', () => {
+      setupSessionManager('sm-ws', 'ssh', 'workspace://user@host:22');
+      mockDesktops.mockReturnValue([{
+        id: 'd1',
+        processes: [
+          { id: 'p1' },
+          { id: 'p2', sessionManagerId: 'sm-ws' }
+        ]
+      }]);
+      expect(connectionStore.desktopHasRemoteProcesses('d1')).toBe(true);
+    });
+  });
+
+  // DESIGN-2: Connecting state, failureReason, cancel wiring.
+  describe('DESIGN-2 connecting / failed / cancel', () => {
+    it('tracks connecting state with failureReason undefined', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'connecting'
+      });
+
+      const state = connectionStore.getConnectionState('user@host:22');
+      expect(state!.state).toBe('connecting');
+      expect(state!.failureReason).toBeUndefined();
+      expect(state!.since).toBeGreaterThan(0);
+    });
+
+    it('records failureReason on failed state', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'user@host:22',
+        state: 'failed',
+        error: 'hung bootstrap',
+        failureReason: 'timeout'
+      });
+
+      const state = connectionStore.getConnectionState('user@host:22');
+      expect(state!.state).toBe('failed');
+      expect(state!.failureReason).toBe('timeout');
+      expect(formatFailureReason(state!)).toBe('hung bootstrap');
+    });
+
+    it('formatFailureReason falls back to a friendly default when error is empty', () => {
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'timeout' })
+      ).toBe('Connection timed out');
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'authfailed' })
+      ).toBe('Authentication failed');
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'probefailed' })
+      ).toBe('Remote environment probe failed');
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'uploadfailed' })
+      ).toBe('Session server upload failed');
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'deployfailed' })
+      ).toBe('Session server deployment failed');
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'cancelled' })
+      ).toBe('Cancelled');
+      expect(formatFailureReason({ state: 'failed' })).toBe('Connection failed');
+    });
+
+    it('cancelConnect sends workspace:cancel with connectionKey', () => {
+      connectionStore.cancelConnect('user@host:22');
+      expect(mockSend).toHaveBeenCalledWith('workspace:cancel', {
+        connectionKey: 'user@host:22'
+      });
+    });
+
+    it('connectionKeyFromProfile mirrors backend BuildKey for wsl + ssh', () => {
+      expect(
+        connectionKeyFromProfile({ transportKind: 'wsl', distro: 'Ubuntu' })
+      ).toBe('Ubuntu');
+      expect(
+        connectionKeyFromProfile({
+          transportKind: 'ssh',
+          hostname: 'example',
+          port: 2222,
+          username: 'bob'
+        })
+      ).toBe('bob@example:2222');
+      expect(
+        connectionKeyFromProfile({ transportKind: 'ssh', hostname: 'example' })
+      ).toBe('@example:22');
+      expect(connectionKeyFromProfile({ transportKind: 'local' })).toBeUndefined();
+    });
+
+    it('findConnectionStateForProfile exact-matches when username is known', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'bob@example:22',
+        state: 'connecting'
+      });
+      const match = connectionStore.findConnectionStateForProfile({
+        transportKind: 'ssh',
+        hostname: 'example',
+        username: 'bob'
+      });
+      expect(match).toBeDefined();
+      expect(match!.connectionKey).toBe('bob@example:22');
+      expect(match!.state.state).toBe('connecting');
+    });
+
+    it('findConnectionStateForProfile suffix-matches when username unknown', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'alice@example:22',
+        state: 'failed',
+        failureReason: 'timeout',
+        error: 'timed out'
+      });
+      const match = connectionStore.findConnectionStateForProfile({
+        transportKind: 'ssh',
+        hostname: 'example'
+      });
+      expect(match).toBeDefined();
+      expect(match!.connectionKey).toBe('alice@example:22');
+      expect(match!.state.failureReason).toBe('timeout');
+    });
+
+    it('preserves `since` across same-state re-emissions but resets on transition', () => {
+      emit('connection:stateChanged', {
+        connectionKey: 'Ubuntu',
+        state: 'connecting'
+      });
+      const first = connectionStore.getConnectionState('Ubuntu')!.since!;
+
+      // Same-state re-emit preserves `since`.
+      emit('connection:stateChanged', {
+        connectionKey: 'Ubuntu',
+        state: 'connecting'
+      });
+      expect(connectionStore.getConnectionState('Ubuntu')!.since).toBe(first);
+
+      // Different state transition resets.
+      emit('connection:stateChanged', {
+        connectionKey: 'Ubuntu',
+        state: 'failed',
+        failureReason: 'timeout'
+      });
+      expect(
+        connectionStore.getConnectionState('Ubuntu')!.since
+      ).toBeGreaterThanOrEqual(first);
+    });
+  });
+});

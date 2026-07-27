@@ -1,0 +1,1033 @@
+<script lang="ts">
+  import { onMount, tick, flushSync, getContext } from 'svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { send, on } from '$lib/stores/messages';
+  import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
+  import { getPlaceholder } from '$lib/utils/placeholder';
+  import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
+  import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+
+  // Key combo that focuses the command input (shown as a hint when unfocused).
+  const focusCombo = keybindingsStore.getKeysForAction('command:focus');
+
+  // Prompt context (cwd + git branch). This lives with the input because it IS
+  // the prompt — it's per-session/per-desktop, not global. The status bar used
+  // to show it, which read confusingly as global state across desktops.
+  const promptProcess = $derived(desktopStore.activeForegroundProcess);
+  const promptSm = $derived(
+    promptProcess?.sessionManagerId
+      ? sessionManagerStore.getSessionManager(promptProcess.sessionManagerId)
+      : undefined,
+  );
+  const promptEnv = $derived(environmentStore.getInfo(promptProcess?.sessionId));
+  // cwd comes from the session manager (the runspace that actually runs commands),
+  // kept current by sm:connected + sm:complete and isolated per desktop. The legacy
+  // env context is only a fallback — it's a separate runspace that never sees `cd`,
+  // so reading cwd from it both lags and leaks across desktops.
+  const promptRawCwd = $derived(promptSm?.cwd ?? promptEnv?.cwd);
+  // Collapse $HOME using the session manager's home (known from sm:connected, so the
+  // collapse is stable from first paint) with the legacy env as fallback.
+  const promptHome = $derived(promptSm?.env?.home ?? promptEnv?.home);
+  const promptCwd = $derived(
+    !promptRawCwd
+      ? ''
+      : promptHome && promptRawCwd.startsWith(promptHome)
+        ? '~' + promptRawCwd.slice(promptHome.length)
+        : promptRawCwd,
+  );
+  const promptGitBranch = $derived(promptEnv?.gitBranch);
+
+  // Get the execute handler from Terminal context (for /x command interception)
+  const executeHandler = getContext<((command: string) => Promise<boolean>) | undefined>('terminal-execute-handler');
+
+  const overlayManager = getOverlayManager();
+
+  /**
+   * Handle command execution with /x interception.
+   * If the command is a /x command and the handler is available, it will be
+   * handled by the Terminal component. Otherwise, normal execution proceeds.
+   */
+  async function handleExecute(command: string) {
+    // Clear input immediately for instant feedback — don't wait for async resolution
+    desktopStore.setInput('');
+
+    // Check if there's an execute handler that wants to intercept this command
+    if (executeHandler) {
+      const handled = await executeHandler(command);
+      if (handled) {
+        // Command was handled (e.g., /x command for PTY mode)
+        return;
+      }
+    }
+
+    // Normal execution — pass bash mode preference from the active desktop overlay.
+    // If no overlay exists (no active desktop), default to false (pure PowerShell)
+    // rather than silently enabling bash transpilation.
+    const bashMode = overlayManager.activeOverlay?.bashMode ?? false;
+    desktopStore.execute(command, bashMode);
+  }
+
+  let inputElement: HTMLTextAreaElement;
+  let wasExecuting = $state(false);
+  let inputFocused = $state(false);
+
+  // Completion state
+  let completions = $state<CompletionItem[]>([]);
+  let completionResult = $state<CompletionResult | null>(null);
+  let selectedIndex = $state(-1);
+  let showDropdown = $state(false);
+  let phantomText = $state('');
+  let pendingRequestId = $state<string | null>(null);
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // PsBash runtime module status — queried per session
+  let psBashLoaded = $state(true);
+  let psBashError = $state<string | null>(null);
+
+  // Clear completions and cancel debounce when desktop becomes hidden
+  const desktopLifecycle = getDesktopLifecycle();
+  desktopLifecycle?.onHide(() => {
+    if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+    clearCompletions();
+  });
+
+  // Refocus input when command execution completes
+  $effect(() => {
+    const isExecuting = desktopStore.isExecuting;
+    if (wasExecuting && !isExecuting) {
+      // Command just finished - refocus input
+      tick().then(() => inputElement?.focus());
+    }
+    wasExecuting = isExecuting;
+  });
+
+  // Auto-focus input when session becomes ready (e.g. after WSL/SSH connects)
+  let wasSessionReady = $state(false);
+  $effect(() => {
+    const ready = desktopStore.isSessionReady;
+    if (!wasSessionReady && ready) {
+      tick().then(() => inputElement?.focus());
+      // Query PsBash status when session becomes ready
+      const sid = desktopStore.activeSessionId;
+      if (sid) send('bashMode:status', { sessionId: sid });
+    }
+    wasSessionReady = ready;
+  });
+
+  // Listen for completion results
+  onMount(() => {
+    const unsubscribe = on<CompletionsResultPayload>('completions:result', (payload) => {
+      // Only process if this is the response we're waiting for
+      if (payload.requestId !== pendingRequestId) return;
+      pendingRequestId = null;
+
+      if (payload.result && payload.result.completions.length > 0) {
+        const currentInput = desktopStore.inputBuffer;
+        const { replacementIndex, replacementLength } = payload.result;
+
+        // Validate replacement range against current input — the user may have
+        // typed more since the request was sent, making the offsets stale.
+        if (isStaleReplacement(replacementIndex, replacementLength, currentInput)) {
+          flushSync(() => clearCompletions());
+          return;
+        }
+
+        // flushSync required: this callback fires from a WebSocket message
+        // handler (outside Svelte's event system), so $state updates won't
+        // propagate to the DOM without an explicit flush.
+        flushSync(() => {
+          completionResult = payload.result;
+          completions = payload.result!.completions;
+          selectedIndex = -1;
+          updatePhantomText();
+          if (payload.result!.completions.length > 1) {
+            showDropdown = true;
+          }
+        });
+      } else {
+        flushSync(() => clearCompletions());
+      }
+    });
+
+    const unsubBashStatus = on<{ loaded: boolean; error?: string | null }>('bashMode:status', (payload) => {
+      flushSync(() => {
+        psBashLoaded = payload.loaded;
+        psBashError = payload.error ?? null;
+      });
+    });
+
+    // Query PsBash module status for the current session
+    if (desktopStore.activeSessionId) {
+      send('bashMode:status', { sessionId: desktopStore.activeSessionId });
+    }
+
+    inputElement?.focus();
+
+    return () => {
+      unsubscribe();
+      unsubBashStatus();
+      if (debounceTimer) clearTimeout(debounceTimer);
+    };
+  });
+
+  function updatePhantomText() {
+    if (!completionResult || completions.length === 0) {
+      phantomText = '';
+      return;
+    }
+
+    const input = desktopStore.inputBuffer;
+    const cursorPos = inputElement?.selectionStart ?? input.length;
+    const displayIndex = selectedIndex >= 0 ? selectedIndex : 0;
+    const completion = completions[displayIndex];
+
+    // Calculate what the completed text would look like
+    const before = input.slice(0, completionResult.replacementIndex);
+    const after = input.slice(completionResult.replacementIndex + completionResult.replacementLength);
+    const completedInput = before + completion.completionText + after;
+
+    // Phantom text is everything after current cursor position
+    if (completedInput.length > cursorPos) {
+      // Show the part of completion that extends beyond current input
+      const suffix = completedInput.slice(cursorPos);
+      phantomText = suffix;
+    } else {
+      phantomText = '';
+    }
+  }
+
+  function isStaleReplacement(replacementIndex: number, replacementLength: number, input: string): boolean {
+    return replacementIndex + replacementLength > input.length;
+  }
+
+  function clearCompletions() {
+    completions = [];
+    completionResult = null;
+    selectedIndex = -1;
+    showDropdown = false;
+    phantomText = '';
+    // Cancel any pending request so stale results don't appear
+    pendingRequestId = null;
+  }
+
+  function requestCompletions() {
+    const input = desktopStore.inputBuffer;
+    const cursorPos = inputElement?.selectionStart ?? input.length;
+
+    if (!input.trim()) {
+      clearCompletions();
+      return;
+    }
+
+    // Slash command completions are handled locally (no backend round-trip)
+    const trimmed = input.trim();
+    if (trimmed.startsWith('/') && !trimmed.includes(' ')) {
+      const matches = getSlashCommandCompletions(trimmed);
+      if (matches.length > 0) {
+        flushSync(() => {
+          completionResult = {
+            replacementIndex: 0,
+            replacementLength: trimmed.length,
+            completions: matches.map(m => ({
+              completionText: m.name + ' ',
+              listItemText: m.name,
+              resultType: 'command',
+              toolTip: m.description,
+            })),
+          };
+          completions = completionResult.completions;
+          selectedIndex = -1;
+          updatePhantomText();
+          if (completions.length > 1) {
+            showDropdown = true;
+          }
+        });
+      } else {
+        flushSync(() => clearCompletions());
+      }
+      return;
+    }
+
+    const requestId = crypto.randomUUID();
+    pendingRequestId = requestId;
+
+    send('sm:completions', {
+      input,
+      cursorPosition: cursorPos,
+      requestId,
+      // sm:* calls route through the bridge registry keyed by sessionManagerId.
+      // activeSessionId is the process .sessionId (a different id space on remote
+      // channels) and would miss the registry → fall back to the local bridge.
+      sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId
+    });
+  }
+
+  function applyCompletion(index: number = selectedIndex >= 0 ? selectedIndex : 0) {
+    if (!completionResult || completions.length === 0) return;
+
+    const completion = completions[index];
+    const input = desktopStore.inputBuffer;
+    const { replacementIndex, replacementLength } = completionResult;
+
+    // Guard: don't apply if the input has changed and offsets are stale
+    if (isStaleReplacement(replacementIndex, replacementLength, input)) {
+      clearCompletions();
+      return;
+    }
+
+    const before = input.slice(0, replacementIndex);
+    const after = input.slice(replacementIndex + replacementLength);
+    const newInput = before + completion.completionText + after;
+
+    desktopStore.setInput(newInput);
+    clearCompletions();
+
+    // Set cursor position after the inserted completion
+    tick().then(() => {
+      const newCursorPos = before.length + completion.completionText.length;
+      inputElement?.setSelectionRange(newCursorPos, newCursorPos);
+    });
+  }
+
+  function handleKeyDown(event: KeyboardEvent) {
+    // Tab completion handling
+    if (event.key === 'Tab') {
+      event.preventDefault(); // Always prevent browser tab navigation
+
+      // Cancel any pending debounce so we don't race two completion requests
+      // against the backend session lock (non-blocking Wait(0) rejects the
+      // second request, returning a null result that clears the UI).
+      if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+
+      if (completions.length > 0) {
+        // Apply selected completion (works for single or multiple)
+        applyCompletion();
+      } else if (desktopStore.inputBuffer.trim()) {
+        // Only request completions if there's input
+        requestCompletions();
+      }
+      return;
+    }
+
+    // Ctrl+Space as alternative completion trigger (common in IDEs)
+    if (event.key === ' ' && event.ctrlKey) {
+      event.preventDefault();
+      if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+      if (completions.length > 0) {
+        showDropdown = true;
+      } else if (desktopStore.inputBuffer.trim()) {
+        requestCompletions();
+      }
+      return;
+    }
+
+    // Right arrow at end of input accepts phantom completion
+    if (event.key === 'ArrowRight' && phantomText) {
+      const cursorPos = inputElement?.selectionStart ?? 0;
+      const inputLen = desktopStore.inputBuffer.length;
+      if (cursorPos === inputLen) {
+        event.preventDefault();
+        applyCompletion();
+        return;
+      }
+    }
+
+    // Escape to close dropdown and clear completions
+    if (event.key === 'Escape') {
+      if (completions.length > 0 || showDropdown) {
+        event.preventDefault();
+        clearCompletions();
+        return;
+      }
+    }
+
+    // Navigate completions with arrow keys when dropdown is open
+    if (showDropdown && completions.length > 1) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        selectedIndex = selectedIndex < completions.length - 1 ? selectedIndex + 1 : -1;
+        updatePhantomText();
+        scrollSelectedIntoView();
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        selectedIndex = selectedIndex < 0 ? completions.length - 1 : selectedIndex - 1;
+        updatePhantomText();
+        scrollSelectedIntoView();
+        return;
+      }
+    }
+
+    switch (event.key) {
+      case 'Enter':
+        if (!event.shiftKey) {
+          event.preventDefault();
+          // Read command from DOM element directly — Svelte $derived may lag
+          // behind programmatic fills (e.g. Playwright fill()) that update the
+          // store in the same event loop tick as the keydown.
+          const currentInput = inputElement?.value ?? desktopStore.inputBuffer;
+          // Only apply completion if user explicitly selected one (arrow keys / mouse)
+          if (showDropdown && selectedIndex >= 0 && completionResult) {
+            const completion = completions[selectedIndex];
+            const { replacementIndex, replacementLength } = completionResult;
+            // Guard: if input changed and offsets are stale, just execute as-is
+            if (isStaleReplacement(replacementIndex, replacementLength, currentInput)) {
+              clearCompletions();
+              handleExecute(currentInput);
+            } else {
+              const completedCommand = currentInput.slice(0, replacementIndex) + completion.completionText + currentInput.slice(replacementIndex + replacementLength);
+              clearCompletions();
+              handleExecute(completedCommand);
+            }
+          } else {
+            clearCompletions();
+            handleExecute(currentInput);
+          }
+        }
+        break;
+
+      case 'ArrowUp':
+        if (!showDropdown) {
+          // Only navigate history when cursor is on the first line
+          const upPos = inputElement?.selectionStart ?? 0;
+          const textBeforeCursorUp = desktopStore.inputBuffer.slice(0, upPos);
+          if (!textBeforeCursorUp.includes('\n')) {
+            event.preventDefault();
+            clearCompletions();
+            desktopStore.navigateHistory('up');
+          }
+        }
+        break;
+
+      case 'ArrowDown':
+        if (!showDropdown) {
+          // Only navigate history when cursor is on the last line
+          const downPos = inputElement?.selectionStart ?? 0;
+          const textAfterCursorDown = desktopStore.inputBuffer.slice(downPos);
+          if (!textAfterCursorDown.includes('\n')) {
+            event.preventDefault();
+            clearCompletions();
+            desktopStore.navigateHistory('down');
+          }
+        }
+        break;
+
+      case 'ArrowLeft':
+      case 'Home':
+      case 'End':
+        // Clear completions when moving cursor
+        if (completions.length > 0) {
+          clearCompletions();
+        }
+        break;
+
+      case 'c':
+        if (event.ctrlKey && desktopStore.isExecuting) {
+          event.preventDefault();
+          desktopStore.cancel();
+        }
+        break;
+    }
+  }
+
+  function scrollSelectedIntoView() {
+    tick().then(() => {
+      const dropdown = document.querySelector('.completion-dropdown');
+      const selected = dropdown?.querySelector('.completion-item.selected');
+      selected?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function handleInput(event: Event) {
+    const target = event.target as HTMLTextAreaElement;
+    const value = target.value;
+    desktopStore.setInput(value);
+
+    // Clear existing completions on input change
+    clearCompletions();
+
+    // Debounce completion requests for phantom text as you type
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      // Use current store value instead of stale closure
+      if (desktopStore.inputBuffer.trim()) {
+        requestCompletions();
+      }
+    }, 150);
+  }
+
+  function handleCompletionClick(index: number) {
+    applyCompletion(index);
+    inputElement?.focus();
+  }
+
+  function isPipelineCompletion(item: CompletionItem): boolean {
+    return item.completionKind != null && item.completionKind.startsWith('pipeline');
+  }
+
+  function isHistoryCompletion(item: CompletionItem): boolean {
+    return item.completionKind === 'history';
+  }
+
+  function getCompletionIcon(resultType: string): string {
+    switch (resultType) {
+      case 'command': return '⌘';
+      case 'providerItem': return '📄';
+      case 'providerContainer': return '📁';
+      case 'property': return '◇';
+      case 'method': return 'ƒ';
+      case 'parameterName': return '-';
+      case 'parameterValue': return '=';
+      case 'variable': return '$';
+      case 'namespace': return '::';
+      case 'type': return '◊';
+      case 'keyword': return '⟡';
+      case 'pipelineFilter': return '{?}';
+      case 'pipelineProperty': return '.P';
+      case 'pipelineSort': return '↕';
+      case 'pipelineForEach': return '{%}';
+      case 'history': return '↺';
+      default: return '·';
+    }
+  }
+
+  function getCompletionKindLabel(kind: string | undefined): string {
+    switch (kind) {
+      case 'pipelineFilter': return 'filters';
+      case 'pipelineProperty': return 'properties';
+      case 'pipelineSort': return 'sort keys';
+      case 'pipelineForEach': return 'transforms';
+      case 'history': return 'history';
+      default: return 'suggestions';
+    }
+  }
+
+  // Group completions: smart pipeline completions first, then history, then native
+  function getGroupedCompletions(): {
+    smartGroup: { typeName: string; kindLabel: string; items: { item: CompletionItem; globalIndex: number }[] } | null;
+    historyGroup: { items: { item: CompletionItem; globalIndex: number }[] } | null;
+    nativeItems: { item: CompletionItem; globalIndex: number }[];
+  } {
+    const smart: { item: CompletionItem; globalIndex: number }[] = [];
+    const history: { item: CompletionItem; globalIndex: number }[] = [];
+    const native: { item: CompletionItem; globalIndex: number }[] = [];
+    let typeName = '';
+    let completionKind: string | undefined;
+
+    for (let i = 0; i < completions.length; i++) {
+      const item = completions[i];
+      if (isPipelineCompletion(item)) {
+        smart.push({ item, globalIndex: i });
+        if (!typeName && item.sourceTypeName) {
+          typeName = item.sourceTypeName;
+        }
+        if (!completionKind && item.completionKind) {
+          completionKind = item.completionKind;
+        }
+      } else if (isHistoryCompletion(item)) {
+        history.push({ item, globalIndex: i });
+      } else {
+        native.push({ item, globalIndex: i });
+      }
+    }
+
+    return {
+      smartGroup: smart.length > 0 ? { typeName: typeName || 'Pipeline', kindLabel: getCompletionKindLabel(completionKind), items: smart } : null,
+      historyGroup: history.length > 0 ? { items: history } : null,
+      nativeItems: native
+    };
+  }
+
+  const bashMode = $derived(overlayManager.activeOverlay?.bashMode ?? false);
+  const bashWarning = $derived(bashMode && !psBashLoaded);
+
+  function toggleBashMode() {
+    const overlay = overlayManager.activeOverlay;
+    if (overlay) {
+      overlay.bashMode = !overlay.bashMode;
+    }
+    inputElement?.focus();
+  }
+
+  // Expose focus method for external callers
+  export function focus() {
+    inputElement?.focus();
+  }
+</script>
+
+<div class="command-input" data-ready={desktopStore.activeSessionId ? '' : undefined}>
+  <button
+    class="mode-toggle"
+    class:bash-active={bashMode}
+    class:bash-warning={bashWarning}
+    onclick={toggleBashMode}
+    title={bashWarning ? `PsBash module failed to load: ${psBashError ?? 'unknown error'}` : bashMode ? 'Bash mode ON — click to switch to pure PowerShell' : 'PowerShell mode — click to enable bash transpilation'}
+  >
+    {bashMode ? 'bash' : 'PS'}
+  </button>
+  {#if !desktopStore.isSessionReady && desktopStore.connectionStatus}
+    <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
+      <span class="connecting-dot"></span>
+    </span>
+  {:else}
+    {#if promptCwd}
+      <span class="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
+    {/if}
+    {#if promptGitBranch}
+      <span class="prompt-git" title="git branch">&#x2387; {promptGitBranch}</span>
+    {/if}
+    <span class="prompt">$</span>
+  {/if}
+  <div class="input-wrapper">
+    <div class="input-overlay" aria-hidden="true">
+      <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
+    </div>
+    <textarea
+      bind:this={inputElement}
+      class="input"
+      rows="1"
+      value={desktopStore.inputBuffer}
+      oninput={handleInput}
+      onkeydown={handleKeyDown}
+      onfocus={() => { inputFocused = true; }}
+      onblur={() => { inputFocused = false; setTimeout(() => showDropdown = false, 150); }}
+      disabled={!desktopStore.isSessionReady}
+      placeholder={getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length)}
+      spellcheck="false"
+      autocomplete="off"
+      autocapitalize="off"
+      class:connecting={!desktopStore.isSessionReady && desktopStore.connectionStatus}
+    ></textarea>
+  </div>
+
+  {#if !inputFocused && focusCombo && desktopStore.isSessionReady}
+    <button
+      type="button"
+      class="focus-hint"
+      title="Focus command input"
+      onclick={() => inputElement?.focus()}
+    >
+      <kbd>{focusCombo}</kbd>
+      <span class="focus-hint-label">to focus</span>
+    </button>
+  {/if}
+
+  {#if showDropdown && completions.length > 1}
+    {@const grouped = getGroupedCompletions()}
+    <div class="completion-dropdown" role="listbox">
+      {#if grouped.smartGroup}
+        <div class="completion-group-header">
+          <span class="group-type-badge">{grouped.smartGroup.typeName}</span>
+          <span class="group-label">{grouped.smartGroup.kindLabel}</span>
+        </div>
+        {#each grouped.smartGroup.items as { item, globalIndex }}
+          <button
+            type="button"
+            class="completion-item smart-completion"
+            class:selected={globalIndex === selectedIndex}
+            role="option"
+            aria-selected={globalIndex === selectedIndex}
+            title={item.toolTip || ''}
+            onclick={() => handleCompletionClick(globalIndex)}
+            onmouseenter={() => { selectedIndex = globalIndex; updatePhantomText(); }}
+          >
+            <span class="completion-icon smart-icon">{getCompletionIcon(item.resultType)}</span>
+            <span class="completion-text">{item.listItemText}</span>
+            <span class="completion-type">{item.sourceTypeName || item.resultType}</span>
+          </button>
+        {/each}
+        {#if grouped.historyGroup || grouped.nativeItems.length > 0}
+          <div class="completion-separator"></div>
+        {/if}
+      {/if}
+      {#if grouped.historyGroup}
+        <div class="completion-group-header">
+          <span class="group-type-badge history-badge">↺</span>
+          <span class="group-label">history</span>
+        </div>
+        {#each grouped.historyGroup.items as { item, globalIndex }}
+          <button
+            type="button"
+            class="completion-item history-completion"
+            class:selected={globalIndex === selectedIndex}
+            role="option"
+            aria-selected={globalIndex === selectedIndex}
+            title={item.toolTip || ''}
+            onclick={() => handleCompletionClick(globalIndex)}
+            onmouseenter={() => { selectedIndex = globalIndex; updatePhantomText(); }}
+          >
+            <span class="completion-icon history-icon">↺</span>
+            <span class="completion-text">{item.listItemText}</span>
+            <span class="completion-type">history</span>
+          </button>
+        {/each}
+        {#if grouped.nativeItems.length > 0}
+          <div class="completion-separator"></div>
+        {/if}
+      {/if}
+      {#each grouped.nativeItems as { item, globalIndex }}
+        <button
+          type="button"
+          class="completion-item"
+          class:selected={globalIndex === selectedIndex}
+          role="option"
+          aria-selected={globalIndex === selectedIndex}
+          title={item.toolTip || ''}
+          onclick={() => handleCompletionClick(globalIndex)}
+          onmouseenter={() => { selectedIndex = globalIndex; updatePhantomText(); }}
+        >
+          <span class="completion-icon">{getCompletionIcon(item.resultType)}</span>
+          <span class="completion-text">{item.listItemText}</span>
+          <span class="completion-type">{item.resultType}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .command-input {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm) var(--spacing-md);
+    background-color: var(--bg-secondary);
+    border-top: 1px solid var(--border-color);
+    position: relative;
+  }
+
+  .prompt {
+    color: var(--accent-green);
+    white-space: nowrap;
+    font-size: 0.9em;
+    /* Align prompt with first line of textarea */
+    padding-top: var(--spacing-xs);
+    line-height: 1.4;
+  }
+
+  /* cwd + git branch are part of the prompt: per-session context shown inline
+     before the `$`, truncated so a deep path never crowds out the input. */
+  .prompt-cwd {
+    color: var(--accent-blue);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 32ch;
+    font-size: 0.9em;
+    padding-top: var(--spacing-xs);
+    line-height: 1.4;
+    flex-shrink: 0;
+  }
+
+  .prompt-git {
+    color: var(--accent-orange);
+    white-space: nowrap;
+    font-size: 0.9em;
+    padding-top: var(--spacing-xs);
+    line-height: 1.4;
+    flex-shrink: 0;
+  }
+
+  /* Hint shown when the command input is not focused: the key combo to focus it. */
+  .focus-hint {
+    position: absolute;
+    top: 50%;
+    right: var(--spacing-md);
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background-color: var(--bg-tertiary);
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 0.75em;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.15s ease, color 0.15s ease;
+  }
+
+  .focus-hint:hover {
+    opacity: 1;
+    color: var(--fg-primary);
+  }
+
+  .focus-hint kbd {
+    padding: 1px 5px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background-color: var(--bg-secondary);
+    color: var(--fg-secondary);
+    font-size: 0.95em;
+    line-height: 1.3;
+  }
+
+  .focus-hint-label {
+    white-space: nowrap;
+  }
+
+  .mode-toggle {
+    padding: 1px 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    background-color: transparent;
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 0.7em;
+    cursor: pointer;
+    white-space: nowrap;
+    line-height: 1.4;
+    margin-top: var(--spacing-xs);
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .mode-toggle:hover {
+    color: var(--fg-primary);
+    border-color: var(--fg-muted);
+  }
+
+  .mode-toggle.bash-active {
+    color: var(--accent-orange);
+    border-color: var(--accent-orange);
+  }
+
+  .mode-toggle.bash-warning {
+    color: var(--intent-error);
+    border-color: var(--intent-error);
+  }
+
+  .input-wrapper {
+    flex: 1;
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+  }
+
+  .input-overlay {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    pointer-events: none;
+    overflow: hidden;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+
+  .input-mirror {
+    color: transparent;
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    padding: var(--spacing-xs) 0;
+    line-height: 1.4;
+  }
+
+  .phantom-text {
+    color: var(--fg-muted);
+    opacity: 0.5;
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+
+  .input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    line-height: 1.4;
+    outline: none;
+    padding: var(--spacing-xs) 0;
+    position: relative;
+    z-index: 1;
+    resize: none;
+    field-sizing: content;
+    max-height: calc(1.4em * 10);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--fg-muted) transparent;
+  }
+
+  .input::placeholder {
+    color: var(--fg-muted);
+  }
+
+  .input.connecting::placeholder {
+    color: var(--accent-blue);
+    opacity: 0.9;
+    animation: connecting-text 2s ease-in-out infinite;
+  }
+
+  .input:disabled {
+    opacity: 1;
+    cursor: wait;
+  }
+
+  /* Connecting prompt animation */
+  .connecting-prompt {
+    display: flex;
+    align-items: center;
+    padding-top: var(--spacing-xs);
+  }
+
+  .connecting-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--accent-blue);
+    animation: connecting-pulse 1.5s ease-in-out infinite;
+  }
+
+  @keyframes connecting-pulse {
+    0%, 100% {
+      opacity: 0.4;
+      transform: scale(0.85);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-blue) 40%, transparent);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1);
+      box-shadow: 0 0 6px 2px color-mix(in srgb, var(--accent-blue) 30%, transparent);
+    }
+  }
+
+  @keyframes connecting-text {
+    0%, 100% { opacity: 0.6; }
+    50% { opacity: 1; }
+  }
+
+  .completion-dropdown {
+    position: absolute;
+    bottom: 100%;
+    left: 0;
+    right: 0;
+    max-height: 200px;
+    overflow-y: auto;
+    background-color: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    box-shadow: 0 -4px 12px var(--scrim-overlay);
+    z-index: 100;
+    margin-bottom: 4px;
+  }
+
+  .completion-item {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
+    font-size: calc(var(--font-size) * 0.9);
+    cursor: pointer;
+    transition: background-color 0.1s;
+  }
+
+  .completion-item:hover,
+  .completion-item.selected {
+    background-color: var(--bg-secondary);
+  }
+
+  .completion-icon {
+    width: 1.5em;
+    text-align: center;
+    color: var(--accent-blue);
+    flex-shrink: 0;
+  }
+
+  .completion-text {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .completion-type {
+    color: var(--fg-muted);
+    font-size: 0.8em;
+    flex-shrink: 0;
+  }
+
+  /* Smart pipeline completion styles */
+  .completion-group-header {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    background-color: color-mix(in srgb, var(--accent-blue) 8%, var(--bg-primary));
+    border-bottom: 1px solid var(--border-color);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+
+  .group-type-badge {
+    font-size: 0.75em;
+    font-weight: 600;
+    color: var(--accent-blue);
+    background: color-mix(in srgb, var(--accent-blue) 15%, var(--bg-secondary));
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-family: var(--font-mono);
+  }
+
+  .group-label {
+    font-size: 0.75em;
+    color: var(--fg-muted);
+  }
+
+  .smart-completion {
+    border-left: 2px solid var(--accent-blue);
+  }
+
+  .smart-completion .completion-icon,
+  .smart-icon {
+    color: var(--accent-cyan);
+  }
+
+  .smart-completion .completion-type {
+    color: var(--accent-blue);
+    opacity: 0.8;
+  }
+
+  /* History completion styles */
+  .history-completion {
+    border-left: 2px solid var(--intent-warning);
+  }
+
+  .history-icon {
+    color: var(--intent-warning);
+  }
+
+  .history-badge {
+    color: var(--intent-warning);
+    background: color-mix(in srgb, var(--intent-warning) 15%, var(--bg-secondary));
+  }
+
+  .history-completion .completion-type {
+    color: var(--intent-warning);
+    opacity: 0.8;
+  }
+
+  .completion-separator {
+    height: 1px;
+    background-color: var(--border-color);
+    margin: 2px 0;
+  }
+</style>

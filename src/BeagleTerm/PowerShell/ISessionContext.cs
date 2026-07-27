@@ -1,0 +1,145 @@
+using BeagleTerm.App;
+using BeagleTerm.PowerShell.Types;
+
+namespace BeagleTerm.PowerShell;
+
+/// <summary>
+/// Abstraction over a session that can execute commands and provide environment info.
+/// Implemented by BridgeSessionContext via session bridges.
+/// </summary>
+public interface ISessionContext : IDisposable
+{
+    /// <summary>
+    /// Unique session identifier.
+    /// </summary>
+    string Id { get; }
+
+    /// <summary>
+    /// Hostname label for the session (e.g., "devbox", "Ubuntu", "remote").
+    /// </summary>
+    string? Host { get; }
+
+    /// <summary>
+    /// Execute a command, streaming output/object/error callbacks. Returns the command's
+    /// exit code: the real $LASTEXITCODE for a failed native command, 0 on success, -1 when
+    /// cancelled. Callers that don't need the code can simply await and ignore the result.
+    /// </summary>
+    Task<int> ExecuteAsync(
+        string command,
+        Action<OutputBlock> onOutput,
+        Action<ObjectData> onObject,
+        Action<string> onError,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Cancel the currently running command.
+    /// </summary>
+    void Cancel();
+
+    /// <summary>
+    /// Get tab completions for the given input at cursor position.
+    /// </summary>
+    TabCompletionResult? GetCompletions(string input, int cursorPosition,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Get the current working directory.
+    /// </summary>
+    string GetCurrentDirectory();
+
+    /// <summary>
+    /// Get command history entries.
+    /// </summary>
+    IReadOnlyList<HistoryEntry> GetHistory();
+
+    /// <summary>
+    /// Determine whether a command should run in PTY mode or through the PowerShell SDK.
+    /// </summary>
+    bool ShouldUsePty(string command);
+
+    /// <summary>
+    /// Resolve the editor to use for /edit commands.
+    /// Returns the editor executable name and any additional arguments.
+    /// </summary>
+    (string editor, string[] args) ResolveEditor();
+
+    /// <summary>
+    /// Gather environment info (user, hostname, cwd, git branch, etc.) for this session.
+    /// </summary>
+    EnvironmentInfo GetEnvironmentInfo();
+
+    /// <summary>
+    /// Get children of a directory path (for tree expansion).
+    /// </summary>
+    List<ObjectData> GetChildren(string directoryPath);
+
+    /// <summary>
+    /// Get all environment variables from the session.
+    /// </summary>
+    Dictionary<string, string> GetEnvironmentVariables();
+
+    /// <summary>
+    /// Set an environment variable in the session.
+    /// </summary>
+    bool SetEnvironmentVariable(string name, string value);
+
+    /// <summary>
+    /// Delete an environment variable from the session.
+    /// </summary>
+    bool DeleteEnvironmentVariable(string name);
+
+    /// <summary>
+    /// Analyze a command to determine if it might require interactive input.
+    /// Returns detailed analysis including whether PTY mode is recommended.
+    /// </summary>
+    CommandAnalysis AnalyzeCommand(string command);
+
+    /// <summary>
+    /// Attempt to transpile a bash command to PowerShell.
+    /// Returns the transpiled command if successful, or null if the input is not valid bash.
+    /// </summary>
+    string? TranspileBash(string command);
+
+    /// <summary>
+    /// Clear the screen object registry for this session.
+    /// </summary>
+    void ClearScreen();
+
+    /// <summary>
+    /// Probe a file for existence and size. Returns (exists, sizeInBytes, errorMessage).
+    /// </summary>
+    Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+        string path, CancellationToken ct = default);
+
+    /// <summary>
+    /// Read a text file's content, truncating at maxSize bytes if needed.
+    /// Returns (content, truncated, totalSizeInBytes, errorMessage).
+    /// </summary>
+    Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
+        string path, long maxSize, CancellationToken ct = default);
+
+    /// <summary>
+    /// Read a file for editing. Returns (content, isNew, errorMessage).
+    /// If the file does not exist, returns empty content with isNew=true.
+    /// The cwd parameter is used to resolve relative paths.
+    /// </summary>
+    Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+        string path, string? cwd, CancellationToken ct = default);
+
+    /// <summary>
+    /// Write a file for editing. Creates parent directories as needed.
+    /// Returns (success, resolvedPath, errorMessage).
+    /// The cwd parameter is used to resolve relative paths.
+    /// </summary>
+    Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
+        string path, string? cwd, string content, CancellationToken ct = default);
+
+    /// <summary>
+    /// Run a process and capture its output. Returns (stdout, stderr, exitCode).
+    /// Used to execute CLI tools (e.g., git) in the correct environment
+    /// (local or remote via session bridge).
+    /// </summary>
+    Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
+        string command, string arguments, string? workingDirectory = null,
+        CancellationToken ct = default);
+}

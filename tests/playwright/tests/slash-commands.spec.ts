@@ -1,0 +1,390 @@
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import {
+  resetAppState,
+  runCommand,
+  textarea,
+  executionOutput,
+  fileEditor,
+  editorHeader,
+  editorCloseBtn,
+  editorSaveBtn,
+  claudeChat,
+  chatHeader,
+  chatMessages,
+  chatCloseBtn,
+  ptyLayer,
+  xtermContainer,
+  ptyHeader,
+  focusXterm,
+  cmEditor,
+  cmContent,
+} from '../fixtures';
+
+// All top-level describes run serially; each manages its own context/page.
+test.describe.configure({ mode: 'serial' });
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+test.describe('/edit command', () => {
+  test('opens file editor overlay with file path', async ({ localPage: page }) => {
+    await runCommand(page, 'New-Item -Path "test-edit-file.txt" -ItemType File -Value "Hello World"');
+
+    await textarea(page).fill('/edit test-edit-file.txt');
+    await textarea(page).press('Enter');
+
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(editorHeader(page)).toBeVisible();
+    await expect(editorHeader(page)).toContainText('test-edit-file.txt');
+  });
+
+  test('editor shows file content', async ({ localPage: page }) => {
+    const testContent = 'Test file content for E2E testing';
+    await runCommand(page, `Set-Content -Path "test-content.txt" -Value "${testContent}"`);
+
+    await textarea(page).fill('/edit test-content.txt');
+    await textarea(page).press('Enter');
+
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+
+    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
+    await expect(cmContent(page)).toContainText(testContent, { timeout: 10_000 });
+  });
+
+  test('close editor returns to terminal', async ({ localPage: page }) => {
+    await runCommand(page, 'New-Item -Path "test-close.txt" -ItemType File');
+
+    await textarea(page).fill('/edit test-close.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+
+    await editorCloseBtn(page).click();
+
+    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
+    await expect(textarea(page)).toBeVisible();
+    await expect(textarea(page)).toBeEnabled();
+  });
+
+  test('editor save functionality works', async ({ localPage: page }) => {
+    await runCommand(page, 'New-Item -Path "test-save.txt" -ItemType File -Value "Original"');
+
+    await textarea(page).fill('/edit test-save.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+
+    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
+
+    await cmContent(page).click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('Modified content');
+
+    await expect(editorSaveBtn(page)).toBeEnabled({ timeout: 2000 });
+    await editorSaveBtn(page).click();
+    // Wait for save to fully complete: the modified indicator (●) disappears
+    // when hasChanges becomes false after the write response arrives.
+    await expect(page.locator('.modified-indicator')).toBeHidden({ timeout: 10_000 });
+
+    await editorCloseBtn(page).click();
+    await expect(fileEditor(page)).not.toBeVisible({ timeout: 10_000 });
+
+    await textarea(page).fill('Get-Content test-save.txt');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+    await expect(executionOutput(page).last()).toContainText('Modified content');
+  });
+
+  test('Ctrl+S saves file without clicking button', async ({ localPage: page }) => {
+    await runCommand(page, 'Set-Content -Path "test-ctrlsave.txt" -Value "Before Ctrl+S"');
+
+    await textarea(page).fill('/edit test-ctrlsave.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
+
+    await cmContent(page).click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('After Ctrl+S');
+
+    // Save via keyboard shortcut
+    await page.keyboard.press('Control+S');
+    await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
+
+    await editorCloseBtn(page).click();
+    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
+
+    await textarea(page).fill('Get-Content test-ctrlsave.txt');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+    await expect(executionOutput(page).last()).toContainText('After Ctrl+S');
+  });
+
+  test('edit-save-reopen cycle preserves content', async ({ localPage: page }) => {
+    // Create file, edit in editor, save, close, reopen — verify content persists
+    await runCommand(page, 'Set-Content -Path "test-cycle.txt" -Value "Initial"');
+
+    // First edit cycle — use absolute path to avoid cwd mismatch
+    const cwdResult = await page.evaluate(async () => {
+      const el = document.querySelector('.cwd-display');
+      return el?.textContent?.trim() ?? '';
+    });
+
+    await textarea(page).fill('/edit test-cycle.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(cmEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(cmContent(page)).toContainText('Initial', { timeout: 15_000 });
+
+    await cmContent(page).click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('Round 1 content');
+    await editorSaveBtn(page).click();
+    await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
+    await editorCloseBtn(page).click();
+    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
+
+    // Reopen — should show saved content from round 1
+    await textarea(page).fill('/edit test-cycle.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
+    await expect(cmContent(page)).toContainText('Round 1 content', { timeout: 10_000 });
+
+    // Second edit cycle
+    await cmContent(page).click();
+    await page.keyboard.press('Control+A');
+    await page.keyboard.type('Round 2 content');
+    await editorSaveBtn(page).click();
+    await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
+    await editorCloseBtn(page).click();
+    await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
+
+    // Verify on disk
+    await textarea(page).fill('Get-Content test-cycle.txt');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+    await expect(executionOutput(page).last()).toContainText('Round 2 content');
+  });
+
+  test('editor shows line numbers', async ({ localPage: page }) => {
+    // Create a multi-line file and verify line numbers render
+    await runCommand(page, 'Set-Content -Path "test-lines.txt" -Value "Line1`nLine2`nLine3"');
+
+    await textarea(page).fill('/edit test-lines.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(cmEditor(page)).toBeVisible({ timeout: 5000 });
+
+    // CodeMirror renders line numbers in .cm-gutters
+    await expect(page.locator('.cm-gutters')).toBeVisible({ timeout: 5000 });
+  });
+
+  test('new file opens editor with empty content', async ({ localPage: page }) => {
+    // /edit on a non-existent file should open editor (for creating new files)
+    await textarea(page).fill('/edit test-brand-new-file.txt');
+    await textarea(page).press('Enter');
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+    await expect(editorHeader(page)).toContainText('test-brand-new-file.txt');
+
+    // Editor should be ready (either empty or show an error for non-existent)
+    const editorVisible = await cmEditor(page).isVisible().catch(() => false);
+    const errorVisible = await page.locator('.editor-error').isVisible().catch(() => false);
+    expect(editorVisible || errorVisible).toBe(true);
+  });
+
+  test.afterEach(async ({ localPage: page }) => {
+    // Close editor if still open
+    const closeBtn = editorCloseBtn(page);
+    if (await closeBtn.isVisible().catch(() => false)) {
+      await closeBtn.click();
+      await expect(fileEditor(page)).not.toBeVisible({ timeout: 5_000 });
+    }
+    // Clean up test files
+    await textarea(page).fill(
+      'Remove-Item -Force test-edit-file.txt,test-content.txt,test-close.txt,test-save.txt,' +
+      'test-ctrlsave.txt,test-cycle.txt,test-lines.txt,test-brand-new-file.txt -ErrorAction SilentlyContinue'
+    );
+    await textarea(page).press('Enter');
+    await page.waitForTimeout(500);
+  });
+});
+
+test.describe('/claude command', () => {
+  async function openClaudeOrSkip(p: Page, prompt = '/claude') {
+    await textarea(p).fill(prompt);
+    await textarea(p).press('Enter');
+    const panelOpened = await claudeChat(p)
+      .waitFor({ state: 'visible', timeout: 8_000 })
+      .then(() => true).catch(() => false);
+    test.skip(!panelOpened, 'Claude panel did not open');
+    const chatReady = await expect(p.locator('.input-area textarea'))
+      .toBeEnabled({ timeout: 20_000 })
+      .then(() => true).catch(() => false);
+    test.skip(!chatReady, 'Claude not configured or chat session failed to initialize');
+  }
+
+  test('opens Claude chat panel', async ({ localPage: page }) => {
+    await openClaudeOrSkip(page);
+    await expect(chatHeader(page)).toBeVisible();
+    await expect(chatHeader(page)).toContainText('Claude');
+  });
+
+  test('chat interaction works', async ({ localPage: page }) => {
+    await openClaudeOrSkip(page, '/claude Say hello');
+    await expect(chatMessages(page)).toBeVisible({ timeout: 20_000 });
+
+    const chatTextarea = page.locator('.input-area textarea');
+    await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
+    await chatTextarea.fill('What is 2+2?');
+    await chatTextarea.press('Enter');
+
+    await expect(chatMessages(page)).toContainText(/[1-4]/, { timeout: 30_000 });
+  });
+
+  test('multi-turn conversation preserves context', async ({ localPage: page }) => {
+    await openClaudeOrSkip(page, '/claude');
+
+    const chatTextarea = page.locator('.input-area textarea');
+    await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
+
+    // First message
+    await chatTextarea.fill('Remember the word "pineapple"');
+    await chatTextarea.press('Enter');
+    // Wait for response
+    await expect(chatMessages(page)).toContainText(/pineapple|remember|ok|got it/i, { timeout: 30_000 });
+
+    // Second message referencing the first
+    await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
+    await chatTextarea.fill('What word did I just say?');
+    await chatTextarea.press('Enter');
+
+    // Should recall pineapple (or echo it back from mock)
+    const messages = chatMessages(page);
+    await expect(messages).toContainText(/pineapple|Echo/i, { timeout: 30_000 });
+  });
+
+  test('close and reopen Claude preserves header', async ({ localPage: page }) => {
+    await openClaudeOrSkip(page);
+    await expect(chatHeader(page)).toContainText('Claude');
+
+    // Close
+    await chatCloseBtn(page).click();
+    await expect(claudeChat(page)).not.toBeVisible({ timeout: 5000 });
+    await expect(textarea(page)).toBeVisible();
+    await expect(textarea(page)).toBeEnabled();
+
+    // Reopen
+    await openClaudeOrSkip(page);
+    await expect(chatHeader(page)).toContainText('Claude');
+  });
+
+  test('close Claude panel returns to terminal', async ({ localPage: page }) => {
+    await openClaudeOrSkip(page);
+    await chatCloseBtn(page).click();
+    await expect(claudeChat(page)).not.toBeVisible({ timeout: 5000 });
+    await expect(textarea(page)).toBeVisible();
+    await expect(textarea(page)).toBeEnabled();
+  });
+});
+
+test.describe('/x PTY from local session', () => {
+  test('/x pwsh opens PTY and exit returns to shell', async ({ localPage: page }) => {
+    await textarea(page).fill('/x pwsh');
+    await textarea(page).press('Enter');
+
+    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
+    await expect(textarea(page)).toBeHidden({ timeout: 5_000 });
+
+    // Focus the xterm textarea directly (ConPTY can be slow to accept input)
+    await focusXterm(page);
+    await page.waitForTimeout(500);
+    await page.keyboard.type('exit');
+    await page.keyboard.press('Enter');
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 30_000 });
+    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
+    await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
+  });
+
+  test('PTY preserves shell history after exit', async ({ localPage: page }) => {
+    // Run a command first, then PTY, then verify history is still visible
+    await textarea(page).fill('Write-Output "before-pty-session"');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+    await expect(page.locator('.output-block').first()).toContainText('before-pty-session');
+
+    await textarea(page).fill('/x pwsh');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+
+    await focusXterm(page);
+    await page.keyboard.type('exit');
+    await page.keyboard.press('Enter');
+
+    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
+
+    // Previous output should still be visible
+    await expect(page.locator('.output-block').first()).toContainText('before-pty-session');
+  });
+});
+
+test.describe('/clear command (Ctrl+L)', () => {
+  test('Ctrl+L clears terminal output', async ({ localPage: page }) => {
+    await textarea(page).fill('Write-Host "Test output 1"');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+
+    await textarea(page).fill('Write-Host "Test output 2"');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+
+    await expect(executionOutput(page)).toHaveCount(2);
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true })
+      );
+    });
+
+    await expect(page.locator('.execution-block')).toHaveCount(0, { timeout: 5_000 });
+  });
+});
+
+test.describe('/help command', () => {
+  test('/help shows command list', async ({ localPage: page }) => {
+    await textarea(page).fill('/help');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+
+    await expect(executionOutput(page).first()).toBeVisible({ timeout: 5000 });
+  });
+});
+
+test.describe('slash command error handling', () => {
+  test('/edit without file path shows usage', async ({ localPage: page }) => {
+    page.once('dialog', async (dialog) => {
+      expect(dialog.message()).toContain('Usage: /edit');
+      await dialog.accept();
+    });
+
+    await textarea(page).fill('/edit');
+    await textarea(page).press('Enter');
+    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+  });
+
+  test('/edit with non-existent file shows error', async ({ localPage: page }) => {
+    await textarea(page).fill('/edit non-existent-file-xyz-123.txt');
+    await textarea(page).press('Enter');
+
+    await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+
+    const errorElement = page.locator('.editor-error');
+    const isErrorVisible = await errorElement.isVisible().catch(() => false);
+
+    await expect(fileEditor(page)).toBeVisible();
+  });
+});

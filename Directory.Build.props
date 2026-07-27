@@ -1,0 +1,34 @@
+<Project>
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetAuditMode>direct</NuGetAuditMode>
+  </PropertyGroup>
+
+  <!--
+    Set IsolatedBuildRoot to an absolute path to keep intermediate and output artifacts
+    away from the normal bin/obj trees. This lets CI and focused test runs build
+    current source even while a locally-running BeagleTerm process holds files
+    in the default output directory.
+  -->
+  <PropertyGroup Condition="'$(IsolatedBuildRoot)' != ''">
+    <_IsolatedBuildRootIsAbsolute>$([System.IO.Path]::IsPathRooted('$(IsolatedBuildRoot)'))</_IsolatedBuildRootIsAbsolute>
+    <_CanonicalCheckoutRoot>$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))))</_CanonicalCheckoutRoot>
+    <_CanonicalIsolatedBuildRoot Condition="'$(_IsolatedBuildRootIsAbsolute)' == 'True'">$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetFullPath('$(IsolatedBuildRoot)'))))</_CanonicalIsolatedBuildRoot>
+    <_CheckoutRootComparison>$(_CanonicalCheckoutRoot)</_CheckoutRootComparison>
+    <_IsolatedRootComparison>$(_CanonicalIsolatedBuildRoot)</_IsolatedRootComparison>
+    <_CheckoutRootComparison Condition="$([System.OperatingSystem]::IsWindows())">$([System.String]::Copy('$(_CanonicalCheckoutRoot)').ToUpperInvariant())</_CheckoutRootComparison>
+    <_IsolatedRootComparison Condition="$([System.OperatingSystem]::IsWindows())">$([System.String]::Copy('$(_CanonicalIsolatedBuildRoot)').ToUpperInvariant())</_IsolatedRootComparison>
+    <!-- Keep the conventional trees excluded after overriding their bases. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin\**;obj\**</DefaultItemExcludes>
+    <BaseIntermediateOutputPath Condition="'$(_CanonicalIsolatedBuildRoot)' != ''">$(_CanonicalIsolatedBuildRoot)obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath Condition="'$(_CanonicalIsolatedBuildRoot)' != ''">$(_CanonicalIsolatedBuildRoot)bin/$(MSBuildProjectName)/</BaseOutputPath>
+  </PropertyGroup>
+
+  <Target Name="ValidateIsolatedBuildRoot" BeforeTargets="PrepareForBuild;Restore"
+          Condition="'$(IsolatedBuildRoot)' != ''">
+    <Error Condition="'$(_IsolatedBuildRootIsAbsolute)' != 'True'"
+           Text="IsolatedBuildRoot must be an absolute path outside the checkout." />
+    <Error Condition="'$(_IsolatedRootComparison)' != '' And $([System.String]::Copy('$(_IsolatedRootComparison)').StartsWith('$(_CheckoutRootComparison)'))"
+           Text="IsolatedBuildRoot must be outside the checkout. Resolved path: $(_CanonicalIsolatedBuildRoot)" />
+  </Target>
+</Project>

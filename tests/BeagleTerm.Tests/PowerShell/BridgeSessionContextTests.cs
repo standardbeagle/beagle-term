@@ -1,0 +1,538 @@
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.PowerShell;
+
+/// <summary>
+/// Fake session bridge for testing BridgeSessionContext without real connections.
+/// </summary>
+internal sealed class FakeBridge : ISessionBridge
+{
+    public string Host => "fake-host";
+
+    public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+#pragma warning disable CS0067 // Event never used -- required by interface
+    public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+#pragma warning restore CS0067
+
+    /// <summary>Requests received by this bridge, for assertion.</summary>
+    public List<(string Method, object? Params)> SentRequests { get; } = [];
+
+    /// <summary>Queue of responses to return for SendRequestAsync calls.</summary>
+    public Queue<JsonRpcResponse> ResponseQueue { get; } = new();
+
+    /// <summary>When set, SendRequestAsync will await this before returning (for timing control).</summary>
+    public TaskCompletionSource? RequestGate { get; set; }
+
+    public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+        CancellationToken ct = default)
+    {
+        SentRequests.Add((method, @params));
+
+        if (RequestGate != null)
+            await RequestGate.Task;
+
+        if (ResponseQueue.Count > 0)
+            return ResponseQueue.Dequeue();
+
+        return new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null);
+    }
+
+    public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+    {
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Fire a notification to simulate incoming server data.</summary>
+    public void SimulateNotification(string method, object @params)
+    {
+        var json = JsonSerializer.Serialize(@params, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+        var element = JsonDocument.Parse(json).RootElement;
+        NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs(method, element));
+    }
+
+    public void Dispose() { }
+}
+
+/// <summary>
+/// Fake bridge manager that returns a pre-configured FakeBridge.
+/// </summary>
+internal sealed class FakeBridgeManager : ISessionBridgeManager
+{
+    public FakeBridge Bridge { get; } = new();
+
+    public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
+    public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+
+    public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config, CancellationToken ct = default,
+        IProgress<ConnectionProgress>? progress = null)
+    {
+        return Task.FromResult<ISessionBridge>(Bridge);
+    }
+
+    public void RemoveBridge(TransportConfig config) { }
+
+    // Suppress unused event warnings -- events required by interface
+    internal void SuppressWarnings()
+    {
+        BridgeReconnected?.Invoke(this, null!);
+        BridgeReconnectFailed?.Invoke(this, null!);
+    }
+}
+
+public class BridgeSessionContextTests : IDisposable
+{
+    private readonly FakeBridgeManager _manager;
+    private readonly WslTransportConfig _wslConfig;
+    private readonly BridgeSessionContext _context;
+
+    public BridgeSessionContextTests()
+    {
+        _manager = new FakeBridgeManager();
+        _wslConfig = new WslTransportConfig { Distro = "Ubuntu" };
+        _context = new BridgeSessionContext(_manager, _wslConfig, "test-session");
+    }
+
+    public void Dispose()
+    {
+        _context.Dispose();
+    }
+
+    [Fact]
+    public void Id_ReturnsSessionId()
+    {
+        Assert.Equal("test-session", _context.Id);
+    }
+
+    [Fact]
+    public void Host_ReturnsDistroForWsl()
+    {
+        Assert.Equal("Ubuntu", _context.Host);
+    }
+
+    [Fact]
+    public void Host_ReturnsHostnameForWorkspace()
+    {
+        var wsConfig = new WorkspaceTransportConfig { Hostname = "devbox.example.com" };
+        using var ctx = new BridgeSessionContext(_manager, wsConfig, "ws-session");
+        Assert.Equal("devbox.example.com", ctx.Host);
+    }
+
+    [Fact]
+    public void Host_ReturnsWslDefaultWhenDistroNull()
+    {
+        var config = new WslTransportConfig { Distro = null };
+        using var ctx = new BridgeSessionContext(_manager, config, "wsl-default");
+        Assert.Equal("WSL", ctx.Host);
+    }
+
+
+    [Fact]
+    public void GetCurrentDirectory_ReturnsDefaultTilde()
+    {
+        Assert.Equal("~", _context.GetCurrentDirectory());
+    }
+
+    [Fact]
+    public void GetHistory_ReturnsEmptyList()
+    {
+        var history = _context.GetHistory();
+        Assert.Empty(history);
+    }
+
+    [Fact]
+    public void ClearScreen_DoesNotThrow()
+    {
+        _context.ClearScreen();
+    }
+
+    [Fact]
+    public void Constructor_ThrowsOnNullBridgeManager()
+    {
+        Assert.Throws<ArgumentNullException>(() => new BridgeSessionContext(null!, _wslConfig, "s1"));
+    }
+
+    [Fact]
+    public void Constructor_ThrowsOnNullConfig()
+    {
+        Assert.Throws<ArgumentNullException>(() => new BridgeSessionContext(_manager, null!, "s1"));
+    }
+
+    [Fact]
+    public void Constructor_ThrowsOnNullSessionId()
+    {
+        Assert.Throws<ArgumentNullException>(() => new BridgeSessionContext(_manager, _wslConfig, null!));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SendsPsExecuteAndStreamsOutput()
+    {
+        var outputs = new List<string>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+
+        // Queue a success response for ps.execute
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
+
+        var executeTask = _context.ExecuteAsync(
+            "Get-Process",
+            o => outputs.Add(o.Content),
+            o => objects.Add(o),
+            e => errors.Add(e));
+
+        // deliberate: yield to let ExecuteAsync subscribe to bridge notifications before SimulateNotification fires
+        await Task.Delay(50);
+
+        // Simulate output notification
+        _manager.Bridge.SimulateNotification("ps.output", new
+        {
+            sessionId = "test-session",
+            output = new { content = "process list", stream = "stdout" }
+        });
+
+        // Simulate object notification
+        _manager.Bridge.SimulateNotification("ps.object", new
+        {
+            sessionId = "test-session",
+            data = new
+            {
+                id = "obj-1",
+                typeName = "Process",
+                displayName = "dotnet",
+                kind = "process",
+                properties = new Dictionary<string, object>()
+            }
+        });
+
+        // Simulate error notification
+        _manager.Bridge.SimulateNotification("ps.error", new
+        {
+            sessionId = "test-session",
+            error = "access denied"
+        });
+
+        // Simulate complete notification with cwd update
+        _manager.Bridge.SimulateNotification("ps.complete", new
+        {
+            sessionId = "test-session",
+            exitCode = 0,
+            cwd = "/home/user/work"
+        });
+
+        await executeTask;
+
+        Assert.Single(outputs);
+        Assert.Contains("process list", outputs[0]);
+        Assert.Single(objects);
+        Assert.Equal("dotnet", objects[0].DisplayName);
+        Assert.Single(errors);
+        Assert.Equal("access denied", errors[0]);
+
+        // CWD should be updated from ps.complete
+        Assert.Equal("/home/user/work", _context.GetCurrentDirectory());
+
+        // Verify ps.execute was sent
+        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.execute");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ReturnsRealExitCode_FromPsComplete()
+    {
+        // The terminal path's client leg: ExecuteAsync must surface the exit code carried by
+        // ps.complete so TerminalExecutionHandler can report a real failure instead of a hardcoded 0.
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
+
+        var executeTask = _context.ExecuteAsync(
+            "git push", _ => { }, _ => { }, _ => { });
+
+        // deliberate: yield to let ExecuteAsync subscribe before SimulateNotification fires
+        await Task.Delay(50);
+
+        _manager.Bridge.SimulateNotification("ps.complete", new
+        {
+            sessionId = "test-session",
+            exitCode = 7,
+            cwd = "/home/user/work"
+        });
+
+        var exitCode = await executeTask;
+        Assert.Equal(7, exitCode);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_FiltersNotificationsBySessionId()
+    {
+        var outputs = new List<string>();
+
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
+
+        var executeTask = _context.ExecuteAsync(
+            "echo test",
+            o => outputs.Add(o.Content),
+            _ => { },
+            _ => { });
+
+        // deliberate: yield to let ExecuteAsync subscribe to bridge notifications before SimulateNotification fires
+        await Task.Delay(50);
+
+        // Notification for a DIFFERENT session -- should be ignored
+        _manager.Bridge.SimulateNotification("ps.output", new
+        {
+            sessionId = "other-session",
+            output = new { content = "wrong session", stream = "stdout" }
+        });
+
+        // Notification for OUR session
+        _manager.Bridge.SimulateNotification("ps.output", new
+        {
+            sessionId = "test-session",
+            output = new { content = "right session", stream = "stdout" }
+        });
+
+        _manager.Bridge.SimulateNotification("ps.complete", new
+        {
+            sessionId = "test-session",
+            exitCode = 0
+        });
+
+        await executeTask;
+
+        Assert.Single(outputs);
+        Assert.Equal("right session", outputs[0]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ReportsErrorWhenRpcFails()
+    {
+        var errors = new List<string>();
+
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "session not found")));
+
+        await _context.ExecuteAsync(
+            "broken",
+            _ => { },
+            _ => { },
+            e => errors.Add(e));
+
+        Assert.Single(errors);
+        Assert.Contains("session not found", errors[0]);
+    }
+
+    [Fact]
+    public async Task Cancel_SendsPsCancelRpc()
+    {
+        // Ensure bridge is initialized first by calling a synchronous method
+        _ = _context.GetCompletions("test", 4);
+
+        _context.Cancel();
+
+        // Cancel fires via Task.Run — wait up to 5s for the background task to
+        // dispatch the RPC without blocking the thread.
+        await EventWaiters.WaitForConditionAsync(
+            () => _manager.Bridge.SentRequests.Any(r => r.Method == "ps.cancel"),
+            timeout: TimeSpan.FromSeconds(5),
+            description: "ps.cancel RPC dispatched after Cancel()");
+
+        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.cancel");
+    }
+
+    [Fact]
+    public void Cancel_DoesNotThrowWhenBridgeNotInitialized()
+    {
+        // Fresh context with no prior bridge use -- Cancel should be a no-op
+        using var freshCtx = new BridgeSessionContext(_manager, _wslConfig, "fresh");
+        freshCtx.Cancel();
+    }
+
+    [Fact]
+    public void GetCompletions_SendsPsGetCompletionsRpc()
+    {
+        var tabResult = new TabCompletionResult
+        {
+            ReplacementIndex = 0,
+            ReplacementLength = 4,
+            Completions = [new TabCompletionItem
+            {
+                CompletionText = "Get-ChildItem",
+                ListItemText = "Get-ChildItem",
+                ResultType = "Command"
+            }]
+        };
+        var resultJson = JsonSerializer.Serialize(tabResult, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
+
+        var result = _context.GetCompletions("Get-", 4);
+
+        Assert.NotNull(result);
+        Assert.Single(result!.Completions);
+        Assert.Equal("Get-ChildItem", result.Completions[0].CompletionText);
+        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.getCompletions");
+    }
+
+    [Fact]
+    public void GetCompletions_ReturnsNullOnError()
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "error")));
+
+        var result = _context.GetCompletions("broken", 6);
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void ShouldUsePty_SendsPsResolveCommandRpc()
+    {
+        var resultJson = """{"recommendPty": true}""";
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
+
+        var result = _context.ShouldUsePty("git status");
+
+        Assert.True(result);
+        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.resolveCommand");
+    }
+
+    [Fact]
+    public void ShouldUsePty_ThrowsOnError_NoSilentPtyFallback()
+    {
+        // LYoRyeFvvAOI: a silent PTY default on bridge error masked the ls misroute bug.
+        // The bridge context must now PROPAGATE the error; only HandlePtyResolveCommand
+        // applies a last-resort PTY default (with the error attached for the frontend).
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "error")));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _context.ShouldUsePty("unknown"));
+        Assert.Contains("ps.resolveCommand failed", ex.Message);
+    }
+
+    [Fact]
+    public void ShouldUsePty_ThrowsWhenResponseMissingRecommendPty()
+    {
+        // A malformed response (no recommendPty) must not silently route to PTY either.
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _context.ShouldUsePty("unknown"));
+        Assert.Contains("recommendPty", ex.Message);
+    }
+
+    [Fact]
+    public void ResolveEditor_SendsPsResolveEditorRpc()
+    {
+        var resultJson = """{"editor": "vim", "args": ["-u", "NONE"]}""";
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
+
+        var (editor, args) = _context.ResolveEditor();
+
+        Assert.Equal("vim", editor);
+        Assert.Equal(["-u", "NONE"], args);
+        Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.resolveEditor");
+    }
+
+    [Fact]
+    public void ResolveEditor_FallsBackToNanoOnError()
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "error")));
+
+        var (editor, args) = _context.ResolveEditor();
+        Assert.Equal("nano", editor);
+        Assert.Empty(args);
+    }
+
+    [Fact]
+    public void GetEnvironmentInfo_ReturnsWslInfo()
+    {
+        var info = _context.GetEnvironmentInfo();
+
+        Assert.Equal(Environment.UserName, info.User);
+        Assert.Equal("Ubuntu", info.Hostname);
+        Assert.Equal("~", info.Cwd);
+        Assert.Equal("~", info.Home);
+        Assert.Equal("Unix", info.Platform);
+        Assert.Equal("7.4", info.PowerShellVersion);
+    }
+
+    [Fact]
+    public void GetEnvironmentInfo_ReturnsWorkspaceInfo()
+    {
+        var wsConfig = new WorkspaceTransportConfig
+        {
+            Hostname = "devbox.example.com",
+            Username = "deploy"
+        };
+        using var ctx = new BridgeSessionContext(_manager, wsConfig, "ws-session");
+
+        var info = ctx.GetEnvironmentInfo();
+
+        Assert.Equal("deploy", info.User);
+        Assert.Equal("devbox.example.com", info.Hostname);
+        Assert.Equal("Unix", info.Platform);
+    }
+
+    [Fact]
+    public async Task GetEnvironmentInfo_ReflectsUpdatedCwd()
+    {
+        // Initially CWD is "~"
+        Assert.Equal("~", _context.GetEnvironmentInfo().Cwd);
+
+        // Execute a command that updates CWD via ps.complete
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
+
+        var task = _context.ExecuteAsync("cd /opt", _ => { }, _ => { }, _ => { });
+        // deliberate: yield to let ExecuteAsync subscribe to bridge notifications before SimulateNotification fires
+        await Task.Delay(50);
+
+        _manager.Bridge.SimulateNotification("ps.complete", new
+        {
+            sessionId = "test-session",
+            exitCode = 0,
+            cwd = "/opt"
+        });
+
+        await task;
+
+        Assert.Equal("/opt", _context.GetEnvironmentInfo().Cwd);
+    }
+
+    [Fact]
+    public void Dispose_IsIdempotent()
+    {
+        _context.Dispose();
+        _context.Dispose(); // Second dispose should not throw
+    }
+
+    [Fact]
+    public async Task Dispose_DoesNotDisposeBridge()
+    {
+        // Initialize bridge by calling a method
+        _ = _context.GetCompletions("test", 4);
+
+        _context.Dispose();
+
+        // Bridge should still be usable (not disposed)
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
+        var response = await _manager.Bridge.SendRequestAsync("test");
+        Assert.False(response.IsError);
+    }
+}

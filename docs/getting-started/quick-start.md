@@ -1,0 +1,122 @@
+---
+id: quick-start
+title: Quick Start
+sidebar_position: 3
+---
+
+# Quick Start Guide
+
+Welcome to BeagleTerm! This guide will help you get up and running quickly.
+
+## Launching BeagleTerm
+
+After installation, launch BeagleTerm:
+
+```bash
+beagle-term
+```
+
+On first launch, you'll see the main terminal interface.
+
+## Basic Terminal Usage
+
+BeagleTerm behaves like a standard terminal with some enhancements.
+
+### Running Commands
+
+```powershell
+# Standard PowerShell commands work as expected
+Get-Process | Select-Object -First 5
+
+# Git commands show rich output
+git status
+git log --oneline -5
+```
+
+### Tab Completion
+
+Press `Tab` for intelligent completion:
+
+- **Command completion**: Type `Get-Proc<Tab>` → `Get-Process`
+- **Parameter completion**: `Get-Process -Name <Tab>`
+- **Pipeline completion**: `Get-Content file.txt | <Tab>`
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl+Shift+C` | Copy selected text |
+| `Ctrl+Shift+V` | Paste from clipboard |
+| `Ctrl+L` | Clear screen |
+| `Ctrl+U` | Clear line before cursor |
+| `Ctrl+K` | Clear line after cursor |
+| `Ctrl+R` | Reverse search history |
+| `F7` | Show command history |
+
+## Switching to PTY Mode
+
+For TUI applications, switch to raw PTY mode:
+
+```powershell
+# Launch a TUI app in PTY mode
+/x htop
+
+# Launch vim
+/x vim
+
+# Return to rich mode
+/exit
+```
+
+## Using AI Features
+
+### Claude CLI Integration
+
+```powershell
+# Start a Claude session
+/claude
+
+# Or use Claude for a single task
+/claude "Review this PowerShell script"
+```
+
+### GitHub Copilot Chat
+
+```powershell
+# Start Copilot chat
+/copilot
+
+# Ask a quick question
+/copilot "How do I filter a collection in PowerShell?"
+```
+
+## Managing Background Jobs
+
+```powershell
+# Start a background job
+Start-Job { while ($true) { Get-Random } } -Name "random"
+
+# List background jobs
+Get-Job
+
+# View output
+Receive-Job -Name "random"
+
+# Stop a job
+Stop-Job -Name "random"
+```
+
+## Widget Interaction
+
+Some commands display interactive widgets:
+
+- **ServerReadyWidget**: Click "Connect" to connect to dev server
+- **StdinPromptWidget**: Enter input and click "Submit"
+- **ProgressWidget**: Monitor long-running operations
+
+## Next Steps
+
+- Explore [Terminal Modes](/features/terminal-modes) to understand rich vs PTY mode
+- Learn about [Smart Completions](/features/smart-completions)
+- Discover [AI Integration](/features/ai-integration)
+- Extend with [Plugins](/plugins/manifest)

@@ -1,0 +1,2 @@
+#!/bin/bash
+exec "/home/dev/work/experimental/beagle-term/tests/BeagleTerm.Tests/Fixtures/mock-claude.sh" "$@"

@@ -1,0 +1,305 @@
+import { flushSync } from 'svelte';
+import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { isRemoteSessionManager } from '$lib/utils/source';
+import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/session-models';
+import { tryTransition } from '$lib/types/session-models';
+
+interface ProcessCreatedPayload {
+  correlationId: string;
+  processId: string;
+  pid: number;
+  sessionManagerId: string;
+}
+
+interface ProcessOutputPayload {
+  processId: string;
+  data: string;
+}
+
+interface ProcessExitedPayload {
+  processId: string;
+  exitCode: number;
+}
+
+
+interface PendingSpawn {
+  sessionManagerId: string;
+  command: string;
+  args?: string[];
+  kind: ProcessKind;
+  cols: number;
+  rows: number;
+}
+
+type OutputCallback = (data: Uint8Array) => void;
+
+function createProcessStore() {
+  let processes = $state<Map<string, ProcessModel>>(new Map());
+  let foregroundProcessId = $state<string | null>(null);
+  let unsubscribes: (() => void)[] = [];
+  const pendingSpawns = new Map<string, PendingSpawn>();
+  const outputListeners = new Map<string, Set<OutputCallback>>();
+
+  function getProcess(id: string): ProcessModel | undefined {
+    return processes.get(id);
+  }
+
+  function getProcessesForSessionManager(sessionManagerId: string): ProcessModel[] {
+    const result: ProcessModel[] = [];
+    for (const proc of processes.values()) {
+      if (proc.sessionManagerId === sessionManagerId) {
+        result.push(proc);
+      }
+    }
+    return result;
+  }
+
+  function spawnProcess(
+    sessionManagerId: string,
+    command: string,
+    cols: number,
+    rows: number,
+    args?: string[]
+  ): string {
+    const correlationId = crypto.randomUUID();
+    pendingSpawns.set(correlationId, {
+      sessionManagerId,
+      command,
+      args,
+      kind: 'pty',
+      cols,
+      rows
+    });
+    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId });
+    return correlationId;
+  }
+
+  function backgroundProcess(processId: string): void {
+    const proc = processes.get(processId);
+    if (!proc) return;
+
+    const newState = tryTransition(proc, 'backgrounded');
+    if (!newState) return;
+
+    const smId = proc.sessionManagerId;
+    send('process:background', smId ? { processId, sessionManagerId: smId } : { processId });
+    updateProcessState(processId, newState);
+
+    if (foregroundProcessId === processId) {
+      selectFallbackForeground(processId);
+    }
+  }
+
+  function foregroundProcess(processId: string): void {
+    const proc = processes.get(processId);
+    if (!proc) return;
+
+    if (proc.state === 'exited') return;
+
+    // Background the current foreground process
+    if (foregroundProcessId && foregroundProcessId !== processId) {
+      const currentFg = processes.get(foregroundProcessId);
+      if (currentFg && currentFg.state === 'running') {
+        updateProcessState(foregroundProcessId, 'backgrounded');
+      }
+    }
+
+    const smId = proc.sessionManagerId;
+    send('process:foreground', smId ? { processId, sessionManagerId: smId } : { processId });
+    flushSync(() => { foregroundProcessId = processId; });
+  }
+
+  function killProcess(processId: string): void {
+    const proc = processes.get(processId);
+    if (!proc) return;
+
+    const smId = proc.sessionManagerId;
+    send('process:kill', smId ? { processId, sessionManagerId: smId } : { processId });
+  }
+
+  function sendInput(processId: string, data: string, sessionManagerId?: string): void {
+    // Session server expects base64-encoded bytes in process.input
+    const bytes = new TextEncoder().encode(data);
+    const base64 = btoa(String.fromCharCode(...bytes));
+    const payload: Record<string, string> = { processId, data: base64 };
+    if (sessionManagerId) payload.sessionManagerId = sessionManagerId;
+    send('process:input', payload);
+  }
+
+  function resizeProcess(processId: string, cols: number, rows: number): void {
+    const smId = processes.get(processId)?.sessionManagerId;
+    send('process:resize', smId ? { processId, cols, rows, sessionManagerId: smId } : { processId, cols, rows });
+  }
+
+  /**
+   * After the GUI↔backend bridge reconnects to a restarted backend, ask the daemon which
+   * of our local processes actually survived. The new backend starts with empty session
+   * tracking while the persistent daemon still holds the live sessions, so without this the
+   * UI would keep showing dead terminals as live and could send keystrokes to IDs the new
+   * backend never heard of. The backend replies by emitting process:exited for any process
+   * the daemon no longer tracks (handled by the existing process:exited path, which flips
+   * the terminal's exited guard). Only LOCAL session managers are reconciled here — remote
+   * (WSL/SSH) reconnect is owned by the workspace reconcile path.
+   */
+  function reconcileLocalSessions(): void {
+    const byManager = new Map<string, string[]>();
+    for (const proc of processes.values()) {
+      const smId = proc.sessionManagerId;
+      if (!smId || proc.state === 'exited') continue;
+      if (isRemoteSessionManager(smId)) continue;
+      const list = byManager.get(smId) ?? [];
+      list.push(proc.id);
+      byManager.set(smId, list);
+    }
+
+    if (byManager.size === 0) return;
+
+    const sessions = [...byManager.entries()].map(([sessionManagerId, processIds]) => ({
+      sessionManagerId,
+      processIds
+    }));
+    send('session:reconcile', { sessions });
+  }
+
+  function onOutput(processId: string, callback: OutputCallback): () => void {
+    if (!outputListeners.has(processId)) {
+      outputListeners.set(processId, new Set());
+    }
+    outputListeners.get(processId)!.add(callback);
+    return () => { outputListeners.get(processId)?.delete(callback); };
+  }
+
+  function updateProcessState(processId: string, state: ProcessModelState): void {
+    const existing = processes.get(processId);
+    if (!existing) return;
+
+    flushSync(() => {
+      const next = new Map(processes);
+      next.set(processId, { ...existing, state });
+      processes = next;
+    });
+  }
+
+  function selectFallbackForeground(excludeId: string): void {
+    let fallback: string | null = null;
+    for (const proc of processes.values()) {
+      if (proc.id !== excludeId && proc.state !== 'exited') {
+        fallback = proc.id;
+      }
+    }
+    flushSync(() => { foregroundProcessId = fallback; });
+  }
+
+  function initialize(): void {
+    cleanup();
+
+    unsubscribes.push(
+      on<ProcessCreatedPayload>('process:spawned', (payload) => {
+        const pending = pendingSpawns.get(payload.correlationId);
+        if (!pending) return;
+        pendingSpawns.delete(payload.correlationId);
+
+        const model: ProcessModel = {
+          id: payload.processId,
+          sessionManagerId: payload.sessionManagerId,
+          pid: payload.pid,
+          kind: pending.kind,
+          command: pending.command,
+          name: pending.command,
+          state: 'running',
+          exitCode: null,
+          cols: pending.cols,
+          rows: pending.rows,
+          history: [],
+          startedAt: new Date().toISOString(),
+          exitedAt: null
+        };
+
+        flushSync(() => {
+          const next = new Map(processes);
+          next.set(payload.processId, model);
+          processes = next;
+        });
+      })
+    );
+
+    unsubscribes.push(
+      on<ProcessOutputPayload>('process:output', (payload) => {
+        const proc = processes.get(payload.processId);
+        if (!proc) return;
+
+        const listeners = outputListeners.get(payload.processId);
+        if (listeners && listeners.size > 0) {
+          // Session server sends output as base64-encoded bytes; decode before
+          // passing to xterm so the terminal receives raw bytes, not base64 text.
+          const bytes = Uint8Array.from(atob(payload.data), (c) => c.charCodeAt(0));
+          listeners.forEach((cb) => cb(bytes));
+        }
+      })
+    );
+
+    unsubscribes.push(
+      on<ProcessExitedPayload>('process:exited', (payload) => {
+        const existing = processes.get(payload.processId);
+        if (!existing) return;
+
+        const newState = tryTransition(existing, 'exited');
+        if (!newState) return;
+
+        flushSync(() => {
+          const next = new Map(processes);
+          next.set(payload.processId, {
+            ...existing,
+            state: newState,
+            exitCode: payload.exitCode,
+            exitedAt: new Date().toISOString()
+          });
+          processes = next;
+        });
+      })
+    );
+
+    // Reconcile against the daemon whenever the backend link comes back after a drop
+    // (a genuine reconnect, not the first connect). See reconcileLocalSessions.
+    unsubscribes.push(
+      onConnectionChange((change) => {
+        if (change.status === 'connected' && change.reconnected) {
+          reconcileLocalSessions();
+        }
+      })
+    );
+  }
+
+  function cleanup(): void {
+    for (const unsub of unsubscribes) {
+      unsub();
+    }
+    unsubscribes = [];
+    processes = new Map();
+    foregroundProcessId = null;
+    pendingSpawns.clear();
+    outputListeners.clear();
+  }
+
+  return {
+    get processes() {
+      return processes;
+    },
+    get foregroundProcessId() {
+      return foregroundProcessId;
+    },
+    getProcess,
+    getProcessesForSessionManager,
+    spawnProcess,
+    backgroundProcess,
+    foregroundProcess,
+    killProcess,
+    sendInput,
+    resizeProcess,
+    onOutput,
+    initialize,
+    cleanup
+  };
+}
+
+export const processStore = createProcessStore();

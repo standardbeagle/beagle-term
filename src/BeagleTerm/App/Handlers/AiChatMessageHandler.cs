@@ -1,0 +1,342 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Copilot;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.App.Handlers;
+
+internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
+{
+    private readonly MessageSender _sender;
+    private readonly SessionManager _sessionManager;
+    private readonly CopilotService _copilotService;
+    private readonly SessionContextManager _contextManager;
+
+    /// <summary>
+    /// Maps sessionId to correlationId so event-based callbacks can include
+    /// the correlationId that the frontend uses to filter session messages.
+    /// Used only for the LOCAL CopilotService path; remote sessions carry the
+    /// correlationId in the forwarded copilot.created notification.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _correlationIds = new();
+
+    /// <summary>
+    /// sessionId -> remote bridge context. Present only for sessions created on a
+    /// non-local channel (WSL/SSH) so follow-up input/close/abort reach the same bridge.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, BridgeSessionContext> _remoteSessions = new();
+
+    /// <summary>
+    /// Bridge contexts we have wired copilot.* notification forwarding on, with the
+    /// handler instance so it can be detached. The bridge survives GUI reconnects, so
+    /// the subscription MUST be reversed on Dispose — see .claude/rules/event-subscriptions.md.
+    /// </summary>
+    private readonly ConcurrentDictionary<BridgeSessionContext, EventHandler<WorkspaceNotificationEventArgs>> _wiredContexts = new();
+    private readonly EventSubscriptionTracker _tracker = new();
+
+    /// <summary>
+    /// Remote SessionServer copilot.* notifications -> frontend copilot:* message types.
+    /// Mirrors the local CopilotService event wiring in EventBridge.WireCopilotEvents so
+    /// remote sessions drive the same UI.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> CopilotNotificationMap =
+        new Dictionary<string, string>
+        {
+            ["copilot.created"] = "copilot:created",
+            ["copilot.delta"] = "copilot:delta",
+            ["copilot.idle"] = "copilot:idle",
+            ["copilot.error"] = "copilot:error",
+            ["copilot.exited"] = "copilot:exited",
+            ["copilot.toolStart"] = "copilot:toolStart",
+            ["copilot.toolComplete"] = "copilot:toolComplete",
+            ["copilot.reasoning"] = "copilot:reasoning",
+            ["copilot.compactionStart"] = "copilot:compactionStart",
+            ["copilot.compactionComplete"] = "copilot:compactionComplete",
+            ["copilot.inputRequest"] = "copilot:inputRequest",
+        };
+
+    public AiChatMessageHandler(
+        MessageSender sender,
+        SessionManager sessionManager,
+        CopilotService copilotService,
+        SessionContextManager contextManager)
+    {
+        _sender = sender;
+        _sessionManager = sessionManager;
+        _copilotService = copilotService;
+        _contextManager = contextManager;
+
+        _tracker.Track(
+            () => _copilotService.SessionCreated += OnCopilotSessionCreated,
+            () => _copilotService.SessionCreated -= OnCopilotSessionCreated);
+    }
+
+    /// <summary>
+    /// Look up and remove the correlationId for a sessionId (one-time use for created events).
+    /// </summary>
+    private string? PopCorrelationId(string sessionId)
+    {
+        _correlationIds.TryRemove(sessionId, out var correlationId);
+        return correlationId;
+    }
+
+    private void OnCopilotSessionCreated(string sessionId)
+    {
+        try
+        {
+            var correlationId = PopCorrelationId(sessionId);
+            _sender.Send("copilot:created", new { sessionId, correlationId });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"Failed to send copilot:created: {ex.Message}");
+        }
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("copilot:create", HandleCopilotCreateAsync);
+        register("copilot:input", HandleCopilotInputAsync);
+        register("copilot:close", HandleCopilotCloseAsync);
+        register("copilot:abort", HandleCopilotAbortAsync);
+        register("copilot:listModels", _ => HandleCopilotListModelsAsync());
+        register("copilot:authStatus", _ => HandleCopilotAuthStatusAsync());
+        register("ai:localFallback", HandleLocalFallbackAsync);
+    }
+
+    /// <summary>
+    /// Resolve the bridge context for a session manager, returning it only when the
+    /// channel is remote (WSL/SSH). Local sessions return null so the in-GUI
+    /// CopilotService path is used (the user opted to keep local unchanged).
+    /// </summary>
+    private BridgeSessionContext? ResolveRemoteContext(string? sessionManagerId)
+    {
+        if (string.IsNullOrEmpty(sessionManagerId))
+            return null;
+
+        if (_contextManager.TryGetContext(sessionManagerId) is not BridgeSessionContext ctx)
+            return null;
+
+        return ctx.ConnectionKey == "local" ? null : ctx;
+    }
+
+    private async Task HandleCopilotCreateAsync(JsonElement payload)
+    {
+        var initialPrompt = payload.TryGetProperty("initialPrompt", out var promptElement)
+            ? promptElement.GetString()
+            : null;
+
+        var model = payload.TryGetProperty("model", out var modelElement)
+            ? modelElement.GetString()
+            : null;
+
+        var correlationId = payload.TryGetProperty("correlationId", out var corrElement)
+            ? corrElement.GetString()
+            : null;
+
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smElement)
+            ? smElement.GetString()
+            : null;
+
+        var sessionId = Guid.NewGuid().ToString();
+        var remote = ResolveRemoteContext(sessionManagerId);
+
+        if (remote is not null)
+        {
+            try
+            {
+                EnsureCopilotForwarding(remote);
+                _remoteSessions[sessionId] = remote;
+
+                string? systemContext = null;
+                try { systemContext = $"Current working directory: {remote.GetCurrentDirectory()}"; }
+                catch { /* Non-critical */ }
+
+                await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt);
+            }
+            catch (Exception ex)
+            {
+                _remoteSessions.TryRemove(sessionId, out _);
+                // Surface a typed failure so the frontend can offer "Run locally instead?".
+                _sender.Send("copilot:bridgeFailed", new { correlationId, provider = "copilot", reason = ex.Message });
+            }
+            return;
+        }
+
+        // Local channel: in-GUI Copilot SDK.
+        if (correlationId != null)
+            _correlationIds[sessionId] = correlationId;
+
+        try
+        {
+            await _copilotService.CreateSessionAsync(initialPrompt, GetLocalSystemContext(), model, sessionId);
+        }
+        catch (Exception ex)
+        {
+            _correlationIds.TryRemove(sessionId, out _);
+            _sender.SendError($"Failed to create Copilot session: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Forces the LOCAL Copilot path for a session that previously failed on a remote
+    /// bridge. Reuses the frontend's correlationId so the existing chat session adopts it.
+    /// </summary>
+    private async Task HandleLocalFallbackAsync(JsonElement payload)
+    {
+        var provider = payload.TryGetProperty("provider", out var provEl) ? provEl.GetString() : null;
+        if (provider is not null && provider != "copilot")
+            return; // Only Copilot has a local-fallback path today.
+
+        var initialPrompt = payload.TryGetProperty("initialPrompt", out var promptEl) ? promptEl.GetString() : null;
+        var model = payload.TryGetProperty("model", out var modelEl) ? modelEl.GetString() : null;
+        var correlationId = payload.TryGetProperty("correlationId", out var corrEl) ? corrEl.GetString() : null;
+
+        var sessionId = Guid.NewGuid().ToString();
+        if (correlationId != null)
+            _correlationIds[sessionId] = correlationId;
+
+        try
+        {
+            await _copilotService.CreateSessionAsync(initialPrompt, GetLocalSystemContext(), model, sessionId);
+        }
+        catch (Exception ex)
+        {
+            _correlationIds.TryRemove(sessionId, out _);
+            _sender.SendError($"Failed to create local Copilot session: {ex.Message}");
+        }
+    }
+
+    private string? GetLocalSystemContext()
+    {
+        try
+        {
+            var psSession = _sessionManager.GetOrCreateDefaultSession();
+            var cwd = psSession?.GetCurrentDirectory() ?? Directory.GetCurrentDirectory();
+            return $"Current working directory: {cwd}";
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Subscribe copilot.* notification forwarding on a remote bridge context once.
+    /// Tracked so Dispose() reverses it (the bridge outlives this handler across reconnects).
+    /// </summary>
+    private void EnsureCopilotForwarding(BridgeSessionContext ctx)
+    {
+        if (_wiredContexts.ContainsKey(ctx))
+            return;
+
+        EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
+        {
+            if (!CopilotNotificationMap.TryGetValue(e.Method, out var frontendType))
+                return;
+            if (e.Params is not { } p)
+                return;
+            try { _sender.Send(frontendType, JsonSerializer.Deserialize<object>(p.GetRawText())!); }
+            catch (Exception ex) { DiagnosticLog.Log($"Failed to forward {e.Method}: {ex.Message}"); }
+        };
+
+        if (_wiredContexts.TryAdd(ctx, handler))
+        {
+            _tracker.Track(
+                () => ctx.SubscribeNotifications(handler),
+                () => ctx.UnsubscribeNotifications(handler));
+        }
+    }
+
+    private async Task HandleCopilotInputAsync(JsonElement payload)
+    {
+        var sessionId = payload.GetProperty("sessionId").GetString()!;
+        var content = payload.GetProperty("content").GetString() ?? "";
+
+        try
+        {
+            if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+                await ctx.SendCopilotMessageAsync(sessionId, content);
+            else
+                await _copilotService.SendMessageAsync(sessionId, content);
+        }
+        catch (Exception ex)
+        {
+            _sender.SendError($"Failed to send to Copilot session {sessionId}: {ex.Message}");
+        }
+    }
+
+    private async Task HandleCopilotCloseAsync(JsonElement payload)
+    {
+        var sessionId = payload.GetProperty("sessionId").GetString()!;
+
+        try
+        {
+            if (_remoteSessions.TryRemove(sessionId, out var ctx))
+                await ctx.KillCopilotSessionAsync(sessionId);
+            else
+                await _copilotService.CloseSessionAsync(sessionId);
+        }
+        catch (Exception ex)
+        {
+            _sender.SendError($"Failed to close Copilot session {sessionId}: {ex.Message}");
+        }
+    }
+
+    private async Task HandleCopilotAbortAsync(JsonElement payload)
+    {
+        var sessionId = payload.GetProperty("sessionId").GetString()!;
+
+        try
+        {
+            if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+                await ctx.AbortCopilotSessionAsync(sessionId);
+            else
+                await _copilotService.AbortAsync(sessionId);
+        }
+        catch (Exception ex)
+        {
+            _sender.SendError($"Failed to abort Copilot session {sessionId}: {ex.Message}");
+        }
+    }
+
+    private async Task HandleCopilotListModelsAsync()
+    {
+        try
+        {
+            var models = await _copilotService.ListModelsAsync();
+            _sender.Send("copilot:models", new
+            {
+                models = models.Select(m => new { id = m.Id, name = m.Name ?? m.Id }).ToArray()
+            });
+        }
+        catch (Exception ex)
+        {
+            _sender.SendError($"Failed to list Copilot models: {ex.Message}");
+        }
+    }
+
+    private async Task HandleCopilotAuthStatusAsync()
+    {
+        try
+        {
+            var authStatus = await _copilotService.GetAuthStatusAsync();
+            _sender.Send("copilot:authStatus", new
+            {
+                status = authStatus.StatusMessage ?? "unknown",
+                isAuthenticated = authStatus.IsAuthenticated
+            });
+        }
+        catch (Exception ex)
+        {
+            _sender.SendError($"Failed to get Copilot auth status: {ex.Message}");
+        }
+    }
+
+    public void Dispose()
+    {
+        _tracker.Dispose();
+    }
+}

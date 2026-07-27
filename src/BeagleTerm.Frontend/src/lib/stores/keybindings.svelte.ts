@@ -1,0 +1,239 @@
+/**
+ * Declarative keyboard command mapping for BeagleTerm.
+ *
+ * All bindings live in the {@link KEYMAP} config below — a single source of
+ * truth grouped by *context*. Nothing hand-parses key combos anymore; an event
+ * is normalised into a canonical signature (e.g. `cs:tab` = Ctrl+Shift+Tab) and
+ * looked up in the active context's table.
+ *
+ * Contexts:
+ *  - `global` — desktop/process management, dispatched from the window-level
+ *    handler in App.svelte. Organised in three tiers for the help overlay:
+ *      Tier 1: Ctrl        — Desktop management
+ *      Tier 2: Shift+Alt   — Process management
+ *      Tier 3: Ctrl+Alt    — Advanced
+ *  - `tree` — directory-tree / object-navigator keyboard navigation, dispatched
+ *    locally by ObjectTable. Bare keys (arrows, Enter, Home/End) so they never
+ *    collide with the modifier-driven global tier.
+ *
+ * To add or rebind a command: edit {@link KEYMAP}. The matcher, the help
+ * overlay, and any consumer pick it up automatically.
+ */
+
+// ---------------------------------------------------------------------------
+// Action vocabularies
+// ---------------------------------------------------------------------------
+
+export type KeybindingAction =
+  // Tier 1: Ctrl — Desktop management
+  | 'desktop:new'
+  | 'desktop:close'
+  | 'desktop:prev'
+  | 'desktop:next'
+  | 'desktop:cycle-next'
+  | 'desktop:cycle-prev'
+  | `desktop:switch-${number}`
+  // Tier 2: Shift+Alt — Process management
+  | 'process:foreground-next'
+  | 'process:background'
+  | 'process:cycle-prev'
+  | 'process:cycle-next'
+  | 'process:new'
+  | 'process:kill'
+  | 'process:picker'
+  // Tier 3: Ctrl+Alt — Advanced
+  | 'desktop:overview'
+  | 'desktop:kill-all'
+  // Sidebar
+  | 'sidebar:toggle-collapse'
+  // Command input
+  | 'command:focus';
+
+/** Tree / object-navigator navigation actions (context: `tree`). */
+export type TreeAction =
+  | 'tree:next'
+  | 'tree:prev'
+  | 'tree:first'
+  | 'tree:last'
+  | 'tree:expand'
+  | 'tree:collapse'
+  | 'tree:activate'
+  | 'tree:info';
+
+export type KeyContext = 'global' | 'tree';
+
+export interface KeyBinding<A = KeybindingAction | TreeAction> {
+  /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
+  keys: string;
+  action: A;
+  description: string;
+  context: KeyContext;
+  /** Help-overlay grouping for the `global` context. */
+  tier?: 1 | 2 | 3;
+}
+
+// ---------------------------------------------------------------------------
+// The config — single source of truth
+// ---------------------------------------------------------------------------
+
+const GLOBAL_BINDINGS: KeyBinding<KeybindingAction>[] = [
+  // Tier 1: Ctrl
+  { keys: 'Ctrl+T', action: 'desktop:new', description: 'New desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+W', action: 'desktop:close', description: 'Close desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Left', action: 'desktop:prev', description: 'Previous desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Right', action: 'desktop:next', description: 'Next desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Up', action: 'desktop:prev', description: 'Previous desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Down', action: 'desktop:next', description: 'Next desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Shift+N', action: 'desktop:new', description: 'New desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Tab', action: 'desktop:cycle-next', description: 'Cycle to next desktop', context: 'global', tier: 1 },
+  { keys: 'Ctrl+Shift+Tab', action: 'desktop:cycle-prev', description: 'Cycle to previous desktop', context: 'global', tier: 1 },
+  // Ctrl+1 .. Ctrl+9 → jump to desktop N (zero-based action index)
+  ...Array.from({ length: 9 }, (_, i) => ({
+    keys: `Ctrl+${i + 1}`,
+    action: `desktop:switch-${i}` as KeybindingAction,
+    description: `Jump to desktop ${i + 1}`,
+    context: 'global' as KeyContext,
+    tier: 1 as const,
+  })),
+  { keys: 'Ctrl+B', action: 'sidebar:toggle-collapse', description: 'Toggle sidebar collapse', context: 'global', tier: 1 },
+  { keys: 'Ctrl+/', action: 'command:focus', description: 'Focus command input', context: 'global', tier: 1 },
+
+  // Tier 2: Shift+Alt
+  { keys: 'Shift+Alt+Up', action: 'process:foreground-next', description: 'Foreground next process', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+Down', action: 'process:background', description: 'Background current process', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+Left', action: 'process:cycle-prev', description: 'Cycle background processes left', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+Right', action: 'process:cycle-next', description: 'Cycle background processes right', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+N', action: 'process:new', description: 'New process', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+K', action: 'process:kill', description: 'Kill foreground process', context: 'global', tier: 2 },
+  { keys: 'Shift+Alt+P', action: 'process:picker', description: 'Open process picker', context: 'global', tier: 2 },
+
+  // Tier 3: Ctrl+Alt
+  { keys: 'Ctrl+Alt+P', action: 'desktop:overview', description: 'Desktop overview', context: 'global', tier: 3 },
+  { keys: 'Ctrl+Alt+K', action: 'desktop:kill-all', description: 'Kill all processes', context: 'global', tier: 3 },
+];
+
+const TREE_BINDINGS: KeyBinding<TreeAction>[] = [
+  { keys: 'Down', action: 'tree:next', description: 'Move to next item', context: 'tree' },
+  { keys: 'Up', action: 'tree:prev', description: 'Move to previous item', context: 'tree' },
+  { keys: 'Right', action: 'tree:expand', description: 'Expand folder / enter children', context: 'tree' },
+  { keys: 'Left', action: 'tree:collapse', description: 'Collapse folder / go to parent', context: 'tree' },
+  { keys: 'Enter', action: 'tree:activate', description: 'Open / toggle item', context: 'tree' },
+  { keys: 'Space', action: 'tree:activate', description: 'Open / toggle item', context: 'tree' },
+  { keys: 'Home', action: 'tree:first', description: 'Jump to first item', context: 'tree' },
+  { keys: 'End', action: 'tree:last', description: 'Jump to last item', context: 'tree' },
+  { keys: 'I', action: 'tree:info', description: 'Toggle properties panel', context: 'tree' },
+];
+
+/** All bindings, by context. */
+export const KEYMAP: { global: KeyBinding<KeybindingAction>[]; tree: KeyBinding<TreeAction>[] } = {
+  global: GLOBAL_BINDINGS,
+  tree: TREE_BINDINGS,
+};
+
+// ---------------------------------------------------------------------------
+// Combo normalisation + matching
+// ---------------------------------------------------------------------------
+
+const MODIFIER_TOKENS: Record<string, 'ctrl' | 'shift' | 'alt' | 'meta'> = {
+  ctrl: 'ctrl', control: 'ctrl',
+  shift: 'shift',
+  alt: 'alt', option: 'alt',
+  meta: 'meta', cmd: 'meta', command: 'meta', win: 'meta', super: 'meta',
+};
+
+/** Friendly key aliases → the canonical lowercased `KeyboardEvent.key`. */
+const KEY_ALIASES: Record<string, string> = {
+  left: 'arrowleft', right: 'arrowright', up: 'arrowup', down: 'arrowdown',
+  esc: 'escape',
+  space: ' ', spacebar: ' ',
+};
+
+/** Canonicalise a single key token from config or an event's `key`. */
+function canonicalKey(token: string): string {
+  const lower = token.toLowerCase();
+  return KEY_ALIASES[lower] ?? lower;
+}
+
+/** Build the canonical lookup signature, e.g. `cs:tab`, `c:1`, `:arrowdown`. */
+function signature(mods: { ctrl: boolean; shift: boolean; alt: boolean; meta: boolean }, key: string): string {
+  let prefix = '';
+  if (mods.ctrl) prefix += 'c';
+  if (mods.shift) prefix += 's';
+  if (mods.alt) prefix += 'a';
+  if (mods.meta) prefix += 'm';
+  return `${prefix}:${key}`;
+}
+
+/** Parse a config `keys` string (e.g. `Ctrl+Shift+Tab`) into a signature. */
+function parseBinding(keys: string): string {
+  const mods = { ctrl: false, shift: false, alt: false, meta: false };
+  let key = '';
+  for (const raw of keys.split('+')) {
+    const token = raw.trim();
+    const mod = MODIFIER_TOKENS[token.toLowerCase()];
+    if (mod) {
+      mods[mod] = true;
+    } else {
+      key = canonicalKey(token);
+    }
+  }
+  return signature(mods, key);
+}
+
+/** Compute the signature for a live keyboard event. */
+function eventSignature(event: KeyboardEvent): string {
+  return signature(
+    { ctrl: event.ctrlKey, shift: event.shiftKey, alt: event.altKey, meta: event.metaKey },
+    canonicalKey(event.key),
+  );
+}
+
+/** Pre-compiled signature → action tables, one per context. */
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction>> = {
+  global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+};
+
+function createKeybindingsStore() {
+  /** Match a keyboard event against the `global` context. */
+  function processKeyEvent(event: KeyboardEvent): KeybindingAction | null {
+    return (COMPILED.global.get(eventSignature(event)) as KeybindingAction) ?? null;
+  }
+
+  /** Match a keyboard event against the `tree` context. */
+  function matchTreeAction(event: KeyboardEvent): TreeAction | null {
+    return (COMPILED.tree.get(eventSignature(event)) as TreeAction) ?? null;
+  }
+
+  function getBindings(): KeyBinding<KeybindingAction>[] {
+    return GLOBAL_BINDINGS;
+  }
+
+  function getBindingsByTier(tier: 1 | 2 | 3): KeyBinding<KeybindingAction>[] {
+    return GLOBAL_BINDINGS.filter((b) => b.tier === tier);
+  }
+
+  function getTreeBindings(): KeyBinding<TreeAction>[] {
+    return TREE_BINDINGS;
+  }
+
+  /** Look up the display combo (e.g. `Ctrl+/`) bound to an action, if any. */
+  function getKeysForAction(action: KeybindingAction | TreeAction): string | null {
+    return (
+      GLOBAL_BINDINGS.find((b) => b.action === action)?.keys ??
+      TREE_BINDINGS.find((b) => b.action === action)?.keys ??
+      null
+    );
+  }
+
+  return {
+    processKeyEvent,
+    matchTreeAction,
+    getBindings,
+    getBindingsByTier,
+    getTreeBindings,
+    getKeysForAction,
+  };
+}
+
+export const keybindingsStore = createKeybindingsStore();

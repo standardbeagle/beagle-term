@@ -1,0 +1,297 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Copilot;
+using BeagleTerm.Notifications;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Plugins;
+using BeagleTerm.Store;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App;
+
+public sealed class MessageRouter : IDisposable
+{
+    private readonly MessageDispatcher _dispatcher;
+    private readonly ServiceContainer _services;
+    private readonly PtyEventCoordinator _ptyCoordinator;
+    private readonly EventBridge _eventBridge;
+    private readonly ControlSocketHandler _controlSocketHandler;
+    private readonly SessionManager _sessionManager;
+    private readonly ConcurrentDictionary<string, string> _backgroundedExecutions = new();
+    private readonly SessionTransportRegistry _sessionTransportRegistry;
+    private bool _disposed;
+
+    public MessageRouter(IMessageTransport transport, SessionManager sessionManager)
+    {
+        _sessionManager = sessionManager;
+        _dispatcher = new MessageDispatcher(transport);
+        _services = new ServiceContainer(sessionManager);
+
+        _ptyCoordinator = new PtyEventCoordinator(
+            _services.PtySessionManager,
+            (type, payload) => _dispatcher.Send(type, payload),
+            sessionId => _services.SessionContextManager.UnregisterSession(sessionId));
+
+        // Registry is created here so EventBridge can fan-out sm:state-changed
+        // when a connection transitions. Shared with RegisterDomainHandlers below.
+        _sessionTransportRegistry = new SessionTransportRegistry();
+        _eventBridge = new EventBridge(_dispatcher.Sender, _services, _sessionTransportRegistry);
+        _eventBridge.WireAll();
+
+        _controlSocketHandler = new ControlSocketHandler(
+            _services,
+            _dispatcher.Sender);
+
+        WireControlSocket();
+        _ = StartControlSocketAsync();
+
+        RegisterDomainHandlers();
+        RegisterCredentialHandlers();
+
+        _ = InitializeLocalBridgeAsync();
+    }
+
+    private void WireControlSocket()
+    {
+        _controlSocketHandler.Wire();
+    }
+
+    /// <summary>
+    /// Starts the control socket and advertises it ONLY if it actually came up.
+    ///
+    /// These env vars are inherited by every PTY (see <c>PtySession</c>) and are how the bterm CLI
+    /// finds us. Publishing them unconditionally — as this did while StartAsync was fired
+    /// fire-and-forget — meant a failed bind handed every terminal a socket path that never
+    /// accepts, with the start exception lost on an unobserved task.
+    /// </summary>
+    private async Task StartControlSocketAsync()
+    {
+        try
+        {
+            await _services.ControlSocket.StartAsync();
+
+            if (!_services.ControlSocket.IsListening)
+            {
+                DiagnosticLog.Log(
+                    "[MessageRouter] Control socket did not start — not advertising " +
+                    "BEAGLE_CONTROL_SOCKET; the bterm CLI will be unavailable this session");
+                return;
+            }
+
+            Environment.SetEnvironmentVariable(
+                "BEAGLE_CONTROL_SOCKET", _services.ControlSocket.SocketPath);
+            Environment.SetEnvironmentVariable(
+                "BEAGLE_CONTROL_KEY", _services.ControlSocket.AuthKey);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[MessageRouter] Control socket start failed: {ex.Message}");
+        }
+    }
+
+    private async Task InitializeLocalBridgeAsync()
+    {
+        try
+        {
+            var success = await _services.LocalBridgeManager.TryInitializeAsync();
+            if (!success)
+            {
+                DiagnosticLog.Log("[MessageRouter] Local bridge binary not found — createSession will surface error");
+                return;
+            }
+
+            DiagnosticLog.Log("[MessageRouter] Local SessionServer bridge ready");
+
+            var bridge = await _services.LocalBridgeManager.GetOrCreateBridgeAsync(
+                new LocalTransportConfig());
+            _smHandler.WireIfNeeded(bridge);
+            _processHandler.WireIfNeeded(bridge);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[MessageRouter] Local bridge initialization failed: {ex.Message}");
+        }
+    }
+
+    private void RegisterDomainHandlers()
+    {
+        var transportResolver = new TransportResolver(
+            WorkspaceConnectionManager.Default,
+            WslConnectionManager.Default);
+
+        _environmentHandler = new EnvironmentHandler(_dispatcher.Sender, _services.SessionContextManager, _dispatcher.JsonOptions);
+        _pluginsHandler = new PluginsHandler(_dispatcher.Sender, _services.PluginService, _sessionManager);
+        _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore);
+        _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver);
+        _terminalHandler = new TerminalExecutionHandler(
+            _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
+            _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
+            _environmentHandler, _backgroundedExecutions, _services.SessionStore, _services.LayoutService,
+            bridge =>
+            {
+                _smHandler.WireIfNeeded(bridge);
+                _processHandler.WireIfNeeded(bridge);
+            });
+
+        IMessageHandler[] domainHandlers =
+        [
+            _smHandler,
+            _processHandler,
+            new LayoutHandler(_dispatcher.Sender, _services.LayoutService),
+            new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
+
+            new PtyMessageHandler(
+                _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
+                _services.SessionStore, transportResolver, _ptyCoordinator.BackgroundedPtySessions,
+                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent),
+
+            new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
+            new DbMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
+            _workspaceHandler = new WorkspaceMessageHandler(
+                _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
+                transportResolver,
+                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent),
+
+            // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
+            // restarted backend, marks daemon-lost local processes exited so stale PTY input
+            // isn't sent to IDs the new backend never heard of.
+            new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager),
+
+            new ModuleMessageHandler(_dispatcher.Sender, _sessionManager),
+
+            new FileMessageHandler(_dispatcher.Sender, _sessionManager, _services.SessionContextManager),
+
+            new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
+            _aiChatHandler = new AiChatMessageHandler(
+                _dispatcher.Sender, _sessionManager, _services.CopilotService,
+                _services.SessionContextManager),
+
+            _acpHandler = new AcpMessageHandler(
+                _dispatcher.Sender, _sessionManager, _services.AcpService,
+                _services.SessionContextManager),
+
+            new JobMessageHandler(_dispatcher.Sender, _sessionManager),
+
+            new ViewMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
+            new TransferMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+
+            new ProfileMessageHandler(_dispatcher.Sender, _services.ConnectionProfileService, _services.SessionStore),
+
+            new BackgroundExecutionHandler(
+                _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
+                _sessionManager, _dispatcher.JsonOptions, _backgroundedExecutions),
+
+            new HistoryHandler(_dispatcher.Sender, _services.SessionContextManager, _services.SessionStore),
+
+            _environmentHandler,
+
+            new ProcessWatchHandler(_dispatcher.Sender, _services.ProcessWatcher),
+
+            new NotificationHandler(_dispatcher.Sender, _services.NotificationService),
+
+            new WatchRuleHandler(_dispatcher.Sender, _services.NotificationService),
+
+            new PipeRouteHandler(_dispatcher.Sender, _services.NotificationService),
+
+            _pluginsHandler,
+
+            new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager),
+
+            new ConfigHandler(_dispatcher.Sender),
+
+            _portForwardHandler = new PortForwardMessageHandler(
+                _dispatcher.Sender, _sessionTransportRegistry, WorkspaceConnectionManager.Default,
+                new SessionStoreForwardPolicyStore(_services.SessionStore)),
+
+            _terminalHandler,
+        ];
+
+        foreach (var handler in domainHandlers)
+            handler.Register(_dispatcher.RegisterHandler);
+
+        _dispatcher.SetFallbackHandler((type, payload) =>
+        {
+            if (type.StartsWith("plugin:", StringComparison.Ordinal))
+            {
+                _pluginsHandler.HandlePluginMessage(type, payload);
+                return Task.CompletedTask;
+            }
+            _dispatcher.Send("error", new { message = $"Unknown message type: {type}" });
+            return Task.CompletedTask;
+        });
+    }
+
+    private void RegisterCredentialHandlers()
+    {
+        var credentialPrompt = new CredentialPromptService(_dispatcher.Sender);
+        WorkspaceConnectionManager.Default.PasswordProvider = credentialPrompt.CreatePasswordProvider();
+
+        _dispatcher.RegisterHandler("auth:response", p =>
+        {
+            var requestId = p.TryGetProperty("requestId", out var rid) ? rid.GetString() : null;
+            var credential = p.TryGetProperty("credential", out var cred) ? cred.GetString() : null;
+            if (requestId is not null)
+                credentialPrompt.HandleResponse(requestId, credential);
+            return Task.CompletedTask;
+        });
+
+        _dispatcher.RegisterHandler("auth:cancel", p =>
+        {
+            var requestId = p.TryGetProperty("requestId", out var rid) ? rid.GetString() : null;
+            if (requestId is not null)
+                credentialPrompt.HandleCancel(requestId);
+            return Task.CompletedTask;
+        });
+    }
+
+    public void HandleMessage(string message) => _dispatcher.HandleMessage(message);
+
+    internal PluginService PluginService => _services.PluginService;
+    internal ViewFileServer ViewFileServer => _services.ViewFileServer;
+    internal SessionContextManager SessionContextManager => _services.SessionContextManager;
+    internal ServiceContainer Services => _services;
+
+    public (string SocketPath, string AuthKey) GetControlSocketInfo()
+        => (_services.ControlSocket.SocketPath, _services.ControlSocket.AuthKey);
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _terminalHandler?.Dispose();
+        _eventBridge?.Dispose();
+        _dispatcher?.Dispose();
+        _ptyCoordinator?.Dispose();
+        // Detach bridge notification subscriptions — the bridge survives this MessageRouter
+        // across GUI reconnects, so the routers must unsubscribe to avoid N-fold broadcast.
+        _smHandler?.Dispose();
+        _processHandler?.Dispose();
+        // Subscribes to the WorkspaceConnectionManager.Default singleton, which outlives this
+        // router — without this every reconnect adds another reconcile/doctor listener.
+        _workspaceHandler?.Dispose();
+        _aiChatHandler?.Dispose();
+        _acpHandler?.Dispose();
+        _portForwardHandler?.Dispose();
+        _services.ControlSocket.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _services.Dispose();
+    }
+
+    // Domain handlers referenced for cross-cutting concerns and late initialization
+    private EnvironmentHandler _environmentHandler = null!;
+    private PluginsHandler _pluginsHandler = null!;
+    private TerminalExecutionHandler _terminalHandler = null!;
+    private SmHandler _smHandler = null!;
+    private ProcessHandler _processHandler = null!;
+    private AiChatMessageHandler _aiChatHandler = null!;
+    private AcpMessageHandler _acpHandler = null!;
+    private PortForwardMessageHandler _portForwardHandler = null!;
+    private WorkspaceMessageHandler _workspaceHandler = null!;
+}

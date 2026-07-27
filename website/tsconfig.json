@@ -1,0 +1,17 @@
+{
+  // This TSDoc config is for Docusaurus, not for building the main project.
+  "extends": "@docusaurus/tsconfig",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["DOM", "DOM.Iterable", "ESNext"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true
+  },
+  "include": ["../docs/**/*", "src/**/*", "docusaurus.config.ts", "sidebars.ts"],
+  "exclude": ["node_modules"]
+}

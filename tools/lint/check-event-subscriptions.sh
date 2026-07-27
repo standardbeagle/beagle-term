@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# check-event-subscriptions.sh
+#
+# Lint that flags bare C# event subscriptions (`X.SomeEvent += handler`) on
+# singleton/long-lived objects which are prone to leak listeners across GUI
+# reconnects. See .claude/rules/event-subscriptions.md for the rule.
+#
+# Rules:
+#   1. Subscriptions inside an `EventSubscriptionTracker.Track(...)` callsite
+#      are fine. Those lines have `() =>` BEFORE the `+=`
+#      (`() => X.Event += h`), so the filter excludes `() =>.*+=` — NOT any line
+#      containing `() =>`. A bare `X.Event += () => Refresh()` (handler lambda,
+#      `+=` before `() =>`) is therefore still inspected, not skipped.
+#   2. Subscriptions listed in event-subscription-allowlist.txt are exempt. Each
+#      entry is keyed on `<relative-path>::<normalized-subscription-text>`, NOT a
+#      line number — line numbers drift on unrelated edits and cause false CI
+#      failures / silent misses. The normalized subscription text is stable.
+#   3. Only src/** is scanned — tests/** is out of scope.
+#
+# Exit code:
+#   0 = no new unguarded subscriptions
+#   1 = unguarded subscriptions found outside the allowlist
+#   2 = usage / environment error
+#
+# Usage: ./tools/lint/check-event-subscriptions.sh [--inventory | --keys]
+#   --inventory  Print every matching callsite (readable, ignores allowlist), exit 0.
+#   --keys       Print the deterministic de-duplicated allowlist keys, exit 0.
+#                Use to regenerate / diff the allowlist.
+#
+# Dependencies: GNU grep. Prefers `rg` if present. In CI, run on Linux
+# (GitHub Actions ubuntu-latest); the Windows dev loop should use
+# `bash tools/lint/check-event-subscriptions.sh` from a proper Git-Bash/WSL
+# shell, not the PS `bash` shim.
+
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ALLOWLIST="$SCRIPT_DIR/event-subscription-allowlist.txt"
+
+cd "$REPO_ROOT" || exit 2
+
+MODE=${1:-check}
+
+# Match `.Event += handler`, `.Event += async ...`, AND `.Event += (` lambda
+# subscriptions. The trailing class includes `(` so bare param-lambda subscriptions
+# (`+= (_, e) =>`) are caught; tracker wrappers are still excluded by the `() =>` filter.
+PATTERN='\.[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\+=[[:space:]]*[A-Za-z_(]'
+
+TMP=$(mktemp 2>/dev/null || echo "/tmp/event-subscription-lint.$$")
+trap 'rm -f "$TMP"' EXIT
+: > "$TMP"
+
+# Raw callsites as `path:line:sourcetext`. Skip tracker wrappers (`() =>` before `+=`).
+if command -v rg >/dev/null 2>&1; then
+  rg -n --no-heading --type=cs "$PATTERN" src 2>/dev/null \
+    | grep -vE '\(\) =>.*\+=' \
+    > "$TMP" || true
+else
+  # Portable fallback: grep -r with --include (works on GNU grep).
+  grep -rn --include='*.cs' -E "$PATTERN" src 2>/dev/null \
+    | grep -vE '\(\) =>.*\+=' \
+    > "$TMP" || true
+fi
+
+# Build the stable key for a raw `path:line:sourcetext` record:
+#   <relpath>::<normalized-subscription-text>
+# where the path is slash-normalized and the text is trimmed + whitespace-collapsed.
+# Emitted via stdout by the caller; keeps .sh and .ps1 key schemes identical.
+compute_key() {
+  local raw="$1" path rest text norm
+  path=${raw%%:*}          # path
+  rest=${raw#*:}           # line:text
+  # drop the line number (text itself may contain colons, so only strip one field)
+  text=${rest#*:}          # sourcetext
+  path=${path//\\//}       # slash-normalize path only (not code text)
+  # trim + collapse internal whitespace
+  norm=$(printf '%s' "$text" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')
+  printf '%s::%s' "$path" "$norm"
+}
+
+if [ "$MODE" = "--inventory" ]; then
+  TOTAL=0
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    TOTAL=$((TOTAL+1))
+    # readable form: slash-normalized path:line:trimmed-text
+    path=${line%%:*}; rest=${line#*:}; lineno=${rest%%:*}; text=${rest#*:}
+    path=${path//\\//}
+    text=$(printf '%s' "$text" | sed -E 's/^[[:space:]]+//')
+    echo "$path:$lineno:$text"
+  done < "$TMP"
+  echo ""
+  echo "Total callsites: $TOTAL"
+  exit 0
+fi
+
+if [ "$MODE" = "--keys" ]; then
+  # Ordinal (byte-order) sort via LC_ALL=C so the output is identical to the
+  # .ps1 `-Keys` mode (which sorts with StringComparer.Ordinal).
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    compute_key "$line"
+    echo ""
+  done < "$TMP" | grep -v '^$' | LC_ALL=C sort -u
+  exit 0
+fi
+
+# Allowlist key = everything before the first `  #` (two-space + hash) rationale
+# delimiter, trimmed. Normalized keys never contain a literal `  #`.
+ALLOWED_KEYS=""
+if [ -f "$ALLOWLIST" ]; then
+  ALLOWED_KEYS=$(grep -v '^[[:space:]]*#' "$ALLOWLIST" | grep -v '^[[:space:]]*$' \
+    | sed -E 's/  #.*$//; s/[[:space:]]+$//' || true)
+fi
+
+VIOLATIONS=""
+TOTAL=0
+declare -A SEEN_VIOLATION=()
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  TOTAL=$((TOTAL+1))
+  key=$(compute_key "$line")
+  if ! printf '%s\n' "$ALLOWED_KEYS" | grep -Fxq -- "$key"; then
+    if [ -z "${SEEN_VIOLATION[$key]:-}" ]; then
+      SEEN_VIOLATION[$key]=1
+      # report a readable form
+      path=${line%%:*}; rest=${line#*:}; lineno=${rest%%:*}; text=${rest#*:}
+      path=${path//\\//}
+      text=$(printf '%s' "$text" | sed -E 's/^[[:space:]]+//')
+      VIOLATIONS="$VIOLATIONS$path:$lineno:$text"$'\n'
+    fi
+  fi
+done < "$TMP"
+
+if [ -n "${VIOLATIONS//[[:space:]]/}" ]; then
+  echo "ERROR: Unguarded event subscriptions found outside allowlist."
+  echo "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)"
+  echo "       or add an allowlist entry with rationale to:"
+  echo "       tools/lint/event-subscription-allowlist.txt"
+  echo ""
+  echo "$VIOLATIONS"
+  exit 1
+fi
+
+echo "OK: all $TOTAL event subscription callsites are either tracker-guarded or allowlisted."
+exit 0

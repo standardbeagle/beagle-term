@@ -1,0 +1,215 @@
+// Core terminal types: output, objects, execution, widgets, history, environment
+
+// Message protocol types
+export interface Message<T = unknown> {
+  type: string;
+  payload: T;
+}
+
+// Rich terminal session (PowerShell tab)
+export interface TerminalSession {
+  id: string;
+  name: string;
+  createdAt: Date;
+  host?: string;
+}
+
+export interface TerminalClearPayload {
+  sessionId?: string;
+}
+
+// Output types
+export type OutputStream = 'stdout' | 'stderr' | 'warning' | 'verbose' | 'debug' | 'information';
+
+export interface OutputBlock {
+  content: string;
+  stream: OutputStream;
+  timestamp: string;
+}
+
+export type ObjectKind =
+  | 'generic'
+  | 'fileInfo'
+  | 'directoryInfo'
+  | 'process'
+  | 'service'
+  | 'module'
+  | 'command'
+  | 'variable'
+  | 'error'
+  | 'gitCommit'
+  | 'gitBranch'
+  | 'gitRemote'
+  | 'gitStatus'
+  | 'gitDiff'
+  | 'gitStash'
+  | 'gitReflog'
+  | 'gitBlame'
+  | 'gitTag'
+  | 'gitDag'
+  | 'gitBisect'
+  | 'gitConflict'
+  | 'plugin'
+  | 'fileEntry'
+  | 'fileSearchResult'
+  | 'diskUsageEntry'
+  | 'processEntry'
+  | 'processTree'
+  | 'serviceEntry'
+  | 'serviceLog'
+  | 'connectionEntry'
+  | 'listenerEntry'
+  | 'interfaceEntry'
+  | 'pingResult'
+  | 'traceHop'
+  | 'portTestResult'
+  | 'codeSymbol'
+  | 'codeFunction'
+  | 'codeType'
+  | 'codeSearchResult'
+  | 'codeComplexity'
+  | 'bashTextOutput';
+
+export type ColumnAlign = 'left' | 'right' | 'center';
+
+export interface ColumnDef {
+  name: string;
+  label: string;
+  align?: ColumnAlign;
+  width?: number;
+}
+
+export interface ObjectActionDef {
+  icon: string;
+  label: string;
+  title: string;
+  /** "execute" = run PS command, "copy" = clipboard, "edit" = open in editor, "download" = file transfer */
+  actionType: string;
+  /** Template string with {PropertyName} placeholders */
+  value: string;
+}
+
+// Widget types for rich output rendering
+export type WidgetKind =
+  | 'serverReady'
+  | 'testResult'
+  | 'compilationError'
+  | 'buildResult'
+  | 'stdinPrompt'
+  | 'httpRequest'
+  | 'sqlResult'
+  | 'noSqlResult'
+  | 'graphqlResult'
+  | 'apiEndpoint'
+  | 'serviceStatus'
+  | 'dockerContainer'
+  | 'logStream'
+  | 'progress'
+  | 'markdown'
+  | 'gitStatus'
+  | 'gitDag'
+  | 'gitBlame'
+  | 'gitBisect'
+  | 'gitConflict'
+  | 'apiResponse'
+  | 'dbResultGrid'
+  | 'fileGrid'
+  | 'processGrid'
+  | 'serviceGrid'
+  | 'networkGrid'
+  | 'codeGrid'
+  | 'transferProgress'
+  | 'metrics'
+  | (string & {});
+
+export interface WidgetData {
+  kind: WidgetKind;
+  data: Record<string, unknown>;
+}
+
+export interface ObjectData {
+  id: string;
+  typeName: string;
+  displayName: string;
+  kind: ObjectKind;
+  properties: Record<string, unknown>;
+  children?: ObjectData[];
+  widget?: WidgetKind;
+  path?: string;
+  isExpandable?: boolean;
+  columns?: ColumnDef[];
+  columnValues?: string[];
+  actions?: ObjectActionDef[];
+}
+
+export interface HistoryEntry {
+  index: number;
+  command: string;
+  timestamp: string;
+  duration?: string;
+  exitCode?: number;
+}
+
+// Environment info
+export interface EnvironmentInfo {
+  user: string;
+  hostname: string;
+  cwd: string;
+  home: string;
+  gitBranch?: string;
+  gitRepo?: string;
+  pythonVersion?: string;
+  platform: string;
+  powerShellVersion: string;
+}
+
+// Terminal state
+/**
+ * Render state preserved across component destroy/recreate cycles.
+ *
+ * When the user switches desktops, Svelte destroys all components for the
+ * hidden desktop and recreates them when switching back. Any visual state
+ * stored only in component-local variables or DOM attributes (dataset, inline
+ * styles) is lost. This object stores render state that must survive those
+ * cycles — it lives in the desktop store alongside execution data, not in
+ * the DOM.
+ */
+export interface ExecutionRenderState {
+  /** Height in px after an exited PTY terminal shrinks to fit its content.
+   *  Applied as inline style on remount so the terminal doesn't flash
+   *  back to its default 300px height. */
+  shrunkHeight?: string;
+}
+
+export interface Execution {
+  id: string;
+  command: string;
+  sessionId: string;
+  /** Session-manager id of the process that produced this execution. Routes follow-up
+   *  RPCs (e.g. sm:children for tree expansion) to the SAME host that produced the
+   *  output — sessionId diverges from sessionManagerId on remote channels (WSL/SSH/
+   *  workspace), and the backend defaults missing ids to the local session. */
+  sessionManagerId?: string;
+  startTime: Date;
+  endTime?: Date;
+  outputs: TerminalOutput[];
+  exitCode?: number;
+  cancelled?: boolean;
+  backgrounded?: boolean;
+  /** Render state that survives component unmount/remount on desktop switch.
+   *  See ExecutionRenderState for details. */
+  renderState?: ExecutionRenderState;
+}
+
+export type TerminalOutput =
+  | { type: 'text'; block: OutputBlock }
+  | { type: 'object'; data: ObjectData }
+  | { type: 'error'; message: string }
+  | { type: 'info'; message: string }
+  | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string }
+  | { type: 'ai-response'; content: string; done: boolean };
+
+// Extended TerminalOutput with widget support (used in BackgroundSidebar)
+export type RichTerminalOutput =
+  | TerminalOutput
+  | { type: 'widget'; widget: WidgetData };

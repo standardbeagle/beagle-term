@@ -1,0 +1,91 @@
+import { on, send } from './messages';
+import type { EnvironmentInfo } from '$lib/types';
+
+function createEnvironmentStore() {
+  // Per-session environment info keyed by PS sessionId.
+  // Multiple desktops can have independent sessions — each gets its own env state.
+  let infoBySession = $state<Map<string, EnvironmentInfo>>(new Map());
+  // Latest received (fallback for legacy callers that don't scope to a session).
+  let latestInfo = $state<EnvironmentInfo | null>(null);
+  let unsub: (() => void) | null = null;
+
+  function initialize() {
+    cleanup();
+
+    unsub = on<EnvironmentInfo & { sessionId?: string }>('environment:info', (payload) => {
+      const { sessionId, ...info } = payload;
+      if (sessionId) {
+        // Session-specific update: only update per-session map, never latestInfo.
+        // latestInfo is global fallback — polluting it with session-specific data
+        // causes all desktops to share the CWD of whichever ran a command last.
+        const next = new Map(infoBySession);
+        next.set(sessionId, info);
+        infoBySession = next;
+      } else {
+        latestInfo = info;
+      }
+    });
+
+    send('getEnvironment', {});
+  }
+
+  function cleanup() {
+    unsub?.();
+    unsub = null;
+  }
+
+  function refresh(sessionId?: string | null) {
+    send('getEnvironment', sessionId ? { sessionId } : {});
+  }
+
+  /**
+   * Patch just the cwd for a session. Used after each command completes — the
+   * authoritative post-command cwd arrives on sm:complete (the session server
+   * tracks it per command), and querying getEnvironment for it is unreliable
+   * because the env context and the sm execution session can diverge by id.
+   */
+  function setCwd(sessionId: string, cwd: string) {
+    if (!sessionId || !cwd) return;
+    const next = new Map(infoBySession);
+    // Merge the cwd patch over the existing per-session entry, or fall back to the
+    // global latestInfo, so user/home/powerShellVersion/gitBranch survive. A bare
+    // { cwd } entry would win over the latestInfo fallback in getInfo and blank
+    // those fields until the next environment:info arrives (StatusBar 'PS ...',
+    // lost ~ collapse + git branch in the prompt).
+    const base = next.get(sessionId) ?? latestInfo;
+    next.set(sessionId, base ? { ...base, cwd } : ({ cwd } as EnvironmentInfo));
+    infoBySession = next;
+  }
+
+  function getInfo(sessionId?: string | null): EnvironmentInfo | null {
+    if (!sessionId) return latestInfo;
+    return infoBySession.get(sessionId) ?? latestInfo;
+  }
+
+  /**
+   * Strictly session-scoped env info — NO latestInfo fallback. For consumers where another
+   * session's data is worse than none (e.g. the file-tree root: falling back to the app-startup
+   * global cwd would mount a real tree — and issue list/watch RPCs — on the wrong path, possibly
+   * on the wrong host). Returns null until this session's own environment has arrived.
+   */
+  function getSessionInfo(sessionId?: string | null): EnvironmentInfo | null {
+    if (!sessionId) return null;
+    return infoBySession.get(sessionId) ?? null;
+  }
+
+  return {
+    // Legacy accessor: returns the most recently received env info.
+    // Prefer getInfo(sessionId) when you have a session in scope.
+    get info() {
+      return latestInfo;
+    },
+    initialize,
+    cleanup,
+    refresh,
+    setCwd,
+    getInfo,
+    getSessionInfo
+  };
+}
+
+export const environmentStore = createEnvironmentStore();

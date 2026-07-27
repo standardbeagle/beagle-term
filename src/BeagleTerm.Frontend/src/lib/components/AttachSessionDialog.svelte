@@ -1,0 +1,431 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { send, on } from '$lib/stores/messages';
+
+  interface Props {
+    onClose: () => void;
+  }
+
+  let { onClose }: Props = $props();
+
+  interface RemoteSession {
+    sessionId: string;
+    type: string;
+    name: string;
+    cwd: string;
+    createdAt?: string;
+  }
+
+  type Step = 'select-connection' | 'select-session';
+
+  let step = $state<Step>('select-connection');
+  let selectedSessionManagerId = $state<string | null>(null);
+  let sessions = $state<RemoteSession[]>([]);
+  let loading = $state(false);
+  let error = $state<string | null>(null);
+
+  // Get connected remote session manager IDs with display labels
+  const connectedRemotes = $derived(() => {
+    const results: { id: string; label: string; connectionKey: string }[] = [];
+    for (const [id, sm] of sessionManagerStore.sessionManagers) {
+      if (sm.state !== 'connected' || sm.connectionKind === 'local') continue;
+      const uri = sm.connectionUri ?? '';
+      const key = uri.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '') || id;
+      results.push({ id, label: key, connectionKey: key });
+    }
+    return results;
+  });
+
+  function handleKeyDown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      if (step === 'select-session') {
+        step = 'select-connection';
+        selectedSessionManagerId = null;
+        sessions = [];
+        error = null;
+      } else {
+        onClose();
+      }
+    }
+  }
+
+  function handleBackdropClick(event: MouseEvent) {
+    if ((event.target as HTMLElement).classList.contains('overlay')) {
+      onClose();
+    }
+  }
+
+  function selectConnection(remote: { id: string; connectionKey: string }) {
+    selectedSessionManagerId = remote.id;
+    step = 'select-session';
+    loading = true;
+    error = null;
+    sessions = [];
+
+    send('connection:listSessions', { connectionKey: remote.connectionKey });
+  }
+
+  function selectSession(session: RemoteSession) {
+    if (!selectedSessionManagerId) return;
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) return;
+
+    const sm = sessionManagerStore.getSessionManager(selectedSessionManagerId);
+    const connectionKey = sm?.connectionUri?.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '') ?? '';
+
+    send('connection:attach', {
+      connectionKey,
+      sessionId: session.sessionId,
+      desktopId,
+      sessionType: session.type
+    });
+
+    onClose();
+  }
+
+  function formatTime(iso?: string): string {
+    if (!iso) return '--';
+    try {
+      const date = new Date(iso);
+      return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return iso;
+    }
+  }
+
+  function getSelectedConnectionKey(): string | undefined {
+    if (!selectedSessionManagerId) return undefined;
+    const sm = sessionManagerStore.getSessionManager(selectedSessionManagerId);
+    return sm?.connectionUri?.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '');
+  }
+
+  onMount(() => {
+    const unsubSessions = on<{ connectionKey: string; sessions: RemoteSession[] }>(
+      'connection:sessions',
+      (payload) => {
+        if (payload.connectionKey === getSelectedConnectionKey()) {
+          sessions = payload.sessions;
+          loading = false;
+        }
+      }
+    );
+
+    const unsubError = on<{ connectionKey: string; error: string }>(
+      'connection:sessions:error',
+      (payload) => {
+        if (payload.connectionKey === getSelectedConnectionKey()) {
+          error = payload.error;
+          loading = false;
+        }
+      }
+    );
+
+    return () => {
+      unsubSessions();
+      unsubError();
+    };
+  });
+</script>
+
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="overlay" onkeydown={handleKeyDown} onclick={handleBackdropClick} role="dialog" aria-label="Attach remote session" tabindex="-1">
+  <div class="dialog-card">
+    <div class="dialog-header">
+      <h2>
+        {#if step === 'select-connection'}
+          Attach Remote Session
+        {:else}
+          {@const sm = selectedSessionManagerId ? sessionManagerStore.getSessionManager(selectedSessionManagerId) : undefined}
+          Sessions on {sm?.connectionUri?.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '') ?? selectedSessionManagerId}
+        {/if}
+      </h2>
+      {#if step === 'select-session'}
+        <button type="button" class="back-btn" onclick={() => {
+          step = 'select-connection';
+          selectedSessionManagerId = null;
+          sessions = [];
+          error = null;
+        }}>Back</button>
+      {/if}
+    </div>
+
+    {#if step === 'select-connection'}
+      {#if connectedRemotes().length === 0}
+        <p class="empty-state">No active remote connections.</p>
+      {:else}
+        <ul class="item-list" role="listbox">
+          {#each connectedRemotes() as remote}
+            <li>
+              <button
+                type="button"
+                class="item-btn"
+                onclick={() => selectConnection(remote)}
+                role="option"
+                aria-selected="false"
+              >
+                <span class="item-icon connection-icon">S</span>
+                <span class="item-label">{remote.label}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {:else if step === 'select-session'}
+      {#if loading}
+        <div class="loading-state">
+          <span class="spinner"></span>
+          <span>Fetching sessions...</span>
+        </div>
+      {:else if error}
+        <div class="error-state">
+          <span class="error-icon">!</span>
+          <span>{error}</span>
+        </div>
+      {:else if sessions.length === 0}
+        <p class="empty-state">No sessions available on this host.</p>
+      {:else}
+        <ul class="item-list" role="listbox">
+          {#each sessions as session}
+            <li>
+              <button
+                type="button"
+                class="item-btn"
+                onclick={() => selectSession(session)}
+                role="option"
+                aria-selected="false"
+              >
+                <span class="item-icon" class:type-pty={session.type === 'pty'} class:type-ps={session.type === 'ps'}>
+                  {session.type === 'pty' ? 'T' : 'P'}
+                </span>
+                <div class="session-info">
+                  <span class="session-name">{session.name || session.sessionId.slice(0, 8)}</span>
+                  <span class="session-meta">
+                    <span class="session-type">{session.type === 'pty' ? 'PTY' : 'PowerShell'}</span>
+                    {#if session.cwd}
+                      <span class="session-cwd">{session.cwd}</span>
+                    {/if}
+                    <span class="session-time">{formatTime(session.createdAt)}</span>
+                  </span>
+                </div>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+
+    <div class="actions">
+      <button type="button" class="cancel-btn" onclick={onClose}>Cancel</button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--scrim-overlay);
+  }
+
+  .dialog-card {
+    background-color: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 20px 24px;
+    max-width: 480px;
+    width: 90%;
+    max-height: 70vh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 8px 32px var(--scrim-overlay);
+  }
+
+  .dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  h2 {
+    margin: 0;
+    font-size: 1.05em;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .back-btn {
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-size: 0.8em;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-primary);
+  }
+
+  .back-btn:hover {
+    background-color: var(--surface-hover);
+  }
+
+  .item-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .item-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 12px;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-primary);
+    font-family: var(--font-mono, monospace);
+    font-size: 0.9em;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .item-btn:hover {
+    background-color: var(--surface-hover);
+  }
+
+  .item-icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    font-size: 0.75em;
+    font-weight: 700;
+    flex-shrink: 0;
+    background-color: color-mix(in srgb, var(--obj-file) 20%, var(--surface-overlay));
+    color: var(--obj-file);
+  }
+
+  .item-icon.type-pty {
+    background-color: color-mix(in srgb, var(--accent-cyan) 20%, var(--surface-overlay));
+    color: var(--accent-cyan);
+  }
+
+  .item-icon.type-ps {
+    background-color: color-mix(in srgb, var(--accent) 20%, var(--surface-overlay));
+    color: var(--accent);
+  }
+
+  .session-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .session-name {
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .session-meta {
+    display: flex;
+    gap: 8px;
+    font-size: 0.8em;
+    color: var(--text-muted);
+  }
+
+  .session-type {
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .session-cwd {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 200px;
+  }
+
+  .empty-state {
+    padding: 24px 12px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.9em;
+  }
+
+  .loading-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 24px 12px;
+    color: var(--text-primary);
+    font-size: 0.9em;
+  }
+
+  .error-state {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px;
+    border-radius: 4px;
+    background-color: color-mix(in srgb, var(--intent-error) 12%, var(--surface-base));
+    color: var(--intent-error);
+    font-size: 0.9em;
+  }
+
+  .error-icon {
+    font-weight: bold;
+    font-size: 1.1em;
+    flex-shrink: 0;
+  }
+
+  .spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 12px;
+  }
+
+  .cancel-btn {
+    padding: 6px 16px;
+    border-radius: 4px;
+    font-size: 0.9em;
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background-color: transparent;
+    color: var(--text-primary);
+  }
+
+  .cancel-btn:hover {
+    background-color: var(--surface-hover);
+  }
+</style>

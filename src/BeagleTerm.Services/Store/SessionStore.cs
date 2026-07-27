@@ -1,0 +1,871 @@
+using Microsoft.Data.Sqlite;
+
+namespace BeagleTerm.Store;
+
+/// <summary>
+/// SQLite-backed persistence for connection profiles, desktops, processes, and history.
+/// Singleton; manages DB lifecycle with WAL mode and automatic schema migrations.
+/// </summary>
+public sealed class SessionStore : IDisposable
+{
+    private readonly SqliteConnection _connection;
+    // Serializes ALL access to the single shared SqliteConnection. Microsoft.Data.Sqlite does not
+    // permit concurrent commands on one connection, and handlers dispatch concurrently, so reads
+    // must take this lock too — not just writes — or a query racing an UPSERT throws "SQLite busy"
+    // or reads interleaved state.
+    private readonly object _connectionLock = new();
+    private bool _disposed;
+
+    /// <summary>
+    /// Creates a SessionStore using the default path: ~/.config/beagleterm/sessions.db
+    /// </summary>
+    public SessionStore()
+        : this(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".config", "beagleterm", "sessions.db"))
+    {
+    }
+
+    /// <summary>
+    /// Creates a SessionStore at the specified database path.
+    /// Opens the connection, enables WAL mode, and runs pending migrations.
+    /// </summary>
+    public SessionStore(string dbPath)
+    {
+        var dir = Path.GetDirectoryName(dbPath);
+        if (dir is not null && !Directory.Exists(dir))
+            Directory.CreateDirectory(dir);
+
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+        }.ToString();
+
+        _connection = new SqliteConnection(connectionString);
+        _connection.Open();
+
+        Execute("PRAGMA journal_mode = WAL");
+        Execute("PRAGMA foreign_keys = ON");
+
+        RunMigrations();
+    }
+
+    // -- Connection Profiles --------------------------------------------------
+
+    public void UpsertConnectionProfile(ConnectionProfile profile)
+    {
+        const string sql = """
+            INSERT INTO connection_profiles
+                (id, name, transport_kind, hostname, port, username, distro, container,
+                 auth_method, identity_files, ssh_config_host, color, icon, sort_order,
+                 created_at, updated_at)
+            VALUES
+                (@id, @name, @transportKind, @hostname, @port, @username, @distro, @container,
+                 @authMethod, @identityFiles, @sshConfigHost, @color, @icon, @sortOrder,
+                 @createdAt, @updatedAt)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                transport_kind = excluded.transport_kind,
+                hostname = excluded.hostname,
+                port = excluded.port,
+                username = excluded.username,
+                distro = excluded.distro,
+                container = excluded.container,
+                auth_method = excluded.auth_method,
+                identity_files = excluded.identity_files,
+                ssh_config_host = excluded.ssh_config_host,
+                color = excluded.color,
+                icon = excluded.icon,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at
+            """;
+
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@id", profile.Id);
+            cmd.Parameters.AddWithValue("@name", profile.Name);
+            cmd.Parameters.AddWithValue("@transportKind", profile.TransportKind);
+            cmd.Parameters.AddWithValue("@hostname", (object?)profile.Hostname ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@port", profile.Port);
+            cmd.Parameters.AddWithValue("@username", (object?)profile.Username ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@distro", (object?)profile.Distro ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@container", (object?)profile.Container ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@authMethod", (object?)profile.AuthMethod ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@identityFiles", (object?)profile.IdentityFiles ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sshConfigHost", (object?)profile.SshConfigHost ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@color", (object?)profile.Color ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@icon", (object?)profile.Icon ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sortOrder", profile.SortOrder);
+            cmd.Parameters.AddWithValue("@createdAt", profile.CreatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@updatedAt", profile.UpdatedAt.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public ConnectionProfile? GetConnectionProfile(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM connection_profiles WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadConnectionProfile(reader) : null;
+        }
+    }
+
+    public List<ConnectionProfile> GetAllConnectionProfiles()
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM connection_profiles ORDER BY sort_order, name";
+
+            var results = new List<ConnectionProfile>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                results.Add(ReadConnectionProfile(reader));
+            return results;
+        }
+    }
+
+    public bool DeleteConnectionProfile(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM connection_profiles WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    // -- Desktops -------------------------------------------------------------
+
+    public void UpsertDesktop(Desktop desktop)
+    {
+        const string sql = """
+            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at)
+            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                sort_order = excluded.sort_order,
+                is_active = excluded.is_active,
+                updated_at = excluded.updated_at
+            """;
+
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@id", desktop.Id);
+            cmd.Parameters.AddWithValue("@name", desktop.Name);
+            cmd.Parameters.AddWithValue("@sortOrder", desktop.SortOrder);
+            cmd.Parameters.AddWithValue("@isActive", desktop.IsActive ? 1 : 0);
+            cmd.Parameters.AddWithValue("@createdAt", desktop.CreatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@updatedAt", desktop.UpdatedAt.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// Reads the per-desktop layout blob (canvases/trees/dock/focus) or null if
+    /// the desktop has no saved layout yet. Stored separately from the flat
+    /// desktop/process rows so a normal <see cref="UpsertDesktop"/> never touches it.
+    /// </summary>
+    public string? GetDesktopLayoutJson(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT layout_json FROM desktops WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read()) return null;
+            var ord = reader.GetOrdinal("layout_json");
+            return reader.IsDBNull(ord) ? null : reader.GetString(ord);
+        }
+    }
+
+    public void SetDesktopLayoutJson(string id, string? json)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "UPDATE desktops SET layout_json = @json WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.Parameters.AddWithValue("@json", (object?)json ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public Desktop? GetDesktop(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM desktops WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadDesktop(reader) : null;
+        }
+    }
+
+    public List<Desktop> GetAllDesktops()
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM desktops ORDER BY sort_order, name";
+
+            var results = new List<Desktop>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                results.Add(ReadDesktop(reader));
+            return results;
+        }
+    }
+
+    public bool DeleteDesktop(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM desktops WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    /// <summary>
+    /// Removes all persisted desktops and their processes. Used by closeAllSessions
+    /// to prevent stale desktop layout from blocking E2E test fixture setup.
+    /// </summary>
+    public void ClearAllDesktops()
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            // desktop_processes has ON DELETE CASCADE so deleting desktops clears both.
+            cmd.CommandText = "DELETE FROM desktops";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // -- Desktop Processes ----------------------------------------------------
+
+    public void UpsertDesktopProcess(DesktopProcess process)
+    {
+        const string sql = """
+            INSERT INTO desktop_processes
+                (id, desktop_id, name, type, command, connection_profile_id,
+                 source_kind, source_uri, cwd, state, pid, is_foreground,
+                 sort_order, created_at)
+            VALUES
+                (@id, @desktopId, @name, @type, @command, @connectionProfileId,
+                 @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
+                 @sortOrder, @createdAt)
+            ON CONFLICT(id) DO UPDATE SET
+                desktop_id = excluded.desktop_id,
+                name = excluded.name,
+                type = excluded.type,
+                command = excluded.command,
+                connection_profile_id = excluded.connection_profile_id,
+                source_kind = excluded.source_kind,
+                source_uri = excluded.source_uri,
+                cwd = excluded.cwd,
+                state = excluded.state,
+                pid = excluded.pid,
+                is_foreground = excluded.is_foreground,
+                sort_order = excluded.sort_order
+            """;
+
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@id", process.Id);
+            cmd.Parameters.AddWithValue("@desktopId", process.DesktopId);
+            cmd.Parameters.AddWithValue("@name", process.Name);
+            cmd.Parameters.AddWithValue("@type", process.Type);
+            cmd.Parameters.AddWithValue("@command", (object?)process.Command ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@connectionProfileId", (object?)process.ConnectionProfileId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sourceKind", (object?)process.SourceKind ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sourceUri", (object?)process.SourceUri ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@cwd", (object?)process.Cwd ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@state", process.State);
+            cmd.Parameters.AddWithValue("@pid", (object?)process.Pid ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@isForeground", process.IsForeground ? 1 : 0);
+            cmd.Parameters.AddWithValue("@sortOrder", process.SortOrder);
+            cmd.Parameters.AddWithValue("@createdAt", process.CreatedAt.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public DesktopProcess? GetDesktopProcess(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM desktop_processes WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() ? ReadDesktopProcess(reader) : null;
+        }
+    }
+
+    public List<DesktopProcess> GetProcessesForDesktop(string desktopId)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM desktop_processes WHERE desktop_id = @desktopId ORDER BY sort_order, name";
+            cmd.Parameters.AddWithValue("@desktopId", desktopId);
+
+            var results = new List<DesktopProcess>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                results.Add(ReadDesktopProcess(reader));
+            return results;
+        }
+    }
+
+    public bool DeleteDesktopProcess(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM desktop_processes WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    // -- Connection History ---------------------------------------------------
+
+    public void AddHistoryEntry(ConnectionHistoryEntry entry)
+    {
+        const string sql = """
+            INSERT INTO connection_history
+                (connection_profile_id, source_kind, source_uri, cwd, command, used_at)
+            VALUES
+                (@connectionProfileId, @sourceKind, @sourceUri, @cwd, @command, @usedAt)
+            """;
+
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@connectionProfileId", (object?)entry.ConnectionProfileId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sourceKind", entry.SourceKind);
+            cmd.Parameters.AddWithValue("@sourceUri", (object?)entry.SourceUri ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@cwd", (object?)entry.Cwd ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@command", (object?)entry.Command ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@usedAt", entry.UsedAt.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<ConnectionHistoryEntry> GetRecentHistory(int limit = 50)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM connection_history ORDER BY used_at DESC LIMIT @limit";
+            cmd.Parameters.AddWithValue("@limit", limit);
+
+            var results = new List<ConnectionHistoryEntry>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                results.Add(ReadHistoryEntry(reader));
+            return results;
+        }
+    }
+
+    public bool DeleteHistoryEntry(long id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM connection_history WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public void ClearHistory()
+    {
+        lock (_connectionLock)
+        {
+            Execute("DELETE FROM connection_history");
+        }
+    }
+
+    // -- PTY Sessions ---------------------------------------------------------
+
+    public void UpsertPtySession(PtySessionRecord session)
+    {
+        const string sql = """
+            INSERT INTO pty_sessions
+                (id, name, command, cwd, host, transport_kind, pid, state, created_at, last_attached_at)
+            VALUES
+                (@id, @name, @command, @cwd, @host, @transportKind, @pid, @state, @createdAt, @lastAttachedAt)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                command = excluded.command,
+                cwd = excluded.cwd,
+                host = excluded.host,
+                transport_kind = excluded.transport_kind,
+                pid = excluded.pid,
+                state = excluded.state,
+                last_attached_at = excluded.last_attached_at
+            """;
+
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@id", session.Id);
+            cmd.Parameters.AddWithValue("@name", session.Name);
+            cmd.Parameters.AddWithValue("@command", session.Command);
+            cmd.Parameters.AddWithValue("@cwd", session.Cwd);
+            cmd.Parameters.AddWithValue("@host", session.Host);
+            cmd.Parameters.AddWithValue("@transportKind", session.TransportKind);
+            cmd.Parameters.AddWithValue("@pid", session.Pid);
+            cmd.Parameters.AddWithValue("@state", session.State);
+            cmd.Parameters.AddWithValue("@createdAt", session.CreatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@lastAttachedAt", session.LastAttachedAt.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<PtySessionRecord> GetAllPtySessions()
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT * FROM pty_sessions ORDER BY last_attached_at DESC";
+
+            var results = new List<PtySessionRecord>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                results.Add(ReadPtySession(reader));
+            return results;
+        }
+    }
+
+    public bool DeletePtySession(string id)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM pty_sessions WHERE id = @id";
+            cmd.Parameters.AddWithValue("@id", id);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public void ClearPtySessions()
+    {
+        lock (_connectionLock)
+        {
+            Execute("DELETE FROM pty_sessions");
+        }
+    }
+
+    /// <summary>
+    /// Adds a history entry with deduplication: removes existing entries matching
+    /// the same (command, sourceKind, sourceUri) key before inserting.
+    /// Keeps the most recent entries up to the specified limit.
+    /// </summary>
+    public void AddOrUpdateHistoryEntry(ConnectionHistoryEntry entry, int maxEntries = 50)
+    {
+        lock (_connectionLock)
+        {
+            using var transaction = _connection.BeginTransaction();
+            try
+            {
+                // Remove existing entry with same key
+                using (var delCmd = _connection.CreateCommand())
+                {
+                    delCmd.Transaction = transaction;
+                    delCmd.CommandText = """
+                        DELETE FROM connection_history
+                        WHERE command = @command AND source_kind = @sourceKind
+                        AND COALESCE(source_uri, '') = @sourceUri
+                        """;
+                    delCmd.Parameters.AddWithValue("@command", (object?)entry.Command ?? DBNull.Value);
+                    delCmd.Parameters.AddWithValue("@sourceKind", entry.SourceKind);
+                    delCmd.Parameters.AddWithValue("@sourceUri", entry.SourceUri ?? "");
+                    delCmd.ExecuteNonQuery();
+                }
+
+                // Insert new entry
+                using (var insCmd = _connection.CreateCommand())
+                {
+                    insCmd.Transaction = transaction;
+                    insCmd.CommandText = """
+                        INSERT INTO connection_history
+                            (connection_profile_id, source_kind, source_uri, cwd, command, used_at)
+                        VALUES
+                            (@connectionProfileId, @sourceKind, @sourceUri, @cwd, @command, @usedAt)
+                        """;
+                    insCmd.Parameters.AddWithValue("@connectionProfileId", (object?)entry.ConnectionProfileId ?? DBNull.Value);
+                    insCmd.Parameters.AddWithValue("@sourceKind", entry.SourceKind);
+                    insCmd.Parameters.AddWithValue("@sourceUri", (object?)entry.SourceUri ?? DBNull.Value);
+                    insCmd.Parameters.AddWithValue("@cwd", (object?)entry.Cwd ?? DBNull.Value);
+                    insCmd.Parameters.AddWithValue("@command", (object?)entry.Command ?? DBNull.Value);
+                    insCmd.Parameters.AddWithValue("@usedAt", entry.UsedAt.ToString("o"));
+                    insCmd.ExecuteNonQuery();
+                }
+
+                // LRU eviction: keep only the most recent entries
+                using (var evictCmd = _connection.CreateCommand())
+                {
+                    evictCmd.Transaction = transaction;
+                    evictCmd.CommandText = """
+                        DELETE FROM connection_history
+                        WHERE id NOT IN (
+                            SELECT id FROM connection_history
+                            ORDER BY used_at DESC LIMIT @maxEntries
+                        )
+                        """;
+                    evictCmd.Parameters.AddWithValue("@maxEntries", maxEntries);
+                    evictCmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
+        }
+    }
+
+    // -- UI Preferences -------------------------------------------------------
+
+    public string? GetUiPreference(string key)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT value FROM ui_preferences WHERE key = @key";
+            cmd.Parameters.AddWithValue("@key", key);
+            var result = cmd.ExecuteScalar();
+            return result as string;
+        }
+    }
+
+    public Dictionary<string, string> GetAllUiPreferences()
+    {
+        lock (_connectionLock)
+        {
+            var result = new Dictionary<string, string>();
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT key, value FROM ui_preferences";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                result[reader.GetString(0)] = reader.GetString(1);
+            }
+            return result;
+        }
+    }
+
+    public void SetUiPreference(string key, string value)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO ui_preferences (key, value, updated_at)
+                VALUES (@key, @value, @updatedAt)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """;
+            cmd.Parameters.AddWithValue("@key", key);
+            cmd.Parameters.AddWithValue("@value", value);
+            cmd.Parameters.AddWithValue("@updatedAt", DateTime.UtcNow.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    // -- Schema Version -------------------------------------------------------
+
+    public int GetSchemaVersion()
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1";
+        try
+        {
+            var result = cmd.ExecuteScalar();
+            return result is long v ? (int)v : 0;
+        }
+        catch (SqliteException)
+        {
+            return 0;
+        }
+    }
+
+    // -- Internals ------------------------------------------------------------
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        var cs = _connection.ConnectionString;
+        _connection.Close();
+        _connection.Dispose();
+        // Clear the connection pool so WAL/SHM file handles are released
+        using var poolBuster = new SqliteConnection(cs);
+        SqliteConnection.ClearPool(poolBuster);
+    }
+
+    private void RunMigrations()
+    {
+        Execute("""
+            CREATE TABLE IF NOT EXISTS schema_version (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )
+            """);
+
+        var currentVersion = GetSchemaVersion();
+
+        foreach (var (version, sql) in Migrations)
+        {
+            if (version <= currentVersion)
+                continue;
+
+            lock (_connectionLock)
+            {
+                using var transaction = _connection.BeginTransaction();
+                try
+                {
+                    ExecuteInTransaction(sql, transaction);
+                    ExecuteInTransaction(
+                        $"INSERT INTO schema_version (version, applied_at) VALUES ({version}, '{DateTime.UtcNow:o}')",
+                        transaction);
+                    transaction.Commit();
+                }
+                catch
+                {
+                    transaction.Rollback();
+                    throw;
+                }
+            }
+        }
+    }
+
+    private void Execute(string sql)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    private void ExecuteInTransaction(string sql, SqliteTransaction transaction)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.Transaction = transaction;
+        cmd.ExecuteNonQuery();
+    }
+
+    private static ConnectionProfile ReadConnectionProfile(SqliteDataReader reader)
+    {
+        return new ConnectionProfile
+        {
+            Id = reader.GetString(reader.GetOrdinal("id")),
+            Name = reader.GetString(reader.GetOrdinal("name")),
+            TransportKind = reader.GetString(reader.GetOrdinal("transport_kind")),
+            Hostname = GetNullableString(reader, "hostname"),
+            Port = reader.GetInt32(reader.GetOrdinal("port")),
+            Username = GetNullableString(reader, "username"),
+            Distro = GetNullableString(reader, "distro"),
+            Container = GetNullableString(reader, "container"),
+            AuthMethod = GetNullableString(reader, "auth_method"),
+            IdentityFiles = GetNullableString(reader, "identity_files"),
+            SshConfigHost = GetNullableString(reader, "ssh_config_host"),
+            Color = GetNullableString(reader, "color"),
+            Icon = GetNullableString(reader, "icon"),
+            SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
+            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            UpdatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("updated_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+        };
+    }
+
+    private static Desktop ReadDesktop(SqliteDataReader reader)
+    {
+        return new Desktop
+        {
+            Id = reader.GetString(reader.GetOrdinal("id")),
+            Name = reader.GetString(reader.GetOrdinal("name")),
+            SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
+            IsActive = reader.GetInt32(reader.GetOrdinal("is_active")) != 0,
+            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            UpdatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("updated_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+        };
+    }
+
+    private static DesktopProcess ReadDesktopProcess(SqliteDataReader reader)
+    {
+        var pidOrd = reader.GetOrdinal("pid");
+        return new DesktopProcess
+        {
+            Id = reader.GetString(reader.GetOrdinal("id")),
+            DesktopId = reader.GetString(reader.GetOrdinal("desktop_id")),
+            Name = reader.GetString(reader.GetOrdinal("name")),
+            Type = reader.GetString(reader.GetOrdinal("type")),
+            Command = GetNullableString(reader, "command"),
+            ConnectionProfileId = GetNullableString(reader, "connection_profile_id"),
+            SourceKind = GetNullableString(reader, "source_kind"),
+            SourceUri = GetNullableString(reader, "source_uri"),
+            Cwd = GetNullableString(reader, "cwd"),
+            State = reader.GetString(reader.GetOrdinal("state")),
+            Pid = reader.IsDBNull(pidOrd) ? null : reader.GetInt32(pidOrd),
+            IsForeground = reader.GetInt32(reader.GetOrdinal("is_foreground")) != 0,
+            SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
+            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+        };
+    }
+
+    private static ConnectionHistoryEntry ReadHistoryEntry(SqliteDataReader reader)
+    {
+        return new ConnectionHistoryEntry
+        {
+            Id = reader.GetInt64(reader.GetOrdinal("id")),
+            ConnectionProfileId = GetNullableString(reader, "connection_profile_id"),
+            SourceKind = reader.GetString(reader.GetOrdinal("source_kind")),
+            SourceUri = GetNullableString(reader, "source_uri"),
+            Cwd = GetNullableString(reader, "cwd"),
+            Command = GetNullableString(reader, "command"),
+            UsedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("used_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+        };
+    }
+
+    private static PtySessionRecord ReadPtySession(SqliteDataReader reader)
+    {
+        return new PtySessionRecord
+        {
+            Id = reader.GetString(reader.GetOrdinal("id")),
+            Name = reader.GetString(reader.GetOrdinal("name")),
+            Command = reader.GetString(reader.GetOrdinal("command")),
+            Cwd = reader.GetString(reader.GetOrdinal("cwd")),
+            Host = reader.GetString(reader.GetOrdinal("host")),
+            TransportKind = reader.GetString(reader.GetOrdinal("transport_kind")),
+            Pid = reader.GetInt32(reader.GetOrdinal("pid")),
+            State = reader.GetString(reader.GetOrdinal("state")),
+            CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            LastAttachedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("last_attached_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+        };
+    }
+
+    private static string? GetNullableString(SqliteDataReader reader, string column)
+    {
+        var ordinal = reader.GetOrdinal(column);
+        return reader.IsDBNull(ordinal) ? null : reader.GetString(ordinal);
+    }
+
+    // -- Migrations -----------------------------------------------------------
+
+    private static readonly (int Version, string Sql)[] Migrations =
+    [
+        (1, """
+            CREATE TABLE connection_profiles (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                transport_kind TEXT NOT NULL,
+                hostname TEXT,
+                port INTEGER DEFAULT 22,
+                username TEXT,
+                distro TEXT,
+                container TEXT,
+                auth_method TEXT,
+                identity_files TEXT,
+                ssh_config_host TEXT,
+                color TEXT,
+                icon TEXT,
+                sort_order INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE desktops (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER DEFAULT 0,
+                is_active INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE desktop_processes (
+                id TEXT PRIMARY KEY,
+                desktop_id TEXT NOT NULL REFERENCES desktops(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                type TEXT NOT NULL,
+                command TEXT,
+                connection_profile_id TEXT REFERENCES connection_profiles(id),
+                source_kind TEXT,
+                source_uri TEXT,
+                cwd TEXT,
+                state TEXT DEFAULT 'running',
+                pid INTEGER,
+                is_foreground INTEGER DEFAULT 0,
+                sort_order INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE connection_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                connection_profile_id TEXT REFERENCES connection_profiles(id),
+                source_kind TEXT NOT NULL,
+                source_uri TEXT,
+                cwd TEXT,
+                command TEXT,
+                used_at TEXT NOT NULL
+            );
+
+            CREATE INDEX idx_history_used_at ON connection_history(used_at DESC);
+            """),
+
+        (2, """
+            CREATE TABLE pty_sessions (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                command TEXT NOT NULL,
+                cwd TEXT NOT NULL,
+                host TEXT NOT NULL DEFAULT 'local',
+                transport_kind TEXT NOT NULL DEFAULT 'local',
+                pid INTEGER NOT NULL DEFAULT -1,
+                state TEXT NOT NULL DEFAULT 'detached',
+                created_at TEXT NOT NULL,
+                last_attached_at TEXT NOT NULL
+            );
+
+            CREATE INDEX idx_pty_sessions_state ON pty_sessions(state);
+            """),
+
+        (3, """
+            CREATE TABLE ui_preferences (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """),
+
+        (4, """
+            ALTER TABLE desktops ADD COLUMN layout_json TEXT;
+            """),
+    ];
+}

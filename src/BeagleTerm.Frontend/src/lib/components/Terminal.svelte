@@ -1,0 +1,1112 @@
+<script lang="ts">
+  import { onMount, tick, setContext, flushSync } from 'svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { ptyStore } from '$lib/stores/pty.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { getHostname } from '$lib/utils/source';
+  import { send, on } from '$lib/stores/messages';
+  import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import CommandInput from './CommandInput.svelte';
+  import ExecutionBlock from './ExecutionBlock.svelte';
+  import ConnectionDoctor from './ConnectionDoctor.svelte';
+  import DropZone from './DropZone.svelte';
+  import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
+
+  // Connection doctor state
+  let doctorHost = $state<string | null>(null);
+
+  // PTY command types for different modes
+  type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
+
+  interface ParsedPtyCommand {
+    type: PtyCommandType;
+    command?: string;
+    args: string[];
+    label?: string; // Display label for the PTY header
+    initialPrompt?: string; // For /claude and /pilot commands
+    host?: string; // Remote host URI for /ssh, /docker, /wsl
+  }
+
+  /**
+   * Parse PTY-related slash commands.
+   * /x           -> shell mode (default shell)
+   * /x htop      -> shell mode with command
+   * /claude      -> Claude CLI interactive mode
+   * /claude -v   -> Claude CLI with verbose flag
+   * /edit file   -> Edit file with $EDITOR or nano
+   */
+  function parsePtyCommand(input: string): ParsedPtyCommand | null {
+    const trimmed = input.trim();
+
+    // /x command - shell mode
+    if (trimmed === '/x' || trimmed.match(/^\/x\s/)) {
+      const afterCmd = trimmed.startsWith('/x ') ? trimmed.slice(3).trim() : '';
+      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
+      return {
+        type: 'shell',
+        command: parts[0],
+        args: parts.slice(1),
+        label: parts[0] || '(shell)'
+      };
+    }
+
+    // /claude command - Claude CLI interactive mode
+    // Text after /claude becomes the initial prompt, not CLI args
+    if (trimmed === '/claude' || trimmed.match(/^\/claude\s/)) {
+      const initialPrompt = trimmed.startsWith('/claude ') ? trimmed.slice(8).trim() : '';
+      return {
+        type: 'claude',
+        command: 'claude',
+        args: [], // No extra CLI args - use standard JSON streaming mode
+        initialPrompt: initialPrompt || undefined,
+        label: 'Claude CLI'
+      };
+    }
+
+    // /pilot command - Copilot chat (via GitHub Copilot SDK)
+    if (trimmed === '/pilot' || trimmed.match(/^\/pilot\s/)) {
+      const initialPrompt = trimmed.startsWith('/pilot ') ? trimmed.slice(7).trim() : '';
+      return {
+        type: 'pilot',
+        command: 'copilot',
+        args: [],
+        initialPrompt: initialPrompt || undefined,
+        label: 'Copilot'
+      };
+    }
+
+    // /acp command - Agent Client Protocol agent (configurable via BEAGLE_ACP_COMMAND)
+    if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
+      const initialPrompt = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
+      return {
+        type: 'acp',
+        command: undefined,
+        args: [],
+        initialPrompt: initialPrompt || undefined,
+        label: 'ACP Agent'
+      };
+    }
+
+    // /edit command - launch editor
+    if (trimmed === '/edit' || trimmed.match(/^\/edit\s/)) {
+      const afterCmd = trimmed.startsWith('/edit ') ? trimmed.slice(6).trim() : '';
+      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
+
+      if (parts.length === 0) {
+        // No file specified - show error (handled in execute)
+        return {
+          type: 'edit',
+          command: undefined,
+          args: [],
+          label: 'Editor'
+        };
+      }
+
+      // Use $EDITOR, nano, vim, or vi (in that order)
+      // The actual editor resolution happens on the backend
+      return {
+        type: 'edit',
+        command: undefined, // Backend will resolve editor
+        args: parts, // File path(s) to edit
+        label: `Edit: ${parts[0]}`
+      };
+    }
+
+    // /ssh user@host [command] - SSH remote session
+    if (trimmed === '/ssh' || trimmed.match(/^\/ssh\s/)) {
+      const afterCmd = trimmed.startsWith('/ssh ') ? trimmed.slice(5).trim() : '';
+      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
+      if (parts.length === 0) {
+        return null; // Let it fall through — no target specified
+      }
+      const target = parts[0]; // user@host or host
+      const remoteCmd = parts.slice(1);
+      return {
+        type: 'shell',
+        command: remoteCmd[0],
+        args: remoteCmd.slice(1),
+        host: target.includes('://') ? target : `ssh://${target}`,
+        label: `SSH: ${target}`
+      };
+    }
+
+    // /docker container [command] - Docker exec session
+    if (trimmed === '/docker' || trimmed.match(/^\/docker\s/)) {
+      const afterCmd = trimmed.startsWith('/docker ') ? trimmed.slice(8).trim() : '';
+      const parts = afterCmd ? parseCommandLine(afterCmd) : [];
+      if (parts.length === 0) {
+        return null;
+      }
+      const container = parts[0];
+      const remoteCmd = parts.slice(1);
+      return {
+        type: 'shell',
+        command: remoteCmd[0],
+        args: remoteCmd.slice(1),
+        host: `docker://${container}`,
+        label: `Docker: ${container}`
+      };
+    }
+
+    // /wsl and /workspace are handled in executeSessionCommand (PowerShell via workspace server)
+    // Only PTY-specific commands remain here
+
+    return null;
+  }
+
+  /**
+   * Parse a command line string into an array of arguments,
+   * handling quoted strings and backslash escapes properly.
+   */
+  function parseCommandLine(input: string): string[] {
+    const result: string[] = [];
+    let current = '';
+    let inQuote = false;
+    let quoteChar = '';
+    let i = 0;
+
+    while (i < input.length) {
+      const char = input[i];
+
+      if (inQuote) {
+        if (char === '\\' && i + 1 < input.length) {
+          const next = input[i + 1];
+          if (next === quoteChar || next === '\\') {
+            current += next;
+            i += 2;
+            continue;
+          }
+        }
+        if (char === quoteChar) {
+          inQuote = false;
+          quoteChar = '';
+        } else {
+          current += char;
+        }
+      } else if (char === '\\' && i + 1 < input.length) {
+        // Only escape quotes, backslash, space, and tab outside of quotes.
+        // This preserves Windows path backslashes (C:\Users\...).
+        const next = input[i + 1];
+        if (next === '"' || next === "'" || next === '\\' || next === ' ' || next === '\t') {
+          current += next;
+          i += 2;
+          continue;
+        }
+        current += char;
+      } else if (char === '"' || char === "'") {
+        inQuote = true;
+        quoteChar = char;
+      } else if (char === ' ' || char === '\t') {
+        if (current) {
+          result.push(current);
+          current = '';
+        }
+      } else {
+        current += char;
+      }
+      i++;
+    }
+
+    if (current) {
+      result.push(current);
+    }
+
+    return result;
+  }
+
+  /**
+   * Resolve a session target string to a PTY process.
+   * Resolution order: exact sessionId match -> case-insensitive name match -> unique prefix match.
+   * Returns the process or null with a reason string.
+   */
+  function resolveSessionTarget(target: string): { session: typeof desktopStore.ptyProcesses[0] | null; error?: string } {
+    const all = desktopStore.ptyProcesses;
+    if (all.length === 0) return { session: null, error: 'No sessions available' };
+
+    // Exact sessionId match
+    const byId = all.find((p) => p.sessionId === target);
+    if (byId) return { session: byId };
+
+    // Case-insensitive name match
+    const lower = target.toLowerCase();
+    const byName = all.filter((p) => p.name.toLowerCase() === lower);
+    if (byName.length === 1) return { session: byName[0] };
+    if (byName.length > 1) {
+      return { session: null, error: `Ambiguous name "${target}": ${byName.map((p) => p.name).join(', ')}` };
+    }
+
+    // Unique prefix match (sessionId or name)
+    const prefixMatches = all.filter(
+      (p) => p.sessionId?.startsWith(target) || p.name.toLowerCase().startsWith(lower)
+    );
+    if (prefixMatches.length === 1) return { session: prefixMatches[0] };
+    if (prefixMatches.length > 1) {
+      const candidates = prefixMatches.map((p) => `${p.name} (${p.sessionId?.slice(0, 8)})`).join(', ');
+      return { session: null, error: `Ambiguous target "${target}": ${candidates}` };
+    }
+
+    return { session: null, error: `No session matching "${target}"` };
+  }
+
+  /**
+   * Parse and execute session management slash commands.
+   * Returns true if the command was handled, false otherwise.
+   */
+  function executeSessionCommand(command: string): boolean {
+    const trimmed = command.trim();
+    const parts = trimmed.split(/\s+/);
+    const cmd = parts[0]?.toLowerCase();
+    const rest = parts.slice(1).join(' ').trim();
+
+    switch (cmd) {
+      case '/help': {
+        const helpText = [
+          'Commands:',
+          '  /x [cmd]        Open shell (PTY) session',
+          '  /claude [prompt] Open Claude CLI chat',
+          '  /pilot [prompt]  Open Copilot chat',
+          '  /edit <file>    Edit file in terminal editor',
+          '  /view <file>    View file inline (text, image, media, PDF)',
+          '  /ssh <host>     SSH into remote host',
+          '  /docker <ctr>   Exec into Docker container',
+          '  /wsl [distro]   Open WSL session',
+          '  /workspace <uri> Connect to workspace',
+          '  /sessions       List PTY sessions',
+          '  /attach <id>    Reattach to session',
+          '  /detach         Detach current session',
+          '  /bg             Background current session',
+          '  /fg <id>        Foreground a session',
+          '  /kill <id>      Kill a session',
+          '  /rename <name>  Rename current session',
+          '  /download <path> Download file from remote',
+          '  /upload <path>  Upload file to remote',
+          '  /sync <dir>     Sync remote CWD (down|up)',
+          '  /summarize <text> Summarize text using AI',
+          '  /doctor         Run connection diagnostics',
+          '  /help           Show this help',
+        ].join('\n');
+        desktopStore.addSystemInfo(command, helpText);
+        return true;
+      }
+
+      case '/sessions':
+      case '/ls': {
+        const all = desktopStore.ptyProcesses;
+        if (all.length === 0) {
+          desktopStore.addSystemInfo(command, 'No sessions');
+        } else {
+          const lines = all.map((p, i) => {
+            const active = p.sessionId === desktopStore.activePtySessionId ? ' *' : '';
+            const host = getHostname(p.sessionManagerId) ? ` [${getHostname(p.sessionManagerId)}]` : '';
+            return `  ${i}: ${p.name} (${p.state})${host} pid=${p.pid ?? 'N/A'}${active}`;
+          });
+          desktopStore.addSystemInfo(command, lines.join('\n'));
+        }
+        return true;
+      }
+
+      case '/detach': {
+        const activeId = desktopStore.activePtySessionId;
+        if (!activeId) {
+          desktopStore.addSystemInfo(command, 'No active PTY session to detach');
+          return true;
+        }
+        desktopStore.detachPtySession(activeId);
+        desktopStore.addSystemInfo(command, `Detached session`);
+        return true;
+      }
+
+      case '/attach': {
+        if (!rest) {
+          desktopStore.addSystemInfo(command, 'Usage: /attach <name|id>');
+          return true;
+        }
+        const resolved = resolveSessionTarget(rest);
+        if (!resolved.session || !resolved.session.sessionId) {
+          desktopStore.addSystemInfo(command, resolved.error!);
+          return true;
+        }
+        createInlinePtyExecution(command, {
+          attachSessionId: resolved.session.sessionId,
+          args: [],
+        });
+        return true;
+      }
+
+      case '/kill': {
+        if (!rest) {
+          desktopStore.addSystemInfo(command, 'Usage: /kill <name|id>');
+          return true;
+        }
+        const resolved = resolveSessionTarget(rest);
+        if (!resolved.session || !resolved.session.sessionId) {
+          desktopStore.addSystemInfo(command, resolved.error!);
+          return true;
+        }
+        desktopStore.closePtySession(resolved.session.sessionId);
+        desktopStore.addSystemInfo(command, `Killed session "${resolved.session.name}"`);
+        return true;
+      }
+
+      case '/rename': {
+        if (!rest) {
+          desktopStore.addSystemInfo(command, 'Usage: /rename <new-name>');
+          return true;
+        }
+        const activeId = desktopStore.activePtySessionId;
+        if (!activeId) {
+          desktopStore.addSystemInfo(command, 'No active PTY session to rename');
+          return true;
+        }
+        desktopStore.renamePtySession(activeId, rest);
+        desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
+        return true;
+      }
+
+      case '/wsl': {
+        const desktopId = desktopStore.activeDesktopId;
+        if (!desktopId) return true;
+        const distro = rest || undefined;
+        const uri = distro ? `wsl://${distro}` : 'wsl://';
+        sessionManagerStore.createSessionManager('wsl', uri).then((result) => {
+          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId);
+        });
+        return true;
+      }
+
+      case '/workspace': {
+        if (!rest) {
+          // /workspace with no args: show connected workspaces
+          const connections = ptyStore.workspaceConnections;
+          if (connections.size === 0) {
+            desktopStore.addSystemInfo(command, 'No workspace connections. Usage: /workspace user@host');
+          } else {
+            const lines: string[] = [];
+            connections.forEach((conn, host) => {
+              const sessionCount = conn.sessions.length;
+              lines.push(`  ${host} (${conn.status}) - ${sessionCount} session${sessionCount !== 1 ? 's' : ''}`);
+            });
+            desktopStore.addSystemInfo(command, lines.join('\n'));
+          }
+          return true;
+        }
+        // /workspace user@host: create PowerShell session via workspace server
+        const desktopId = desktopStore.activeDesktopId;
+        if (!desktopId) return true;
+        sessionManagerStore.createSessionManager('ssh', `ssh://${rest}`).then((result) => {
+          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId);
+        });
+        return true;
+      }
+
+      case '/bg': {
+        desktopStore.addSystemInfo(command, 'PTY sessions are now inline. Use the collapse button to minimize a block.');
+        return true;
+      }
+
+      case '/doctor': {
+        if (!rest) {
+          // Auto-detect host from active process
+          const activeDesktop = desktopStore.activeDesktop;
+          const activeProc = activeDesktop?.foregroundProcessId
+            ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
+            : undefined;
+          const autoSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
+          const autoHost = autoSm?.connectionKind === 'wsl' ? autoSm.connectionUri ?? undefined : undefined;
+          if (!autoHost) {
+            desktopStore.addSystemInfo(command, 'Usage: /doctor <host>\nExample: /doctor workspace://user@host or /doctor wsl://Ubuntu');
+            return true;
+          }
+          doctorHost = autoHost;
+        } else {
+          // Add scheme if missing
+          let host = rest;
+          if (!host.includes('://')) {
+            host = `workspace://${host}`;
+          }
+          doctorHost = host;
+        }
+        desktopStore.addSystemInfo(command, `Running diagnostics for ${doctorHost}...`);
+        return true;
+      }
+
+      case '/view': {
+        if (!rest) {
+          desktopStore.addSystemInfo(command, 'Usage: /view <filepath>');
+          return true;
+        }
+        if (onViewRequest) {
+          onViewRequest(rest);
+        }
+        return true;
+      }
+
+      case '/fg': {
+        if (rest) {
+          const resolved = resolveSessionTarget(rest);
+          if (!resolved.session || !resolved.session.sessionId) {
+            desktopStore.addSystemInfo(command, resolved.error!);
+            return true;
+          }
+          createInlinePtyExecution(command, {
+            attachSessionId: resolved.session.sessionId,
+            args: [],
+          });
+        } else {
+          // Foreground first backgrounded session
+          const bg = desktopStore.backgroundedPtyProcesses;
+          if (bg.length === 0) {
+            desktopStore.addSystemInfo(command, 'No backgrounded sessions');
+            return true;
+          }
+          const first = bg[0];
+          if (first.sessionId) {
+            createInlinePtyExecution(command, {
+              attachSessionId: first.sessionId,
+              args: [],
+            });
+          }
+        }
+        return true;
+      }
+
+      case '/download':
+      case '/upload':
+      case '/sync': {
+        const activeDesktop = desktopStore.activeDesktop;
+        const activeProc = activeDesktop?.foregroundProcessId
+          ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
+          : undefined;
+        const sessionId = activeProc?.sessionId ?? undefined;
+        const result = parseTransferCommand(trimmed, sessionId);
+        if (!result) return false;
+        if (!result.ok) {
+          desktopStore.addSystemInfo(command, result.error);
+          return true;
+        }
+        const { type: msgType, ...payload } = result.payload;
+        send(msgType, payload);
+        const label = cmd === '/sync' ? `Syncing (${parts[1]})...` : `${cmd.slice(1).charAt(0).toUpperCase() + cmd.slice(2)}ing...`;
+        desktopStore.addSystemInfo(command, label);
+        return true;
+      }
+
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Launch a PTY session. Automatically injects the current session's host URI
+   * for remote sessions (WSL/workspace) unless the caller already set one.
+   */
+  function launchPty(params: {
+    type: PtyCommandType;
+    command?: string;
+    args: string[];
+    label?: string;
+    initialPrompt?: string;
+    host?: string;
+  }): void {
+    const ctx = getActiveContext();
+    dispatchPtyRequest({
+      type: params.type,
+      command: params.command,
+      args: params.args,
+      label: params.label,
+      initialPrompt: params.initialPrompt,
+      host: params.host ?? ctx.host,
+      psSessionId: ctx.process?.sessionId ?? undefined,
+      sessionManagerId: ctx.sessionManagerId
+    });
+  }
+
+  /**
+   * Get the active foreground process and its remote host URI (if any).
+   * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
+   */
+  function getActiveContext(): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
+    const activeDesktop = desktopStore.activeDesktop;
+    const activeProc = activeDesktop?.foregroundProcessId
+      ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
+      : undefined;
+
+    const ctxSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
+    const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
+
+    return { process: activeProc, host, sessionManagerId: activeProc?.sessionManagerId };
+  }
+
+  /**
+   * Create an inline PTY execution block in the current process's execution list.
+   * The InlinePtyTerminal component will handle creating the actual PTY session.
+   *
+   * All PTY sessions start inline at a reasonable size. Users click the Fullscreen
+   * button in the execution header if they want to expand. This is uniform across
+   * all connection types (local, WSL, SSH workspace).
+   */
+  function createInlinePtyExecution(
+    command: string,
+    params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string },
+  ): void {
+    const ctx = getActiveContext();
+    desktopStore.createPtyExecution(command, {
+      ...params,
+      host: params.host ?? ctx.host,
+      psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
+      sessionManagerId: ctx.sessionManagerId
+    });
+  }
+
+  /**
+   * Execute an AI command by creating a Copilot session, sending the prompt,
+   * and streaming the response into an inline execution block.
+   */
+  function executeAiCommand(command: string, aiCmd: import('$lib/utils/ai-commands').AiCommand, text: string): void {
+    if (!text) {
+      desktopStore.addSystemInfo(command, `Usage: /${aiCmd.name} <text>`);
+      return;
+    }
+
+    const executionId = desktopStore.createAiExecution(command);
+    if (!executionId) return;
+
+    // Combine system prompt and user message into a single initial prompt
+    // since the copilot:create API doesn't accept a custom system prompt.
+    const fullPrompt = aiCmd.buildSystemPrompt() + '\n\n' + aiCmd.buildUserMessage(text);
+    const aiCorrelationId = crypto.randomUUID();
+    let responseContent = '';
+    let aiSessionId: string | null = null;
+    let cleaned = false;
+
+    const unsubCreated = on<{ sessionId: string; correlationId?: string }>('copilot:created', (payload) => {
+      if (payload.correlationId !== aiCorrelationId) return;
+      aiSessionId = payload.sessionId;
+    });
+
+    const unsubDelta = on<{ sessionId: string; content: string }>('copilot:delta', (payload) => {
+      if (payload.sessionId !== aiSessionId) return;
+      responseContent += payload.content;
+      flushSync(() => {
+        desktopStore.updateAiExecution(executionId, responseContent, false);
+      });
+    });
+
+    const unsubIdle = on<{ sessionId: string }>('copilot:idle', (payload) => {
+      if (payload.sessionId !== aiSessionId) return;
+      flushSync(() => {
+        desktopStore.updateAiExecution(executionId, responseContent, true);
+      });
+      cleanup();
+    });
+
+    const unsubError = on<{ sessionId: string; error: string }>('copilot:error', (payload) => {
+      if (aiSessionId !== null && payload.sessionId !== aiSessionId) return;
+      const errorMsg = responseContent
+        ? responseContent + '\n\n[Error: ' + payload.error + ']'
+        : 'Error: ' + payload.error;
+      flushSync(() => {
+        desktopStore.updateAiExecution(executionId, errorMsg, true);
+      });
+      cleanup();
+    });
+
+    const unsubExited = on<{ sessionId: string }>('copilot:exited', (payload) => {
+      if (payload.sessionId !== aiSessionId) return;
+      if (!responseContent) {
+        flushSync(() => {
+          desktopStore.updateAiExecution(executionId, '(no response)', true);
+        });
+      }
+      cleanup();
+    });
+
+    function cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      unsubCreated();
+      unsubDelta();
+      unsubIdle();
+      unsubError();
+      unsubExited();
+      if (aiSessionId) {
+        send('copilot:close', { sessionId: aiSessionId });
+      }
+    }
+
+    send('copilot:create', {
+      initialPrompt: fullPrompt,
+      correlationId: aiCorrelationId,
+      sessionManagerId: getActiveContext().sessionManagerId,
+    });
+  }
+
+  /**
+   * Route a non-slash command to PTY if the backend determines it is a native
+   * executable or TUI command. Returns true if routed to PTY, false if the
+   * caller should fall through to PowerShell execution.
+   */
+  async function routeViaPtyDetection(command: string): Promise<boolean> {
+    const ctx = getActiveContext();
+    const usePty = await ptyStore.resolveCommand(command, ctx.process?.sessionId ?? undefined);
+    if (usePty) {
+      const [executable, ...args] = parseCommandLine(command);
+      createInlinePtyExecution(command, { command: executable, args });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Handle explicit PTY slash commands (/x, /claude, /edit, /ssh, /docker).
+   * Returns true if the command was handled.
+   */
+  function handlePtySlashCommand(command: string): boolean {
+    const parsed = parsePtyCommand(command);
+    if (parsed === null) {
+      // /ssh and /docker require a target; parsePtyCommand returns null for the
+      // bare form. Report usage instead of letting "/ssh" reach PowerShell.
+      const first = command.trim().split(/\s+/)[0]?.toLowerCase();
+      if (first === '/ssh') {
+        desktopStore.addSystemError(command, 'Usage: /ssh <user@host> [command]');
+        return true;
+      }
+      if (first === '/docker') {
+        desktopStore.addSystemError(command, 'Usage: /docker <container> [command]');
+        return true;
+      }
+      return false;
+    }
+
+    if (parsed.type === 'edit' && parsed.args.length === 0) {
+      alert('Usage: /edit <filename>\nOpens the specified file in an editor (uses $EDITOR, nano, vim, or vi)');
+      return true;
+    }
+
+    // Claude, Copilot, ACP, and editor use the overlay PTY dispatch
+    if (parsed.type === 'claude' || parsed.type === 'pilot' || parsed.type === 'acp' || parsed.type === 'edit') {
+      launchPty(parsed);
+      return true;
+    }
+
+    // Shell-type PTY commands (/x, /ssh, /docker) create inline executions
+    createInlinePtyExecution(command, parsed);
+    return true;
+  }
+
+  /**
+   * Main command handler. Dispatches through a clear pipeline:
+   * 1. PTY slash commands (/x, /claude, /edit, /ssh, /docker)
+   * 2. AI commands (/summarize, /explain, etc.)
+   * 3. Session management (/sessions, /attach, /detach, /kill, /rename, /bg, /fg, /wsl, /workspace, etc.)
+   * 4. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
+   * 5. Backend PTY detection (resolveCommand) for native executables
+   * 6. Falls through to PowerShell execution (handled by caller)
+   */
+  async function handleCommandExecute(command: string): Promise<boolean> {
+    if (handlePtySlashCommand(command)) return true;
+
+    const aiParsed = parseAiCommand(command);
+    if (aiParsed) {
+      executeAiCommand(command, aiParsed.command, aiParsed.text);
+      return true;
+    }
+
+    if (executeSessionCommand(command)) return true;
+
+    // A slash-shaped token (/ai) that no dispatcher claimed is a mistyped
+    // command, not a shell command. Report it clearly instead of forwarding
+    // "/ai" to PowerShell, which produces a confusing "not recognized" error.
+    const unknown = classifyUnknownSlashCommand(command);
+    if (unknown) {
+      const hint = unknown.suggestions.length
+        ? `Did you mean ${unknown.suggestions.join(', ')}?`
+        : 'Type / to see available commands.';
+      desktopStore.addSystemError(command, `Unknown command: ${unknown.name}. ${hint}`);
+      return true;
+    }
+
+    return routeViaPtyDetection(command);
+  }
+
+  // Props using Svelte 5 $props rune
+  interface PtyRequestEvent {
+    type: PtyCommandType;
+    command?: string;
+    args: string[];
+    label?: string;
+    initialPrompt?: string;
+    host?: string;
+    psSessionId?: string;
+    sessionManagerId?: string;
+  }
+
+  interface Props {
+    /**
+     * The desktop this Terminal belongs to. When set, the execution list is
+     * scoped to THIS desktop's foreground process (desktopStore.executionsForDesktop),
+     * so switching to another desktop does not swap this Terminal's keyed
+     * {#each} list and destroy its live PTY blocks. Falls back to the global
+     * active-desktop executions when omitted.
+     */
+    desktopId?: string;
+    /** Callback when a PTY command (/x, /claude, /edit) requests PTY mode */
+    onPtyRequest?: (event: PtyRequestEvent) => void;
+    /** Callback when /view command requests file viewer */
+    onViewRequest?: (filePath: string) => void;
+  }
+
+  let { desktopId, onPtyRequest, onViewRequest }: Props = $props();
+
+  // Execution list scoped to this Terminal's own desktop (stable across other
+  // desktops' switches). See desktopStore.executionsForDesktop for why this
+  // prevents live PTYs being killed/respawned on tab switch.
+  const scopedExecutions = $derived(
+    desktopId ? desktopStore.executionsForDesktop(desktopId) : desktopStore.executions
+  );
+
+  function dispatchPtyRequest(event: PtyRequestEvent) {
+    if (onPtyRequest) {
+      onPtyRequest(event);
+    }
+    // Also emit a custom DOM event for flexibility
+    const customEvent = new CustomEvent('pty-request', { detail: event, bubbles: true });
+    document.dispatchEvent(customEvent);
+  }
+
+  // Expose focusInput method for external callers (e.g., when closing overlays)
+  export function focusInput() {
+    commandInputRef?.focus();
+  }
+
+  // Focus input when clicking empty space in the terminal
+  function handleTerminalClick(event: MouseEvent) {
+    const target = event.target as HTMLElement;
+    // Don't steal focus from interactive elements, xterm terminals, text
+    // selections, or anything explicitly focusable (e.g. object-navigator tree
+    // rows carry a tabindex so keyboard navigation can keep focus on them).
+    if (target.closest('button, a, input, textarea, select, [contenteditable], [tabindex], .inline-pty')) return;
+    if (window.getSelection()?.toString()) return;
+    commandInputRef?.focus();
+  }
+
+  // Export the execute handler via context so CommandInput can use it
+  setContext('terminal-execute-handler', handleCommandExecute);
+
+  let outputContainer: HTMLDivElement;
+  let commandInputRef: { focus: () => void } | undefined;
+
+  // Handle backgrounding the current execution
+  function backgroundCurrentExecution() {
+    const current = desktopStore.currentExecution;
+    if (!current) return;
+    desktopStore.markBackgrounded(current.id);
+  }
+
+  // Inline PTY focus and fullscreen tracking
+  let focusedPtyExecutionId = $state<string | null>(null);
+  let fullscreenExecutionId = $state<string | null>(null);
+  let ptyRefreshToken = $state(0);
+
+  // Bump refresh token when desktop becomes visible so inline PTY terminals
+  // refit their dimensions and repaint after being in a display:none container.
+  const desktopLifecycle = getDesktopLifecycle();
+  desktopLifecycle?.onShow(() => {
+    ptyRefreshToken++;
+  });
+
+  function handlePtyFocus(executionId: string) {
+    focusedPtyExecutionId = executionId;
+  }
+
+  function handlePtyBlur() {
+    focusedPtyExecutionId = null;
+    commandInputRef?.focus();
+  }
+
+  function toggleFullscreen(executionId: string) {
+    if (fullscreenExecutionId === executionId) {
+      fullscreenExecutionId = null;
+    } else {
+      fullscreenExecutionId = executionId;
+    }
+    ptyRefreshToken++;
+  }
+
+  function handlePtySessionCreated(_executionId: string, _sessionId: string) {
+    // Register the correlation so the store doesn't create a DesktopProcess
+    // (InlinePtyTerminal handles session lifecycle independently)
+  }
+
+  function handlePtySessionExited(executionId: string, exitCode: number | null) {
+    desktopStore.completePtyExecution(executionId, exitCode);
+    if (fullscreenExecutionId === executionId) {
+      fullscreenExecutionId = null;
+    }
+    if (focusedPtyExecutionId === executionId) {
+      focusedPtyExecutionId = null;
+      commandInputRef?.focus();
+    }
+  }
+
+  // Debounced spinner: only show after 300ms to avoid flashing for fast commands
+  let showSpinner = $state(false);
+  let spinnerTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    const executing = desktopStore.isExecuting;
+    if (executing) {
+      spinnerTimer = setTimeout(() => { flushSync(() => { showSpinner = true; }); }, 300);
+    } else {
+      if (spinnerTimer) { clearTimeout(spinnerTimer); spinnerTimer = null; }
+      showSpinner = false;
+    }
+    return () => { if (spinnerTimer) { clearTimeout(spinnerTimer); spinnerTimer = null; } };
+  });
+
+  // Auto-scroll to bottom when new output arrives
+  $effect(() => {
+    // Track executions array AND the output count of the last execution
+    // so we scroll on both new executions and new output within the current one
+    const execs = scopedExecutions;
+    const lastExec = execs[execs.length - 1];
+    if (lastExec) lastExec.outputs.length;
+
+    tick().then(() => {
+      if (outputContainer) {
+        outputContainer.scrollTop = outputContainer.scrollHeight;
+      }
+    });
+  });
+
+  function handleKeyDown(event: KeyboardEvent) {
+    // Every mounted desktop's Terminal shares this window-level keydown listener (desktops are
+    // CSS-hidden, not unmounted). Only the active desktop's terminal must react — otherwise
+    // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 Copilot sessions).
+    if (desktopId && desktopId !== desktopStore.activeDesktopId) return;
+
+    // Ctrl+C to cancel current execution
+    if (event.ctrlKey && event.key === 'c' && desktopStore.isExecuting) {
+      event.preventDefault();
+      desktopStore.cancel();
+    }
+
+    // Ctrl+L to clear terminal output
+    if (event.ctrlKey && event.key === 'l') {
+      event.preventDefault();
+      desktopStore.clear();
+    }
+
+    // Ctrl+H - Quick Copilot help with current command input as context
+    if (event.ctrlKey && event.key === 'h') {
+      event.preventDefault();
+      const currentInput = desktopStore.inputBuffer;
+      const prompt = currentInput.trim()
+        ? `Help me with this PowerShell command: ${currentInput}`
+        : undefined;
+      launchPty({ type: 'pilot', command: 'copilot', args: [], initialPrompt: prompt, label: 'Copilot Help' });
+    }
+  }
+
+  onMount(() => {
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
+
+  // --- Drag-and-drop file upload ---
+
+  let dragOverCount = $state(0);
+  let showDropZone = $derived(dragOverCount > 0);
+
+  const dropZoneLabel = $derived.by(() => {
+    const proc = desktopStore.activeForegroundProcess;
+    const sm = proc?.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
+    const env = environmentStore.getInfo(proc?.sessionId);
+    const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
+    const cwd = sm?.cwd ?? env?.cwd;
+    return getDropZoneLabel(hostname, cwd);
+  });
+
+  function handleDragEnter(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    dragOverCount++;
+  }
+
+  function handleDragOver(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }
+
+  function handleDragLeave(_event: DragEvent) {
+    dragOverCount = Math.max(0, dragOverCount - 1);
+  }
+
+  function handleDrop(event: DragEvent) {
+    event.preventDefault();
+    dragOverCount = 0;
+
+    if (!event.dataTransfer) return;
+
+    const proc = desktopStore.activeForegroundProcess;
+    const eligibilityError = getDropEligibilityError(proc?.sessionManagerId);
+    if (eligibilityError) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError);
+      return;
+    }
+
+    const result = validateDropFiles(event.dataTransfer);
+    if (!result.ok) {
+      desktopStore.addSystemInfo('(file drop)', result.error);
+      return;
+    }
+
+    const sessionId = proc?.sessionId ?? undefined;
+    for (const file of result.files) {
+      send('transfer:upload', { localPath: file.path, sessionId });
+    }
+
+    const names = result.files.map((f) => f.name).join(', ');
+    desktopStore.addSystemInfo(
+      '(file drop)',
+      `Uploading ${result.files.length} file${result.files.length > 1 ? 's' : ''}: ${names}`
+    );
+  }
+
+  // groupOutputs moved to ExecutionBlock.svelte
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="terminal"
+  class:input-top={settingsStore.inputPosition === 'top'}
+  onclick={handleTerminalClick}
+  ondragenter={handleDragEnter}
+  ondragover={handleDragOver}
+  ondragleave={handleDragLeave}
+  ondrop={handleDrop}
+>
+  <div class="output-container" bind:this={outputContainer}>
+    {#each scopedExecutions as execution (execution.id)}
+      <ExecutionBlock
+        {execution}
+        isFullscreen={fullscreenExecutionId === execution.id}
+        refreshToken={ptyRefreshToken}
+        onToggleFullscreen={() => toggleFullscreen(execution.id)}
+        onPtyFocus={() => handlePtyFocus(execution.id)}
+        onPtyBlur={handlePtyBlur}
+        onPtySessionCreated={handlePtySessionCreated}
+        onPtySessionExited={handlePtySessionExited}
+      />
+    {/each}
+
+    {#if showSpinner}
+      <div class="executing">
+        <span class="spinner"></span>
+        <span>Running...{#if desktopStore.activeExecutionIds.length > 1} ({desktopStore.activeExecutionIds.length - 1} queued){/if}</span>
+        <button
+          type="button"
+          class="background-btn"
+          onclick={backgroundCurrentExecution}
+          title="Move to background"
+        >
+          Background
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if doctorHost}
+    <ConnectionDoctor host={doctorHost} onClose={() => { doctorHost = null; }} />
+  {/if}
+
+  {#if showDropZone}
+    <DropZone label={dropZoneLabel} />
+  {/if}
+
+  <div class="command-input-slot">
+    <CommandInput bind:this={commandInputRef} />
+  </div>
+</div>
+
+<style>
+  .terminal {
+    position: relative;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background-color: var(--bg-primary);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .output-container {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--spacing-md);
+    padding-bottom: 0;
+    min-height: 0;
+  }
+
+  .command-input-slot {
+    display: contents;
+  }
+
+  /* Input at the top: move the command input above the scrolling output and flip its
+     divider from a top border to a bottom border so it reads as a header. */
+  .terminal.input-top .command-input-slot {
+    display: block;
+    order: -1;
+  }
+
+  .terminal.input-top :global(.command-input) {
+    border-top: none;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .executing {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    color: var(--fg-secondary);
+    padding: var(--spacing-sm) 0;
+  }
+
+  .spinner {
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--fg-secondary);
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .background-btn {
+    margin-left: auto;
+    padding: 4px 12px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-secondary);
+    font-size: 0.85em;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .background-btn:hover {
+    background-color: var(--bg-hover);
+    color: var(--fg-primary);
+    border-color: var(--accent-blue);
+  }
+</style>

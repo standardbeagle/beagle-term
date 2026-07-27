@@ -1,0 +1,227 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Unit tests for <see cref="BridgeNotificationRouter"/>.
+/// Focuses on the thread-safety contract of <see cref="BridgeNotificationRouter.WireIfNeeded"/>:
+/// concurrent calls for the same bridge must result in exactly one subscription to
+/// <see cref="ISessionBridge.NotificationReceived"/>. Double-subscription was the root cause
+/// of duplicate sm.output/sm.complete events (papered over by frontend band-aid in dc1a953).
+/// </summary>
+public class BridgeNotificationRouterTests
+{
+    private static BridgeNotificationRouter CreateRouter(RecordingTransport transport)
+    {
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var sender = new MessageSender(transport, jsonOptions);
+        var map = new Dictionary<string, string> { ["sm.output"] = "sm:output" };
+        return new BridgeNotificationRouter(sender, map);
+    }
+
+    [Fact]
+    public void WireIfNeeded_ConcurrentCalls_SubscribesExactlyOnce()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        // Dedicated threads, NOT Task.Run: the Barrier requires all callerCount workers to
+        // reach SignalAndWait at once. On the thread pool (capped near core count) the barrier
+        // would block on the pool's ~1-2 threads/sec injection rate — ~50s before the actual
+        // race even runs. Dedicated threads start immediately, so the contention is exercised
+        // in milliseconds.
+        const int callerCount = 64;
+        using var barrier = new Barrier(callerCount);
+        var threads = new Thread[callerCount];
+        for (var i = 0; i < callerCount; i++)
+        {
+            threads[i] = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                router.WireIfNeeded(bridge);
+            }) { IsBackground = true };
+            threads[i].Start();
+        }
+        foreach (var thread in threads)
+            thread.Join();
+
+        // Fire a single notification; if more than one subscription was installed,
+        // the sender records the message multiple times.
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"sessionId\":\"s1\"}").RootElement);
+
+        Assert.Single(transport.Snapshot());
+    }
+
+    [Fact]
+    public void WireIfNeeded_SequentialCallsSameBridge_SubscribesOnce()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge);
+        router.WireIfNeeded(bridge);
+        router.WireIfNeeded(bridge);
+
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"sessionId\":\"s1\"}").RootElement);
+
+        Assert.Single(transport.Snapshot());
+    }
+
+    [Fact]
+    public void WireIfNeeded_DifferentBridges_EachSubscribedOnce()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var b1 = new FakeBridge();
+        var b2 = new FakeBridge();
+
+        router.WireIfNeeded(b1);
+        router.WireIfNeeded(b2);
+
+        b1.FireNotification("sm.output", JsonDocument.Parse("{\"sessionId\":\"a\"}").RootElement);
+        b2.FireNotification("sm.output", JsonDocument.Parse("{\"sessionId\":\"b\"}").RootElement);
+
+        Assert.Equal(2, transport.Snapshot().Count);
+    }
+
+    // ── DESIGN-1a: correlation tuple injection ─────────────────────────────────────
+
+    [Fact]
+    public void WireIfNeeded_WithSessionManagerId_InjectsSessionIdWhenMissing()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-abc");
+
+        // Notification that lacks sessionId — router must inject it.
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"exec-1\",\"output\":{}}").RootElement);
+
+        var msg = Assert.Single(transport.Snapshot());
+        var doc = JsonDocument.Parse(msg);
+        var payload = doc.RootElement.GetProperty("payload");
+        Assert.Equal("mgr-abc", payload.GetProperty("sessionId").GetString());
+        Assert.Equal("exec-1", payload.GetProperty("executionId").GetString());
+    }
+
+    [Fact]
+    public void WireIfNeeded_WithSessionManagerId_PreservesExistingSessionId()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-abc");
+
+        // Notification already contains sessionId from session server — server value wins.
+        bridge.FireNotification("sm.output",
+            JsonDocument.Parse("{\"sessionId\":\"server-sid\",\"executionId\":\"exec-2\"}").RootElement);
+
+        var msg = Assert.Single(transport.Snapshot());
+        var doc = JsonDocument.Parse(msg);
+        var payload = doc.RootElement.GetProperty("payload");
+        Assert.Equal("server-sid", payload.GetProperty("sessionId").GetString());
+    }
+
+    [Fact]
+    public void WireIfNeeded_WithSessionManagerId_InjectsSessionIdOnEachNotification()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-xyz");
+
+        // Fire two notifications — both must carry sessionId.
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e1\"}").RootElement);
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e2\"}").RootElement);
+
+        var msgs = transport.Snapshot();
+        Assert.Equal(2, msgs.Count);
+        foreach (var raw in msgs)
+        {
+            var payload = JsonDocument.Parse(raw).RootElement.GetProperty("payload");
+            Assert.Equal("mgr-xyz", payload.GetProperty("sessionId").GetString());
+        }
+    }
+
+    [Fact]
+    public void WireIfNeeded_WithNullSessionManagerId_ForwardsNotificationUnchanged()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge, sessionManagerId: null);
+
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e3\"}").RootElement);
+
+        var msg = Assert.Single(transport.Snapshot());
+        var payload = JsonDocument.Parse(msg).RootElement.GetProperty("payload");
+        // No sessionId injected — field must be absent.
+        Assert.False(payload.TryGetProperty("sessionId", out _));
+    }
+
+    [Fact]
+    public void WireIfNeeded_ParameterlessOverload_ForwardsNotificationUnchanged()
+    {
+        // The no-arg WireIfNeeded() is a backward-compat shim; verify it still works
+        // without injection (same as null sessionManagerId).
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge);
+
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"sessionId\":\"s-existing\"}").RootElement);
+
+        var msg = Assert.Single(transport.Snapshot());
+        var payload = JsonDocument.Parse(msg).RootElement.GetProperty("payload");
+        Assert.Equal("s-existing", payload.GetProperty("sessionId").GetString());
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived;
+
+        public void Send(string message) => _messages.Enqueue(message);
+        public List<string> Snapshot() => _messages.ToList();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        internal void SuppressWarnings() => MessageReceived?.Invoke("");
+    }
+
+    private sealed class FakeBridge : ISessionBridge
+    {
+        public string Host => "fake";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+        public void FireNotification(string method, JsonElement @params)
+        {
+            NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs(method, @params));
+        }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+            => throw new NotSupportedException();
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose()
+        {
+            _ = Disconnected; // suppress unused-event warning
+        }
+    }
+}

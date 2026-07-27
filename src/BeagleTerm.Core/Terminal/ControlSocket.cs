@@ -1,0 +1,554 @@
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using System.Text.Json;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+
+namespace BeagleTerm.Terminal;
+
+/// <summary>
+/// App-level Unix domain socket providing JSON-RPC 2.0 access for CLI tools (bterm).
+/// Unlike TerminalSocket (per-PTY), this is a singleton for the entire BeagleTerm instance.
+/// Methods: auth, exec, var.get, session.list, bg.list, job.list, status, widget.get, exec.wait, send
+/// </summary>
+public sealed class ControlSocket : IAsyncDisposable
+{
+    private readonly ConcurrentDictionary<string, TerminalSocketClient> _clients = new();
+
+    private Socket? _listener;
+    private CancellationTokenSource? _acceptCts;
+    private Task? _acceptTask;
+    private int _disposed;
+
+    // Handler delegates wired by MessageRouter
+    public Func<string, string?, Task<ControlExecResult>>? ExecHandler { get; set; }
+    public Func<string, string?, object?>? VarGetHandler { get; set; }
+    public Func<IReadOnlyList<ControlSessionInfo>>? SessionListHandler { get; set; }
+    public Func<IReadOnlyList<object>>? BgListHandler { get; set; }
+    public Func<IReadOnlyList<object>>? JobListHandler { get; set; }
+    public Func<string?, ControlStatusResult>? StatusHandler { get; set; }
+    public Func<string, string?, ObjectData?>? WidgetGetHandler { get; set; }
+    public Action<string, JsonElement>? SendHandler { get; set; }
+
+    public string SocketPath { get; }
+    public string AuthKey { get; }
+
+    /// <summary>
+    /// True once <see cref="StartAsync"/> has bound and is accepting. Callers MUST check this
+    /// before advertising the socket (env vars, discovery file): <see cref="StartAsync"/> is
+    /// invoked fire-and-forget, so a failure is otherwise invisible and consumers would be handed
+    /// a path that never accepts.
+    /// </summary>
+    public bool IsListening => Volatile.Read(ref _listening) == 1;
+    private int _listening;
+
+    public ControlSocket()
+        : this(Utilities.SocketPathBuilder.Build("control"))
+    {
+    }
+
+    /// <summary>Test seam: binds an explicit socket path instead of the per-user default.</summary>
+    internal ControlSocket(string socketPath)
+    {
+        AuthKey = TerminalSocketAuth.GenerateKey();
+        SocketPath = socketPath;
+    }
+
+    /// <summary>
+    /// Starts listening for connections on the Unix domain socket.
+    ///
+    /// Never throws: every caller fires this without awaiting, so a thrown exception would fault
+    /// an unobserved task and vanish. Each step is logged with the step name before giving up —
+    /// mirroring <c>SessionServer.StartAsync</c> — and success/failure is reported through
+    /// <see cref="IsListening"/> so the caller can decline to advertise a dead socket.
+    /// </summary>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        var step = "init";
+        try
+        {
+            step = "create-directory";
+            var dir = Path.GetDirectoryName(SocketPath)!;
+            if (!Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.SetUnixFileMode(dir,
+                        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+            }
+
+            step = "remove-stale-socket";
+            if (File.Exists(SocketPath))
+            {
+                File.Delete(SocketPath);
+            }
+
+            step = "bind";
+            _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            _listener.Bind(new UnixDomainSocketEndPoint(SocketPath));
+            _listener.Listen(10);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                step = "set-socket-mode";
+                File.SetUnixFileMode(SocketPath,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            // Best-effort, like ControlSocketInfo.Read/Delete: the info file is only ONE of the
+            // discovery routes (env vars are the other), and it lives at a fixed per-user path that
+            // a concurrent instance may momentarily hold. A bound, accepting socket must not be
+            // torn down because an optional discovery hint could not be written.
+            step = "write-discovery-file";
+            try
+            {
+                ControlSocketInfo.Write(SocketPath, AuthKey, Environment.ProcessId);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"Control socket discovery file not written: {ex.GetType().Name}: {ex.Message}");
+            }
+
+            step = "accept-loop";
+            _acceptCts = new CancellationTokenSource();
+            _acceptTask = AcceptLoopAsync(_acceptCts.Token);
+
+            Volatile.Write(ref _listening, 1);
+        }
+        catch (Exception ex)
+        {
+            // Leave no half-initialized listener behind, so Dispose and any retry start clean.
+            try { _listener?.Dispose(); } catch { }
+            _listener = null;
+            Volatile.Write(ref _listening, 0);
+
+            System.Diagnostics.Debug.WriteLine(
+                $"Control socket failed to start at step '{step}': {ex.GetType().Name}: {ex.Message}");
+            Console.Error.WriteLine(
+                $"[beagle] control socket unavailable (step '{step}'): {ex.Message} — " +
+                "the bterm CLI and control-socket features will not work this session.");
+        }
+
+        await Task.CompletedTask;
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                var clientSocket = await _listener!.AcceptAsync(cancellationToken);
+                var client = new TerminalSocketClient(clientSocket);
+
+                if (_clients.TryAdd(client.ConnectionId, client))
+                {
+                    _ = HandleClientAsync(client, cancellationToken).ContinueWith(t =>
+                    {
+                        if (t.IsFaulted)
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                $"Control socket client {client.ConnectionId} error: {t.Exception?.InnerException?.Message}");
+                        }
+                    }, TaskScheduler.Default);
+                }
+                else
+                {
+                    await client.DisposeAsync();
+                }
+            }
+            catch (OperationCanceledException) { break; }
+            catch (ObjectDisposedException) { break; }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Control socket accept error: {ex.Message}");
+            }
+        }
+    }
+
+    private async Task HandleClientAsync(TerminalSocketClient client, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var request = await client.ReadRequestAsync(cancellationToken);
+                if (request is null) break;
+
+                await DispatchRequestAsync(client, request, cancellationToken);
+            }
+        }
+        finally
+        {
+            _clients.TryRemove(client.ConnectionId, out _);
+            await client.DisposeAsync();
+        }
+    }
+
+    private async Task DispatchRequestAsync(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!client.IsAuthenticated && request.Method != "auth")
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.AuthRequired,
+                    "Authentication required. Call 'auth' first.", cancellationToken);
+            }
+            return;
+        }
+
+        switch (request.Method)
+        {
+            case "auth":
+                await HandleAuth(client, request, cancellationToken);
+                break;
+
+            case "exec":
+                await HandleExec(client, request, cancellationToken);
+                break;
+
+            case "var.get":
+                await HandleVarGet(client, request, cancellationToken);
+                break;
+
+            case "session.list":
+                await HandleSessionList(client, request, cancellationToken);
+                break;
+
+            case "bg.list":
+                await HandleBgList(client, request, cancellationToken);
+                break;
+
+            case "job.list":
+                await HandleJobList(client, request, cancellationToken);
+                break;
+
+            case "status":
+                await HandleStatus(client, request, cancellationToken);
+                break;
+
+            case "widget.get":
+                await HandleWidgetGet(client, request, cancellationToken);
+                break;
+
+            case "send":
+                await HandleSend(client, request, cancellationToken);
+                break;
+
+            default:
+                if (!request.IsNotification)
+                {
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
+                        $"Method '{request.Method}' not found", cancellationToken);
+                }
+                break;
+        }
+    }
+
+    private async Task HandleAuth(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var key = request.GetStringParam("key");
+
+        if (key is null || !TerminalSocketAuth.ValidateKey(AuthKey, key))
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.AuthFailed,
+                    "Authentication failed", cancellationToken);
+            }
+            return;
+        }
+
+        client.SetAuthenticated();
+
+        if (!request.IsNotification)
+        {
+            await client.WriteResponseAsync(request.Id, new { authenticated = true }, cancellationToken);
+        }
+    }
+
+    private async Task HandleExec(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var command = request.GetStringParam("command");
+        if (string.IsNullOrEmpty(command))
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'command' parameter", cancellationToken);
+            }
+            return;
+        }
+
+        if (ExecHandler is null)
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "Exec handler not configured", cancellationToken);
+            }
+            return;
+        }
+
+        var sessionId = request.GetStringParam("sessionId");
+
+        try
+        {
+            var result = await ExecHandler(command, sessionId);
+            if (!request.IsNotification)
+            {
+                await client.WriteResponseAsync(request.Id, result, cancellationToken);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    ex.Message, cancellationToken);
+            }
+        }
+    }
+
+    private async Task HandleVarGet(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var name = request.GetStringParam("name");
+        if (string.IsNullOrEmpty(name))
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'name' parameter", cancellationToken);
+            }
+            return;
+        }
+
+        if (VarGetHandler is null)
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "Var handler not configured", cancellationToken);
+            }
+            return;
+        }
+
+        var sessionId = request.GetStringParam("sessionId");
+        var value = VarGetHandler(name, sessionId);
+
+        if (!request.IsNotification)
+        {
+            await client.WriteResponseAsync(request.Id, new { name, value = SerializeValue(value) }, cancellationToken);
+        }
+    }
+
+    private async Task HandleSessionList(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!request.IsNotification)
+        {
+            var sessions = SessionListHandler?.Invoke() ?? [];
+            await client.WriteResponseAsync(request.Id, new { sessions }, cancellationToken);
+        }
+    }
+
+    private async Task HandleBgList(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!request.IsNotification)
+        {
+            var processes = BgListHandler?.Invoke() ?? [];
+            await client.WriteResponseAsync(request.Id, new { processes }, cancellationToken);
+        }
+    }
+
+    private async Task HandleJobList(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!request.IsNotification)
+        {
+            var jobs = JobListHandler?.Invoke() ?? [];
+            await client.WriteResponseAsync(request.Id, new { jobs }, cancellationToken);
+        }
+    }
+
+    private async Task HandleStatus(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!request.IsNotification)
+        {
+            var sessionId = request.GetStringParam("sessionId");
+            var status = StatusHandler?.Invoke(sessionId) ?? new ControlStatusResult();
+            await client.WriteResponseAsync(request.Id, status, cancellationToken);
+        }
+    }
+
+    private async Task HandleWidgetGet(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var id = request.GetStringParam("id");
+        if (string.IsNullOrEmpty(id))
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'id' parameter", cancellationToken);
+            }
+            return;
+        }
+
+        if (WidgetGetHandler is null)
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "Widget handler not configured", cancellationToken);
+            }
+            return;
+        }
+
+        var sessionId = request.GetStringParam("sessionId");
+        var widget = WidgetGetHandler(id, sessionId);
+
+        if (!request.IsNotification)
+        {
+            if (widget != null)
+                await client.WriteResponseAsync(request.Id, widget, cancellationToken);
+            else
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"Widget '{id}' not found", cancellationToken);
+        }
+    }
+
+    private async Task HandleSend(TerminalSocketClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var type = request.GetStringParam("type");
+        if (string.IsNullOrEmpty(type))
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'type' parameter", cancellationToken);
+            }
+            return;
+        }
+
+        var data = request.GetParam("data");
+        if (!data.HasValue)
+        {
+            if (!request.IsNotification)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'data' parameter", cancellationToken);
+            }
+            return;
+        }
+
+        SendHandler?.Invoke(type, data.Value.Clone());
+
+        if (!request.IsNotification)
+        {
+            await client.WriteResponseAsync(request.Id, new { sent = true }, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Serialize an arbitrary value into a JSON-safe representation.
+    /// </summary>
+    private static object? SerializeValue(object? value)
+    {
+        if (value is null) return null;
+        if (value is string s) return s;
+        if (value is bool b) return b;
+        if (value is int or long or double or float or decimal) return value;
+        if (value is ObjectData od) return od;
+        if (value is ObjectData[] arr) return arr;
+        if (value is Dictionary<string, ObjectData> dict) return dict;
+
+        // For complex types, try to convert to string
+        return value.ToString();
+    }
+
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+            return;
+
+        _acceptCts?.Cancel();
+
+        var disconnectTasks = new List<ValueTask>();
+        foreach (var (_, client) in _clients)
+        {
+            disconnectTasks.Add(client.DisposeAsync());
+        }
+        foreach (var t in disconnectTasks)
+        {
+            try { await t; } catch { /* ignore */ }
+        }
+        _clients.Clear();
+
+        try { _listener?.Close(); } catch { /* ignore */ }
+        try { _listener?.Dispose(); } catch { /* ignore */ }
+
+        if (_acceptTask != null)
+        {
+            try { await _acceptTask.WaitAsync(TimeSpan.FromSeconds(2)); }
+            catch { /* ignore */ }
+        }
+
+        _acceptCts?.Dispose();
+
+        // Delete socket file
+        try
+        {
+            if (File.Exists(SocketPath))
+                File.Delete(SocketPath);
+        }
+        catch { /* Best-effort cleanup */ }
+
+        // Delete info file
+        ControlSocketInfo.Delete();
+    }
+}
+
+/// <summary>
+/// Result of executing a command via the control socket.
+/// </summary>
+public sealed class ControlExecResult
+{
+    public List<OutputBlock> Outputs { get; set; } = [];
+    public List<ObjectData> Objects { get; set; } = [];
+    public List<string> Errors { get; set; } = [];
+    public bool Success { get; set; }
+}
+
+/// <summary>
+/// Session info returned by session.list.
+/// </summary>
+public sealed class ControlSessionInfo
+{
+    public required string Id { get; set; }
+    public required string Name { get; set; }
+    public required string Cwd { get; set; }
+}
+
+/// <summary>
+/// Status result returned by the status method.
+/// </summary>
+public sealed class ControlStatusResult
+{
+    public string? Cwd { get; set; }
+    public string? GitBranch { get; set; }
+    public bool IsRunning { get; set; }
+    public int SessionCount { get; set; }
+    public int Pid { get; set; }
+}

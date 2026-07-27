@@ -1,0 +1,79 @@
+import {themes as prismThemes} from 'prism-react-renderer';
+
+/** @type {import('@docusaurus/types').Config} */
+const config = {
+  title: 'BeagleTerm',
+  tagline: 'A modern PowerShell terminal with rich UI widgets and AI integration',
+  favicon: 'img/favicon.ico',
+  url: 'https://standardbeagle.github.io',
+  baseUrl: '/',
+  organizationName: 'standardbeagle',
+  projectName: 'beagle-term',
+
+  // Disable broken link check for now
+  onBrokenLinks: 'ignore',
+  onBrokenMarkdownLinks: 'ignore',
+
+  presets: [
+    [
+      'classic',
+      {
+        docs: {
+          path: '../docs',
+          sidebarPath: './sidebars.ts',
+          editUrl: 'https://github.com/standardbeagle/beagle-term/tree/main/',
+          routeBasePath: 'docs',
+        },
+        theme: {
+          customCss: './src/css/custom.css',
+        },
+      },
+    ],
+  ],
+
+  themeConfig:
+    {
+      image: 'img/beagle-term-social-card.svg',
+      navbar: {
+        title: 'BeagleTerm',
+        logo: {
+          alt: 'BeagleTerm Logo',
+          src: 'img/logo.svg',
+        },
+        items: [
+          {
+            type: 'docSidebar',
+            sidebarId: 'tutorialSidebar',
+            position: 'left',
+            label: 'Documentation',
+          },
+          {
+            to: '/docs/api/overview',
+            label: 'API Reference',
+            position: 'left',
+          },
+          {
+            href: 'https://github.com/standardbeagle/beagle-term',
+            label: 'GitHub',
+            position: 'right',
+          },
+        ],
+      },
+      footer: {
+        style: 'dark',
+        copyright: `Copyright © ${new Date().getFullYear()} BeagleTerm. Built with Docusaurus.`,
+      },
+      prism: {
+        theme: prismThemes.github,
+        darkTheme: prismThemes.dracula,
+        additionalLanguages: ['powershell', 'csharp', 'go', 'python', 'typescript', 'java'],
+      },
+      colorMode: {
+        defaultMode: 'dark',
+        disableSwitch: false,
+        respectPrefersColorScheme: true,
+      },
+    },
+};
+
+export default config;

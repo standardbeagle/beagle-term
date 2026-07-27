@@ -1,0 +1,171 @@
+<script lang="ts">
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import type { FrontendNotification } from '$lib/types';
+
+  function severityColor(severity: FrontendNotification['severity']): string {
+    switch (severity) {
+      case 'success':
+        return 'var(--intent-success)';
+      case 'error':
+        return 'var(--intent-error)';
+      case 'warning':
+        return 'var(--intent-warning)';
+      case 'inputRequired':
+        return 'var(--obj-process)';
+      default:
+        return 'var(--intent-info)';
+    }
+  }
+
+  function severityIcon(severity: FrontendNotification['severity']): string {
+    switch (severity) {
+      case 'success':
+        return '\u2713';
+      case 'error':
+        return '\u2717';
+      case 'warning':
+        return '\u26A0';
+      case 'inputRequired':
+        return '\u270E';
+      default:
+        return '\u2139';
+    }
+  }
+
+  function handleClick(notification: FrontendNotification) {
+    if (notification.payload?.$type === 'serverReady') {
+      const url = notification.payload.url;
+      if (url) window.open(url, '_blank');
+    }
+    notificationStore.dismissToast(notification.id);
+  }
+</script>
+
+{#if notificationStore.toasts.length > 0}
+  <div class="toast-container">
+    {#each notificationStore.toasts as toast (toast.id)}
+      {@const n = toast.notification}
+      <div
+        class="toast"
+        style="--severity-color: {severityColor(n.severity)}"
+        role="alert"
+      >
+        <div class="toast-accent"></div>
+        <div class="toast-content" role="button" tabindex="0" onclick={() => handleClick(n)} onkeydown={(e) => e.key === 'Enter' && handleClick(n)}>
+          <div class="toast-header">
+            <span class="toast-icon">{severityIcon(n.severity)}</span>
+            <span class="toast-title">{n.title}</span>
+            <button
+              class="toast-close"
+              onclick={(e) => { e.stopPropagation(); notificationStore.dismissToast(n.id); }}
+              title="Dismiss"
+            >
+              &times;
+            </button>
+          </div>
+          <div class="toast-message">{n.message}</div>
+        </div>
+      </div>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  .toast-container {
+    position: fixed;
+    bottom: 36px; /* above status bar */
+    right: 16px;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 8px;
+    max-width: 380px;
+    pointer-events: none;
+  }
+
+  .toast {
+    display: flex;
+    background-color: var(--surface-raised);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    box-shadow: 0 4px 12px var(--scrim-overlay);
+    pointer-events: all;
+    animation: slideIn 0.25s ease-out;
+  }
+
+  @keyframes slideIn {
+    from {
+      transform: translateX(100%);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+
+  .toast-accent {
+    width: 4px;
+    flex-shrink: 0;
+    background-color: var(--severity-color);
+  }
+
+  .toast-content {
+    flex: 1;
+    padding: 8px 10px;
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .toast-content:hover {
+    background-color: var(--surface-hover);
+  }
+
+  .toast-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 2px;
+  }
+
+  .toast-icon {
+    color: var(--severity-color);
+    font-size: 0.9em;
+    flex-shrink: 0;
+  }
+
+  .toast-title {
+    font-weight: 600;
+    font-size: 0.85em;
+    color: var(--text-primary);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .toast-close {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    font-size: 1.1em;
+    cursor: pointer;
+    padding: 0 2px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .toast-close:hover {
+    color: var(--text-primary);
+  }
+
+  .toast-message {
+    font-size: 0.8em;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

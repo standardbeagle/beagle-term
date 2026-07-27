@@ -1,0 +1,133 @@
+services:
+  # Primary fixture: RSA key auth + workspace server (existing beagle-test-ssh)
+  ssh-keyauth:
+    build:
+      context: .
+      args:
+        AUTH_MODE: keyauth
+    container_name: beagleterm-ssh-fixture
+    ports:
+      # Host 2232 (not the conventional 2222): on some dev hosts a netsh portproxy /
+      # other service squats 0.0.0.0:2222, which blocks the publish and shadows the
+      # container. 2232 keeps the primary fixture reachable. SSH alias beagle-test-ssh
+      # and all callers point here; see setup.sh.
+      - "2232:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # Password-only auth (no key), workspace server deployed
+  ssh-password:
+    build:
+      context: .
+      args:
+        AUTH_MODE: password
+    container_name: beagleterm-ssh-password
+    ports:
+      - "2223:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # Both key + password auth, workspace server deployed
+  ssh-multiauth:
+    build:
+      context: .
+      args:
+        AUTH_MODE: multiauth
+    container_name: beagleterm-ssh-multiauth
+    ports:
+      - "2224:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # Key auth but NO workspace server — tests raw SSH without remote service
+  ssh-noserver:
+    build:
+      context: .
+      args:
+        AUTH_MODE: keyauth
+    container_name: beagleterm-ssh-noserver
+    ports:
+      - "2225:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # ED25519 key auth, workspace server deployed
+  ssh-ed25519:
+    build:
+      context: .
+      args:
+        AUTH_MODE: ed25519
+    container_name: beagleterm-ssh-ed25519
+    ports:
+      - "2226:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # ECDSA key auth, workspace server deployed
+  ssh-ecdsa:
+    build:
+      context: .
+      args:
+        AUTH_MODE: ecdsa
+    container_name: beagleterm-ssh-ecdsa
+    ports:
+      - "2227:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # Passphrase-protected key (tests password prompt for key decryption)
+  ssh-passphrase:
+    build:
+      context: .
+      args:
+        AUTH_MODE: passphrase
+    container_name: beagleterm-ssh-passphrase
+    ports:
+      - "2228:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # No .NET runtime — tests self-contained (SC) binary deployment path
+  ssh-nodotnet:
+    build:
+      context: .
+      args:
+        AUTH_MODE: keyauth
+        INSTALL_DOTNET: "false"
+    container_name: beagleterm-ssh-nodotnet
+    ports:
+      - "2229:22"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/22"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s

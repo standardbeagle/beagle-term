@@ -1,0 +1,764 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BeagleTerm.App;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.PowerShell;
+
+/// <summary>
+/// ISessionContext adapter for bridge-routed sessions (local, workspace, WSL).
+/// Each method sends JSON-RPC calls through a shared <see cref="ISessionBridge"/>.
+/// The bridge is lazily obtained from the manager on first use.
+///
+/// File, AI/Copilot, and environment variable operations are delegated to
+/// <see cref="BridgeFileContext"/>, <see cref="BridgeAiContext"/>, and
+/// <see cref="BridgeEnvContext"/> respectively.
+/// </summary>
+public sealed class BridgeSessionContext : ISessionContext
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        WriteIndented = false,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+    };
+
+    private readonly ISessionBridgeManager _bridgeManager;
+    private readonly TransportConfig _config;
+    private readonly string _sessionId;
+
+    private readonly SemaphoreSlim _bridgeLock = new(1, 1);
+    private readonly string _connectionKey;
+    private readonly List<EventHandler<WorkspaceNotificationEventArgs>> _notificationHandlers = [];
+    private readonly BridgeFileContext _fileContext;
+    private readonly BridgeAiContext _aiContext;
+    private readonly BridgeEnvContext _envContext;
+    private ISessionBridge? _bridge;
+    private string _cwd = "~";
+    private bool _disposed;
+
+    /// <summary>
+    /// The connection key used to identify which bridge this session belongs to
+    /// (e.g., "user@host:22" for workspace, "Ubuntu" for WSL).
+    /// </summary>
+    public string ConnectionKey => _connectionKey;
+
+    /// <summary>
+    /// Derive the bridge connection key for a transport config. Single source of
+    /// truth shared with <see cref="SessionContextManager"/> so a registration can
+    /// tell whether an existing session targets the same connection.
+    /// </summary>
+    public static string ComputeConnectionKey(TransportConfig config) => config switch
+    {
+        LocalTransportConfig => "local",
+        WorkspaceTransportConfig ws => $"{ws.Username ?? Environment.UserName}@{ws.Hostname}:{ws.Port}",
+        WslTransportConfig wsl => wsl.Distro ?? "default",
+        _ => "unknown"
+    };
+
+    public BridgeSessionContext(ISessionBridgeManager bridgeManager, TransportConfig config, string sessionId)
+    {
+        _bridgeManager = bridgeManager ?? throw new ArgumentNullException(nameof(bridgeManager));
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+        _sessionId = sessionId ?? throw new ArgumentNullException(nameof(sessionId));
+        _connectionKey = ComputeConnectionKey(config);
+
+        _fileContext = new BridgeFileContext(GetBridgeAsync, _sessionId, JsonOptions);
+        _aiContext = new BridgeAiContext(GetBridgeAsync);
+        _envContext = new BridgeEnvContext(GetBridgeAsync, _sessionId);
+
+        _bridgeManager.BridgeReconnected += OnBridgeReconnected;
+    }
+
+    public string Id => _sessionId;
+
+    public string? Host => _config switch
+    {
+        WorkspaceTransportConfig ws => ws.Hostname,
+        WslTransportConfig wsl => wsl.Distro ?? "WSL",
+        _ => "remote"
+    };
+
+    public async Task<int> ExecuteAsync(
+        string command,
+        Action<OutputBlock> onOutput,
+        Action<ObjectData> onObject,
+        Action<string> onError,
+        CancellationToken cancellationToken = default)
+    {
+        var bridge = await GetBridgeAsync(cancellationToken);
+        var completeTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Real exit code carried by ps.complete (0 until the server reports otherwise).
+        var exitCode = 0;
+
+        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+        {
+            if (e.Params is not { } p) return;
+
+            // Filter by sessionId so concurrent executions on the same bridge don't cross-contaminate
+            if (p.TryGetProperty("sessionId", out var sidEl))
+            {
+                var notifSid = sidEl.GetString();
+                if (notifSid != _sessionId)
+                {
+                    DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ignoring {e.Method} for session {notifSid?[..Math.Min(8, notifSid.Length)]}");
+                    return;
+                }
+            }
+
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] received notification: {e.Method}");
+
+            switch (e.Method)
+            {
+                case "ps.output":
+                    if (p.TryGetProperty("output", out var outputEl))
+                    {
+                        var output = JsonSerializer.Deserialize<OutputBlock>(outputEl.GetRawText(), JsonOptions);
+                        if (output != null)
+                            onOutput(output);
+                    }
+                    break;
+
+                case "ps.object":
+                    if (p.TryGetProperty("data", out var dataEl))
+                    {
+                        var obj = JsonSerializer.Deserialize<ObjectData>(dataEl.GetRawText(), JsonOptions);
+                        if (obj != null)
+                            onObject(obj);
+                    }
+                    break;
+
+                case "ps.error":
+                    if (p.TryGetProperty("error", out var errorEl))
+                    {
+                        var error = errorEl.GetString() ?? "Unknown remote error";
+                        onError(error);
+                    }
+                    break;
+
+                case "ps.complete":
+                    if (p.TryGetProperty("cwd", out var cwdEl) && cwdEl.ValueKind == JsonValueKind.String)
+                    {
+                        var remoteCwd = cwdEl.GetString();
+                        if (!string.IsNullOrEmpty(remoteCwd))
+                            _cwd = remoteCwd;
+                    }
+                    if (p.TryGetProperty("exitCode", out var exitEl) && exitEl.ValueKind == JsonValueKind.Number)
+                        exitCode = exitEl.GetInt32();
+                    completeTcs.TrySetResult();
+                    break;
+            }
+        }
+
+        // If the bridge drops mid-command (e.g. VPN drop), no ps.complete will ever arrive.
+        // Without this, the wait below would block for the full 30-minute timeout while holding
+        // the per-session execution-queue slot, so every later command silently produces nothing
+        // until the timeout — even after the connection is restored. Fail fast on disconnect.
+        void OnDisconnected(object? sender, TransportDisconnectedEventArgs e)
+            => completeTcs.TrySetException(
+                new IOException($"Connection lost during execution: {e.Reason}"));
+
+        bridge.NotificationReceived += OnNotification;
+        bridge.Disconnected += OnDisconnected;
+
+        try
+        {
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command} cwd={_cwd}");
+            var response = await bridge.SendRequestAsync("ps.execute",
+                new { sessionId = _sessionId, command, cwd = _cwd }, cancellationToken);
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.execute response: error={response.IsError}");
+
+            if (response.IsError)
+            {
+                onError($"Remote ps.execute failed: {response.Error!.Message} (code {response.Error.Code})");
+                return exitCode;
+            }
+
+            // Wait for ps.complete with 30-minute timeout
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromMinutes(30));
+            timeoutCts.Token.Register(() => completeTcs.TrySetCanceled());
+
+            try
+            {
+                await completeTcs.Task;
+                DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.complete received");
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                onError("Remote execution timed out");
+            }
+            catch (IOException ex)
+            {
+                // Bridge disconnected mid-command — surface it and release the queue slot now
+                // instead of waiting out the 30-minute timeout.
+                onError(ex.Message);
+            }
+        }
+        finally
+        {
+            bridge.NotificationReceived -= OnNotification;
+            bridge.Disconnected -= OnDisconnected;
+        }
+
+        return exitCode;
+    }
+
+    public void Cancel()
+    {
+        if (_bridge is not { } bridge) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await bridge.SendRequestAsync("ps.cancel", new { sessionId = _sessionId });
+            }
+            catch
+            {
+                // Best-effort cancellation
+            }
+        });
+    }
+
+    public TabCompletionResult? GetCompletions(string input, int cursorPosition,
+        CancellationToken cancellationToken = default)
+    {
+        // Bridge operations are async; block here to match the synchronous interface
+        return GetCompletionsInternalAsync(input, cursorPosition, cancellationToken)
+            .GetAwaiter().GetResult();
+    }
+
+    private async Task<TabCompletionResult?> GetCompletionsInternalAsync(
+        string input, int cursorPosition, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var bridge = await GetBridgeAsync(cancellationToken);
+            var response = await bridge.SendRequestAsync("ps.getCompletions",
+                new { sessionId = _sessionId, input, cursorPosition }, cancellationToken);
+
+            if (!response.IsError && response.Result is { } resultEl
+                && resultEl.ValueKind != JsonValueKind.Null)
+            {
+                return resultEl.Deserialize<TabCompletionResult>(JsonOptions);
+            }
+        }
+        catch
+        {
+            // Return null on any failure
+        }
+
+        return null;
+    }
+
+    public string GetCurrentDirectory() => _cwd;
+
+    public IReadOnlyList<HistoryEntry> GetHistory()
+    {
+        return GetHistoryInternalAsync().GetAwaiter().GetResult();
+    }
+
+    private async Task<IReadOnlyList<HistoryEntry>> GetHistoryInternalAsync()
+    {
+        try
+        {
+            var bridge = await GetBridgeAsync();
+            var response = await bridge.SendRequestAsync("ps.getHistory",
+                new { sessionId = _sessionId });
+
+            if (!response.IsError && response.Result is { } resultEl
+                && resultEl.TryGetProperty("entries", out var entriesEl)
+                && entriesEl.ValueKind == JsonValueKind.Array)
+            {
+                return entriesEl.EnumerateArray()
+                    .Select((e, i) => new HistoryEntry
+                    {
+                        Index = i + 1,
+                        Command = e.GetString() ?? "",
+                        Timestamp = DateTime.UtcNow
+                    })
+                    .ToList();
+            }
+        }
+        catch
+        {
+            // Return empty on failure
+        }
+
+        return [];
+    }
+
+    public bool ShouldUsePty(string command)
+    {
+        // Bridge operations are async; block here to match the synchronous interface
+        return ShouldUsePtyInternalAsync(command).GetAwaiter().GetResult();
+    }
+
+    private async Task<bool> ShouldUsePtyInternalAsync(string command)
+    {
+        // Fast path: avoid RPC round-trip for commands statically known to be PS-native.
+        // This prevents cold-start timeouts (PS runspace init can take several seconds)
+        // from incorrectly routing PS cmdlets like Write-Output to PTY mode.
+        var fastResult = CommandAliasResolver.TryResolveWithoutRunspace(command);
+        if (fastResult.HasValue)
+            return fastResult.Value;
+
+        // No silent PTY fallback here: a swallowed error/timeout masked the ls misroute bug.
+        // Throw on failure so HandlePtyResolveCommand surfaces the error to the frontend and
+        // only IT applies a last-resort PTY default (with the error attached). The fast path
+        // above still answers known PS-native commands without any RPC.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var bridge = await GetBridgeAsync(cts.Token);
+        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = _sessionId, command }, cts.Token);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"ps.resolveCommand failed: {response.Error?.Message ?? "unknown error"}");
+
+        if (response.Result is { } resultEl
+            && resultEl.TryGetProperty("recommendPty", out var recEl))
+        {
+            return recEl.ValueKind == JsonValueKind.True;
+        }
+
+        throw new InvalidOperationException(
+            "ps.resolveCommand response missing 'recommendPty' field");
+    }
+
+    public CommandAnalysis AnalyzeCommand(string command)
+    {
+        // Remote sessions delegate command analysis to the session server via ShouldUsePty.
+        // The full CmdletAnalyzer requires a local runspace; for remote sessions we provide
+        // a simplified analysis based on the server's ps.resolveCommand RPC.
+        var usePty = ShouldUsePty(command);
+        var firstToken = command.Trim().Split(' ', 2)[0];
+
+        return new CommandAnalysis
+        {
+            RequiresInteraction = usePty,
+            RecommendPty = usePty,
+            Reason = usePty ? InteractionReason.KnownTuiApplication : InteractionReason.None,
+            CommandName = firstToken
+        };
+    }
+
+    public string? TranspileBash(string command)
+    {
+        if (_config is LocalTransportConfig)
+        {
+            // Local sessions on Windows need bash-to-PowerShell transpilation.
+            return PowerShellHost.TranspileBashStatic(command);
+        }
+
+        // Remote sessions (SSH/WSL) run on Linux where bash is native — no transpilation needed.
+        return null;
+    }
+
+    public (string editor, string[] args) ResolveEditor()
+    {
+        // Bridge operations are async; block here to match the synchronous interface
+        return ResolveEditorInternalAsync().GetAwaiter().GetResult();
+    }
+
+    private async Task<(string editor, string[] args)> ResolveEditorInternalAsync()
+    {
+        try
+        {
+            var bridge = await GetBridgeAsync();
+            var response = await bridge.SendRequestAsync("ps.resolveEditor");
+
+            if (!response.IsError && response.Result is { } resultEl)
+            {
+                var editor = resultEl.TryGetProperty("editor", out var editorEl)
+                    ? editorEl.GetString() ?? "nano"
+                    : "nano";
+                var args = resultEl.TryGetProperty("args", out var argsEl)
+                    && argsEl.ValueKind == JsonValueKind.Array
+                    ? argsEl.EnumerateArray().Select(a => a.GetString() ?? "").ToArray()
+                    : Array.Empty<string>();
+                return (editor, args);
+            }
+        }
+        catch
+        {
+            // Fallback to nano on any failure
+        }
+
+        return ("nano", Array.Empty<string>());
+    }
+
+    public EnvironmentInfo GetEnvironmentInfo()
+    {
+        return GetEnvironmentInfoInternalAsync().GetAwaiter().GetResult();
+    }
+
+    private async Task<EnvironmentInfo> GetEnvironmentInfoInternalAsync()
+    {
+        try
+        {
+            var bridge = await GetBridgeAsync();
+            var response = await bridge.SendRequestAsync("ps.getEnvironment",
+                new { sessionId = _sessionId });
+
+            if (!response.IsError && response.Result is { } r)
+            {
+                var user = r.TryGetProperty("user", out var uEl) ? uEl.GetString() : null;
+                var hostname = r.TryGetProperty("hostname", out var hEl) ? hEl.GetString() : null;
+                var cwd = r.TryGetProperty("cwd", out var cEl) ? cEl.GetString() : null;
+                var home = r.TryGetProperty("home", out var hmEl) ? hmEl.GetString() : null;
+                var platform = r.TryGetProperty("platform", out var pEl) ? pEl.GetString() : null;
+                var psVersion = r.TryGetProperty("psVersion", out var pvEl) ? pvEl.GetString() : null;
+                var gitBranch = r.TryGetProperty("gitBranch", out var gbEl) ? gbEl.GetString() : null;
+                var gitRepo = r.TryGetProperty("gitRepo", out var grEl) ? grEl.GetString() : null;
+                var pythonVersion = r.TryGetProperty("pythonVersion", out var pyEl) ? pyEl.GetString() : null;
+
+                if (cwd != null) _cwd = cwd;
+
+                return new EnvironmentInfo
+                {
+                    User = user ?? FallbackUser(),
+                    Hostname = hostname ?? FallbackHostname(),
+                    Cwd = cwd ?? _cwd,
+                    Home = home ?? "~",
+                    GitBranch = gitBranch,
+                    GitRepo = gitRepo,
+                    PythonVersion = pythonVersion,
+                    Platform = platform ?? "Unix",
+                    PowerShellVersion = psVersion ?? "7.4"
+                };
+            }
+        }
+        catch
+        {
+            // Fall through to fallback
+        }
+
+        // Fallback when RPC is unavailable (e.g., old workspace server)
+        return new EnvironmentInfo
+        {
+            User = FallbackUser(),
+            Hostname = FallbackHostname(),
+            Cwd = _cwd,
+            Home = "~",
+            Platform = "Unix",
+            PowerShellVersion = "7.4"
+        };
+    }
+
+    private string FallbackUser() => _config switch
+    {
+        WorkspaceTransportConfig ws => ws.Username ?? Environment.UserName,
+        _ => Environment.UserName
+    };
+
+    private string FallbackHostname() => _config switch
+    {
+        WslTransportConfig wsl => wsl.Distro ?? "WSL",
+        WorkspaceTransportConfig ws => ws.Hostname,
+        _ => "remote"
+    };
+
+    // --- File operations (delegated to BridgeFileContext) ---
+
+    /// <summary>
+    /// Serve a binary file from the remote host via the session bridge.
+    /// Returns the raw bytes and MIME type, or an error message.
+    /// </summary>
+    public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+        string path, CancellationToken ct = default)
+        => _fileContext.ServeFileAsync(path, ct);
+
+    /// <summary>
+    /// Read a file on the remote host via the session bridge.
+    /// </summary>
+    public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+        string path, string? cwd, CancellationToken ct = default)
+        => _fileContext.ReadFileAsync(path, cwd, ct);
+
+    /// <summary>
+    /// Write a file on the remote host via the session bridge.
+    /// </summary>
+    public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
+        string path, string? cwd, string content, CancellationToken ct = default)
+        => _fileContext.WriteFileAsync(path, cwd, content, ct);
+
+    public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
+        string command, string arguments, string? workingDirectory = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var bridge = await GetBridgeAsync(ct);
+            var response = await bridge.SendRequestAsync("process.run",
+                new { command, arguments, cwd = workingDirectory ?? _cwd }, ct);
+
+            if (response.IsError)
+                return (string.Empty, response.Error!.Message, -1);
+
+            if (response.Result is { } result)
+            {
+                var stdout = result.TryGetProperty("stdout", out var outEl) ? outEl.GetString() ?? "" : "";
+                var stderr = result.TryGetProperty("stderr", out var errEl) ? errEl.GetString() ?? "" : "";
+                var exitCode = result.TryGetProperty("exitCode", out var codeEl)
+                    && codeEl.ValueKind == JsonValueKind.Number
+                    ? codeEl.GetInt32() : -1;
+                return (stdout, stderr, exitCode);
+            }
+
+            return (string.Empty, "Empty response from remote", -1);
+        }
+        catch (Exception ex)
+        {
+            return (string.Empty, ex.Message, -1);
+        }
+    }
+
+    public List<ObjectData> GetChildren(string directoryPath)
+        => _fileContext.GetChildren(directoryPath);
+
+    // --- Environment variable operations (delegated to BridgeEnvContext) ---
+
+    public Dictionary<string, string> GetEnvironmentVariables()
+        => _envContext.GetEnvironmentVariables();
+
+    public bool SetEnvironmentVariable(string name, string value)
+        => _envContext.SetEnvironmentVariable(name, value);
+
+    public bool DeleteEnvironmentVariable(string name)
+        => _envContext.DeleteEnvironmentVariable(name);
+
+    public void ClearScreen()
+    {
+        // No remote screen state to clear
+    }
+
+    // --- AI session operations (delegated to BridgeAiContext) ---
+
+    /// <summary>
+    /// Creates an AI CLI session on the remote host via the session bridge.
+    /// </summary>
+    public Task<int> CreateAiSessionAsync(
+        string sessionId, string command, string[] args, string? cwd,
+        CancellationToken ct = default)
+        => _aiContext.CreateAiSessionAsync(sessionId, command, args, cwd, ct);
+
+    /// <summary>
+    /// Sends text to an AI session's stdin on the remote host.
+    /// </summary>
+    public Task SendAiInputAsync(string sessionId, string text, CancellationToken ct = default)
+        => _aiContext.SendAiInputAsync(sessionId, text, ct);
+
+    /// <summary>
+    /// Closes an AI session on the remote host.
+    /// </summary>
+    public Task<bool> CloseAiSessionAsync(string sessionId, CancellationToken ct = default)
+        => _aiContext.CloseAiSessionAsync(sessionId, ct);
+
+    /// <summary>
+    /// Creates a Copilot SDK session on the remote host via the session bridge.
+    /// </summary>
+    public Task<string> CreateCopilotSessionAsync(
+        string sessionId, string? correlationId, string? model, string? systemPrompt,
+        string? initialPrompt, CancellationToken ct = default)
+        => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct);
+
+    /// <summary>
+    /// Sends a message to a Copilot session on the remote host.
+    /// </summary>
+    public Task SendCopilotMessageAsync(string sessionId, string content, CancellationToken ct = default)
+        => _aiContext.SendCopilotMessageAsync(sessionId, content, ct);
+
+    /// <summary>
+    /// Aborts the current response in a Copilot session on the remote host.
+    /// </summary>
+    public Task AbortCopilotSessionAsync(string sessionId, CancellationToken ct = default)
+        => _aiContext.AbortCopilotSessionAsync(sessionId, ct);
+
+    /// <summary>
+    /// Kills a Copilot session on the remote host.
+    /// </summary>
+    public Task KillCopilotSessionAsync(string sessionId, CancellationToken ct = default)
+        => _aiContext.KillCopilotSessionAsync(sessionId, ct);
+
+    /// <summary>
+    /// Lists available Copilot models on the remote host.
+    /// </summary>
+    public Task<JsonElement?> ListCopilotModelsAsync(CancellationToken ct = default)
+        => _aiContext.ListCopilotModelsAsync(ct);
+
+    /// <summary>
+    /// Gets auth status from Copilot on the remote host.
+    /// </summary>
+    public Task<JsonElement?> GetCopilotAuthStatusAsync(CancellationToken ct = default)
+        => _aiContext.GetCopilotAuthStatusAsync(ct);
+
+    /// <summary>Creates an ACP agent session on the remote host via the session bridge.</summary>
+    public Task CreateAcpSessionAsync(
+        string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
+        CancellationToken ct = default)
+        => _aiContext.CreateAcpSessionAsync(sessionId, correlationId, command, cwd, initialPrompt, ct);
+
+    /// <summary>Sends a message to an ACP session on the remote host.</summary>
+    public Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)
+        => _aiContext.SendAcpMessageAsync(sessionId, content, ct);
+
+    /// <summary>Closes an ACP session on the remote host.</summary>
+    public Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)
+        => _aiContext.CloseAcpSessionAsync(sessionId, ct);
+
+    /// <summary>Aborts the current turn in an ACP session on the remote host.</summary>
+    public Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default)
+        => _aiContext.AbortAcpSessionAsync(sessionId, ct);
+
+    /// <summary>Answers a pending ACP permission request on the remote host.</summary>
+    public Task RespondAcpPermissionAsync(
+        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default)
+        => _aiContext.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
+
+    // --- File transfer operations (delegated to BridgeFileContext) ---
+
+    public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+        string path, CancellationToken ct = default)
+        => _fileContext.ProbeFileAsync(path, ct);
+
+    public Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
+        string path, long maxSize, CancellationToken ct = default)
+        => _fileContext.ReadFileContentAsync(path, maxSize, ct);
+
+    // --- Notification subscription ---
+
+    /// <summary>
+    /// Subscribe to raw bridge notifications. Used by AI chat routing to forward
+    /// server-side ai.output/ai.exited notifications to the frontend.
+    /// The handler is attached to the current (or next) bridge instance.
+    /// </summary>
+    public void SubscribeNotifications(EventHandler<WorkspaceNotificationEventArgs> handler)
+    {
+        if (_bridge is { } bridge)
+            bridge.NotificationReceived += handler;
+
+        // Track the handler so it can be re-attached on reconnect and removed on unsubscribe
+        lock (_notificationHandlers)
+        {
+            _notificationHandlers.Add(handler);
+        }
+    }
+
+    /// <summary>
+    /// Unsubscribe a previously registered notification handler.
+    /// </summary>
+    public void UnsubscribeNotifications(EventHandler<WorkspaceNotificationEventArgs> handler)
+    {
+        if (_bridge is { } bridge)
+            bridge.NotificationReceived -= handler;
+
+        lock (_notificationHandlers)
+        {
+            _notificationHandlers.Remove(handler);
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _bridgeManager.BridgeReconnected -= OnBridgeReconnected;
+
+        if (_bridge is { } bridge)
+        {
+            bridge.Disconnected -= OnBridgeDisconnected;
+            lock (_notificationHandlers)
+            {
+                foreach (var handler in _notificationHandlers)
+                    bridge.NotificationReceived -= handler;
+                _notificationHandlers.Clear();
+            }
+        }
+
+        _bridgeLock.Dispose();
+        // Do NOT dispose the bridge -- it is a shared resource managed by the bridge manager
+    }
+
+    private void OnBridgeDisconnected(object? sender, TransportDisconnectedEventArgs e)
+    {
+        if (sender is ISessionBridge oldBridge)
+        {
+            oldBridge.Disconnected -= OnBridgeDisconnected;
+            lock (_notificationHandlers)
+            {
+                foreach (var handler in _notificationHandlers)
+                    oldBridge.NotificationReceived -= handler;
+            }
+        }
+
+        // Clear cached reference so next GetBridgeAsync() fetches a fresh bridge
+        _bridge = null;
+    }
+
+    private void OnBridgeReconnected(object? sender, SessionBridgeReconnectedEventArgs e)
+    {
+        if (e.Key != _connectionKey || _disposed) return;
+
+        // Proactively update cached bridge reference
+        if (_bridge is { } oldBridge)
+        {
+            oldBridge.Disconnected -= OnBridgeDisconnected;
+            lock (_notificationHandlers)
+            {
+                foreach (var handler in _notificationHandlers)
+                    oldBridge.NotificationReceived -= handler;
+            }
+        }
+
+        _bridge = e.NewBridge;
+        _bridge.Disconnected += OnBridgeDisconnected;
+
+        // Re-attach notification handlers to the new bridge
+        lock (_notificationHandlers)
+        {
+            foreach (var handler in _notificationHandlers)
+                _bridge.NotificationReceived += handler;
+        }
+    }
+
+    /// <summary>
+    /// Resolves the underlying <see cref="ISessionBridge"/> for capability-plane forwarders
+    /// (e.g. <c>FileTreeProxy</c>) that send transport-agnostic <c>capabilities.*</c> /
+    /// <c>filetree.*</c> RPCs. Transport-agnostic: local, WSL, and SSH sessions all return
+    /// their own bridge, so callers never branch on connection kind.
+    /// </summary>
+    public Task<ISessionBridge> GetSessionBridgeAsync(CancellationToken ct = default)
+        => GetBridgeAsync(ct);
+
+    private async Task<ISessionBridge> GetBridgeAsync(CancellationToken ct = default)
+    {
+        if (_bridge is { } existing) return existing;
+
+        await _bridgeLock.WaitAsync(ct);
+        try
+        {
+            if (_bridge is { } existingAfterLock) return existingAfterLock;
+            _bridge = await _bridgeManager.GetOrCreateBridgeAsync(_config, ct);
+            _bridge.Disconnected += OnBridgeDisconnected;
+
+            // Attach any notification handlers registered BEFORE the bridge existed. Without this,
+            // handlers queued via SubscribeNotifications (e.g. AI chat output routing subscribed at
+            // session start) are only ever attached in OnBridgeReconnected — which the local bridge
+            // manager never raises — so early-subscribed output is silently lost on local sessions.
+            lock (_notificationHandlers)
+            {
+                foreach (var handler in _notificationHandlers)
+                    _bridge.NotificationReceived += handler;
+            }
+            return _bridge;
+        }
+        finally
+        {
+            _bridgeLock.Release();
+        }
+    }
+}

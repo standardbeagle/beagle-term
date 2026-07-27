@@ -1,0 +1,90 @@
+# check-event-subscriptions.ps1 — PowerShell port of check-event-subscriptions.sh
+# See check-event-subscriptions.sh and .claude/rules/event-subscriptions.md.
+#
+# Usage:
+#   pwsh tools/lint/check-event-subscriptions.ps1
+#   pwsh tools/lint/check-event-subscriptions.ps1 -Inventory   # readable callsite dump
+#   pwsh tools/lint/check-event-subscriptions.ps1 -Keys        # regen-ready allowlist keys
+#
+# Allowlist keys are `<relpath>::<normalized-subscription-text>` — NOT line
+# numbers. Line numbers drift on unrelated edits and produce false CI failures /
+# silent misses; the normalized subscription text is stable across line shifts.
+# See event-subscription-allowlist.txt for the format.
+
+param([switch]$Inventory, [switch]$Keys)
+
+$ErrorActionPreference = 'Stop'
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repoRoot = Resolve-Path (Join-Path $scriptDir '../..')
+Set-Location $repoRoot
+
+$allowlistPath = Join-Path $scriptDir 'event-subscription-allowlist.txt'
+# Also catch `.Event += (` param-lambda subscriptions, not just `+= identifier`.
+# Tracker wrappers (`() =>`) are still filtered out below.
+$pattern = '\.\w+\s*\+=\s*[\w(]'
+
+$rawMatches = Get-ChildItem -Path src -Recurse -Filter *.cs |
+    Select-String -Pattern $pattern |
+    Where-Object { $_.Line -notmatch '\(\) =>' }
+
+$repoPrefix = (Resolve-Path .).Path + [IO.Path]::DirectorySeparatorChar
+
+$entries = $rawMatches | ForEach-Object {
+    $rel = $_.Path.Replace($repoPrefix, '').Replace('\', '/')
+    # Normalize: trim + collapse internal whitespace so indentation / reflow
+    # never changes the key. Path uses forward slashes on every platform.
+    $norm = ($_.Line.Trim() -replace '\s+', ' ')
+    [pscustomobject]@{
+        Key  = "${rel}::${norm}"
+        Line = "${rel}:$($_.LineNumber):$($_.Line.TrimStart())"
+    }
+}
+
+if ($Inventory) {
+    $entries | ForEach-Object { $_.Line }
+    ""
+    "Total callsites: $($entries.Count)"
+    exit 0
+}
+
+if ($Keys) {
+    # Deterministic, de-duplicated key list for regenerating the allowlist.
+    # Ordinal (byte-order) sort so the output is identical to the .sh
+    # `--keys` mode (`LC_ALL=C sort -u`), not culture/case-insensitive.
+    $unique = [System.Collections.Generic.SortedSet[string]]::new(
+        [string[]]($entries | ForEach-Object { $_.Key }),
+        [System.StringComparer]::Ordinal)
+    $unique | ForEach-Object { $_ }
+    exit 0
+}
+
+# Allowlist key = everything before the first `  #` (two-space + hash) rationale
+# delimiter, trimmed. Normalized keys never contain a literal `  #`, so this is
+# unambiguous even though keys contain spaces.
+$allowed = @()
+if (Test-Path $allowlistPath) {
+    $allowed = Get-Content $allowlistPath |
+        Where-Object { $_ -notmatch '^\s*#' -and $_ -match '\S' } |
+        ForEach-Object {
+            $idx = $_.IndexOf('  #')
+            $key = if ($idx -ge 0) { $_.Substring(0, $idx) } else { $_ }
+            $key.Trim()
+        }
+}
+
+$violations = $entries | Where-Object { $allowed -notcontains $_.Key } |
+    Select-Object -Property Line -Unique
+
+if ($violations.Count -gt 0) {
+    Write-Host "ERROR: Unguarded event subscriptions found outside allowlist." -ForegroundColor Red
+    Write-Host "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)"
+    Write-Host "       or add an allowlist entry with rationale to:"
+    Write-Host "       tools/lint/event-subscription-allowlist.txt"
+    Write-Host ""
+    $violations | ForEach-Object { Write-Host $_.Line }
+    exit 1
+}
+
+$callsiteCount = $entries.Count
+Write-Host "OK: all $callsiteCount event subscription callsites are either tracker-guarded or allowlisted." -ForegroundColor Green
+exit 0

@@ -1,0 +1,144 @@
+// BeagleTerm Control Socket Protocol Specification
+// Transport: Unix domain socket, NDJSON (newline-delimited JSON-RPC 2.0)
+// Auth: First request must be "auth" with the control key
+//
+// Discovery:
+//   1. Environment: BEAGLE_CONTROL_SOCKET, BEAGLE_CONTROL_KEY
+//   2. Info file: ~/.local/state/beagle-term/control.json
+//
+// Socket path:
+//   $XDG_RUNTIME_DIR/beagle-term/control.sock
+//   Fallback: /tmp/beagle-term-{user}/control.sock
+
+protocol "beagle-control" version="1.0" {
+    transport "unix-domain-socket"
+    encoding "ndjson"
+    wire-format "json-rpc-2.0"
+
+    // Authentication — must be the first call
+    method "auth" {
+        params {
+            key type="string" required=true description="Control socket auth key"
+        }
+        result {
+            authenticated type="boolean"
+        }
+        errors {
+            error code=-32001 "Authentication failed"
+        }
+    }
+
+    // Execute a PowerShell command in a session
+    method "exec" {
+        params {
+            command type="string" required=true description="PowerShell command to execute"
+            sessionId type="string" description="Target session ID (default: default session)"
+        }
+        result {
+            success type="boolean"
+            outputs type="OutputBlock[]" description="Text output blocks"
+            objects type="ObjectData[]" description="Rich object data"
+            errors type="string[]" description="Error messages"
+        }
+    }
+
+    // Read a PowerShell variable from a session
+    method "var.get" {
+        params {
+            name type="string" required=true description="Variable name (without $)"
+            sessionId type="string" description="Target session ID"
+        }
+        result {
+            name type="string"
+            value type="any" description="Variable value (serialized to JSON)"
+        }
+    }
+
+    // List all active PowerShell sessions
+    method "session.list" {
+        result {
+            sessions type="ControlSessionInfo[]" {
+                id type="string"
+                name type="string"
+                cwd type="string"
+            }
+        }
+    }
+
+    // List background processes
+    method "bg.list" {
+        result {
+            processes type="object[]" {
+                id type="string"
+                command type="string"
+                isRunning type="boolean"
+                exitCode type="int?"
+            }
+        }
+    }
+
+    // List PowerShell jobs
+    method "job.list" {
+        result {
+            jobs type="object[]" {
+                id type="int"
+                instanceId type="string"
+                name type="string"
+                state type="string"
+                command type="string"
+            }
+        }
+    }
+
+    // Get terminal status
+    method "status" {
+        params {
+            sessionId type="string" description="Target session ID"
+        }
+        result {
+            cwd type="string"
+            gitBranch type="string?"
+            isRunning type="boolean"
+            sessionCount type="int"
+            pid type="int"
+        }
+    }
+
+    // Get a widget by ID from the screen registry
+    method "widget.get" {
+        params {
+            id type="string" required=true description="Widget ObjectData ID"
+            sessionId type="string" description="Target session ID"
+        }
+        result type="ObjectData" description="Full ObjectData for the widget"
+        errors {
+            error code=-32602 "Widget not found"
+        }
+    }
+
+    // Send an arbitrary message to the frontend
+    method "send" {
+        params {
+            type type="string" required=true description="Message type"
+            data type="object" required=true description="Message payload (JSON)"
+        }
+        result {
+            sent type="boolean"
+        }
+    }
+}
+
+// Result variables set after each PowerShell command execution:
+//   $__LastResult   — Last PSObject's BaseObject (or null)
+//   $__LastObjects  — ObjectData[] from this execution
+//   $__LastWidget   — Last ObjectData with a Widget property (or null)
+//   $__Screen       — Dictionary<string, ObjectData> snapshot of screen registry
+//   $__History      — ObjectData[][] ring buffer (max 10 entries)
+
+// Discovery info file format (JSON):
+//   {
+//     "socketPath": "/run/user/1000/beagle-term/control.sock",
+//     "authKey": "base64url-encoded-32-byte-key",
+//     "pid": 12345,
+//     "startedAt": "2026-01-01T00:00:00.0000000Z"
+//   }

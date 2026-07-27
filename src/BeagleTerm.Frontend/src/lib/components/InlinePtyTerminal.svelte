@@ -1,0 +1,486 @@
+<script lang="ts">
+  /**
+   * InlinePtyTerminal — renders a PTY session inline within an ExecutionBlock.
+   *
+   * DESKTOP SWITCH: a live terminal now SURVIVES a desktop switch. Desktops
+   * are CSS-hidden (App.svelte), not unmounted, and each desktop's Terminal
+   * renders its OWN execution list via desktopStore.executionsForDesktop — so
+   * switching desktops no longer swaps this block's keyed {#each} entry and the
+   * component (and its PTY) stays mounted and alive.
+   *
+   * STILL DESTROYED (component unmount → recreate): switching the FOREGROUND
+   * PROCESS within a desktop, collapsing the block, or removing the execution.
+   * Across those, DOM storage (dataset attributes, inline styles, component-local
+   * variables) is NOT preserved — any state that must survive MUST live in the
+   * desktopStore via ExecutionRenderState, never in the DOM.
+   *
+   * Preserved via ExecutionRenderState:
+   *   - shrunkHeight: pixel height after an exited terminal shrinks to fit
+   *
+   * On remount for a STILL-RUNNING session, pass attachSessionId so the
+   * component re-attaches (server replays its buffer) instead of respawning.
+   * Full live-xterm restoration across process-tab switches is tracked in
+   * Dart task 1VSMjMPEaDhb.
+   */
+  import { onMount } from 'svelte';
+  import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { processStore } from '$lib/stores/process.svelte';
+  import { on } from '$lib/stores/messages';
+  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+
+  import '@xterm/xterm/css/xterm.css';
+
+  interface Props {
+    command?: string;
+    args?: string[];
+    host?: string;
+    psSessionId?: string;
+    attachSessionId?: string;
+    sessionManagerId?: string;
+    executionId: string;
+    isFullscreen?: boolean;
+    completed?: boolean;
+    refreshToken?: number;
+    onSessionCreated?: (sessionId: string) => void;
+    onSessionExited?: (sessionId: string, exitCode: number | null) => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
+  }
+
+  let {
+    command, args = [], host: _host, psSessionId: _psSessionId, attachSessionId, sessionManagerId,
+    executionId: _executionId, isFullscreen = false, completed = false,
+    refreshToken = 0,
+    onSessionCreated, onSessionExited, onFocus, onBlur
+  }: Props = $props();
+
+  let containerRef: HTMLDivElement;
+  let wrapperRef: HTMLDivElement;
+  let pty: PtyInstance | null = null;
+  let processId: string | null = $state(null);
+  let exited = $state(false);
+  let focused = $state(false);
+  let cellWidth = 0;
+  let cellHeight = 0;
+  let lastCols = 0;
+  let lastRows = 0;
+  let resizeObserver: ResizeObserver | null = null;
+  let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
+  let effectRefitTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let shrinkTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  let destroyed = false;
+  let ignoreResizeUntil = 0;
+  let pendingWrites = 0;
+  let maxCursorY = 0;
+
+  // Desktop lifecycle: save terminal state before hide, restore on show.
+  const desktopLifecycle = getDesktopLifecycle();
+  desktopLifecycle?.onHide(() => {
+    if (!pty || !wrapperRef || destroyed) return;
+    if (exited) {
+      const h = wrapperRef.style.height;
+      if (h) desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
+    }
+  });
+  desktopLifecycle?.onShow(() => {
+    if (!pty || !containerRef || destroyed || exited) return;
+    cellWidth = 0;
+    cellHeight = 0;
+    const result = fitTerminal();
+    if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
+      lastCols = result.cols;
+      lastRows = result.rows;
+      if (processId) {
+        processStore.resizeProcess(processId, lastCols, lastRows);
+      }
+    }
+    pty?.terminal.refresh(0, pty.terminal.rows - 1);
+  });
+
+  // Re-fit terminal when fullscreen changes or a sibling fullscreen toggle occurs.
+  // Also fires on desktop switch (refreshToken increments when desktop becomes active).
+  //
+  // IMPORTANT: Render state that must survive desktop switches is stored in the
+  // desktopStore via ExecutionRenderState, NOT in DOM attributes (dataset) or
+  // component-local variables. Svelte destroys components when their desktop is
+  // hidden and recreates them on switch-back -- any DOM-only state is lost.
+  $effect(() => {
+    isFullscreen;
+    refreshToken;
+    if (pty && processId && containerRef) {
+      if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
+      effectRefitTimeoutId = setTimeout(() => {
+        if (destroyed) return;
+        if (exited) {
+          const renderState = desktopStore.getExecutionRenderState(_executionId);
+          if (renderState?.shrunkHeight && wrapperRef) {
+            wrapperRef.style.height = renderState.shrunkHeight;
+            wrapperRef.style.minHeight = 'auto';
+          }
+        } else {
+          cellWidth = 0;
+          cellHeight = 0;
+          const result = fitTerminal();
+          if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
+            lastCols = result.cols;
+            lastRows = result.rows;
+            if (processId) {
+              processStore.resizeProcess(processId, lastCols, lastRows);
+            }
+          }
+          pty?.terminal.refresh(0, pty.terminal.rows - 1);
+        }
+      }, 50);
+    }
+  });
+
+  /**
+   * Shrink the terminal wrapper to fit the actual content height after the
+   * PTY process exits. This prevents exited terminals from keeping their
+   * full 300px height when they only have a few lines of output.
+   *
+   * The computed height is stored in the desktopStore (ExecutionRenderState),
+   * NOT in DOM dataset attributes. This is critical because Svelte destroys
+   * and recreates components when the user switches desktops — DOM state is
+   * lost, but store state survives.
+   */
+  function shrinkToContent() {
+    if (!pty || !wrapperRef) return;
+    if (!cellHeight) {
+      const dims = measureCellDimensions(pty.terminal);
+      cellHeight = dims.height;
+    }
+    const buf = pty.terminal.buffer.active;
+    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    pty.terminal.resize(pty.terminal.cols, usedLines);
+    pty.terminal.scrollToTop();
+    const core = (pty.terminal as any)?._core;
+    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height ?? usedLines * cellHeight;
+    const style = getComputedStyle(wrapperRef);
+    const borderH = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    const h = `${Math.ceil(canvasH + borderH)}px`;
+    wrapperRef.style.height = h;
+    wrapperRef.style.minHeight = 'auto';
+    // Persist to store so height survives component destroy/recreate on desktop switch
+    desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
+  }
+
+  function handleContainerClick() {
+    if (exited) return;
+    focused = true;
+    pty?.terminal.focus();
+    onFocus?.();
+  }
+
+  function fitTerminal(): { cols: number; rows: number } | null {
+    if (!pty || !containerRef) return null;
+    const rect = containerRef.getBoundingClientRect();
+    if (rect.width < 50 || rect.height < 30) return null;
+    const dims = calculateDimensions(pty.terminal, rect.width, rect.height, cellWidth, cellHeight);
+    cellWidth = dims.cellWidth;
+    cellHeight = dims.cellHeight;
+    pty.terminal.resize(dims.cols, dims.rows);
+    return { cols: dims.cols, rows: dims.rows };
+  }
+
+  function handleResize() {
+    if (!pty || !processId) return;
+    if (Date.now() < ignoreResizeUntil) return;
+    const rect = containerRef?.getBoundingClientRect();
+    if (!rect || rect.width < 100 || rect.height < 30) return;
+    // Compute target dims WITHOUT resizing xterm yet. Resizing xterm immediately
+    // (before the sanity guard, and 100ms ahead of the backend SIGWINCH) is what
+    // corrupts a TUI on drag-resize: the emulator reflows to a size the PTY hasn't
+    // been told about. Guard first, then apply xterm + backend TOGETHER once the
+    // drag settles so the two never disagree.
+    const dims = calculateDimensions(pty.terminal, rect.width, rect.height, cellWidth, cellHeight);
+    cellWidth = dims.cellWidth;
+    cellHeight = dims.cellHeight;
+    // Reject clearly-bogus transient layout ticks; a wide monitor legitimately
+    // exceeds the old 200-col ceiling, so only fence off nonsense values.
+    if (dims.cols < 10 || dims.rows < 2 || dims.cols > 1000 || dims.rows > 1000) return;
+    if (dims.cols === lastCols && dims.rows === lastRows) return;
+    if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
+    resizeTimeoutId = setTimeout(() => {
+      resizeTimeoutId = null;
+      if (!pty || !processId || destroyed) return;
+      pty.terminal.resize(dims.cols, dims.rows);
+      lastCols = dims.cols;
+      lastRows = dims.rows;
+      processStore.resizeProcess(processId, dims.cols, dims.rows);
+    }, 100);
+  }
+
+  onMount(() => {
+    if (completed) {
+      const renderState = desktopStore.getExecutionRenderState(_executionId);
+      if (renderState?.shrunkHeight && wrapperRef) {
+        wrapperRef.style.height = renderState.shrunkHeight;
+        wrapperRef.style.minHeight = 'auto';
+        exited = true;
+      }
+      return;
+    }
+
+    if (!sessionManagerId && !attachSessionId) {
+      throw new Error('InlinePtyTerminal requires sessionManagerId or attachSessionId');
+    }
+
+    pty = createPtyInstance(containerRef, (event) => {
+      if (keybindingsStore.processKeyEvent(event) !== null) return false;
+      // Paste (Ctrl+V only): xterm would otherwise emit the \x16 (SYN) control
+      // char AND preventDefault the keydown, which kills the browser's native
+      // paste. Returning false stops xterm's \x16 handling WITHOUT calling
+      // preventDefault, so the browser's native `paste` event still fires on the
+      // helper textarea and xterm's own paste listener routes it to onData —
+      // multiline included. We do NOT read the clipboard ourselves (that path is
+      // gesture/permission-gated in WebView2 and pops an OS clipboard indicator),
+      // and we do NOT match Meta/Win+V (that is the OS clipboard-history shortcut,
+      // left to the OS). AltGr (ctrl+alt) is excluded.
+      if (event.type === 'keydown' && event.ctrlKey && !event.altKey && !event.metaKey
+          && (event.key === 'v' || event.key === 'V')) {
+        return false;
+      }
+      if (event.key === 'Escape' && event.type === 'keydown') {
+        focused = false;
+        pty?.terminal.blur();
+        onBlur?.();
+        return false;
+      }
+      return true;
+    });
+
+    let spawnCorrelationId: string | null = null;
+    let ourSessionCreated = false;
+    let unsubProcessOutput: (() => void) | null = null;
+
+    function handleSessionReady() {
+      const newIgnoreUntil = Date.now() + 1500;
+      if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
+      setupResizeObserver();
+    }
+
+    function handleExit(exitCode: number) {
+      exited = true;
+      focused = false;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      function waitAndShrink() {
+        if (destroyed) return;
+        if (pendingWrites > 0) {
+          shrinkTimeoutId = setTimeout(waitAndShrink, 50);
+        } else {
+          shrinkToContent();
+          shrinkTimeoutId = null;
+        }
+      }
+      shrinkTimeoutId = setTimeout(waitAndShrink, 50);
+      const sid = processId ?? '';
+      onSessionExited?.(sid, exitCode);
+    }
+
+    function writeOutputData(data: Uint8Array) {
+      if (!pty) return;
+      pendingWrites++;
+      pty.terminal.write(data, () => {
+        pendingWrites--;
+        const buf = pty!.terminal.buffer.active;
+        const pos = buf.baseY + buf.cursorY;
+        if (pos > maxCursorY) maxCursorY = pos;
+      });
+    }
+
+    async function waitForLayoutAndCreate() {
+      if (!pty || !containerRef) return;
+      try { await document.fonts.ready; } catch {}
+      cellWidth = 0;
+      cellHeight = 0;
+      const rect = containerRef.getBoundingClientRect();
+      if (rect.width < 100 || rect.height < 30) {
+        if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
+        return;
+      }
+      const result = fitTerminal();
+      if (!result) {
+        if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
+        return;
+      }
+      lastCols = result.cols;
+      lastRows = result.rows;
+      ignoreResizeUntil = Date.now() + 2000;
+
+      if (attachSessionId) {
+        processId = attachSessionId;
+        ourSessionCreated = true;
+        // Subscribe to output BEFORE foregrounding: the server replays its
+        // buffered scrollback in response to process:foreground, so the
+        // listener must be registered first or the replay is dropped (the
+        // attach path previously never subscribed — attaching showed nothing).
+        unsubProcessOutput = processStore.onOutput(attachSessionId, (data) => {
+          writeOutputData(data);
+        });
+        processStore.foregroundProcess(attachSessionId);
+        onSessionCreated?.(attachSessionId);
+        handleSessionReady();
+      } else {
+        spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
+      }
+    }
+
+    requestAnimationFrame(waitForLayoutAndCreate);
+
+    function setupResizeObserver() {
+      const delay = Math.max(0, ignoreResizeUntil - Date.now() + 100);
+      resizeObserverDelayId = setTimeout(() => {
+        if (!destroyed && !resizeObserver && containerRef && processId) {
+          resizeObserver = new ResizeObserver(() => handleResize());
+          resizeObserver.observe(containerRef);
+        }
+        resizeObserverDelayId = null;
+      }, delay);
+    }
+
+    const unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
+      if (ourSessionCreated) return;
+      if (payload.correlationId !== spawnCorrelationId) return;
+
+      processId = payload.processId;
+      ourSessionCreated = true;
+      handleSessionReady();
+
+      unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
+        writeOutputData(data);
+      });
+
+      onSessionCreated?.(payload.processId);
+    });
+
+    const unsubProcessExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
+      if (payload.processId === processId && pty) {
+        handleExit(payload.exitCode);
+      }
+    });
+
+    pty.terminal.onData((data: string) => {
+      if (exited) return;
+      if (processId) {
+        processStore.sendInput(processId, data, sessionManagerId);
+      }
+    });
+
+    if (!attachSessionId) {
+      focused = true;
+      pty.terminal.focus();
+      onFocus?.();
+    }
+
+    return () => {
+      destroyed = true;
+      if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
+      if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
+      if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
+      if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
+      if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
+      unsubProcessSpawned();
+      unsubProcessExited();
+      unsubProcessOutput?.();
+      resizeObserver?.disconnect();
+      if (processId && !exited) {
+        processStore.killProcess(processId);
+      }
+      pty?.dispose();
+      pty = null;
+    };
+  });
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="inline-pty"
+  class:fullscreen={isFullscreen}
+  class:focused
+  class:exited
+  bind:this={wrapperRef}
+  onclick={handleContainerClick}
+>
+  <div class="pty-container" bind:this={containerRef}></div>
+</div>
+
+<style>
+  .inline-pty {
+    position: relative;
+    height: 500px;
+    min-height: 100px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    overflow: hidden;
+    margin: var(--spacing-xs) 0;
+    transition: border-color 0.15s;
+  }
+
+  .inline-pty.fullscreen {
+    height: auto;
+    flex: 1;
+    border: none;
+    border-radius: 0;
+    margin: 0;
+  }
+
+  .inline-pty.focused {
+    border-color: var(--accent-blue);
+  }
+
+  .inline-pty.exited {
+    opacity: 0.8;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .pty-container {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    contain: strict;
+    position: relative;
+  }
+
+  .exited .pty-container {
+    contain: none;
+    overflow: visible;
+  }
+
+  .inline-pty:not(.exited) .pty-container :global(.xterm) {
+    position: absolute;
+    inset: 0;
+  }
+
+  .inline-pty:not(.exited) .pty-container :global(.xterm-viewport) {
+    overflow-y: scroll !important;
+  }
+
+  .exited .pty-container :global(.xterm-viewport) {
+    overflow-y: hidden !important;
+  }
+
+  .pty-container :global(.xterm-viewport::-webkit-scrollbar) {
+    width: var(--scrollbar-width);
+  }
+
+  .pty-container :global(.xterm-viewport::-webkit-scrollbar-track) {
+    background: var(--bg-primary);
+  }
+
+  .pty-container :global(.xterm-viewport::-webkit-scrollbar-thumb) {
+    background: var(--scrollbar-thumb);
+    border-radius: calc(var(--scrollbar-width) / 2);
+  }
+
+  .pty-container :global(.xterm-viewport::-webkit-scrollbar-thumb:hover) {
+    background: var(--scrollbar-thumb-hover);
+  }
+</style>

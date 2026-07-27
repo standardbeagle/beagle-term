@@ -1,0 +1,307 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const { handlers, mockSend, mockGetSessionManager } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  mockGetSessionManager: vi.fn((..._args: any[]): any => undefined)
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  onConnectionChange: vi.fn(() => () => {}),
+  getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+const mockCreateSessionManager = vi.fn((..._args: any[]) => Promise.resolve({ sessionManagerId: 'sm-local-default' }));
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: {
+    getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+    createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    reconnect: vi.fn(),
+  }
+}));
+
+function setupSessionManager(id: string, connectionKind: string, connectionUri: string | null) {
+  const prev = mockGetSessionManager.getMockImplementation();
+  mockGetSessionManager.mockImplementation((smId: string) => {
+    if (smId === id) return { id, connectionKind, connectionUri };
+    return prev ? prev(smId) : undefined;
+  });
+}
+
+
+import { desktopStore } from './desktop.svelte';
+import type { DesktopProcess } from '$lib/types/desktop';
+
+function foregroundProcess(): DesktopProcess | null {
+  const desktop = desktopStore.desktops[0];
+  if (!desktop?.foregroundProcessId) return null;
+  return desktop.processes.find((p) => p.id === desktop.foregroundProcessId) ?? null;
+}
+
+describe('createPowerShellProcess', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-local-default' }));
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    // Thin renderer: seed the backend's authoritative layout (one default desktop)
+    // via desktop:restored, the way the backend would, so tests have a desktop.
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }]
+    }));
+  });
+
+  it('calls createSessionManager for local sessions (no sessionManagerId)', async () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId);
+
+    // Local sessions pass a stable per-process key (the process id) as the 4th arg
+    // so each desktop gets its own runspace and reattaches across reloads.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, expect.any(String));
+    // Flush the async re-entry so createSession is sent
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const createSessionCall = mockSend.mock.calls.find((c) => c[0] === 'createSession');
+    const openTabCall = mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab');
+    expect(createSessionCall).toBeDefined();
+    expect(createSessionCall![1]).toMatchObject({ name: 'PowerShell' });
+    expect(openTabCall).toBeUndefined();
+  });
+
+  it('sends workspace:openTab for WSL remote sessions', () => {
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-wsl');
+
+    const openTabCall = mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab');
+    const createSessionCall = mockSend.mock.calls.find((c) => c[0] === 'createSession');
+    expect(openTabCall).toBeDefined();
+    expect(openTabCall![1]).toMatchObject({ host: 'wsl://Ubuntu' });
+    expect(createSessionCall).toBeUndefined();
+  });
+
+  it('persists the remote source on the process so restore reconnects remotely', () => {
+    // Without a persisted source, a restored remote desktop falls back to a local
+    // session (sourceKind/sourceUri persist as null). The process must carry it.
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-wsl');
+
+    const proc = foregroundProcess();
+    expect(proc?.source).toMatchObject({ kind: 'wsl', uri: 'wsl://Ubuntu' });
+  });
+
+  it('does not set a source for local sessions', () => {
+    setupSessionManager('sm-local', 'local', null);
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local');
+
+    const proc = foregroundProcess();
+    expect(proc?.source).toBeUndefined();
+  });
+
+  it('sends workspace:openTab for SSH remote sessions', () => {
+    setupSessionManager('sm-ssh', 'ssh', 'workspace://testuser@beagle-test-ssh');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
+
+    const openTabCall = mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab');
+    const createSessionCall = mockSend.mock.calls.find((c) => c[0] === 'createSession');
+    expect(openTabCall).toBeDefined();
+    expect(openTabCall![1]).toMatchObject({ host: 'workspace://testuser@beagle-test-ssh' });
+    expect(createSessionCall).toBeUndefined();
+  });
+
+  it('sets sessionManagerId on the process immediately', () => {
+    setupSessionManager('sm-ssh', 'ssh', 'ssh://user@remote:22');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
+
+    const proc = foregroundProcess();
+    expect(proc).not.toBeNull();
+    expect(proc!.sessionManagerId).toBe('sm-ssh');
+  });
+
+  it('defers process creation for local sessions until sessionManager resolves', async () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId);
+
+    // Before promise resolves, no foreground process
+    expect(foregroundProcess()).toBeNull();
+
+    // After promise resolves
+    await Promise.resolve();
+    setupSessionManager('sm-local-default', 'local', null);
+    const proc = foregroundProcess();
+    expect(proc).not.toBeNull();
+    expect(proc!.sessionManagerId).toBe('sm-local-default');
+  });
+
+  it('names remote process from connectionUri hostname', () => {
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-wsl');
+
+    const proc = foregroundProcess();
+    expect(proc).not.toBeNull();
+    expect(proc!.name).toBe('Ubuntu');
+  });
+
+  it('names remote process "PowerShell" when sessionManagerId is provided and local', () => {
+    setupSessionManager('sm-local', 'local', null);
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local');
+
+    const proc = foregroundProcess();
+    expect(proc).not.toBeNull();
+    expect(proc!.name).toBe('PowerShell');
+  });
+
+  it('process type is powershell', () => {
+    setupSessionManager('sm-ssh', 'ssh', 'ssh://host');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
+
+    const proc = foregroundProcess();
+    expect(proc).not.toBeNull();
+    expect(proc!.type).toBe('powershell');
+  });
+
+  it('process state is running after creation', () => {
+    setupSessionManager('sm-ssh', 'ssh', 'ssh://host');
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
+
+    const proc = foregroundProcess();
+    expect(proc).not.toBeNull();
+    expect(proc!.state).toBe('running');
+  });
+});
+
+describe('killProcess sm:disconnect sharing guard', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-local-default' }));
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    // Seed two backend-authoritative desktops so we can place two processes that
+    // share one remote sessionManagerId on DIFFERENT desktops (the real bug shape).
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [
+        { id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] },
+        { id: 'd2', name: 'Desktop 2', sortOrder: 1, isActive: false, processes: [] }
+      ]
+    }));
+  });
+
+  function procsOf(desktopId: string): DesktopProcess[] {
+    return desktopStore.desktops.find((d) => d.id === desktopId)?.processes ?? [];
+  }
+
+  it('sends sm:disconnect for a powershell process with a unique sessionManagerId', () => {
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess('d1', 'sm-wsl');
+    const proc = procsOf('d1')[0];
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', proc.id);
+
+    const call = mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect');
+    expect(call).toBeDefined();
+    expect(call![1]).toEqual({ sessionManagerId: 'sm-wsl' });
+  });
+
+  it('skips sm:disconnect while another desktop still shares the sessionManagerId, then sends it for the last one', () => {
+    // Two processes on different desktops reattach to the SAME remote sessionManagerId.
+    // Disposing it on the first kill would kill the survivor's runspace.
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess('d1', 'sm-wsl');
+    desktopStore.createPowerShellProcess('d2', 'sm-wsl');
+    const p1 = procsOf('d1')[0];
+    const p2 = procsOf('d2')[0];
+    expect(p1.sessionManagerId).toBe('sm-wsl');
+    expect(p2.sessionManagerId).toBe('sm-wsl');
+    mockSend.mockClear();
+
+    // First kill: a sibling still uses the sm -> no disconnect.
+    desktopStore.killProcess('d1', p1.id);
+    expect(mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect')).toBeUndefined();
+
+    // Second kill: now the last user -> disconnect fires.
+    desktopStore.killProcess('d2', p2.id);
+    const call = mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect');
+    expect(call).toBeDefined();
+    expect(call![1]).toEqual({ sessionManagerId: 'sm-wsl' });
+  });
+
+  it('does not send sm:disconnect for a process without a sessionManagerId', () => {
+    // createAndConnectProcess adds a stub synchronously; sessionManagerId is only set
+    // once the connection resolves. Keep the promise pending so it stays undefined.
+    mockCreateSessionManager.mockReturnValue(new Promise(() => {}));
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const proc = procsOf('d1')[0];
+    expect(proc.sessionManagerId).toBeUndefined();
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', proc.id);
+
+    expect(mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect')).toBeUndefined();
+  });
+
+  it('killing a pty process sends BOTH pty:close (sessionId) and sm:disconnect (sessionManagerId)', () => {
+    // A PTY's SM is per-process, so its dedicated daemon runspace must be disposed on
+    // kill — pty:close alone leaves an orphaned runspace.
+    desktopStore.createPtyProcess('d1', 'shell', [], 'sm-pty');
+    // Assign a sessionId the way the backend's pty:created event would.
+    handlers.get('pty:created')?.forEach((h) => h({ sessionId: 'pty-sess-1', command: 'shell' }));
+    const proc = procsOf('d1').find((p) => p.type === 'pty')!;
+    expect(proc.sessionId).toBe('pty-sess-1');
+    expect(proc.sessionManagerId).toBe('sm-pty');
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', proc.id);
+
+    const closeCall = mockSend.mock.calls.find((c) => c[0] === 'pty:close');
+    expect(closeCall).toBeDefined();
+    expect(closeCall![1]).toEqual({ sessionId: 'pty-sess-1' });
+
+    const disconnectCall = mockSend.mock.calls.find((c) => c[0] === 'sm:disconnect');
+    expect(disconnectCall).toBeDefined();
+    expect(disconnectCall![1]).toEqual({ sessionManagerId: 'sm-pty' });
+  });
+
+  it('createPtyProcess passes the new process id as the SM session key (reattachable, no orphan)', async () => {
+    // Keyless local connect would otherwise get a random, unreattachable key — the
+    // exact leak this task fixes. The PTY must reuse its process id as the session key.
+    desktopStore.createPtyProcess('d1');
+
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, expect.any(String));
+    const sessionKey = mockCreateSessionManager.mock.calls[0][3];
+
+    // Flush the async re-entry that creates the process once the SM resolves.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const proc = procsOf('d1').find((p) => p.type === 'pty');
+    expect(proc).toBeDefined();
+    expect(proc!.id).toBe(sessionKey);
+  });
+});

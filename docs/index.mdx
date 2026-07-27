@@ -1,0 +1,86 @@
+---
+id: introduction
+title: Introduction
+sidebar_label: Introduction
+slug: /
+description: Welcome to BeagleTerm - a modern PowerShell terminal with rich UI widgets
+---
+
+# BeagleTerm
+
+BeagleTerm is a modern PowerShell terminal application built with a .NET 10 backend (using [Photino.NET](https://www.tryphotino.io/) for the desktop shell and [Microsoft.PowerShell.SDK](https://www.nuget.org/packages/Microsoft.PowerShell.SDK) for the shell engine) and a Svelte 5 frontend. It provides a rich, interactive terminal experience with intelligent features like contextual completions, AI integration, and real-time widgets.
+
+## Key Features
+
+### Rich Terminal Mode
+Unlike traditional terminals that display raw text, BeagleTerm can render structured objects as rich UI components:
+
+- **ServerReadyWidget**: Dev server status detection
+- **TestResultWidget**: Test output with pass/fail visualization
+- **BuildResultWidget**: Build progress and duration
+- **Git Widgets**: Status, blame, DAG visualization, and more
+
+### Smart Tab Completion
+BeagleTerm's PowerShell integration provides intelligent tab completion:
+
+- **Pipeline Context Awareness**: Detects upstream command output types
+- **Type-Specific Filters**: Smart filter suggestions based on object types
+- **History-Based Completions**: Suggestions from your command history
+- **Property Suggestions**: Contextual property completions
+
+### AI Integration
+Built-in support for AI assistants:
+
+- **Claude CLI**: Full bidirectional streaming with rich output
+- **GitHub Copilot**: Chat sessions with tool execution tracking
+
+### Plugin System
+Extend BeagleTerm with custom plugins written in Svelte:
+
+```kdl
+plugin {
+    name "my-plugin"
+    version "1.0.0"
+    widgets {
+        widget "myCustomWidget" {
+            component "dist/widget.js"
+            title "My Custom Widget"
+            description "A custom BeagleTerm widget"
+        }
+    }
+}
+```
+
+### PTY Mode
+Full terminal emulation for TUI applications (htop, vim, lazygit, etc.) using xterm.js with automatic mode detection.
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────┐
+│                   Svelte Frontend                │
+│  ┌─────────┐ ┌─────────┐ ┌─────────────────┐   │
+│  │ Terminal │ │ Widgets │ │   Chat Panels   │   │
+│  └─────────┘ └─────────┘ └─────────────────┘   │
+├─────────────────────────────────────────────────┤
+│              WebSocket Transport                 │
+├─────────────────────────────────────────────────┐
+│              .NET 10 / Photino.NET Backend        │
+│  ┌─────────────┐ ┌─────────────┐ ┌───────────┐ │
+│  │PowerShell   │ │   PTY       │ │  Socket   │ │
+│  │ SDK Host    │ │ (Porta.Pty) │ │  Server   │ │
+│  └─────────────┘ └─────────────┘ └───────────┘ │
+└─────────────────────────────────────────────────┘
+```
+
+## Getting Started
+
+See the [Installation](/getting-started/installation) guide to get started with BeagleTerm.
+
+## Documentation Structure
+
+- **[Getting Started](/getting-started/installation)**: Installation, configuration, and quick start
+- **[Features](/features/terminal-modes)**: In-depth feature documentation
+- **[API Reference](/api/overview)**: SDK and plugin API documentation
+- **[Guides](/guides/plugin-development)**: Step-by-step tutorials
+- **[Plugins](/plugins/manifest)**: Plugin development guide

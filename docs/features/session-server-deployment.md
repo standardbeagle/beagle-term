@@ -1,0 +1,200 @@
+# Session Server Deployment Topology
+
+BeagleTerm ships two pre-built variants of `BeagleTerm.SessionServer` for remote deployment.
+The correct variant is selected automatically at connect time based on whether the remote host
+has a compatible .NET runtime.
+
+## Two Deployment Paths
+
+| Variant | Local directory | Remote requirement | Binary invoked |
+|---|---|---|---|
+| Framework-dependent (FD) | `session-server/linux-x64-fd/` | .NET 10+ on remote PATH | `dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll` |
+| Self-contained (SC) | `session-server/linux-x64/` | None | `~/.beagle-term/workspace-server` |
+
+**FD** is a smaller build that requires the remote host to already have .NET 10 or later installed.
+It ships only managed assemblies (`BeagleTerm.SessionServer.dll` and dependencies); the native
+apphost is absent.
+
+**SC** bundles the .NET runtime and all dependencies into a single tar. It works on any
+Linux host regardless of installed software but is larger on disk.
+
+Both variants target `linux-x64` today. `linux-arm64` support follows the same pattern once
+the build scripts produce arm64 tars.
+
+## Probe Logic
+
+On every connect, `WorkspaceConnection.ProbeSshAsync` runs a single SSH exec call that collects
+all bootstrap-relevant information in one round trip:
+
+```bash
+# Detect architecture
+echo "ARCH=$(uname -m)"
+
+# Find dotnet — checks PATH and common install locations
+_DOTNET=$(command -v dotnet 2>/dev/null \
+  || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 \
+  || true)
+[ -n "$_DOTNET" ] && echo "DOTNET_PATH=$_DOTNET" || echo "DOTNET_PATH=MISSING"
+echo "DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)"
+
+echo "HOME=$HOME"
+
+# Read stale-binary version stamps
+echo "VERSION_SC=$(cat ~/.beagle-term/.version    2>/dev/null || echo MISSING)"
+echo "VERSION_FD=$(cat ~/.beagle-term/.version-fd 2>/dev/null || echo MISSING)"
+
+# Check binary presence and socket liveness (with stale-socket cleanup)
+...
+echo "BINARY=EXISTS|MISSING"
+echo "SOCKET=RUNNING|STOPPED"
+```
+
+Checking both `command -v dotnet` and the common install paths
+(`/usr/local/bin/dotnet`, `/usr/bin/dotnet`, `/usr/share/dotnet/dotnet`) handles hosts where
+dotnet is installed but not on the SSH session PATH.
+
+## Variant Selection
+
+`ServerDeployment.IsDotNetCompatible(versionOutput)` decides which variant to use:
+
+```csharp
+public static bool IsDotNetCompatible(string versionOutput)
+{
+    if (string.IsNullOrWhiteSpace(versionOutput) || versionOutput.Trim() == "MISSING")
+        return false;
+    var clean = versionOutput.Trim().Split(['+', '-', ' '])[0];
+    return Version.TryParse(clean, out var v) && v.Major >= 10;
+}
+```
+
+- Returns `true` only when the major version is 10 or greater.
+- Accepts pre-release and build-metadata suffixes (`10.0.100+abc`, `10.0.0-preview`).
+- Returns `false` for `"MISSING"`, empty output, or unparseable strings.
+
+When `IsDotNetCompatible` returns `true`, `BootstrapAsync` calls
+`FindEmbeddedServerDir(rid, frameworkDependent: true)` to locate the FD build and sets the
+`_useFd` flag. Otherwise it falls back to `FindEmbeddedServerDir(rid)` for the SC build.
+
+## The `_useFd` Flag and `RemoteServerCommand`
+
+`WorkspaceConnection._useFd` is set during bootstrap and controls `RemoteServerCommand`:
+
+```csharp
+private string RemoteServerCommand => _useFd
+    ? $"{_dotnetPath ?? "dotnet"} ~/{RemoteServerDir}/{RemoteServerDll}"
+    : RemoteServerPath;
+```
+
+Where:
+- `RemoteServerDir` = `.beagle-term`
+- `RemoteServerDll` = `BeagleTerm.SessionServer.dll`
+- `RemoteServerPath` = `~/.beagle-term/workspace-server`
+
+FD path uses the explicit dotnet binary path found during the probe (stored in `_dotnetPath`),
+falling back to the bare `dotnet` name if the probe path is unavailable.  The native apphost
+is not used for FD because it resolves the runtime relative to its own directory rather than
+the system-installed .NET.
+
+`RemoteServerCommand` is used in two places:
+1. `DeployAndStartDaemonSshAsync` — the `nohup ... --daemon` launch line.
+2. `StartBridgeAsync` — the `... --attach` exec channel command.
+
+## Stale-Binary Detection
+
+Each variant tracks its deployed version in a separate stamp file on the remote host:
+
+| Variant | Stamp file |
+|---|---|
+| SC | `~/.beagle-term/.version` |
+| FD | `~/.beagle-term/.version-fd` |
+
+The local app ships a pre-computed SHA-256 hash alongside each tar at
+`session-server/{rid}[-fd].hash`.  On connect, `BootstrapAsync` compares:
+
+- **Remote hash**: read from the appropriate stamp file by the probe script.
+- **Local hash**: read from `ReadEmbeddedVersionHash(rid, useFd)`, with a runtime fallback
+  (`ComputeHashFallback`) that hashes `BeagleTerm.SessionServer.dll` if the `.hash` file is absent
+  (dev builds).
+
+If the hashes differ (`remoteHash != localHash`), `needsDeploy = true` and the full
+upload-extract-restart cycle runs.  If hashes match and the daemon socket is alive, the connect
+completes with a single SSH probe call — no upload, no restart.
+
+The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
+a mismatch on the newly selected stamp file, triggering a redeploy.
+
+## Daemon Invocation
+
+Both paths use `nohup ... --daemon` to start the daemon and wait for the Unix socket to appear:
+
+```bash
+# FD
+nohup dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll --daemon > "$_LOG" 2>&1 &
+
+# SC
+nohup ~/.beagle-term/workspace-server --daemon > "$_LOG" 2>&1 &
+```
+
+The socket lives at:
+- `$XDG_RUNTIME_DIR/beagle-term/session-server.sock` when `XDG_RUNTIME_DIR` is set
+- `/tmp/beagle-term-$(id -un)/session-server.sock` otherwise
+
+The bootstrap script polls for the socket for up to 10 seconds (20 x 0.5 s) and prints
+`RUNNING` on success or `FAILED: <log snippet>` on timeout.
+
+Attach uses `--attach` instead of `--daemon`:
+
+```bash
+dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll --attach   # FD
+~/.beagle-term/workspace-server --attach                       # SC
+```
+
+The attach process's stdin/stdout become the JSON-RPC transport channel.
+
+## Build Artifacts
+
+`scripts/build.sh` produces the following layout inside the app output directory:
+
+```
+session-server/
+  linux-x64/           # SC build
+    BeagleTerm.SessionServer    (native apphost)
+    *.dll, *.json, ...
+  linux-x64.tar.gz     # pre-built tar for SC
+  linux-x64.hash       # SHA-256 of the SC DLL
+
+  linux-x64-fd/        # FD build
+    BeagleTerm.SessionServer.dll
+    *.dll, *.json, ...
+  linux-x64-fd.tar.gz  # pre-built tar for FD
+  linux-x64-fd.hash    # SHA-256 of the FD DLL
+```
+
+The `FindEmbeddedServerDir` helper checks for `BeagleTerm.SessionServer` (the apphost binary)
+in the SC directory and returns `null` if absent, causing a graceful fallback or an informative
+error when no local binaries exist at all.
+
+## Docker Fixture Topology
+
+The E2E SSH fixtures use containers that cover both deployment paths:
+
+| Port | Container | .NET on host | Deployment path |
+|---|---|---|---|
+| 2232 | beagle-test-ssh | Yes | FD (`linux-x64-fd`) — host 2232, not 2222 (avoids a portproxy/service squatting 2222 on some dev hosts) |
+| 2223 | beagle-test-ssh-password | Yes | FD |
+| 2224 | beagle-test-ssh-multiauth | Yes | FD |
+| 2225 | beagle-test-ssh-noserver | Yes | FD (no server pre-installed — tests no-server path) |
+| 2226 | beagle-test-ssh-ed25519 | Yes | FD |
+| 2227 | beagle-test-ssh-ecdsa | Yes | FD |
+| 2228 | beagle-test-ssh-passphrase | Yes | FD |
+| 2229 | beagle-test-ssh-nodotnet | No | SC (`linux-x64`) |
+
+Port 2229 is the only fixture without .NET, so every E2E run exercises the SC path end-to-end.
+Ports 2232 + 2223-2228 all have .NET installed and exercise the FD path.
+
+## Related
+
+- Source: `src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs` — probe, bootstrap, `_useFd`, `RemoteServerCommand`
+- Source: `src/BeagleTerm.Core/Utilities/ServerDeployment.cs` — `IsDotNetCompatible`, `FindEmbeddedServerDir`, `ReadEmbeddedVersionHash`
+- Rule: `.claude/rules/deployment-topology.md` — Wenyan reference for AI agents (authoritative for code decisions)
+- Fixtures: `tests/playwright/fixtures/ssh/setup.sh`

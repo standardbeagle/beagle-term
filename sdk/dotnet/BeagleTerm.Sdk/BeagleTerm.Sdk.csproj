@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>BeagleTerm.Sdk</PackageId>
+    <Description>Client SDK for the BeagleTerm Terminal Socket Protocol (JSON-RPC 2.0 over Unix domain sockets)</Description>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+
+</Project>

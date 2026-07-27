@@ -1,0 +1,187 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
+  import Self from './FileTreeNode.svelte';
+
+  interface Props {
+    sessionManagerId: string;
+    entry: FileTreeEntry;
+    /** Nesting depth, for indentation only. */
+    level?: number;
+  }
+
+  let { sessionManagerId, entry, level = 0 }: Props = $props();
+
+  // Server emits kind "dir" | "file" | "symlink" (FileTreeEntry.Kind).
+  const isDir = $derived(entry.kind === 'dir');
+  let expanded = $state(false);
+  let loading = $state(false);
+  let destroyed = false;
+  // Whether THIS node currently holds a store watch. Watches are refcounted in the store, so an
+  // unwatch must only ever balance a watch this node actually issued — a collapse or teardown that
+  // lands while the initial list() is still in flight (watch not yet started) must not decrement,
+  // or it tears down another instance's live watch on the same (session, path) key.
+  let watched = false;
+
+  // Reactive cached children for this directory (populated by the store on listResult/event).
+  const children = $derived(fileTreeStore.getEntries(sessionManagerId, entry.path));
+  // Non-null when the last listing of this directory failed — show the error rather than a
+  // fabricated empty node.
+  const error = $derived(fileTreeStore.getError(sessionManagerId, entry.path));
+
+  async function toggle() {
+    if (!isDir) return;
+    if (expanded) {
+      expanded = false;
+      if (watched) {
+        watched = false;
+        fileTreeStore.unwatch(sessionManagerId, entry.path);
+      } else {
+        // Collapsed while the initial list() was still in flight — no watch to balance, but the
+        // in-flight response must not seed a stale cache a later re-expand would trust.
+        fileTreeStore.abandon(sessionManagerId, entry.path);
+      }
+      return;
+    }
+    expanded = true;
+    // Lazy-load only the next level; deeper levels load when their nodes expand.
+    if (fileTreeStore.getEntries(sessionManagerId, entry.path) === undefined) {
+      loading = true;
+      await fileTreeStore.list(sessionManagerId, entry.path, 1);
+      loading = false;
+    }
+    // The node may have been torn down OR collapsed during the await above. In either case the
+    // teardown path already released/abandoned this node's interest in the directory, so starting
+    // a watch now would leak a server-side watch that nothing ever tears down — and the store's
+    // reconnect handler would re-issue that orphaned watch on every reconnect for the app's
+    // lifetime. Only start the watch if this node is still mounted AND still expanded.
+    if (destroyed || !expanded) return;
+    // Live-update this directory while it is open.
+    fileTreeStore.watch(sessionManagerId, entry.path);
+    watched = true;
+  }
+
+  onMount(() => {
+    return () => {
+      destroyed = true;
+      // Release this node's watch (if it ever started one) when torn down; a node destroyed
+      // mid-list abandons instead, so the late response can't seed a stale unwatched cache.
+      if (watched) {
+        watched = false;
+        fileTreeStore.unwatch(sessionManagerId, entry.path);
+      } else if (isDir && expanded) {
+        fileTreeStore.abandon(sessionManagerId, entry.path);
+      }
+    };
+  });
+</script>
+
+<div class="node" style="padding-left: {level * 14}px">
+  <button class="row" class:dir={isDir} onclick={toggle} disabled={!isDir} type="button">
+    {#if isDir}
+      <span class="twisty" class:open={expanded}>▶</span>
+    {:else}
+      <span class="twisty placeholder"></span>
+    {/if}
+    <span class="icon">{isDir ? '📁' : '📄'}</span>
+    <span class="name">{entry.name}</span>
+    {#if loading}<span class="hint">…</span>{/if}
+  </button>
+</div>
+
+{#if isDir && expanded}
+  {#if error}
+    <!-- Additive, like FileTree.svelte's root banner: surface the error but keep any previously
+         listed children visible (the store preserves them on a failed re-list). -->
+    <div class="error-row" style="padding-left: {(level + 1) * 14}px" role="alert" title={error}>
+      ⚠ {error}
+    </div>
+  {/if}
+  {#if children && children.length > 0}
+    {#each children as child (child.path)}
+      <Self {sessionManagerId} entry={child} level={level + 1} />
+    {/each}
+  {:else if children && children.length === 0 && !loading && !error}
+    <div class="empty" style="padding-left: {(level + 1) * 14}px">empty</div>
+  {/if}
+{/if}
+
+<style>
+  .node {
+    user-select: none;
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    padding: 2px 6px;
+    background: transparent;
+    border: none;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .row.dir {
+    cursor: pointer;
+  }
+
+  .row:not(.dir) {
+    cursor: default;
+  }
+
+  .row:hover {
+    background: var(--surface-hover);
+  }
+
+  .twisty {
+    display: inline-block;
+    width: 10px;
+    font-size: 9px;
+    color: var(--text-muted);
+    transition: transform 0.1s ease;
+  }
+
+  .twisty.open {
+    transform: rotate(90deg);
+  }
+
+  .twisty.placeholder {
+    visibility: hidden;
+  }
+
+  .icon {
+    font-size: 12px;
+  }
+
+  .name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hint {
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+
+  .empty {
+    color: var(--text-muted);
+    font-size: 12px;
+    font-style: italic;
+    padding: 2px 6px;
+  }
+
+  .error-row {
+    color: var(--intent-error);
+    font-size: 12px;
+    padding: 2px 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

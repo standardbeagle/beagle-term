@@ -1,0 +1,119 @@
+import { describe, it, expect } from 'vitest';
+import { computeShrinkHeight, type ShrinkBuffer } from './pty-setup';
+
+/** Helper to build a mock buffer from an array of line strings. */
+function mockBuffer(lines: string[]): ShrinkBuffer {
+  return {
+    length: lines.length,
+    getLine(y: number) {
+      if (y < 0 || y >= lines.length) return undefined;
+      return { translateToString: (_trimRight?: boolean) => lines[y] };
+    },
+  };
+}
+
+const CELL_H = 16;
+const BORDER = 2;
+
+describe('computeShrinkHeight', () => {
+  it('single line of output', () => {
+    const buf = mockBuffer(['hello']);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(1);
+    expect(height).toBe(1 * CELL_H + BORDER); // 18
+  });
+
+  it('single line followed by blank lines', () => {
+    const buf = mockBuffer(['hello', '', '   ', '']);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(1);
+    expect(height).toBe(1 * CELL_H + BORDER);
+  });
+
+  it('multiple lines of output', () => {
+    const buf = mockBuffer([
+      'On branch main',
+      'Changes not staged for commit:',
+      '  modified: src/App.svelte',
+      '',
+    ]);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(3);
+    expect(height).toBe(3 * CELL_H + BORDER); // 50
+  });
+
+  it('git status with many modified files', () => {
+    const lines = [
+      'On branch main',
+      'Changes not staged for commit:',
+      '  (use "git add <file>..." to update what will be committed)',
+      '',
+      '  modified:   src/App.svelte',
+      '  modified:   src/lib/components/Terminal.svelte',
+      '  modified:   src/lib/stores/desktop.svelte.ts',
+      '',
+      'no changes added to commit',
+      '',
+    ];
+    const buf = mockBuffer(lines);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(9); // "no changes added to commit" is line index 8
+    expect(height).toBe(9 * CELL_H + BORDER); // 146
+  });
+
+  it('entirely empty buffer defaults to 1 line', () => {
+    const buf = mockBuffer(['', '', '']);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(1);
+    expect(height).toBe(1 * CELL_H + BORDER);
+  });
+
+  it('empty buffer with maxCursorY fallback', () => {
+    const buf = mockBuffer(['', '']);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER, 3);
+    expect(usedLines).toBe(4); // maxCursorY + 1
+    expect(height).toBe(4 * CELL_H + BORDER); // 66
+  });
+
+  it('non-empty buffer ignores maxCursorY', () => {
+    const buf = mockBuffer(['hello', '']);
+    const { usedLines } = computeShrinkHeight(buf, CELL_H, BORDER, 10);
+    expect(usedLines).toBe(1); // buffer content takes precedence
+  });
+
+  it('fractional cellHeight rounds up', () => {
+    const buf = mockBuffer(['line1', 'line2']);
+    const { height } = computeShrinkHeight(buf, 16.5, 1.333);
+    // 2 * 16.5 + 1.333 = 34.333 → ceil → 35
+    expect(height).toBe(35);
+  });
+
+  it('DPR 1.5 sub-pixel border', () => {
+    // At DPR 1.5, 1px CSS border renders as 0.667px per side
+    const borderH = 0.667 + 0.667; // 1.334
+    const buf = mockBuffer(['fatal: not a git repository']);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, borderH);
+    expect(usedLines).toBe(1);
+    expect(height).toBe(Math.ceil(16 + 1.334)); // 18
+  });
+
+  it('zero-length buffer defaults to 1 line', () => {
+    const buf = mockBuffer([]);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(1);
+    expect(height).toBe(1 * CELL_H + BORDER);
+  });
+
+  it('whitespace-only lines are not counted as content', () => {
+    const buf = mockBuffer(['  ', '\t', '   \t  ']);
+    const { usedLines } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(1); // fallback minimum
+  });
+
+  it('content on last line only', () => {
+    const buf = mockBuffer(['', '', '', 'output here']);
+    const { usedLines, height } = computeShrinkHeight(buf, CELL_H, BORDER);
+    expect(usedLines).toBe(4); // lines 0-3 inclusive
+    expect(height).toBe(4 * CELL_H + BORDER);
+  });
+});

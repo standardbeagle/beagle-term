@@ -1,0 +1,186 @@
+:root {
+  /* === Intent slots (fallback = dark; theme store overrides at runtime) ===
+     The runtime theme store (src/lib/theme/theme.svelte.ts) sets every slot on
+     document.documentElement based on the OS prefers-color-scheme. These values
+     are the pre-mount fallback so first paint is correct. New UI must reference
+     var(--<slot>) — never hardcode hex. Add a slot if no intent fits. */
+  --surface-base: #1e1e1e;
+  --surface-raised: #252526;
+  --surface-overlay: #2d2d30;
+  --surface-hover: #3e3e42;
+  --surface-selected: #37373d;
+  --text-primary: #d4d4d4;
+  --text-muted: #808080;
+  --text-subtle: #6a6a6a;
+  --text-on-accent: #ffffff;
+  --border: #3e3e42;
+  --border-strong: #4e4e52;
+  --focus-ring: #569cd6;
+  --accent: #569cd6;
+  --accent-hover: #6cb0e6;
+  --category-accent: #a855f7;
+  --accent-cyan: #06b6d4;
+  --intent-error: #ef4444;
+  --intent-error-bg: #3a1715;
+  --intent-warning: #eab308;
+  --intent-warning-bg: #3a3210;
+  --intent-success: #22c55e;
+  --intent-success-bg: #13301f;
+  --intent-info: #3b82f6;
+  --intent-info-bg: #13243f;
+  --diff-added: #2ea043;
+  --diff-added-bg: #2ea04380;
+  --diff-removed: #f85149;
+  --diff-removed-bg: #f8514980;
+  --git-modified: #dcdcaa;
+  --git-added: #4ec9b0;
+  --git-deleted: #f44747;
+  --git-untracked: #808080;
+  --git-conflict: #ce9178;
+  --obj-file: #4ec9b0;
+  --obj-dir: #569cd6;
+  --obj-process: #ce9178;
+  --obj-generic: #d4d4d4;
+  --scrim-overlay: rgba(0, 0, 0, 0.6);
+  --focus-glow: rgba(86, 156, 214, 0.4);
+  --surface-hover-scrim: rgba(255, 255, 255, 0.06);
+  --term-bg: #1e1e1e;
+  --term-fg: #d4d4d4;
+  --term-cursor: #d4d4d4;
+  --term-cursor-accent: #1e1e1e;
+  --term-selection-bg: #569cd6;
+  --term-selection-fg: #d4d4d4;
+  --ansi-black: #1e1e1e;
+  --ansi-red: #f44747;
+  --ansi-green: #4ec9b0;
+  --ansi-yellow: #dcdcaa;
+  --ansi-blue: #569cd6;
+  --ansi-magenta: #c586c0;
+  --ansi-cyan: #4ec9b0;
+  --ansi-white: #d4d4d4;
+  --ansi-bright-black: #6a6a6a;
+  --ansi-bright-red: #f44747;
+  --ansi-bright-green: #4ec9b0;
+  --ansi-bright-yellow: #dcdcaa;
+  --ansi-bright-blue: #569cd6;
+  --ansi-bright-magenta: #c586c0;
+  --ansi-bright-cyan: #4ec9b0;
+  --ansi-bright-white: #ffffff;
+
+  /* === Legacy aliases → intent slots (remove as components migrate) === */
+  --bg-primary: var(--surface-base);
+  --bg-secondary: var(--surface-raised);
+  --bg-tertiary: var(--surface-overlay);
+  --bg-hover: var(--surface-hover);
+  --fg-primary: var(--text-primary);
+  --fg-secondary: var(--text-muted);
+  --fg-muted: var(--text-subtle);
+  --accent-blue: var(--accent);
+  --accent-green: var(--intent-success);
+  --accent-yellow: var(--intent-warning);
+  --accent-orange: var(--obj-process);
+  --accent-red: var(--intent-error);
+  --accent-purple: var(--ansi-magenta);
+  --stdout: var(--text-primary);
+  --stderr: var(--intent-error);
+  --warning: var(--intent-warning);
+  --verbose: var(--text-muted);
+  --debug: var(--text-subtle);
+  --info: var(--intent-info);
+  --border-color: var(--border);
+
+  /* === Non-color tokens (unchanged, not theme-dependent) === */
+  --font-mono: 'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace;
+  --font-size: 14px;
+  --line-height: 1.5;
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 16px;
+  --spacing-lg: 24px;
+  --border-radius: 4px;
+  /* MUST match PTY_SCROLLBAR_WIDTH in src/lib/utils/pty-setup.ts — the terminal
+     column math reserves this many pixels for the xterm scrollbar. */
+  --scrollbar-width: 10px;
+  --scrollbar-thumb: var(--border-strong);
+  --scrollbar-thumb-hover: #5e5e62;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: var(--font-mono);
+  font-size: var(--font-size);
+  line-height: var(--line-height);
+  background-color: var(--bg-primary);
+  color: var(--fg-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+  height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: var(--scrollbar-width);
+  height: var(--scrollbar-width);
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-primary);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: calc(var(--scrollbar-width) / 2);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--bg-primary);
+}
+
+/* Selection */
+::selection {
+  background-color: var(--accent-blue);
+  color: var(--fg-primary);
+}
+
+/* Focus outline */
+:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+/* Utility classes */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

@@ -1,0 +1,626 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Sessions;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.App.Handlers;
+
+internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
+{
+    /// <summary>
+    /// Overall timeout for workspace connection attempts including SSH connect,
+    /// bootstrap, and bridge creation. Prevents indefinite hangs on unreachable hosts.
+    /// </summary>
+    private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly MessageSender _sender;
+    private readonly PtySessionManager _ptySessionManager;
+    private readonly SessionContextManager _sessionContextManager;
+    private readonly ITransportResolver _transportResolver;
+    // Deferred PTY exit tracking (shared with PtyMessageHandler via MessageRouter)
+    private readonly ConcurrentDictionary<string, int?> _deferredPtyExits;
+    private readonly ConcurrentDictionary<string, long> _deferredPtyExitTimes;
+    private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
+
+    // WorkspaceConnectionManager.Default is a static singleton that outlives this handler: a GUI
+    // reconnect builds a new MessageRouter and a new handler, so subscriptions must be reversible
+    // or they accumulate and every event fans out N-fold. See .claude/rules/event-subscriptions.md.
+    private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
+    private int _disposed;
+
+    public WorkspaceMessageHandler(
+        MessageSender sender,
+        PtySessionManager ptySessionManager,
+        SessionContextManager sessionContextManager,
+        ITransportResolver transportResolver,
+        ConcurrentDictionary<string, int?> deferredPtyExits,
+        ConcurrentDictionary<string, long> deferredPtyExitTimes,
+        ConcurrentDictionary<string, byte> ptyCreatedSent)
+    {
+        _sender = sender;
+        _ptySessionManager = ptySessionManager;
+        _sessionContextManager = sessionContextManager;
+        _transportResolver = transportResolver;
+        _deferredPtyExits = deferredPtyExits;
+        _deferredPtyExitTimes = deferredPtyExitTimes;
+        _ptyCreatedSent = ptyCreatedSent;
+    }
+
+    /// <summary>
+    /// Parse a host URI via the transport resolver, sending workspace:error on failure.
+    /// </summary>
+    private bool TryParseTransport(string? host, out TransportConfig? config)
+    {
+        if (_transportResolver.TryParse(host, out config))
+            return true;
+
+        _sender.Send("workspace:error", new { host, error = $"Invalid host URI: {host}" });
+        return false;
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("workspace:connect", HandleWorkspaceConnectAsync);
+        register("workspace:attach", HandleWorkspaceAttachAsync);
+        register("workspace:openTab", HandleWorkspaceOpenTabAsync);
+        register("workspace:doctor", HandleWorkspaceDoctorAsync);
+        register("workspace:doctor:fix", HandleWorkspaceDoctorFixAsync);
+        register("connections:list", p => { HandleConnectionsList(); return Task.CompletedTask; });
+
+        // Named methods (not lambdas) so the tracker's `-=` can actually remove them: an anonymous
+        // lambda keeps no reference and is unremovable even manually.
+        var manager = WorkspaceConnectionManager.Default;
+        _tracker.Track(
+            () => manager.Reconnected += OnManagerReconnected,
+            () => manager.Reconnected -= OnManagerReconnected);
+        _tracker.Track(
+            () => manager.BootstrapFailed += OnManagerBootstrapFailed,
+            () => manager.BootstrapFailed -= OnManagerBootstrapFailed);
+    }
+
+    private void OnManagerReconnected(object? sender, WorkspaceReconnectedEventArgs e)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await ReconcileSessionsAsync(e.Key, e.NewConnection);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"[WorkspaceMessageHandler] Session reconciliation failed for {e.Key}: {ex.Message}");
+            }
+        });
+    }
+
+    private void OnManagerBootstrapFailed(object? sender, WorkspaceBootstrapFailedEventArgs e)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RunDoctorAsync(e.Key, e.Config);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"[WorkspaceMessageHandler] Background doctor failed for {e.Key}: {ex.Message}");
+            }
+        });
+    }
+
+    /// <summary>
+    /// Reverses this handler's singleton subscriptions. Called by MessageRouter.Dispose so a GUI
+    /// reconnect does not leave the previous handler wired to the manager.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _tracker.Dispose();
+    }
+
+    private async Task RunDoctorAsync(string connectionKey, WorkspaceTransportConfig config)
+    {
+        DiagnosticLog.Log($"[WorkspaceMessageHandler] Running background diagnostics for {connectionKey}");
+
+        var doctor = new ConnectionDoctor();
+        var results = new List<object>();
+
+        var progress = new SyncProgress<DiagnosticResult>(r =>
+            results.Add(new
+            {
+                stage = r.Stage,
+                status = r.Status.ToString().ToLowerInvariant(),
+                message = r.Message,
+                fix = r.Fix,
+                fixAction = r.FixAction
+            }));
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            await doctor.DiagnoseWorkspaceAsync(config, progress, cts.Token);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] Doctor diagnostics threw for {connectionKey}: {ex.Message}");
+        }
+
+        _sender.Send("workspace:doctor-result", new { connectionKey, results });
+    }
+
+    private async Task HandleWorkspaceConnectAsync(JsonElement payload)
+    {
+        var host = payload.TryGetProperty("host", out var hostElement)
+            ? hostElement.GetString()
+            : null;
+
+        if (string.IsNullOrEmpty(host))
+        {
+            _sender.Send("workspace:error", new { host = "", error = "workspace:connect requires a host URI" });
+            return;
+        }
+
+        if (!TryParseTransport(host, out var transport))
+            return;
+
+        var manager = _transportResolver.GetBridgeManager(transport);
+        if (manager is null)
+        {
+            _sender.Send("workspace:error", new { host, error = $"Host URI must use workspace:// or wsl:// scheme, got: {host}" });
+            return;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(ConnectionTimeout);
+            var progress = new SyncProgress<ConnectionProgress>(p =>
+                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message }));
+            var bridge = await manager.GetOrCreateBridgeAsync(transport!, cts.Token, progress);
+            var sessions = await _ptySessionManager.ListRemoteSessionsAsync(bridge);
+
+            _sender.Send("workspace:sessions", new
+            {
+                host,
+                sessions = sessions.Select(s => new
+                {
+                    sessionId = s.Id,
+                    name = s.Name,
+                    command = s.Command,
+                    cwd = s.Cwd,
+                    pid = s.Pid,
+                    running = s.Running,
+                    attached = s.Attached
+                })
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            _sender.Send("workspace:error", new { host, error = $"Connection to {host} timed out after {ConnectionTimeout.TotalSeconds}s" });
+        }
+        catch (Exception ex)
+        {
+            _sender.Send("workspace:error", new { host, error = ex.Message });
+        }
+    }
+
+    private async Task HandleWorkspaceAttachAsync(JsonElement payload)
+    {
+        var host = payload.TryGetProperty("host", out var hostElement)
+            ? hostElement.GetString()
+            : null;
+
+        var remoteSessionId = payload.TryGetProperty("remoteSessionId", out var rsidElement)
+            ? rsidElement.GetString()
+            : null;
+
+        if (string.IsNullOrEmpty(host))
+        {
+            _sender.Send("workspace:error", new { host = "", error = "workspace:attach requires a host URI" });
+            return;
+        }
+
+        if (string.IsNullOrEmpty(remoteSessionId))
+        {
+            _sender.Send("workspace:error", new { host, error = "workspace:attach requires a remoteSessionId" });
+            return;
+        }
+
+        if (!TryParseTransport(host, out var transport))
+            return;
+
+        if (_transportResolver.GetBridgeManager(transport) is null)
+        {
+            _sender.Send("workspace:error", new { host, error = $"Host URI must use workspace:// or wsl:// scheme, got: {host}" });
+            return;
+        }
+
+        var cols = payload.TryGetProperty("cols", out var colsElement)
+            ? colsElement.GetInt32()
+            : 80;
+
+        var rows = payload.TryGetProperty("rows", out var rowsElement)
+            ? rowsElement.GetInt32()
+            : 24;
+
+        try
+        {
+            var session = await _ptySessionManager.AttachRemoteSessionAsync(
+                transport!, remoteSessionId, cols, rows);
+
+            _sessionContextManager.RegisterBridgeSession(session.Id, transport!);
+
+            _ptyCreatedSent.TryAdd(session.Id, 0);
+
+            _sender.Send("pty:created", new
+            {
+                sessionId = session.Id,
+                command = session.Command,
+                name = session.Name,
+                pid = session.Pid,
+                host = session.Host,
+                transport = session.TransportKind,
+                cols,
+                rows,
+                cwd = session.Cwd
+            });
+
+            // Flush any deferred exit
+            if (_deferredPtyExits.TryRemove(session.Id, out var deferredExitCode))
+            {
+                _deferredPtyExitTimes.TryRemove(session.Id, out _);
+                _ptyCreatedSent.TryRemove(session.Id, out _);
+                _sender.Send("pty:exited", new { sessionId = session.Id, exitCode = deferredExitCode });
+            }
+        }
+        catch (Exception ex)
+        {
+            _sender.Send("workspace:error", new { host, error = ex.Message });
+        }
+    }
+
+    private async Task HandleWorkspaceOpenTabAsync(JsonElement payload)
+    {
+        DiagnosticLog.Log($"workspace:openTab received, payload: {payload}");
+
+        var host = payload.TryGetProperty("host", out var hostElement)
+            ? hostElement.GetString()
+            : null;
+
+        var processId = payload.TryGetProperty("processId", out var pidElement)
+            ? pidElement.GetString()
+            : null;
+
+        // Converge the legacy session id onto the bridge session-manager id. The frontend
+        // already holds a per-process sessionManagerId from sm.connect; reusing it as the
+        // sessionId means both id spaces resolve the SAME daemon session manager (the
+        // daemon shares one _sessionManagers dict across sm.* and ps.* handlers). This
+        // unifies the sm:* family (keyed by sessionManagerId) and the legacy ISessionContext
+        // family (ps.*, keyed by sessionId) so neither can route to the wrong/empty session.
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smElement)
+            ? smElement.GetString()
+            : null;
+
+        if (string.IsNullOrEmpty(host))
+        {
+            DiagnosticLog.Log("workspace:openTab: host is empty");
+            _sender.Send("workspace:error", new { host = "", processId, error = "workspace:openTab requires a host URI" });
+            return;
+        }
+
+        if (!TryParseTransport(host, out var transport))
+            return;
+
+        var manager = _transportResolver.GetBridgeManager(transport);
+        if (manager is null)
+        {
+            _sender.Send("workspace:error", new { host, processId, error = $"Host URI must use workspace:// or wsl:// scheme, got: {host}" });
+            return;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(ConnectionTimeout);
+            var progress = new SyncProgress<ConnectionProgress>(p =>
+                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message }));
+            DiagnosticLog.Log($"Creating bridge for transport: {transport!.GetType().Name}");
+            var bridge = await manager.GetOrCreateBridgeAsync(transport, cts.Token, progress);
+            DiagnosticLog.Log("Bridge created successfully");
+
+            // Verify the connection is actually usable by sending a round-trip request
+            // through the bridge before handing the session to the user.
+            progress?.Report(new ConnectionProgress("bridge:verify", "Verifying connection..."));
+            var pingResponse = await bridge.SendRequestAsync("session.list", ct: cts.Token);
+            if (pingResponse.IsError)
+                throw new InvalidOperationException(
+                    $"Bridge verification failed: {pingResponse.Error!.Message}");
+            DiagnosticLog.Log("Bridge verification passed");
+        }
+        catch (OperationCanceledException)
+        {
+            DiagnosticLog.Log($"Bridge creation TIMED OUT for {host}");
+            _sender.Send("workspace:error", new { host, processId, error = $"Connection to {host} timed out after {ConnectionTimeout.TotalSeconds}s" });
+            return;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"Bridge creation FAILED: {ex}");
+            _sender.Send("workspace:error", new { host, processId, error = $"Connection failed: {ex.Message}" });
+            return;
+        }
+
+        var sessionId = !string.IsNullOrEmpty(sessionManagerId)
+            ? sessionManagerId
+            : Guid.NewGuid().ToString("N");
+        _sessionContextManager.RegisterBridgeSession(sessionId, transport!);
+
+        var name = transport switch
+        {
+            WslTransportConfig wsl => $"WSL{(wsl.Distro != null ? $": {wsl.Distro}" : "")}",
+            WorkspaceTransportConfig ws => $"WS: {ws.Username ?? ""}@{ws.Hostname}",
+            _ => host
+        };
+
+        DiagnosticLog.Log($"Sending session:created sessionId={sessionId} name={name} host={host} processId={processId}");
+        _sender.Send("session:created", new { sessionId, name, host, processId });
+    }
+
+    private async Task HandleWorkspaceDoctorAsync(JsonElement payload)
+    {
+        var host = payload.TryGetProperty("host", out var hostElement)
+            ? hostElement.GetString()
+            : null;
+
+        if (string.IsNullOrEmpty(host))
+        {
+            _sender.Send("workspace:doctor:error", new { host = "", error = "workspace:doctor requires a host URI" });
+            return;
+        }
+
+        if (!TryParseTransport(host, out var transport))
+            return;
+
+        var doctor = new ConnectionDoctor();
+        var progress = new SyncProgress<DiagnosticResult>(r =>
+            _sender.Send("workspace:doctor:check", new
+            {
+                host,
+                stage = r.Stage,
+                status = r.Status.ToString().ToLowerInvariant(),
+                message = r.Message,
+                fix = r.Fix,
+                fixAction = r.FixAction
+            }));
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            List<DiagnosticResult> results = transport switch
+            {
+                WorkspaceTransportConfig ws => await doctor.DiagnoseWorkspaceAsync(ws, progress, cts.Token),
+                WslTransportConfig wsl => await doctor.DiagnoseWslAsync(wsl, progress, cts.Token),
+                _ => []
+            };
+
+            _sender.Send("workspace:doctor:done", new
+            {
+                host,
+                results = results.Select(r => new
+                {
+                    stage = r.Stage,
+                    status = r.Status.ToString().ToLowerInvariant(),
+                    message = r.Message,
+                    fix = r.Fix,
+                    fixAction = r.FixAction
+                })
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            _sender.Send("workspace:doctor:error", new { host, error = "Diagnostics timed out" });
+        }
+        catch (Exception ex)
+        {
+            _sender.Send("workspace:doctor:error", new { host, error = ex.Message });
+        }
+    }
+
+    private async Task HandleWorkspaceDoctorFixAsync(JsonElement payload)
+    {
+        var host = payload.TryGetProperty("host", out var hostElement)
+            ? hostElement.GetString()
+            : null;
+
+        var fixAction = payload.TryGetProperty("fixAction", out var fixElement)
+            ? fixElement.GetString()
+            : null;
+
+        if (string.IsNullOrEmpty(host))
+        {
+            _sender.Send("workspace:doctor:error", new { host = "", error = "workspace:doctor:fix requires a host URI" });
+            return;
+        }
+
+        if (string.IsNullOrEmpty(fixAction))
+        {
+            _sender.Send("workspace:doctor:error", new { host, error = "workspace:doctor:fix requires a fixAction" });
+            return;
+        }
+
+        if (!TryParseTransport(host, out var transport))
+            return;
+
+        var doctor = new ConnectionDoctor();
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var result = transport switch
+            {
+                WorkspaceTransportConfig ws => await doctor.FixWorkspaceAsync(ws, fixAction, cts.Token),
+                WslTransportConfig wsl => await doctor.FixWslAsync(wsl, fixAction, cts.Token),
+                _ => new DiagnosticResult("fix", DiagnosticStatus.Error, $"Unsupported transport for fix: {host}")
+            };
+
+            _sender.Send("workspace:doctor:fix:result", new
+            {
+                host,
+                fixAction,
+                status = result.Status.ToString().ToLowerInvariant(),
+                message = result.Message
+            });
+        }
+        catch (Exception ex)
+        {
+            _sender.Send("workspace:doctor:error", new { host, error = $"Fix failed: {ex.Message}" });
+        }
+    }
+
+    private void HandleConnectionsList()
+    {
+        var connections = new List<object>
+        {
+            new { kind = "local", name = "Local PowerShell" }
+        };
+
+        // List WSL distros (Windows only)
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo("wsl", "-l -q")
+                {
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc != null)
+                {
+                    var output = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(5000);
+                    var distros = output.Replace("\0", "")
+                        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Where(d => !string.IsNullOrWhiteSpace(d));
+                    foreach (var distro in distros)
+                    {
+                        connections.Add(new { kind = "wsl", name = distro, uri = $"wsl://{distro}" });
+                    }
+                }
+            }
+            catch { /* WSL not available */ }
+        }
+
+        // List SSH hosts from ~/.ssh/config
+        try
+        {
+            var seenUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (alias, hostConfig) in TransportConfig.ListSshHosts())
+            {
+                var user = hostConfig.User ?? Environment.UserName;
+                var host = hostConfig.HostName ?? alias;
+                var portSuffix = hostConfig.Port.HasValue && hostConfig.Port.Value != 22
+                    ? $":{hostConfig.Port.Value}" : "";
+                var uri = $"workspace://{user}@{host}{portSuffix}";
+                if (!seenUris.Add(uri))
+                    continue;
+                connections.Add(new { kind = "workspace", name = alias, uri });
+            }
+        }
+        catch { /* SSH config unavailable */ }
+
+        _sender.Send("connections:list:result", new { connections });
+    }
+
+    /// <summary>
+    /// After a workspace reconnect, queries the remote daemon for its live sessions
+    /// and reconciles against our known remote sessions. Sends a session:reconciled
+    /// message to the frontend with alive/lost session lists.
+    /// </summary>
+    private async Task ReconcileSessionsAsync(string connectionKey, WorkspaceConnection connection)
+    {
+        var knownSessions = _sessionContextManager.GetSessionsByConnectionKey(connectionKey);
+        if (knownSessions.Count == 0)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] No known sessions for {connectionKey}, skipping reconciliation");
+            return;
+        }
+
+        Dictionary<string, RemoteSessionInfo> remoteSessionMap;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var response = await connection.SendRequestAsync("session.list", null, cts.Token);
+
+            if (response.IsError)
+            {
+                DiagnosticLog.Log($"[WorkspaceMessageHandler] session.list failed for {connectionKey}: " +
+                    $"{response.Error?.Message ?? "unknown error"} — skipping reconciliation");
+                return;
+            }
+
+            remoteSessionMap = new Dictionary<string, RemoteSessionInfo>();
+            JsonElement sessionsArray = default;
+
+            if (response.Result is { } result)
+            {
+                if (result.ValueKind == JsonValueKind.Array)
+                    sessionsArray = result;
+                else if (result.TryGetProperty("sessions", out var sessionsEl) &&
+                         sessionsEl.ValueKind == JsonValueKind.Array)
+                    sessionsArray = sessionsEl;
+            }
+
+            if (sessionsArray.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in sessionsArray.EnumerateArray())
+                {
+                    var info = RemoteSessionInfo.FromJson(item);
+                    if (!string.IsNullOrEmpty(info.Id))
+                        remoteSessionMap[info.Id] = info;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] session.list call failed for {connectionKey}: {ex.Message} — skipping reconciliation");
+            return;
+        }
+
+        var alive = new List<object>();
+        var lost = new List<string>();
+        var exited = new List<object>();
+        var exitedPtySessions = new List<(string SessionId, int? ExitCode)>();
+
+        foreach (var session in knownSessions)
+        {
+            if (remoteSessionMap.TryGetValue(session.Id, out var remoteInfo))
+            {
+                if (remoteInfo.Running)
+                {
+                    alive.Add(new { sessionId = session.Id, host = session.Host, type = remoteInfo.Type });
+                }
+                else
+                {
+                    exited.Add(new { sessionId = session.Id, exitCode = remoteInfo.ExitCode, type = remoteInfo.Type });
+                    if (remoteInfo.Type == "pty")
+                        exitedPtySessions.Add((session.Id, remoteInfo.ExitCode));
+                }
+            }
+            else
+            {
+                lost.Add(session.Id);
+            }
+        }
+
+        DiagnosticLog.Log($"[WorkspaceMessageHandler] Session reconciliation for {connectionKey}: " +
+            $"{alive.Count} alive, {exited.Count} exited, {lost.Count} lost");
+
+        foreach (var (sessionId, exitCode) in exitedPtySessions)
+            _sender.Send("pty:exited", new { sessionId, exitCode });
+
+        _sender.Send("session:reconciled", new { connectionKey, alive, lost, exited });
+    }
+}

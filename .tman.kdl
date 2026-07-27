@@ -1,0 +1,77 @@
+// .tman.kdl — tman process / test-runner supervision for beagle-term.
+//
+// Companion to .agnt.kdl (agnt owns the browser reverse-proxy and autostarts the
+// dev servers on 5273/5280, auto-killing unmanaged squatters). tman supervises
+// one-shot build / test / e2e runs and long-lived servers: dedup locks (--name),
+// resource limits, stall / mem kills, and automatic orphan reaping — which also
+// clears the stray local SessionServer daemons that otherwise lock Debug DLLs
+// (the recurring MSB3021/MSB3027 build-lock failures).
+//
+// Usage:
+//   tman build                 # supervised solution build
+//   tman test                  # fast, reliably-green unit tier
+//   tman run --alias testf -- "FullyQualifiedName~FileTree"   # focused filter
+//   tman e2e                   # Playwright vs already-running dev servers
+//   tman run --name backend --replace --alias backend         # dev server singleton
+
+defaults {
+    // Builds + the fast test tier run several minutes; the scaffold's 10m/60s
+    // killed long dotnet-test phases (runspace warmup, Live probes) mid-run.
+    max-time "20m"
+    stall "6m"
+    max-mem 8192
+    max-cpu 98
+    // Long-lived dev servers occupy slots; keep headroom for a concurrent test.
+    max-parallel 4
+}
+
+// ---- one-shot build / test ----
+
+alias "build" {
+    command "dotnet"
+    args "build" "BeagleTerm.sln"
+    max-time "12m"
+}
+
+// Fast, reliably-green unit tier: excludes Live infra tests (need SSH/WSL/Copilot)
+// and the documented always-failing ExecuteAsync_AddsToHistory (reads real PS history).
+alias "test" {
+    command "dotnet"
+    args "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+    max-time "15m"
+}
+
+// Focused run — append the filter expression after `--`:
+//   tman run --alias testf -- "FullyQualifiedName~FileTree&Category!=Live"
+alias "testf" {
+    command "dotnet"
+    args "test" "tests/BeagleTerm.Tests/" "--filter"
+    max-time "15m"
+}
+
+// Playwright E2E against the ALREADY-RUNNING dev servers. BEAGLE_SKIP_SESSION_SERVER_BUILD
+// bypasses the pre-existing global-setup NU1403 (backend is already built from current source);
+// BASE_URL pins IPv4 so localhost doesn't resolve to ::1.
+alias "e2e" {
+    command "pwsh"
+    args "-NoProfile" "-Command" "$env:BEAGLE_SKIP_SESSION_SERVER_BUILD='true'; $env:BASE_URL='http://127.0.0.1:5273'; pnpm --dir tests/playwright test"
+    stall "10m"
+    max-time "30m"
+}
+
+// ---- long-lived dev servers (run as named singletons; never time out) ----
+// Ports overlap agnt's managed pair — run these via tman only when agnt isn't managing them.
+
+alias "backend" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280"
+    max-time "24h"
+    stall "24h"
+}
+
+alias "frontend" {
+    command "pnpm"
+    args "--dir" "src/BeagleTerm.Frontend" "dev" "--host" "127.0.0.1" "--port" "5273"
+    max-time "24h"
+    stall "24h"
+}

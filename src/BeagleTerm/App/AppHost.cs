@@ -1,0 +1,94 @@
+using Photino.NET;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty.Transport;
+
+namespace BeagleTerm.App;
+
+public sealed class AppHost : IDisposable
+{
+    private readonly PhotinoWindow _window;
+    private readonly PhotinoTransport _transport;
+    private readonly MessageRouter _router;
+    private readonly SessionManager _sessionManager;
+    private bool _disposed;
+
+    public AppHost(string? devUrl = null)
+    {
+        _sessionManager = new SessionManager();
+
+        _window = new PhotinoWindow()
+            .SetTitle("Beagle Terminal")
+            .SetSize(1200, 800)
+            .SetDevToolsEnabled(true)
+            .Center();
+
+        _transport = new PhotinoTransport(_window);
+        _router = new MessageRouter(_transport, _sessionManager);
+
+        if (!string.IsNullOrEmpty(devUrl))
+        {
+            _window.Load(new Uri(devUrl));
+        }
+        else
+        {
+            var indexPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html");
+            if (File.Exists(indexPath))
+            {
+                _window.Load(indexPath);
+            }
+            else
+            {
+                _window.LoadRawString(GetFallbackHtml());
+            }
+        }
+
+        _window.WindowClosing += OnWindowClosing;
+    }
+
+    public void Run()
+    {
+        _window.WaitForClose();
+    }
+
+    private bool OnWindowClosing(object sender, EventArgs e)
+    {
+        Dispose();
+        return false; // Allow close
+    }
+
+    private static string GetFallbackHtml()
+    {
+        return """
+            <!DOCTYPE html>
+            <html>
+            <head>
+                <meta charset="UTF-8">
+                <title>Beagle Terminal</title>
+                <style>
+                    body {
+                        background: #1e1e1e;
+                        color: #d4d4d4;
+                        font-family: 'Consolas', 'Monaco', monospace;
+                        padding: 20px;
+                    }
+                </style>
+            </head>
+            <body>
+                <h1>Beagle Terminal</h1>
+                <p>Frontend not found. Run <code>pnpm build</code> in BeagleTerm.Frontend.</p>
+            </body>
+            </html>
+            """;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _router.Dispose();
+        _sessionManager.Dispose();
+        WorkspaceConnectionManager.Default.Dispose();
+        WslConnectionManager.Default.Dispose();
+    }
+}

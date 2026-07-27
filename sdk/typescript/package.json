@@ -1,0 +1,35 @@
+{
+  "name": "@beagleterm/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for the BeagleTerm Terminal Socket Protocol",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test dist/tests/client.test.js",
+    "clean": "rm -rf dist",
+    "pretest": "tsc"
+  },
+  "keywords": [
+    "beagleterm",
+    "terminal",
+    "json-rpc",
+    "unix-socket",
+    "sdk"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^25.2.1",
+    "typescript": "^5.9.3"
+  }
+}

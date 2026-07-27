@@ -1,0 +1,304 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+namespace BeagleTerm.Acp;
+
+/// <summary>
+/// Manages Agent Client Protocol (ACP) chat sessions against a configurable agent
+/// command (e.g. <c>gemini --experimental-acp</c> or <c>claude-code-acp</c>). Mirrors
+/// the event surface of the Copilot service so the frontend <c>AiChat.svelte</c> shell
+/// can render it like Claude/Copilot.
+///
+/// Lives in BeagleTerm.Core so it runs both in-GUI (local channel) and inside the
+/// SessionServer (remote WSL/SSH channel via <c>AcpRpcHandler</c>). The agent always runs
+/// on whichever host owns the service instance, so remote sessions execute on the remote.
+/// </summary>
+public sealed class AcpService : IAsyncDisposable
+{
+    /// <summary>Default agent command when neither the request nor BEAGLE_ACP_COMMAND overrides it.</summary>
+    public const string DefaultAgentCommand = "gemini --experimental-acp";
+
+    private readonly ConcurrentDictionary<string, AcpSession> _sessions = new();
+    private readonly Action<string>? _logger;
+    private int _disposed;
+
+    public AcpService(Action<string>? logger = null)
+    {
+        _logger = logger;
+    }
+
+    public event Action<string>? SessionCreated;                       // sessionId
+    public event Action<string, string>? DeltaReceived;                // sessionId, content
+    public event Action<string, string>? ReasoningDeltaReceived;       // sessionId, content
+    public event Action<string>? SessionIdle;                          // sessionId
+    public event Action<string, string>? ErrorOccurred;               // sessionId, error
+    public event Action<string, string, string, string>? ToolExecutionStarted;   // sessionId, toolCallId, title, argsJson
+    public event Action<string, string, string, string>? ToolExecutionCompleted; // sessionId, toolCallId, title, status
+    public event Action<string, string>? PermissionRequested;          // sessionId, requestJson
+    public event Action<string>? SessionExited;                        // sessionId
+
+    /// <summary>Resolve the agent executable + args from an explicit override, env var, or default.</summary>
+    public static (string command, string[] args) ResolveAgentCommand(string? overrideSpec)
+    {
+        var spec = !string.IsNullOrWhiteSpace(overrideSpec)
+            ? overrideSpec!
+            : Environment.GetEnvironmentVariable("BEAGLE_ACP_COMMAND") is { Length: > 0 } env
+                ? env
+                : DefaultAgentCommand;
+
+        var parts = spec.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0)
+            throw new InvalidOperationException("Empty ACP agent command");
+        return (parts[0], parts[1..]);
+    }
+
+    /// <summary>
+    /// Launches the agent and performs the ACP handshake. When <paramref name="sendInitialPrompt"/>
+    /// is true the initial prompt is sent automatically (local channel); the remote RPC handler
+    /// sets it false so it can order the <c>acp.created</c> notification before any prompt output.
+    /// </summary>
+    public async Task<string> CreateSessionAsync(
+        string? initialPrompt, string? cwd, string? command, string sessionId,
+        bool sendInitialPrompt = true, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+
+        var (cmd, args) = ResolveAgentCommand(command);
+        var workdir = string.IsNullOrEmpty(cwd) ? Directory.GetCurrentDirectory() : cwd!;
+        var conn = AcpConnection.Launch(cmd, args, workdir, _logger);
+        var session = new AcpSession(sessionId, conn, workdir);
+
+        conn.OnNotification = (method, prm) => HandleNotification(session, method, prm);
+        conn.OnRequest = (method, prm) => HandleRequestAsync(session, method, prm);
+        conn.Exited += exitCode =>
+        {
+            if (_sessions.TryRemove(sessionId, out _))
+                SessionExited?.Invoke(sessionId);
+        };
+
+        if (!_sessions.TryAdd(sessionId, session))
+        {
+            conn.Dispose();
+            throw new InvalidOperationException($"ACP session ID collision: {sessionId}");
+        }
+
+        try
+        {
+            await conn.RequestAsync("initialize", new
+            {
+                protocolVersion = 1,
+                clientCapabilities = new { fs = new { readTextFile = true, writeTextFile = true } }
+            }, ct).ConfigureAwait(false);
+
+            var newRes = await conn.RequestAsync("session/new", new
+            {
+                cwd = workdir,
+                mcpServers = Array.Empty<object>()
+            }, ct).ConfigureAwait(false);
+
+            session.AcpSessionId = newRes.TryGetProperty("sessionId", out var sidEl)
+                ? sidEl.GetString()
+                : null;
+
+            if (session.AcpSessionId is null)
+                throw new InvalidOperationException("session/new returned no sessionId");
+        }
+        catch
+        {
+            _sessions.TryRemove(sessionId, out _);
+            conn.Dispose();
+            throw;
+        }
+
+        SessionCreated?.Invoke(sessionId);
+
+        if (sendInitialPrompt && !string.IsNullOrEmpty(initialPrompt))
+            _ = SendMessageAsync(sessionId, initialPrompt!);
+
+        return sessionId;
+    }
+
+    public async Task SendMessageAsync(string sessionId, string content)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+
+        try
+        {
+            await s.Connection.RequestAsync("session/prompt", new
+            {
+                sessionId = s.AcpSessionId,
+                prompt = new[] { new { type = "text", text = content } }
+            }).ConfigureAwait(false);
+
+            // session/prompt resolves when the turn ends.
+            SessionIdle?.Invoke(sessionId);
+        }
+        catch (Exception ex)
+        {
+            ErrorOccurred?.Invoke(sessionId, ex.Message);
+        }
+    }
+
+    public void Abort(string sessionId)
+    {
+        if (_sessions.TryGetValue(sessionId, out var s) && s.AcpSessionId is not null)
+            s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId });
+    }
+
+    public void RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var s)) return;
+        if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return;
+
+        object outcome = cancelled || optionId is null
+            ? new { outcome = "cancelled" }
+            : new { outcome = "selected", optionId };
+        tcs.TrySetResult(new { outcome });
+    }
+
+    public bool CloseSession(string sessionId)
+    {
+        if (!_sessions.TryRemove(sessionId, out var s)) return false;
+        s.Connection.Dispose();
+        return true;
+    }
+
+    /// <summary>Whether a session with the given id exists (used by remote owner cleanup).</summary>
+    public bool HasSession(string sessionId) => _sessions.ContainsKey(sessionId);
+
+    private void HandleNotification(AcpSession session, string method, JsonElement? prm)
+    {
+        if (method != "session/update" || prm is not { } p)
+            return;
+        if (!p.TryGetProperty("update", out var update) || !update.TryGetProperty("sessionUpdate", out var kindEl))
+            return;
+
+        var kind = kindEl.GetString();
+        switch (kind)
+        {
+            case "agent_message_chunk":
+                DeltaReceived?.Invoke(session.Id, ExtractText(update));
+                break;
+            case "agent_thought_chunk":
+                ReasoningDeltaReceived?.Invoke(session.Id, ExtractText(update));
+                break;
+            case "tool_call":
+            {
+                var toolCallId = GetString(update, "toolCallId") ?? "";
+                var title = GetString(update, "title") ?? GetString(update, "kind") ?? "tool";
+                var argsJson = update.TryGetProperty("rawInput", out var ri) ? ri.GetRawText() : "{}";
+                ToolExecutionStarted?.Invoke(session.Id, toolCallId, title, argsJson);
+                break;
+            }
+            case "tool_call_update":
+            {
+                var status = GetString(update, "status");
+                if (status is "completed" or "failed")
+                {
+                    var toolCallId = GetString(update, "toolCallId") ?? "";
+                    var title = GetString(update, "title") ?? "tool";
+                    ToolExecutionCompleted?.Invoke(session.Id, toolCallId, title, status);
+                }
+                break;
+            }
+        }
+    }
+
+    private async Task<object?> HandleRequestAsync(AcpSession session, string method, JsonElement? prm)
+    {
+        switch (method)
+        {
+            case "session/request_permission":
+                return await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
+
+            case "fs/read_text_file":
+            {
+                var path = ResolvePath(session, GetString(prm, "path"));
+                var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+                return new { content };
+            }
+
+            case "fs/write_text_file":
+            {
+                var path = ResolvePath(session, GetString(prm, "path"));
+                var content = GetString(prm, "content") ?? "";
+                var dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                await File.WriteAllTextAsync(path, content).ConfigureAwait(false);
+                return null;
+            }
+
+            default:
+                throw new NotSupportedException($"Unhandled ACP request: {method}");
+        }
+    }
+
+    private Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
+    {
+        var requestId = Guid.NewGuid().ToString();
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.PendingPermissions[requestId] = tcs;
+
+        var optionsJson = prm is { } p && p.TryGetProperty("options", out var opts) ? opts.GetRawText() : "[]";
+        var toolCallJson = prm is { } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
+
+        // Forward to the frontend as opaque JSON so the dialog can render options + tool.
+        var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}}}";
+        PermissionRequested?.Invoke(session.Id, payload);
+
+        return tcs.Task;
+    }
+
+    private static string ResolvePath(AcpSession session, string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            throw new ArgumentException("Missing path");
+        return Path.IsPathRooted(path) ? path : Path.Combine(session.Cwd, path);
+    }
+
+    private static string ExtractText(JsonElement update)
+    {
+        if (update.TryGetProperty("content", out var content))
+        {
+            if (content.ValueKind == JsonValueKind.Object && content.TryGetProperty("text", out var t))
+                return t.GetString() ?? "";
+            if (content.ValueKind == JsonValueKind.String)
+                return content.GetString() ?? "";
+        }
+        return "";
+    }
+
+    private static string? GetString(JsonElement? el, string prop)
+        => el is { } e && e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : null;
+
+    private static string? GetString(JsonElement el, string prop)
+        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        foreach (var (_, session) in _sessions)
+            session.Connection.Dispose();
+        _sessions.Clear();
+        await Task.CompletedTask;
+    }
+
+    private sealed class AcpSession
+    {
+        public string Id { get; }
+        public AcpConnection Connection { get; }
+        public string Cwd { get; }
+        public string? AcpSessionId { get; set; }
+        public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
+
+        public AcpSession(string id, AcpConnection connection, string cwd)
+        {
+            Id = id;
+            Connection = connection;
+            Cwd = cwd;
+        }
+    }
+}

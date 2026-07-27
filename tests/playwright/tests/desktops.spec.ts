@@ -1,0 +1,108 @@
+import { test, expect } from '../fixtures/shared';
+import { resetAppState, textarea, tabs, activeTab, newTabButton, executionOutput } from '../fixtures';
+
+test.describe.configure({ mode: 'serial' });
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+test('one tab exists on load', async ({ localPage: page }) => {
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(activeTab(page)).toHaveCount(1);
+});
+
+test('new desktop creation adds a second tab', async ({ localPage: page }) => {
+  await newTabButton(page).click();
+  await expect(tabs(page)).toHaveCount(2);
+});
+
+test('clicking a tab switches the active desktop', async ({ localPage: page }) => {
+  // Create a second desktop
+  await newTabButton(page).click();
+  await expect(tabs(page)).toHaveCount(2);
+
+  // The newly created tab should be active
+  const secondTab = tabs(page).nth(1);
+  await expect(secondTab).toHaveClass(/active/);
+
+  // Click the first tab to switch back
+  const firstTab = tabs(page).nth(0);
+  await firstTab.click();
+  await expect(firstTab).toHaveClass(/active/);
+  await expect(secondTab).not.toHaveClass(/active/);
+});
+
+test('state isolation: output in tab 2 not visible in tab 1', async ({ localPage: page }) => {
+  const uniqueText = 'beagle-desktop-isolation-test';
+
+  // Run a command on the first (initial) desktop
+  await textarea(page).fill(`Write-Output "${uniqueText}"`);
+  await textarea(page).press('Enter');
+  await expect(executionOutput(page)).toContainText(uniqueText, { timeout: 15_000 });
+  await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
+
+  // Create a second desktop and switch to it
+  await newTabButton(page).click();
+  await expect(tabs(page).nth(1)).toHaveClass(/active/);
+
+  // The output from tab 1 should not be visible in the new desktop's view
+  await expect(executionOutput(page)).toHaveCount(0);
+
+  // Switch back to tab 1 — output should be there
+  await tabs(page).nth(0).click();
+  await expect(executionOutput(page)).toContainText(uniqueText);
+});
+
+test('rename tab via double-click and Enter commits the new name', async ({ localPage: page }) => {
+  const newName = 'my-desktop';
+
+  // Double-click the active tab to start rename
+  await activeTab(page).dblclick();
+
+  // Rename input should appear
+  const renameInput = page.locator('.tab-rename-input');
+  await expect(renameInput).toBeVisible();
+
+  // Clear and type new name, then commit with Enter
+  await renameInput.fill(newName);
+  await renameInput.press('Enter');
+
+  // Input should be gone; tab name should reflect new name
+  await expect(renameInput).not.toBeVisible();
+  await expect(activeTab(page).locator('.tab-name')).toHaveText(newName);
+});
+
+test('rename tab via double-click and Escape cancels without changing name', async ({ localPage: page }) => {
+  // Get the initial name
+  const initialName = await activeTab(page).locator('.tab-name').textContent();
+
+  await activeTab(page).dblclick();
+  const renameInput = page.locator('.tab-rename-input');
+  await expect(renameInput).toBeVisible();
+
+  await renameInput.fill('discard-this-name');
+  await renameInput.press('Escape');
+
+  await expect(renameInput).not.toBeVisible();
+  await expect(activeTab(page).locator('.tab-name')).toHaveText(initialName ?? '');
+});
+
+test('close tab button decreases tab count', async ({ localPage: page }) => {
+  // Need at least two tabs for the close button to appear
+  await newTabButton(page).click();
+  await expect(tabs(page)).toHaveCount(2);
+
+  // Verify debug shows count=2
+  const debug = page.locator('#store-debug');
+  await expect(debug).toHaveAttribute('data-count', '2');
+
+  // Click close on second tab
+  const secondTab = tabs(page).nth(1);
+  await secondTab.hover();
+  await secondTab.locator('.tab-close').click({ force: true });
+
+  // Check if store state actually changed
+  await expect(debug).toHaveAttribute('data-count', '1', { timeout: 5000 });
+  await expect(tabs(page)).toHaveCount(1);
+});

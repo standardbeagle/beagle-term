@@ -1,0 +1,65 @@
+---
+paths:
+  - "src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs"
+  - "src/BeagleTerm.Core/Utilities/ServerDeployment.cs"
+  - "tests/playwright/fixtures/ssh/**"
+---
+
+# 遠端進程伺之兩路
+
+遠端進程伺有兩進制。各有其用。不可混淆。
+
+## 兩路
+
+| 路 | 目錄 | 遠端需求 | 何時用 |
+|---|---|---|---|
+| 有框（FD） | `linux-x64-fd` | .NET 10+ 必備 | 遠端有 dotnet |
+| 自足（SC） | `linux-x64` | 無需 dotnet | 遠端無 dotnet |
+
+FD 路為框架依賴建置（`BeagleTerm.SessionServer.dll`）。SC 路為自足建置（`BeagleTerm.SessionServer` 原生可執行）。
+
+## 探針之律
+
+連時探遠端 dotnet。腳本如下：
+
+```bash
+command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1
+dotnet --version
+```
+
+`ServerDeployment.IsDotNetCompatible(versionOutput)` 判之。主大版 >= 10 則返真。否則返偽。版本字串「MISSING」或空白亦返偽。
+
+真則取 FD 目錄（`FindEmbeddedServerDir(rid, frameworkDependent: true)`）。假則取 SC 目錄（`FindEmbeddedServerDir(rid)`）。不得望遠端常備 dotnet。探針為證。
+
+## 啟動之別
+
+FD 路：`dotnet ~/.beagle-term/BeagleTerm.SessionServer.dll --daemon`
+
+SC 路：`~/.beagle-term/workspace-server --daemon`
+
+原因：FD 路之 apphost 依本地目錄解執行期。非系統裝置之 dotnet。故須顯式呼 `dotnet`。
+
+## 哈希陳舊
+
+連時讀遠端哈希：FD 路讀 `.version-fd`，SC 路讀 `.version`。與本地內置 `.hash` 檔比對。不匹則重佈。匹則跳佈置步。即啟守護程序。兩路各有獨立哈希檔。勿混讀。
+
+## 治具拓撲
+
+| 埠 | 容器 | .NET | 二進制路 |
+|---|---|---|---|
+| 2232 | beagleterm-ssh-fixture | 有 | linux-x64-fd |（埠 2232 非 2222：避主機 portproxy 佔 2222）
+| 2223 | beagleterm-ssh-password | 有 | linux-x64-fd |
+| 2224 | beagleterm-ssh-multiauth | 有 | linux-x64-fd |
+| 2225 | beagleterm-ssh-noserver | 有 | 無（測無服端） |
+| 2226 | beagleterm-ssh-ed25519 | 有 | linux-x64-fd |
+| 2227 | beagleterm-ssh-ecdsa | 有 | linux-x64-fd |
+| 2228 | beagleterm-ssh-passphrase | 有 | linux-x64-fd |
+| 2229 | beagleterm-ssh-nodotnet | 無 | linux-x64（SC） |
+
+## 律
+
+- 勿假遠端備 dotnet。探針為證。
+- 勿混 FD 與 SC 二進制。各路獨立。各有其 E2E 覆蓋。
+- 哈希陳舊則重佈。兩路連時皆需檢查。
+- 新容器治具：明示有無 dotnet。明示 FD 或 SC。
+- `IsDotNetCompatible` 為唯一判斷點。勿於他處重判。

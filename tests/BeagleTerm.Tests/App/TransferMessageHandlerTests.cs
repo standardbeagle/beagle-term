@@ -1,0 +1,414 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Utilities;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Unit tests for TransferMessageHandler: path validation, collision resolution,
+/// filename extraction, host label sanitization, handler registration, and
+/// download/upload of local files.
+/// </summary>
+public class TransferMessageHandlerTests
+{
+    // ---- PathContainsTraversal ----
+
+    [Theory]
+    [InlineData("../../etc/passwd")]
+    [InlineData("/home/../../../etc/passwd")]
+    [InlineData("foo/../../bar")]
+    [InlineData("..")]
+    [InlineData("foo/..")]
+    [InlineData("C:\\Users\\..\\..\\Windows\\system32")]
+    public void PathContainsTraversal_DetectsTraversal(string path)
+    {
+        Assert.True(TransferMessageHandler.PathContainsTraversal(path));
+    }
+
+    [Fact]
+    public void PathContainsTraversal_DetectsNullByte()
+    {
+        Assert.True(TransferMessageHandler.PathContainsTraversal("file.txt\0.exe"));
+    }
+
+    [Theory]
+    [InlineData("/home/user/file.txt")]
+    [InlineData("C:\\Users\\user\\file.txt")]
+    [InlineData("relative/path/file.txt")]
+    [InlineData("file.txt")]
+    [InlineData("/tmp/my..file.txt")]
+    public void PathContainsTraversal_AllowsValidPaths(string path)
+    {
+        Assert.False(TransferMessageHandler.PathContainsTraversal(path));
+    }
+
+    // ---- ResolveCollision ----
+
+    [Fact]
+    public void ResolveCollision_NoConflict_ReturnsSamePath()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"beagle-test-{Guid.NewGuid():N}.txt");
+        try
+        {
+            var result = TransferMessageHandler.ResolveCollision(path);
+            Assert.Equal(path, result);
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ResolveCollision_WithConflict_AppendsSuffix()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-collision-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var original = Path.Combine(dir, "file.txt");
+            File.WriteAllText(original, "exists");
+
+            var result = TransferMessageHandler.ResolveCollision(original);
+            Assert.NotEqual(original, result);
+            Assert.Contains("file (1).txt", result);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ResolveCollision_MultipleConflicts_IncrementsCounter()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"beagle-collision-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var original = Path.Combine(dir, "data.csv");
+            File.WriteAllText(original, "exists");
+            File.WriteAllText(Path.Combine(dir, "data (1).csv"), "exists");
+
+            var result = TransferMessageHandler.ResolveCollision(original);
+            Assert.Contains("data (2).csv", result);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    // ---- GetRemoteFileName ----
+
+    [Theory]
+    [InlineData("/home/user/document.pdf", "document.pdf")]
+    [InlineData("/tmp/file.txt", "file.txt")]
+    [InlineData("file.txt", "file.txt")]
+    [InlineData("/a/b/c/d.tar.gz", "d.tar.gz")]
+    [InlineData("C:\\Users\\test\\file.doc", "file.doc")]
+    public void GetRemoteFileName_ExtractsCorrectly(string remotePath, string expected)
+    {
+        Assert.Equal(expected, TransferMessageHandler.GetRemoteFileName(remotePath));
+    }
+
+    // ---- SanitizeHostLabel ----
+
+    [Theory]
+    [InlineData("localhost", "localhost")]
+    [InlineData("user@host.com", "user@host.com")]
+    public void SanitizeHostLabel_KeepsValidChars(string input, string expected)
+    {
+        Assert.Equal(expected, TransferMessageHandler.SanitizeHostLabel(input));
+    }
+
+    [Fact]
+    public void SanitizeHostLabel_ReplacesInvalidFileNameChars()
+    {
+        // ':' is invalid on Windows but valid on Linux — test with a universally invalid char
+        var invalid = Path.GetInvalidFileNameChars();
+        if (invalid.Contains(':'))
+        {
+            Assert.Equal("WSL_Ubuntu", TransferMessageHandler.SanitizeHostLabel("WSL:Ubuntu"));
+        }
+        else
+        {
+            // On Linux ':' is a valid filename char, so it passes through
+            Assert.Equal("WSL:Ubuntu", TransferMessageHandler.SanitizeHostLabel("WSL:Ubuntu"));
+        }
+    }
+
+    // ---- Handler registration ----
+
+    private readonly RecordingTransport _transport;
+    private readonly MessageSender _sender;
+    private readonly Dictionary<string, Func<JsonElement, Task>> _routes;
+
+    public TransferMessageHandlerTests()
+    {
+        _transport = new RecordingTransport();
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        _sender = new MessageSender(_transport, jsonOptions);
+
+        var context = new LocalFileContext();
+        var handler = new TransferMessageHandler(_sender, _ => context);
+        _routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => _routes[type] = h);
+    }
+
+    private Task Dispatch(string type, object payload)
+    {
+        var json = JsonSerializer.Serialize(payload);
+        var element = JsonDocument.Parse(json).RootElement;
+        return _routes[type](element);
+    }
+
+    private List<(string Type, JsonElement Payload)> GetMessages()
+    {
+        var results = new List<(string, JsonElement)>();
+        foreach (var raw in _transport.Messages)
+        {
+            var doc = JsonDocument.Parse(raw);
+            var type = doc.RootElement.GetProperty("type").GetString()!;
+            var payload = doc.RootElement.GetProperty("payload");
+            results.Add((type, payload));
+        }
+        return results;
+    }
+
+    [Fact]
+    public void AllTransferHandlers_Registered()
+    {
+        Assert.True(_routes.ContainsKey("transfer:download"));
+        Assert.True(_routes.ContainsKey("transfer:upload"));
+        Assert.True(_routes.ContainsKey("transfer:cancel"));
+    }
+
+    [Fact]
+    public async Task Download_EmptyPath_ReturnsError()
+    {
+        await Dispatch("transfer:download", new { path = "", sessionId = (string?)null });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("transfer:error", msgs[0].Type);
+        Assert.Contains("required", msgs[0].Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Download_TraversalPath_ReturnsError()
+    {
+        await Dispatch("transfer:download", new { path = "../../etc/passwd" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("transfer:error", msgs[0].Type);
+        Assert.Contains("traversal", msgs[0].Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Download_NonexistentLocalFile_ReturnsError()
+    {
+        var fakePath = Path.Combine(Path.GetTempPath(), $"nonexistent-{Guid.NewGuid():N}.txt");
+        await Dispatch("transfer:download", new { path = fakePath });
+        var msgs = GetMessages();
+        // Should get started then error (file not found)
+        var errorMsgs = msgs.Where(m => m.Type == "transfer:error").ToList();
+        Assert.Single(errorMsgs);
+        Assert.Contains("not found", errorMsgs[0].Payload.GetProperty("error").GetString()!,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Download_LocalFile_Success()
+    {
+        var sourceDir = Path.Combine(Path.GetTempPath(), $"beagle-src-{Guid.NewGuid():N}");
+        var destDir = Path.Combine(Path.GetTempPath(), $"beagle-dst-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(sourceDir);
+
+        var sourceFile = Path.Combine(sourceDir, "test.txt");
+        File.WriteAllText(sourceFile, "hello transfer");
+
+        try
+        {
+            await Dispatch("transfer:download", new { path = sourceFile, localPath = destDir });
+            var msgs = GetMessages();
+
+            var started = msgs.FirstOrDefault(m => m.Type == "transfer:started");
+            Assert.Equal("transfer:started", started.Type);
+            Assert.Equal("test.txt", started.Payload.GetProperty("fileName").GetString());
+
+            var complete = msgs.FirstOrDefault(m => m.Type == "transfer:complete");
+            Assert.Equal("transfer:complete", complete.Type);
+            Assert.Equal(1, complete.Payload.GetProperty("filesTransferred").GetInt32());
+
+            var destFile = Path.Combine(destDir, "test.txt");
+            Assert.True(File.Exists(destFile));
+            Assert.Equal("hello transfer", File.ReadAllText(destFile));
+        }
+        finally
+        {
+            if (Directory.Exists(sourceDir)) Directory.Delete(sourceDir, recursive: true);
+            if (Directory.Exists(destDir)) Directory.Delete(destDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Upload_EmptyPath_ReturnsError()
+    {
+        await Dispatch("transfer:upload", new { localPath = "" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("transfer:error", msgs[0].Type);
+        Assert.Contains("required", msgs[0].Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Upload_TraversalPath_ReturnsError()
+    {
+        await Dispatch("transfer:upload", new { localPath = "../../etc/passwd" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("transfer:error", msgs[0].Type);
+        Assert.Contains("traversal", msgs[0].Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Upload_NonexistentFile_ReturnsError()
+    {
+        var fakePath = Path.Combine(Path.GetTempPath(), $"nonexistent-{Guid.NewGuid():N}.txt");
+        await Dispatch("transfer:upload", new { localPath = fakePath });
+        var msgs = GetMessages();
+        var errorMsgs = msgs.Where(m => m.Type == "transfer:error").ToList();
+        Assert.Single(errorMsgs);
+        Assert.Contains("not found", errorMsgs[0].Payload.GetProperty("error").GetString()!,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Upload_LocalToLocal_Success()
+    {
+        var sourceDir = Path.Combine(Path.GetTempPath(), $"beagle-upload-src-{Guid.NewGuid():N}");
+        var destDir = Path.Combine(Path.GetTempPath(), $"beagle-upload-dst-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(sourceDir);
+
+        var sourceFile = Path.Combine(sourceDir, "upload.txt");
+        File.WriteAllText(sourceFile, "upload content");
+        var destFile = Path.Combine(destDir, "upload.txt");
+
+        try
+        {
+            await Dispatch("transfer:upload", new { localPath = sourceFile, remotePath = destFile });
+            var msgs = GetMessages();
+
+            var complete = msgs.FirstOrDefault(m => m.Type == "transfer:complete");
+            Assert.Equal("transfer:complete", complete.Type);
+            Assert.True(File.Exists(destFile));
+            Assert.Equal("upload content", File.ReadAllText(destFile));
+        }
+        finally
+        {
+            if (Directory.Exists(sourceDir)) Directory.Delete(sourceDir, recursive: true);
+            if (Directory.Exists(destDir)) Directory.Delete(destDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Cancel_UnknownTransferId_DoesNotThrow()
+    {
+        await Dispatch("transfer:cancel", new { transferId = "nonexistent" });
+        // No error sent -- cancel is best-effort
+        Assert.Empty(GetMessages());
+    }
+
+    /// <summary>
+    /// ISessionContext stub for transfer tests, backed by the local filesystem.
+    /// </summary>
+    private sealed class LocalFileContext : ISessionContext
+    {
+        public string Id => "test-local";
+        public string? Host => null;
+
+        public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+            string path, CancellationToken ct = default)
+        {
+            if (!File.Exists(path))
+                return Task.FromResult((false, 0L, (string?)"File not found"));
+            var info = new FileInfo(path);
+            return Task.FromResult((true, info.Length, (string?)null));
+        }
+
+        public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
+            string path, long maxSize, CancellationToken ct = default)
+        {
+            if (!File.Exists(path))
+                return (null, false, 0, "File not found");
+            var info = new FileInfo(path);
+            var content = await File.ReadAllTextAsync(path, ct);
+            return (content, info.Length > maxSize, info.Length, null);
+        }
+
+        public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+            string path, string? cwd, CancellationToken ct = default)
+        {
+            if (!File.Exists(path))
+                return Task.FromResult<(string?, bool, string?)>((null, false, "File not found"));
+            var content = File.ReadAllText(path);
+            return Task.FromResult<(string?, bool, string?)>((content, false, null));
+        }
+
+        public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
+            string path, string? cwd, string content, CancellationToken ct = default)
+        {
+            var dir = System.IO.Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
+            File.WriteAllText(path, content);
+            return Task.FromResult<(bool, string?, string?)>((true, path, null));
+        }
+
+        public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
+            string command, string arguments, string? workingDirectory = null,
+            CancellationToken ct = default)
+        {
+            return await ProcessRunner.RunAsync(command, arguments, ct,
+                workingDirectory: workingDirectory, outputEncoding: Encoding.UTF8);
+        }
+
+        // Not used by transfer tests:
+        public Task<int> ExecuteAsync(string command, Action<OutputBlock> onOutput,
+            Action<ObjectData> onObject, Action<string> onError,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public void Cancel() => throw new NotSupportedException();
+        public TabCompletionResult? GetCompletions(string input, int cursorPosition,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public string GetCurrentDirectory() => Directory.GetCurrentDirectory();
+        public IReadOnlyList<HistoryEntry> GetHistory() => throw new NotSupportedException();
+        public bool ShouldUsePty(string command) => throw new NotSupportedException();
+        public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
+        public EnvironmentInfo GetEnvironmentInfo() => throw new NotSupportedException();
+        public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
+        public Dictionary<string, string> GetEnvironmentVariables() => throw new NotSupportedException();
+        public bool SetEnvironmentVariable(string name, string value) => throw new NotSupportedException();
+        public bool DeleteEnvironmentVariable(string name) => throw new NotSupportedException();
+        public CommandAnalysis AnalyzeCommand(string command) => throw new NotSupportedException();
+        public string? TranspileBash(string command) => throw new NotSupportedException();
+        public void ClearScreen() => throw new NotSupportedException();
+        public void Dispose() { }
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        public List<string> Messages { get; } = new();
+        public event Action<string>? MessageReceived;
+
+        public void Send(string message) => Messages.Add(message);
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        internal void SuppressWarnings() => MessageReceived?.Invoke("");
+    }
+}

@@ -1,0 +1,56 @@
+// .agnt.kdl - agnt project configuration
+
+project {
+    // Kill unmanaged processes squatting on our declared ports before autostart.
+    // beagle-term uses 5273/5280 to avoid conflicting with bifrost on 5173/5174.
+    port-conflict "auto-kill"
+}
+
+// Scripts to auto-start on session open
+scripts {
+    backend {
+        command "pwsh"
+        args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280"
+        autostart true
+        ports 5280
+    }
+
+    frontend {
+        command "pnpm"
+        args "dev"
+        cwd "src/BeagleTerm.Frontend"
+        autostart true
+        // Vite outputs: "  ➜  Local:   http://localhost:5273/"
+        url-matchers "Local:\\s+{url}" "http://localhost:{port}"
+        ports 5273
+        depends-on "backend"
+    }
+}
+
+// Proxy for the frontend dev server
+proxies {
+    frontend-proxy {
+        target "http://localhost:5273"
+        autostart true
+    }
+}
+
+// Hook configuration for browser notifications
+// NOTE: agnt 0.13.35 rejects these blocks ("no struct field into which to
+// unmarshal node \"hooks\"") even though its own docs document them, and the
+// parse failure takes down script/proxy registration for the whole project.
+// Re-enable once the agnt config schema and docs agree again.
+// hooks {
+//     on-response {
+//         toast true      // Show toast notification in browser
+//         indicator true  // Flash the bug indicator
+//         sound false
+//     }
+// }
+//
+// // Toast notification settings
+// toast {
+//     duration 4000
+//     position "bottom-right"
+//     max-visible 3
+// }

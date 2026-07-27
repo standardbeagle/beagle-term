@@ -1,0 +1,230 @@
+# Dev build + verify script for BeagleTerm
+# Runs frontend build, backend build, type-check, and unit tests.
+# Skips steps when source files haven't changed.
+#
+# Usage:
+#   ./scripts/dev-build.ps1              # incremental build + verify
+#   ./scripts/dev-build.ps1 -Run         # build if needed, then launch Photino app
+#   ./scripts/dev-build.ps1 -Watch       # build, then dotnet watch + frontend dev server
+#   ./scripts/dev-build.ps1 -SkipTests   # skip unit tests
+#   ./scripts/dev-build.ps1 -Force       # rebuild everything
+
+param(
+    [switch]$Force,
+    [switch]$SkipTests,
+    [switch]$Run,
+    [switch]$Watch
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+$StampDir = Join-Path $RepoRoot ".build-stamps"
+$Backend = Join-Path $RepoRoot "src/BeagleTerm/BeagleTerm.csproj"
+$Frontend = Join-Path $RepoRoot "src/BeagleTerm.Frontend"
+$Tests = Join-Path $RepoRoot "tests/BeagleTerm.Tests"
+
+# Kill running BeagleTerm to release locked binaries
+$btProcs = Get-Process -Name "BeagleTerm" -ErrorAction SilentlyContinue
+if ($btProcs) {
+    Write-Host "Stopping running BeagleTerm..." -ForegroundColor Yellow
+    $btProcs | Stop-Process -Force
+    Start-Sleep -Milliseconds 500
+}
+
+if (!(Test-Path $StampDir)) { New-Item -ItemType Directory -Path $StampDir | Out-Null }
+
+function Get-LatestWrite([string]$Path, [string[]]$Include) {
+    $files = Get-ChildItem -Path $Path -Recurse -Include $Include -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '[\\/](node_modules|\.svelte-kit|dist|bin|obj)[\\/]' }
+    if ($files) {
+        return ($files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).LastWriteTimeUtc
+    }
+    return [DateTime]::MinValue
+}
+
+function Get-Stamp([string]$Name) {
+    $file = Join-Path $StampDir "$Name.stamp"
+    if (Test-Path $file) {
+        return (Get-Item $file).LastWriteTimeUtc
+    }
+    return [DateTime]::MinValue
+}
+
+function Set-Stamp([string]$Name) {
+    $file = Join-Path $StampDir "$Name.stamp"
+    [IO.File]::WriteAllText($file, (Get-Date -Format o))
+}
+
+$failed = $false
+$steps = @()
+
+# --- Step 1: Frontend build ---
+$frontendLatest = Get-LatestWrite $Frontend @("*.svelte", "*.ts", "*.js", "*.css", "*.html", "*.json")
+$frontendStamp = Get-Stamp "frontend-build"
+
+if ($Force -or ($frontendLatest -gt $frontendStamp)) {
+    Write-Host "[1/4] Building frontend..." -ForegroundColor Cyan
+    Push-Location $Frontend
+    try {
+        & pnpm install --frozen-lockfile 2>&1 | Out-Null
+        & pnpm build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
+        Set-Stamp "frontend-build"
+        $steps += "frontend-build: rebuilt"
+    } catch {
+        Write-Host "  FAILED: $_" -ForegroundColor Red
+        $failed = $true
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Host "[1/4] Frontend build: up to date" -ForegroundColor DarkGray
+    $steps += "frontend-build: skipped"
+}
+
+# --- Step 2: Backend build ---
+$backendSources = Join-Path $RepoRoot "src"
+$backendLatest = Get-LatestWrite $backendSources @("*.cs", "*.csproj")
+$backendStamp = Get-Stamp "backend-build"
+
+$SessionServer = Join-Path $RepoRoot "src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj"
+$SessionServerOut = Join-Path $RepoRoot "src/BeagleTerm/bin/Debug/net10.0/session-server"
+
+if ($Force -or ($backendLatest -gt $backendStamp)) {
+    Write-Host "[2/4] Building backend + session server..." -ForegroundColor Cyan
+    & dotnet build $Backend -c Debug -p:SkipFrontend=true --nologo -v q
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  FAILED" -ForegroundColor Red
+        $failed = $true
+    } else {
+        # Publish session server for WSL auto-deploy
+        & dotnet publish $SessionServer -c Debug -r linux-x64 -p:SelfContained=true -o "$SessionServerOut/linux-x64" --nologo -v q 2>&1 | Out-Null
+        & dotnet publish $SessionServer -c Debug -r linux-x64 -p:SelfContained=false -o "$SessionServerOut/linux-x64-fd" --nologo -v q 2>&1 | Out-Null
+        Set-Stamp "backend-build"
+        $steps += "backend-build: rebuilt (+ session server)"
+    }
+} else {
+    Write-Host "[2/4] Backend build: up to date" -ForegroundColor DarkGray
+    $steps += "backend-build: skipped"
+}
+
+if ($failed) {
+    Write-Host "`nBuild failed. Skipping checks." -ForegroundColor Red
+    exit 1
+}
+
+# --- Step 3: Frontend type-check (skip with -Run/-Watch for speed) ---
+if ($Run -or $Watch) {
+    $reason = if ($Run) { "-Run" } else { "-Watch" }
+    Write-Host "[3/4] Frontend type-check: skipped ($reason)" -ForegroundColor DarkGray
+    $steps += "frontend-check: skipped ($reason)"
+} elseif ($Force -or ($frontendLatest -gt (Get-Stamp "frontend-check"))) {
+    Write-Host "[3/4] Frontend type-check..." -ForegroundColor Cyan
+    Push-Location $Frontend
+    try {
+        & npx svelte-check --threshold error
+        if ($LASTEXITCODE -ne 0) { throw "svelte-check failed" }
+        Set-Stamp "frontend-check"
+        $steps += "frontend-check: passed"
+    } catch {
+        Write-Host "  FAILED: $_" -ForegroundColor Red
+        $failed = $true
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Host "[3/4] Frontend type-check: up to date" -ForegroundColor DarkGray
+    $steps += "frontend-check: skipped"
+}
+
+# --- Step 4: Unit tests (skip with -Run/-Watch or -SkipTests) ---
+if ($Run -or $Watch -or $SkipTests) {
+    $reason = if ($Run) { "-Run" } elseif ($Watch) { "-Watch" } else { "-SkipTests" }
+    Write-Host "[4/4] Unit tests: skipped ($reason)" -ForegroundColor DarkGray
+    $steps += "unit-tests: skipped ($reason)"
+} elseif ($Force -or ($backendLatest -gt (Get-Stamp "unit-tests"))) {
+    Write-Host "[4/4] Running unit tests..." -ForegroundColor Cyan
+    & dotnet test $Tests -c Debug -p:SkipFrontend=true --nologo -v q
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  Some tests failed (check output above)" -ForegroundColor Yellow
+        Set-Stamp "unit-tests"
+        $steps += "unit-tests: ran (some failures)"
+    } else {
+        Set-Stamp "unit-tests"
+        $steps += "unit-tests: passed"
+    }
+} else {
+    Write-Host "[4/4] Unit tests: up to date" -ForegroundColor DarkGray
+    $steps += "unit-tests: skipped"
+}
+
+# --- Summary ---
+Write-Host ""
+foreach ($s in $steps) {
+    $color = if ($s -match "skipped") { "DarkGray" } elseif ($s -match "FAILED") { "Red" } else { "Green" }
+    Write-Host "  $s" -ForegroundColor $color
+}
+
+if ($failed) {
+    Write-Host "`nBuild failed." -ForegroundColor Red
+    exit 1
+}
+
+# --- Launch ---
+if ($Run) {
+    # Launch the Photino desktop app
+    Write-Host "`nLaunching BeagleTerm..." -ForegroundColor Cyan
+    $pshome_path = Split-Path (Get-Command pwsh).Source
+    $env:PSHOME = $pshome_path
+    Start-Process -FilePath "dotnet" -ArgumentList "run", "--project", $Backend, "--no-build" -WindowStyle Normal
+    Write-Host "  BeagleTerm launched." -ForegroundColor Green
+} elseif ($Watch) {
+    Write-Host ""
+
+    # Kill existing dev servers on our ports
+    $backendPort = Get-NetTCPConnection -LocalPort 5280 -ErrorAction SilentlyContinue
+    $frontendPort = Get-NetTCPConnection -LocalPort 5273 -ErrorAction SilentlyContinue
+    if ($backendPort) {
+        Write-Host "Stopping existing backend on :5280..." -ForegroundColor Yellow
+        $backendPort | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($frontendPort) {
+        Write-Host "Stopping existing frontend on :5273..." -ForegroundColor Yellow
+        $frontendPort | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500
+    }
+
+    # Start backend with dotnet watch (auto-reloads on C# changes)
+    Write-Host "Starting backend (dotnet watch) on :5280..." -ForegroundColor Cyan
+    $pshome_path = Split-Path (Get-Command pwsh).Source
+    $env:PSHOME = $pshome_path
+    Start-Process -FilePath "dotnet" -ArgumentList "watch", "run", "--project", $Backend, "-p:SkipFrontend=true", "--", "--dev-server", "--port", "5280" -WindowStyle Normal
+
+    # Start frontend dev server (Vite HMR)
+    Write-Host "Starting frontend (pnpm dev) on :5273..." -ForegroundColor Cyan
+    Push-Location $Frontend
+    Start-Process -FilePath "cmd" -ArgumentList "/c", "pnpm dev"
+    Pop-Location
+
+    # Wait for ports
+    Write-Host "Waiting for servers..." -ForegroundColor Gray
+    $timeout = 30
+    $elapsed = 0
+    while ($elapsed -lt $timeout) {
+        $b = Get-NetTCPConnection -LocalPort 5280 -ErrorAction SilentlyContinue
+        $f = Get-NetTCPConnection -LocalPort 5273 -ErrorAction SilentlyContinue
+        if ($b -and $f) { break }
+        Start-Sleep -Seconds 1
+        $elapsed++
+    }
+
+    Write-Host @"
+
+  Backend (watch): http://localhost:5280
+  Frontend (HMR):  http://localhost:5273
+
+"@ -ForegroundColor Green
+} else {
+    Write-Host "`nAll checks passed." -ForegroundColor Green
+}

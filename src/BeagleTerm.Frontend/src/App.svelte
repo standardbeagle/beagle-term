@@ -1,0 +1,727 @@
+<script lang="ts">
+  import { onMount, tick, flushSync } from 'svelte';
+  import OverlayStack from '$lib/components/OverlayStack.svelte';
+  import StatusBar from '$lib/components/StatusBar.svelte';
+  import BackgroundSidebar from '$lib/components/BackgroundSidebar.svelte';
+  import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
+  import ModulesPanel from '$lib/components/ModulesPanel.svelte';
+  import PluginsPanel from '$lib/components/PluginsPanel.svelte';
+  import NotificationToast from '$lib/components/NotificationToast.svelte';
+  import ProcessTaskbar from '$lib/components/ProcessTaskbar.svelte';
+  import ProcessPicker from '$lib/components/ProcessPicker.svelte';
+  import DesktopOverview from '$lib/components/DesktopOverview.svelte';
+  import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
+  import DesktopSidebar from '$lib/components/DesktopSidebar.svelte';
+  import ErrorFallback from '$lib/components/ErrorFallback.svelte';
+  import StoreDebug from '$lib/components/StoreDebug.svelte';
+  import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
+  import AuthDialog from '$lib/components/AuthDialog.svelte';
+  import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
+  import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
+  import FileTree from '$lib/components/FileTree.svelte';
+  import PortsPanel from '$lib/components/PortsPanel.svelte';
+  import PortForwardToasts from '$lib/components/PortForwardToasts.svelte';
+  import { portForwardStore } from '$lib/stores/port-forward.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { environmentStore } from '$lib/stores/environment.svelte';
+  import { ptyStore } from '$lib/stores/pty.svelte';
+  import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { keybindingsStore } from '$lib/stores/keybindings.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import { connectionStore } from '$lib/stores/connection.svelte';
+  import { sessionStore } from '$lib/stores/session.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { processStore as smProcessStore } from '$lib/stores/process.svelte';
+  import { capabilityRegistry } from '$lib/stores/capabilities.svelte';
+  import { fileTreeStore } from '$lib/stores/filetree.svelte';
+  import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { on, send } from '$lib/stores/messages';
+  import { connectionKindFromString } from '$lib/utils/connection';
+  import { processStore } from '$lib/stores/process.svelte';
+  import type {
+    JobDiscoveredPayload,
+    JobListPayload,
+    PtyBackgroundedPayload,
+    IframeRequestPayload
+  } from '$lib/types';
+
+  // --- Sidebar & panel toggles ---
+  let showSidebar = $state(false);
+  let showEnvVars = $state(false);
+  let showModules = $state(false);
+  let showPlugins = $state(false);
+  let showFileTree = $state(false);
+
+  // --- Background item tracking (app-level; jobs are not yet per-tab) ---
+  let hasBackgroundProcesses = $derived(
+    Array.from(processStore.processes.values()).some(p => p.state === 'backgrounded')
+  );
+  let hasJobs = $state(false);
+
+  // --- Overlay manager (provides context to OverlayStack and descendants) ---
+  const overlayManager = createOverlayManager(() => { showSidebar = true; });
+
+  // Background items scoped to the active desktop
+  let hasBackgroundPtySessions = $derived(
+    (desktopStore.activeDesktop?.processes.filter(p => p.type === 'pty' && p.state === 'backgrounded') ?? []).length > 0
+  );
+  let hasBackgroundItems = $derived(
+    hasBackgroundProcesses || hasJobs || hasBackgroundPtySessions ||
+    (overlayManager.activeOverlay?.claude.active && overlayManager.activeOverlay.claude.backgrounded) ||
+    (overlayManager.activeOverlay?.copilot.active && overlayManager.activeOverlay.copilot.backgrounded)
+  );
+
+  // Auto-show sidebar when background processes appear
+  $effect(() => {
+    if (hasBackgroundProcesses && !showSidebar) showSidebar = true;
+  });
+
+  let isEmptyDesktop = $derived(
+    desktopStore.activeDesktop !== undefined && desktopStore.activeDesktop.processes.length === 0
+  );
+
+  // --- Sidebar collapse (exposed for Ctrl+B keybinding) ---
+  let sidebarRef: DesktopSidebar | undefined = $state();
+
+  // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
+  let showKeybindingsHelp = $state(false);
+  let showProcessPicker = $state(false);
+  let showDesktopOverview = $state(false);
+  let showConnectionPopup = $state(false);
+  let showSettings = $state(false);
+
+  // --- Credential prompt (SSH password, key passphrase) ---
+  let authPrompt = $state<{ requestId: string; prompt: string } | null>(null);
+  let showAttachSessionDialog = $state(false);
+
+  // --- Terminal ref for focus management ---
+  let terminalRef = $derived(overlayManager.activeOverlay?.terminalRef);
+
+  // --- Connection handling ---
+  function handleSelectConnection(connection: { kind: string; name: string; uri?: string }) {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) return;
+    showConnectionPopup = false;
+
+    const kind = connectionKindFromString(connection.kind);
+    if (kind === 'local') {
+      desktopStore.createPowerShellProcess(desktopId);
+    } else {
+      desktopStore.createAndConnectProcess(desktopId, kind, connection.uri ?? '', connection.name);
+    }
+  }
+
+  async function handleRunCommand(command: string) {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) return;
+
+    // Detect connection URIs (wsl://Distro, ssh://host, workspace://host)
+    // and route them through the connection handler instead of raw execution.
+    const uriMatch = command.match(/^(wsl|ssh|workspace):\/\/(.+)$/i);
+    if (uriMatch) {
+      const kind = uriMatch[1].toLowerCase();
+      const name = uriMatch[2];
+      handleSelectConnection({ kind, name, uri: command });
+      return;
+    }
+
+    const desktop = desktopStore.activeDesktop;
+    if (!desktop || desktop.processes.length === 0) {
+      desktopStore.createPowerShellProcess(desktopId);
+    }
+
+    // Check if this is a native command that needs PTY routing.
+    const activeProc = desktop?.foregroundProcessId
+      ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
+      : undefined;
+    const usePty = await ptyStore.resolveCommand(command, activeProc?.sessionId ?? undefined);
+    if (usePty) {
+      setTimeout(() => desktopStore.execute(command), 100);
+    } else {
+      setTimeout(() => desktopStore.execute(command), 100);
+    }
+    showConnectionPopup = false;
+  }
+
+  // --- Keybinding dispatch ---
+  function handleKeybindingAction(action: string) {
+    const desktop = desktopStore.activeDesktop;
+    switch (action) {
+      case 'desktop:new': desktopStore.createDesktop(); break;
+      case 'desktop:close':
+        if (desktop) {
+          if (desktop.processes.length > 0 && !confirm(`"${desktop.name}" has ${desktop.processes.length} running process(es). Close anyway?`)) break;
+          desktopStore.closeDesktop(desktop.id);
+        }
+        break;
+      case 'desktop:prev': desktopStore.cycleDesktop(-1); break;
+      case 'desktop:next': desktopStore.cycleDesktop(1); break;
+      case 'desktop:cycle-next': desktopStore.cycleDesktop(1); break;
+      case 'desktop:cycle-prev': desktopStore.cycleDesktop(-1); break;
+      case 'process:foreground-next': desktopStore.foregroundNextProcess(); break;
+      case 'process:background': desktopStore.backgroundForegroundProcess(); break;
+      case 'process:kill': desktopStore.killForegroundProcess(); break;
+      case 'process:picker': showProcessPicker = true; break;
+      case 'process:new': showConnectionPopup = true; break;
+      case 'desktop:overview': showDesktopOverview = true; break;
+      case 'desktop:kill-all': desktopStore.killAllProcesses(); break;
+      case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
+      case 'command:focus': terminalRef?.focusInput(); break;
+    }
+    if (action.startsWith('desktop:switch-')) {
+      const n = parseInt(action.split('-')[1], 10);
+      desktopStore.setActiveDesktopByIndex(n);
+    }
+  }
+
+  // --- Copilot insert command ---
+  function handleCopilotInsertCommand(command: string) {
+    desktopStore.setInput(command);
+    const overlay = overlayManager.activeOverlay;
+    if (!overlay) return;
+    if (!overlay.copilot.backgrounded) {
+      overlay.copilot.background(() => terminalRef?.focusInput());
+    } else {
+      tick().then(() => terminalRef?.focusInput());
+    }
+  }
+
+  // --- Process foreground switching ---
+  function handleProcessForeground(processId: string) {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) return;
+
+    const desktop = desktopStore.activeDesktop;
+    const proc = desktop?.processes.find(p => p.id === processId);
+    if (!proc) return;
+
+    desktopStore.foregroundProcess(desktopId, processId);
+
+    if (proc.type === 'powershell') {
+      tick().then(() => terminalRef?.focusInput());
+    }
+  }
+
+  // --- Initialization ---
+  const autoSessionUri = typeof window !== 'undefined'
+    ? new URLSearchParams(window.location.search).get('auto-session')
+    : null;
+  let autoSessionDone = false;
+  if (autoSessionUri !== null) {
+    $effect(() => {
+      if (autoSessionDone) return;
+      const did = desktopStore.activeDesktopId;
+      if (did) {
+        autoSessionDone = true;
+        if (!autoSessionUri) {
+          desktopStore.createPowerShellProcess(did);
+        } else {
+          const kind = autoSessionUri.startsWith('wsl://') ? 'wsl' as const
+                     : autoSessionUri.startsWith('ssh://') ? 'ssh' as const
+                     : 'ssh' as const;
+          sessionManagerStore.createSessionManager(kind, autoSessionUri).then((result) => {
+            desktopStore.createPowerShellProcess(did, result.sessionManagerId);
+          }).catch(() => { /* auto-connect failure is silent */ });
+        }
+      }
+    });
+  }
+
+  // Auto-watch remote listeners for every connected non-local session manager. Covers both
+  // freshly connected sessions and restored/adopted ones (sm:connected doesn't fire for the
+  // latter). ensureWatching is idempotent; the backend ignores non-SSH connections.
+  $effect(() => {
+    for (const [id, sm] of sessionManagerStore.sessionManagers) {
+      if (sm.state === 'connected' && sm.connectionKind !== 'local') {
+        portForwardStore.ensureWatching(id);
+      }
+    }
+  });
+
+  onMount(() => {
+    desktopStore.initialize({ restore: autoSessionUri === null });
+    environmentStore.initialize();
+    ptyStore.initialize();
+    notificationStore.initialize();
+    connectionStore.initialize();
+    sessionStore.initialize();
+    sessionManagerStore.initialize();
+    capabilityRegistry.initialize();
+    fileTreeStore.initialize();
+    smProcessStore.initialize();
+    portForwardStore.initialize();
+    settingsStore.initialize();
+
+    function globalKeyDown(event: KeyboardEvent) {
+      const action = keybindingsStore.processKeyEvent(event);
+      if (action !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleKeybindingAction(action);
+      }
+    }
+    window.addEventListener('keydown', globalKeyDown, { capture: true });
+
+    function handleFocusIn(event: FocusEvent) {
+      const o = overlayManager.activeOverlay;
+      const overlayActive =
+        o?.editingFilePath != null ||
+        o?.viewerFilePath != null ||
+        o?.claude.isForeground ||
+        o?.copilot.isForeground ||
+        o?.iframeState != null;
+      if (overlayActive) return;
+      const target = event.target as HTMLElement | null;
+      if (target === document.body || target === document.documentElement) {
+        terminalRef?.focusInput();
+      }
+    }
+    document.addEventListener('focusin', handleFocusIn);
+
+    const unsubs = [
+      on<JobDiscoveredPayload>('job:discovered', () => {
+        hasJobs = true;
+        if (!showSidebar) showSidebar = true;
+      }),
+      on<JobListPayload>('job:list', (payload) => {
+        hasJobs = payload.jobs.length > 0;
+        if (hasJobs && !showSidebar) showSidebar = true;
+      }),
+      on<PtyBackgroundedPayload>('pty:backgrounded', (_payload) => {
+        if (!showSidebar) showSidebar = true;
+      }),
+      on<IframeRequestPayload>('pty:iframe:request', (payload) => {
+        for (const desktop of desktopStore.desktops) {
+          const proc = desktop.processes.find(p => p.sessionId === payload.sessionId && p.type === 'pty');
+          if (proc) {
+            const overlay = overlayManager.overlayStates.get(desktop.id);
+            if (overlay) { overlay.iframeState = payload; return; }
+          }
+        }
+        const overlay = overlayManager.activeOverlay;
+        if (overlay) overlay.iframeState = payload;
+      }),
+      on<IframeRequestPayload>('pty:iframe:release', (payload) => {
+        for (const [, overlay] of overlayManager.overlayStates) {
+          if (overlay.iframeState?.sessionId === payload.sessionId) {
+            overlay.iframeState = null;
+            return;
+          }
+        }
+      }),
+      on<{ requestId: string; prompt: string }>('auth:required', (payload) => {
+        flushSync(() => {
+          authPrompt = { requestId: payload.requestId, prompt: payload.prompt };
+        });
+      })
+    ];
+
+    send('listJobs', {});
+
+    return () => {
+      window.removeEventListener('keydown', globalKeyDown, { capture: true });
+      document.removeEventListener('focusin', handleFocusIn);
+      unsubs.forEach((u) => u());
+      ptyStore.cleanup();
+      desktopStore.cleanup();
+      sessionStore.cleanup();
+      sessionManagerStore.cleanup();
+      smProcessStore.cleanup();
+      capabilityRegistry.cleanup();
+      fileTreeStore.cleanup();
+      settingsStore.cleanup();
+      notificationStore.destroy();
+    };
+  });
+</script>
+
+<div class="app">
+  <StoreDebug />
+  <div class="content">
+    <DesktopSidebar bind:this={sidebarRef} onAttachSession={() => { showAttachSessionDialog = true; }} />
+    <main class="main">
+      {#each desktopStore.desktops as desktop (desktop.id)}
+        {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
+        {@const isActive = desktop.id === desktopStore.activeDesktopId}
+        {@const fgProc = (desktop.foregroundProcessId
+          ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
+          : undefined) ?? desktop.processes[0]}
+        {@const ftSmId = fgProc?.sessionManagerId}
+        <!-- Session-scoped cwd ONLY (no latestInfo fallback): a fallback would root a real tree on
+             another session's cwd — the wrong path, possibly the wrong host — and issue list/watch
+             RPCs there. Until this session's own env arrives, show the placeholder instead. -->
+        {@const ftRoot = environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd}
+        <div class="desktop-content" class:hidden={!isActive}>
+          {#if showFileTree}
+            <div class="filetree-panel">
+              {#if ftSmId && ftRoot}
+                <!-- Keyed remount: FileTree treats (sessionManagerId, rootPath) as its identity;
+                     a foreground switch or cd re-roots the tree via a clean unwatch/rewatch. -->
+                {#key `${ftSmId}\u0000${ftRoot}`}
+                  <FileTree sessionManagerId={ftSmId} rootPath={ftRoot} />
+                {/key}
+              {:else}
+                <!-- Same .filetree/.status shape as the real tree so E2E/openFileTree can wait on
+                     one selector across the session-still-connecting window. -->
+                <div class="filetree">
+                  <div class="status">Waiting for session…</div>
+                </div>
+              {/if}
+            </div>
+          {/if}
+          <div class="desktop-main">
+            <svelte:boundary>
+              <OverlayStack
+                {overlay}
+                isEmptyDesktop={desktop.processes.length === 0}
+                {isActive}
+                desktopId={desktop.id}
+                onSelectConnection={handleSelectConnection}
+                onRunCommand={handleRunCommand}
+                onCopilotInsertCommand={handleCopilotInsertCommand}
+              />
+              {#snippet failed(error: unknown, reset)}
+                <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />
+              {/snippet}
+            </svelte:boundary>
+          </div>
+        </div>
+      {/each}
+    </main>
+    <BackgroundSidebar visible={showSidebar} />
+    {#if showEnvVars}
+      <div class="env-panel-container">
+        <EnvVarsPanel onClose={() => (showEnvVars = false)} />
+      </div>
+    {/if}
+    {#if showModules}
+      <div class="modules-panel-container">
+        <ModulesPanel onClose={() => (showModules = false)} />
+      </div>
+    {/if}
+    {#if showPlugins}
+      <div class="plugins-panel-container">
+        <PluginsPanel onClose={() => (showPlugins = false)} />
+      </div>
+    {/if}
+  </div>
+  {#if desktopStore.activeDesktop}
+    <ProcessTaskbar
+      desktop={desktopStore.activeDesktop}
+      onForeground={handleProcessForeground}
+      onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
+      onNewProcess={() => { showConnectionPopup = true; }}
+    />
+  {/if}
+  <StatusBar
+    onOpenConnectionPicker={() => { showConnectionPopup = true; }}
+    onOpenProcessPicker={() => { showProcessPicker = true; }}
+  >
+    {#snippet rightSlot()}
+      {#if notificationStore.unreadCount > 0}
+        <button
+          type="button"
+          class="status-btn notification-btn"
+          class:has-errors={notificationStore.errorCount > 0}
+          class:has-input={notificationStore.hasInputRequests}
+          onclick={() => { notificationStore.markAllRead(); showSidebar = true; }}
+          title="{notificationStore.unreadCount} unread notification{notificationStore.unreadCount !== 1 ? 's' : ''}"
+        >
+          <span class="bell-icon">&#x1F514;</span>
+          <span class="notification-badge">{notificationStore.unreadCount}</span>
+        </button>
+        <span class="status-separator">|</span>
+      {/if}
+      <button
+        type="button"
+        class="status-btn filetree-btn"
+        class:active={showFileTree}
+        onclick={() => (showFileTree = !showFileTree)}
+        title="Toggle file tree"
+        aria-label="Toggle file tree"
+      >
+        FS
+      </button>
+      <span class="status-separator">|</span>
+      <button
+        type="button"
+        class="status-btn plg-btn"
+        class:active={showPlugins}
+        onclick={() => (showPlugins = !showPlugins)}
+        title="View and manage widget plugins"
+      >
+        PLG
+      </button>
+      <span class="status-separator">|</span>
+      <button
+        type="button"
+        class="status-btn mod-btn"
+        class:active={showModules}
+        onclick={() => (showModules = !showModules)}
+        title="View and manage PowerShell modules"
+      >
+        MOD
+      </button>
+      <span class="status-separator">|</span>
+      <button
+        type="button"
+        class="status-btn env-btn"
+        class:active={showEnvVars}
+        onclick={() => (showEnvVars = !showEnvVars)}
+        title="View and edit environment variables"
+      >
+        ENV
+      </button>
+      <span class="status-separator">|</span>
+      <button
+        type="button"
+        class="status-btn sidebar-toggle"
+        class:active={showSidebar}
+        class:has-processes={hasBackgroundItems}
+        onclick={() => { showSidebar = !showSidebar; }}
+        title="Toggle background tasks and jobs"
+      >
+        BG
+      </button>
+      <span class="status-separator">|</span>
+      <button
+        type="button"
+        class="status-btn settings-btn"
+        class:active={showSettings}
+        onclick={() => { showSettings = !showSettings; }}
+        title="Settings"
+        aria-label="Settings"
+      >
+        &#x2699;
+      </button>
+    {/snippet}
+  </StatusBar>
+  <NotificationToast />
+  <PortsPanel />
+  <PortForwardToasts />
+  {#if showKeybindingsHelp}
+    <KeybindingsHelp onClose={() => { showKeybindingsHelp = false; }} />
+  {/if}
+  {#if showProcessPicker && desktopStore.activeDesktop}
+    <ProcessPicker
+      desktop={desktopStore.activeDesktop}
+      onSelect={(pid) => { desktopStore.foregroundProcess(desktopStore.activeDesktopId!, pid); showProcessPicker = false; }}
+      onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
+      onClose={() => { showProcessPicker = false; }}
+    />
+  {/if}
+  {#if showConnectionPopup && !isEmptyDesktop}
+    <ConnectionAutocomplete
+      mode="popup"
+      onSelectConnection={handleSelectConnection}
+      onRunCommand={handleRunCommand}
+      onClose={() => { showConnectionPopup = false; }}
+    />
+  {/if}
+  {#if showDesktopOverview}
+    <DesktopOverview
+      desktops={desktopStore.desktops}
+      activeDesktopId={desktopStore.activeDesktopId}
+      onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); showDesktopOverview = false; }}
+      onSelectProcess={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); showDesktopOverview = false; }}
+      onNewDesktop={() => desktopStore.createDesktop()}
+      onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
+      onKillProcess={(did, pid) => desktopStore.killProcess(did, pid)}
+      onClose={() => { showDesktopOverview = false; }}
+    />
+  {/if}
+  {#if authPrompt}
+    <AuthDialog
+      prompt={authPrompt.prompt}
+      requestId={authPrompt.requestId}
+      onSubmit={(rid, credential) => {
+        send('auth:response', { requestId: rid, credential });
+        authPrompt = null;
+      }}
+      onCancel={(rid) => {
+        send('auth:cancel', { requestId: rid });
+        authPrompt = null;
+      }}
+    />
+  {/if}
+  {#if showAttachSessionDialog}
+    <AttachSessionDialog
+      onClose={() => { showAttachSessionDialog = false; }}
+    />
+  {/if}
+  {#if showSettings}
+    <SettingsOverlay onClose={() => { showSettings = false; }} />
+  {/if}
+</div>
+
+<style>
+  .app {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background-color: var(--bg-primary);
+  }
+
+  .content {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: row;
+  }
+
+  .main {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .desktop-content {
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: row;
+  }
+
+  .desktop-content.hidden {
+    display: none;
+  }
+
+  /* Wraps OverlayStack with the column layout .desktop-content had before the
+     file-tree panel turned it into a row. position: relative re-anchors OverlayStack's
+     absolute .overlay-layer (inset: 0) here instead of .main, so overlays never paint
+     over (and steal clicks from) the file-tree panel. */
+  .desktop-main {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .filetree-panel {
+    width: 280px;
+    flex-shrink: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--surface-base);
+  }
+
+  /* Placeholder shown while the desktop's session/cwd is still resolving; mirrors the
+     .filetree/.status classes FileTree.svelte renders so selectors stay uniform. */
+  .filetree-panel .filetree {
+    height: 100%;
+    overflow: auto;
+  }
+
+  .filetree-panel .filetree .status {
+    padding: 6px 10px;
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+
+  .env-panel-container {
+    width: 400px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .modules-panel-container {
+    width: 450px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .plugins-panel-container {
+    width: 420px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+
+  .status-separator {
+    color: var(--border-color);
+    margin: 0 var(--spacing-xs);
+  }
+
+  .status-btn {
+    padding: 2px 8px;
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: var(--fg-muted);
+    font-size: 0.8em;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .status-btn:hover {
+    background-color: var(--bg-hover);
+    color: var(--fg-primary);
+  }
+
+  .status-btn.active {
+    background-color: var(--bg-tertiary);
+    color: var(--fg-primary);
+    border-color: var(--accent-blue);
+  }
+
+  .sidebar-toggle.has-processes {
+    color: var(--accent-blue);
+  }
+
+  .env-btn.active {
+    border-color: var(--accent-cyan);
+    color: var(--accent-cyan);
+  }
+
+  .plg-btn.active {
+    border-color: var(--accent-green);
+    color: var(--accent-green);
+  }
+
+  .mod-btn.active {
+    border-color: var(--accent-purple);
+    color: var(--accent-purple);
+  }
+
+  .notification-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--intent-warning);
+    border-color: var(--intent-warning);
+  }
+
+  .notification-btn.has-errors {
+    color: var(--intent-error);
+    border-color: var(--intent-error);
+  }
+
+  .notification-btn.has-input {
+    color: var(--obj-process);
+    border-color: var(--obj-process);
+    animation: pulse-notification 1.5s ease-in-out infinite;
+  }
+
+  @keyframes pulse-notification {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+  }
+
+  .bell-icon {
+    font-size: 0.9em;
+    line-height: 1;
+  }
+
+  .notification-badge {
+    font-size: 0.75em;
+    font-weight: bold;
+    min-width: 14px;
+    text-align: center;
+  }
+</style>

@@ -1,0 +1,86 @@
+namespace BeagleTerm.Capabilities;
+
+/// <summary>
+/// Stable capability identifiers. A capability id is the wire-level name a handler
+/// self-registers under and the GUI negotiates against. These are reserved here so the
+/// contract is fixed before the feature handlers land in later phases (file tree, git, db).
+/// No handlers exist yet — Phase 1 is scaffold only.
+/// </summary>
+public static class CapabilityIds
+{
+    /// <summary>Directory enumeration / tree listing / watch (Phase 2 pilot).</summary>
+    public const string FileTree = "filetree";
+
+    /// <summary>Server-side git status/log/diff/blame (Phase 3 migration).</summary>
+    public const string Git = "git";
+
+    /// <summary>Database connect/query/schema (Phase 4 greenfield).</summary>
+    public const string Database = "db";
+}
+
+/// <summary>
+/// JSON-RPC method names for the capability plane itself (not the feature capabilities).
+/// </summary>
+public static class CapabilityMethods
+{
+    /// <summary>Negotiation entry point: returns the host's advertised capability set.</summary>
+    public const string List = "capabilities.list";
+}
+
+public static class DbCapabilityMethods
+{
+    public const string Connect = "db.connect";
+    public const string Query = "db.query";
+    public const string Schema = "db.schema";
+}
+
+/// <summary>JSON-RPC methods exposed by the Git capability.</summary>
+public static class GitCapabilityMethods
+{
+    public const string Version = "git.version";
+    public const string Stage = "git.stage";
+    public const string Unstage = "git.unstage";
+    public const string StageHunk = "git.stageHunk";
+    public const string Commit = "git.commit";
+    public const string Status = "git.statusRefresh";
+    public const string Diff = "git.diff";
+    public const string Blame = "git.blame";
+    public const string StashList = "git.stash.list";
+    public const string StashShow = "git.stash.show";
+    public const string StashPush = "git.stash.push";
+    public const string StashPop = "git.stash.pop";
+    public const string StashDrop = "git.stash.drop";
+    public const string StashApply = "git.stash.apply";
+    public const string Reflog = "git.reflog";
+    public const string TagList = "git.tag.list";
+    public const string TagCreate = "git.tag.create";
+    public const string TagDelete = "git.tag.delete";
+    public const string CommitDetail = "git.commitDetail";
+    public const string BisectStart = "git.bisect.start";
+    public const string BisectGood = "git.bisect.good";
+    public const string BisectBad = "git.bisect.bad";
+    public const string BisectSkip = "git.bisect.skip";
+    public const string BisectReset = "git.bisect.reset";
+    public const string BisectStatus = "git.bisect.status";
+    public const string Push = "git.push";
+    public const string Pull = "git.pull";
+    public const string Fetch = "git.fetch";
+    public const string Branches = "git.branches";
+    public const string Log = "git.log";
+    public const string MergeState = "git.mergeState";
+    public const string RebaseState = "git.rebaseState";
+    public const string ConflictFile = "git.conflictFile";
+    public const string Merge = "git.merge";
+    public const string MergeAbort = "git.merge.abort";
+    public const string MergeContinue = "git.merge.continue";
+    public const string Rebase = "git.rebase";
+    public const string RebaseContinue = "git.rebase.continue";
+    public const string RebaseAbort = "git.rebase.abort";
+    public const string RebaseSkip = "git.rebase.skip";
+    public const string RebaseEditTodo = "git.rebase.editTodo";
+    public const string CherryPick = "git.cherryPick";
+    public const string CherryPickAbort = "git.cherryPick.abort";
+    public const string CherryPickContinue = "git.cherryPick.continue";
+    public const string ResolveFile = "git.resolveFile";
+    public const string CheckoutConflict = "git.checkoutConflict";
+}

@@ -1,0 +1,336 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+namespace BeagleTerm.PowerShell.Api;
+
+/// <summary>
+/// Wraps HttpClient to provide session-based REST API calls with timing and history.
+/// All methods return error responses on failure rather than throwing.
+/// </summary>
+public sealed class ApiService : IDisposable
+{
+    private const int MaxHistoryEntries = 500;
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+    };
+
+    private readonly HttpClient _httpClient;
+    private readonly ConcurrentDictionary<string, ApiSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<ApiHistoryEntry> _history = new();
+    private readonly Lock _historyLock = new();
+    private string? _activeSessionName;
+    private int _nextHistoryId;
+
+    public ApiService() : this(new HttpClientHandler()) { }
+
+    internal ApiService(HttpMessageHandler handler)
+    {
+        _httpClient = new HttpClient(handler);
+    }
+
+    /// <summary>
+    /// Creates and stores a named API session.
+    /// </summary>
+    public ApiSession CreateSession(
+        string name,
+        string baseUrl,
+        ApiAuthConfig? auth = null,
+        Dictionary<string, string>? defaultHeaders = null)
+    {
+        var session = new ApiSession
+        {
+            Name = name,
+            BaseUrl = baseUrl.TrimEnd('/'),
+            Auth = auth,
+            DefaultHeaders = defaultHeaders ?? new(),
+            Created = DateTime.UtcNow,
+        };
+
+        _sessions[name] = session;
+        return session;
+    }
+
+    /// <summary>
+    /// Retrieves a session by name, or null if not found.
+    /// </summary>
+    public ApiSession? GetSession(string name)
+    {
+        return _sessions.TryGetValue(name, out var session) ? session : null;
+    }
+
+    /// <summary>
+    /// Returns all stored sessions.
+    /// </summary>
+    public List<ApiSession> GetAllSessions()
+    {
+        return _sessions.Values.ToList();
+    }
+
+    /// <summary>
+    /// Removes a session by name. Returns true if found and removed.
+    /// </summary>
+    public bool RemoveSession(string name)
+    {
+        var removed = _sessions.TryRemove(name, out _);
+        if (removed && string.Equals(_activeSessionName, name, StringComparison.OrdinalIgnoreCase))
+            _activeSessionName = null;
+        return removed;
+    }
+
+    /// <summary>
+    /// Sets the active (default) session by name. Returns false if the session does not exist.
+    /// </summary>
+    public bool SetActiveSession(string name)
+    {
+        if (!_sessions.ContainsKey(name))
+            return false;
+        _activeSessionName = name;
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the currently active session, or null if none is set.
+    /// </summary>
+    public ApiSession? GetActiveSession()
+    {
+        if (_activeSessionName is null)
+            return null;
+        return _sessions.TryGetValue(_activeSessionName, out var session) ? session : null;
+    }
+
+    /// <summary>
+    /// Sends an HTTP request with timing capture, auth, and header merging.
+    /// Returns an error ApiResponse on failure rather than throwing.
+    /// </summary>
+    public async Task<ApiResponse> SendAsync(ApiRequest request, CancellationToken ct = default)
+    {
+        var totalStopwatch = Stopwatch.StartNew();
+
+        // Resolve session
+        var sessionName = request.SessionName ?? _activeSessionName;
+        ApiSession? session = null;
+        if (sessionName is not null)
+            _sessions.TryGetValue(sessionName, out session);
+
+        // Build the full URI
+        var uri = ResolveUri(request.Uri, session);
+        if (uri is null)
+        {
+            return CreateErrorResponse(request, 0, "Invalid URI: cannot resolve request URI");
+        }
+
+        // Append API key to query string if needed
+        if (session?.Auth is { Strategy: ApiAuthStrategy.ApiKey, ApiKeyLocation: ApiKeyLocation.Query } auth
+            && auth.ApiKeyName is not null && auth.ApiKeyValue is not null)
+        {
+            var uriBuilder = new UriBuilder(uri);
+            var separator = string.IsNullOrEmpty(uriBuilder.Query) ? "" : "&";
+            uriBuilder.Query = uriBuilder.Query.TrimStart('?') + separator +
+                Uri.EscapeDataString(auth.ApiKeyName) + "=" +
+                Uri.EscapeDataString(auth.ApiKeyValue);
+            uri = uriBuilder.Uri;
+        }
+
+        // Build the HttpRequestMessage
+        using var httpRequest = new HttpRequestMessage(new HttpMethod(request.Method), uri);
+
+        // Apply session default headers first, then request headers (request wins on conflict)
+        if (session is not null)
+        {
+            foreach (var (key, value) in session.DefaultHeaders)
+                httpRequest.Headers.TryAddWithoutValidation(key, value);
+        }
+
+        foreach (var (key, value) in request.Headers)
+            httpRequest.Headers.TryAddWithoutValidation(key, value);
+
+        // Apply authentication
+        if (session?.Auth is not null)
+            ApplyAuth(httpRequest, session.Auth);
+
+        // Apply body
+        if (request.Body is not null)
+        {
+            var contentType = request.ContentType ?? "application/json";
+            httpRequest.Content = new StringContent(request.Body, Encoding.UTF8, contentType);
+        }
+
+        // Send and capture timing
+        try
+        {
+            var sendStopwatch = Stopwatch.StartNew();
+            using var httpResponse = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
+            var serverProcessingTime = sendStopwatch.Elapsed;
+
+            var downloadStopwatch = Stopwatch.StartNew();
+            var rawBody = await httpResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var contentDownloadTime = downloadStopwatch.Elapsed;
+
+            totalStopwatch.Stop();
+
+            var responseContentType = httpResponse.Content.Headers.ContentType?.MediaType;
+            var contentLength = httpResponse.Content.Headers.ContentLength;
+
+            // Collect response headers
+            var responseHeaders = new Dictionary<string, string>();
+            foreach (var header in httpResponse.Headers)
+                responseHeaders[header.Key] = string.Join(", ", header.Value);
+            foreach (var header in httpResponse.Content.Headers)
+                responseHeaders[header.Key] = string.Join(", ", header.Value);
+
+            // Auto-deserialize JSON body
+            object? body = rawBody;
+            if (responseContentType is not null &&
+                responseContentType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrEmpty(rawBody))
+            {
+                try
+                {
+                    body = JsonSerializer.Deserialize<JsonElement>(rawBody, JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    // Keep raw string as body
+                }
+            }
+
+            var timing = new ApiTimingInfo
+            {
+                ServerProcessing = serverProcessingTime,
+                ContentDownload = contentDownloadTime,
+                Total = totalStopwatch.Elapsed,
+            };
+
+            var response = new ApiResponse
+            {
+                StatusCode = (int)httpResponse.StatusCode,
+                StatusDescription = httpResponse.ReasonPhrase,
+                Headers = responseHeaders,
+                Body = body,
+                RawBody = rawBody,
+                ContentType = responseContentType,
+                ContentLength = contentLength,
+                Timing = timing,
+                Request = request,
+            };
+
+            AddToHistory(request, response);
+            return response;
+        }
+        catch (TaskCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw; // Let cancellation propagate
+        }
+        catch (Exception ex)
+        {
+            totalStopwatch.Stop();
+            var errorResponse = CreateErrorResponse(request, 0, ex.Message);
+            AddToHistory(request, errorResponse);
+            return errorResponse;
+        }
+    }
+
+    /// <summary>
+    /// Returns recent history entries, optionally limited to the last N.
+    /// </summary>
+    public List<ApiHistoryEntry> GetHistory(int? limit = null)
+    {
+        lock (_historyLock)
+        {
+            if (limit.HasValue && limit.Value > 0)
+                return _history.TakeLast(limit.Value).ToList();
+            return _history.ToList();
+        }
+    }
+
+    /// <summary>
+    /// Clears all history entries.
+    /// </summary>
+    public void ClearHistory()
+    {
+        lock (_historyLock)
+        {
+            _history.Clear();
+            _nextHistoryId = 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        _httpClient.Dispose();
+    }
+
+    private static Uri? ResolveUri(string requestUri, ApiSession? session)
+    {
+        // Absolute URI - use as-is
+        if (Uri.TryCreate(requestUri, UriKind.Absolute, out var absoluteUri))
+            return absoluteUri;
+
+        // Relative URI - prepend session base URL
+        if (session is null)
+            return null;
+
+        var baseUrl = session.BaseUrl;
+        var relative = requestUri.TrimStart('/');
+        return Uri.TryCreate($"{baseUrl}/{relative}", UriKind.Absolute, out var combined)
+            ? combined
+            : null;
+    }
+
+    private static void ApplyAuth(HttpRequestMessage request, ApiAuthConfig auth)
+    {
+        switch (auth.Strategy)
+        {
+            case ApiAuthStrategy.Bearer when auth.Token is not null:
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.Token);
+                break;
+
+            case ApiAuthStrategy.Basic when auth.Username is not null && auth.Password is not null:
+                var credentials = Convert.ToBase64String(
+                    Encoding.UTF8.GetBytes($"{auth.Username}:{auth.Password}"));
+                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", credentials);
+                break;
+
+            case ApiAuthStrategy.ApiKey when auth.ApiKeyName is not null && auth.ApiKeyValue is not null:
+                if (auth.ApiKeyLocation == ApiKeyLocation.Header)
+                    request.Headers.TryAddWithoutValidation(auth.ApiKeyName, auth.ApiKeyValue);
+                // Query location is handled in SendAsync before HttpRequestMessage creation
+                break;
+        }
+    }
+
+    private void AddToHistory(ApiRequest request, ApiResponse response)
+    {
+        lock (_historyLock)
+        {
+            var entry = new ApiHistoryEntry
+            {
+                Id = _nextHistoryId++,
+                Timestamp = DateTime.UtcNow,
+                Request = request,
+                Response = response,
+            };
+
+            if (_history.Count >= MaxHistoryEntries)
+                _history.RemoveAt(0);
+
+            _history.Add(entry);
+        }
+    }
+
+    private static ApiResponse CreateErrorResponse(ApiRequest request, int statusCode, string error)
+    {
+        return new ApiResponse
+        {
+            StatusCode = statusCode,
+            StatusDescription = error,
+            Request = request,
+        };
+    }
+}

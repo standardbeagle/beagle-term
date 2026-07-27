@@ -1,0 +1,205 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Capabilities;
+
+/// <summary>
+/// Sentinel tests for the RPC error-disclosure fix. Each ingress (File / FileTree / Process /
+/// Copilot handlers plus the top-level dispatcher catch) must map faults to a stable, opaque
+/// public message — raw host/IO detail (absolute paths, exception text) stays server-side only.
+/// Mirrors the allowlisted-error pattern already proven in <c>GitRpcHandlerTests</c> /
+/// <c>DbRpcHandler</c>: inject a sensitive marker through a fault and assert the serialized
+/// public error is opaque and excludes it.
+/// </summary>
+public sealed class RpcErrorDisclosureTests
+{
+    private const string OpaqueInternal = "Internal error";
+
+    // --- file.* -------------------------------------------------------------
+
+    [Theory]
+    [InlineData("file.read")]
+    [InlineData("file.write")]
+    [InlineData("file.serve")]
+    public async Task FileHandlers_DoNotDiscloseExceptionDetail(string method)
+    {
+        const string secret = "__FILE_SENTINEL_a1b2__";
+        var handler = new FileRpcHandler();
+
+        // A `..` segment makes ResolveRemotePath (inside the try) throw ArgumentException whose
+        // message embeds the caller path — the exact shape a host IOException would take through
+        // the same generic catch. The public error must not carry it.
+        var response = await DispatchAsync(handler, method,
+            $$"""{"path":"../{{secret}}","content":""}""");
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // --- filetree.* ---------------------------------------------------------
+
+    [Fact]
+    public async Task FileTreeList_DoesNotEchoCallerPath()
+    {
+        const string secret = "__FILETREE_LIST_SENTINEL__";
+        var handler = new FileTreeRpcHandler();
+
+        var response = await DispatchAsync(handler, "filetree.list",
+            $$"""{"path":"/{{secret}}/missing","depth":1}""",
+            () => handler.WaitForInFlightAsync());
+
+        var error = response.GetProperty("error");
+        Assert.Equal("Not a directory", error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FileTreeWatch_DoesNotEchoCallerPath()
+    {
+        const string secret = "__FILETREE_WATCH_SENTINEL__";
+        using var handler = new FileTreeRpcHandler();
+
+        var response = await DispatchAsync(handler, "filetree.watch",
+            $$"""{"path":"/{{secret}}/missing"}""");
+
+        var error = response.GetProperty("error");
+        Assert.Equal("Not a directory", error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // --- process.* ----------------------------------------------------------
+
+    [Fact]
+    public async Task ProcessRun_DoesNotDiscloseStartFailureDetail()
+    {
+        var handler = new ProcessRpcHandler(
+            new ConcurrentDictionary<string, SessionManagerInstance>(),
+            new ConcurrentDictionary<string, ServerClient>());
+
+        // A valid-named but nonexistent executable makes Process.Start throw; the raw Win32/IO
+        // message (host-specific) must never reach the client.
+        var response = await DispatchAsync(handler, "process.run",
+            """{"command":"beagleterm_nonexistent_exe_zzz","arguments":""}""");
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+    }
+
+    // --- copilot.* ----------------------------------------------------------
+
+    [Fact]
+    public async Task CopilotSend_DoesNotDiscloseExceptionDetail()
+    {
+        const string secret = "__COPILOT_SEND_SENTINEL__";
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedNullSessionForTest(secret);
+
+        // HandleSend throws InvalidOperationException("Session {id} not initialized") for a
+        // wrapper with no live SDK session — the message embeds the sessionId marker.
+        var response = await DispatchAsync(handler, "copilot.send",
+            $$"""{"sessionId":"{{secret}}","content":"x"}""");
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // --- ai.* ---------------------------------------------------------------
+
+    [Fact]
+    public async Task AiCreate_DoesNotDiscloseExceptionDetail()
+    {
+        const string secret = "/home/__AI_CREATE_SENTINEL__/spawn-fail";
+        using var aiManager = new AiSessionManager();
+        var handler = new AiRpcHandler(aiManager, new ConcurrentDictionary<string, ServerClient>())
+        {
+            // Force the generic-catch path (the ingress that leaked raw host/process detail) with a
+            // marker embedded in the fault — the shape a Win32/process-start failure would take.
+            CreateFaultHookForTest = () => throw new InvalidOperationException($"boom {secret}"),
+        };
+
+        var response = await DispatchAsync(handler, "ai.create",
+            """{"sessionId":"s1","command":"claude"}""");
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // --- net.* --------------------------------------------------------------
+
+    [Fact]
+    public async Task NetListeners_DoesNotDiscloseExceptionDetail()
+    {
+        const string secret = "/proc/__NET_LISTENERS_SENTINEL__/ss";
+        var handler = new NetRpcHandler
+        {
+            // A snapshot/write fault (host-derived detail) must not reach the client.
+            ListenersFaultHookForTest = () => throw new InvalidOperationException($"boom {secret}"),
+        };
+
+        var response = await DispatchAsync(handler, "net.listeners", "{}");
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // --- top-level dispatcher catch ----------------------------------------
+
+    [Fact]
+    public async Task Dispatcher_TopLevelCatch_DoesNotDiscloseExceptionDetail()
+    {
+        const string secret = "/home/__DISPATCH_SENTINEL__/private";
+        var server = new BeagleTerm.SessionServer.SessionServer();
+
+        var output = new MemoryStream();
+        var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+        client.SetAuthenticated();
+
+        // Force a handler fault through the real DispatchAsync so the top-level safety-net catch runs.
+        server.DispatchFaultHookForTest = _ => throw new InvalidOperationException($"boom {secret}");
+
+        var request = JsonRpcProtocol.TryParseRequest(
+            """{"jsonrpc":"2.0","id":1,"method":"health"}""")!;
+        await server.DispatchAsync(client, request, CancellationToken.None);
+
+        var response = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement;
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    // --- harness ------------------------------------------------------------
+
+    private static async Task<JsonElement> DispatchAsync(IRpcHandler handler, string method,
+        string rawParams, Func<Task>? afterDispatch = null)
+    {
+        var output = new MemoryStream();
+        var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+
+        var requestJson =
+            $$"""{"jsonrpc":"2.0","id":1,"method":{{JsonSerializer.Serialize(method)}},"params":{{rawParams}}}""";
+        var request = JsonRpcProtocol.TryParseRequest(requestJson)!;
+
+        await handler.HandleAsync(method, client, request, CancellationToken.None);
+        if (afterDispatch is not null) await afterDispatch();
+
+        return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement.Clone();
+    }
+}

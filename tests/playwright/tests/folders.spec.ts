@@ -1,0 +1,176 @@
+import type { BrowserContext, Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import {
+  gotoApp, waitForSession, resetAppState,
+  textarea, executionOutput, runCommand, checkSshFixture,
+  focusXterm,
+  PS_TEMP_DIR, PS_HOME_DIR, PS_ROOT_DIR, isWindows,
+} from '../fixtures';
+
+// ── Directory navigation ────────────────────────────────────────────────────
+
+test.describe('Directory navigation', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeEach(async ({ localPage }) => {
+    await resetAppState(localPage);
+  });
+
+  test('cd $HOME; Get-Location shows home path', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${PS_HOME_DIR}; (Get-Location).Path`);
+    await expect(executionOutput(page)).toBeVisible({ timeout: 15_000 });
+    const text = await executionOutput(page).textContent();
+    expect(text?.trim()).toMatch(/[/\\]/);
+  });
+
+  test('cd to root; Get-Location shows root', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${PS_ROOT_DIR}; (Get-Location).Path`);
+    await expect(executionOutput(page)).toBeVisible({ timeout: 15_000 });
+    const text = await executionOutput(page).textContent();
+    expect(text?.trim()).toMatch(/^[/\\]|^[A-Z]:\\/m);
+  });
+
+  test('cd ..; Get-Location goes up one level', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${PS_TEMP_DIR}`);
+    await runCommand(page, 'cd ..; (Get-Location).Path');
+    const text = (await executionOutput(page).last().textContent()) ?? '';
+    expect(text.trim()).not.toMatch(/[/\\]tmp$/i);
+  });
+
+  test('ls after cd shows contents of new directory', async ({ localPage: page }) => {
+    const setup = `$d = Join-Path ${PS_TEMP_DIR} 'beagle-e2e-ls'; New-Item -ItemType Directory -Path $d -Force | Out-Null; New-Item -ItemType File -Path (Join-Path $d 'probe.txt') -Force | Out-Null`;
+    await runCommand(page, setup);
+    await runCommand(page, `cd (Join-Path ${PS_TEMP_DIR} 'beagle-e2e-ls'); ls`);
+    await expect(executionOutput(page).first()).toBeVisible({ timeout: 15_000 });
+    await runCommand(page, `Remove-Item -Path (Join-Path ${PS_TEMP_DIR} 'beagle-e2e-ls') -Recurse -Force -ErrorAction SilentlyContinue`);
+  });
+});
+
+// ── Cross-connection folder tests ───────────────────────────────────────────
+// Each test gets its own context+page to avoid session exhaustion when running
+// late in the full suite. Previous approach shared a single session across all
+// tests in the file, which became unresponsive after ~80 prior tests.
+
+test.describe('Cross-connection folder tests', () => {
+  test('Local: cd to home parent and list shows contents', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await waitForSession(page, '/?auto-session');
+      await runCommand(page, `cd (Split-Path ${PS_HOME_DIR}); ls`);
+      await expect(executionOutput(page).first()).toBeVisible({ timeout: 15_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('SSH: cd to remote home and list shows contents', async ({ browser }) => {
+    const sshAvailable = await checkSshFixture();
+    test.skip(!sshAvailable, 'SSH fixture not available (run tests/playwright/fixtures/ssh/setup.sh)');
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await waitForSession(page, '/?auto-session');
+      await runCommand(
+        page,
+        'sshpass -p testpass ssh -o StrictHostKeyChecking=no -p 2232 testuser@localhost "cd ~ && ls -la"'
+      );
+      const output = executionOutput(page).last();
+      await expect(output).toBeVisible({ timeout: 15_000 });
+      const text = await output.textContent();
+      expect(text?.trim()).not.toBe('');
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('WSL: cd to /home and list shows Linux users', async ({ browser }) => {
+    test.skip(process.platform !== 'win32', 'WSL only available on Windows');
+
+    let wslAvailable = false;
+    try {
+      const { execSync } = await import('child_process');
+      execSync('wsl -l -q', { stdio: 'ignore' });
+      wslAvailable = true;
+    } catch { }
+    test.skip(!wslAvailable, 'WSL not available or no distros installed');
+
+    // wsl.exe is a native Application on Windows — the backend routes it to PTY
+    // mode (not PS execution). Use the PTY layer to interact with it.
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await waitForSession(page, '/?auto-session');
+      await textarea(page).fill('wsl bash');
+      await textarea(page).press('Enter');
+
+      const pty = page.locator('.pty-terminal .xterm');
+      await expect(pty).toBeVisible({ timeout: 20_000 });
+      await expect(pty).toContainText('$', { timeout: 15_000 });
+
+      await focusXterm(page);
+      await page.keyboard.type('cd /home && ls\n');
+      await expect(pty).toContainText('/home', { timeout: 10_000 });
+
+      await page.keyboard.type('exit\n');
+      await expect(page.locator('.pty-layer')).toBeHidden({ timeout: 15_000 });
+    } finally {
+      await context.close();
+    }
+  });
+});
+
+// ── Path persistence ────────────────────────────────────────────────────────
+
+test.describe('Path persistence', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  test.beforeEach(async ({ localPage }) => {
+    await resetAppState(localPage);
+  });
+
+  test('Command in subdirectory works correctly', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${PS_TEMP_DIR}; (Get-Location).Path`);
+    await expect(executionOutput(page)).toContainText(/(tmp|temp)/i, {
+      timeout: 15_000,
+    });
+  });
+
+  test('Relative paths resolve correctly', async ({ localPage: page }) => {
+    const testDir = 'test-beagle-e2e';
+    await runCommand(
+      page,
+      `cd ${PS_TEMP_DIR}; New-Item -ItemType Directory -Path ${testDir} -Force | Out-Null; cd ${testDir}; (Get-Location).Path`,
+    );
+    await expect(executionOutput(page)).toContainText(testDir, {
+      timeout: 15_000,
+    });
+    await runCommand(
+      page,
+      `cd ${PS_ROOT_DIR}; Remove-Item -Path (Join-Path ${PS_TEMP_DIR} '${testDir}') -Recurse -Force -ErrorAction SilentlyContinue`,
+    );
+  });
+
+  test('Absolute paths work', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${PS_TEMP_DIR}; (Get-Location).Path`);
+    await expect(executionOutput(page)).toContainText(/(tmp|temp)/i, {
+      timeout: 15_000,
+    });
+  });
+
+  test('Multiple cd commands maintain state', async ({ localPage: page }) => {
+    await runCommand(page, `cd ${PS_TEMP_DIR}; (Get-Location).Path`);
+    await expect(executionOutput(page)).toContainText(/(tmp|temp)/i, {
+      timeout: 15_000,
+    });
+
+    await runCommand(page, `cd ${PS_HOME_DIR}; (Get-Location).Path`);
+    const homeText = (await executionOutput(page).last().textContent()) ?? '';
+    expect(homeText).toMatch(/[/\\]/);
+
+    await runCommand(page, `cd ${PS_ROOT_DIR}; (Get-Location).Path`);
+    const rootText = (await executionOutput(page).last().textContent()) ?? '';
+    expect(rootText.trim()).toMatch(/^[/\\]|^[A-Z]:\\/m);
+  });
+});

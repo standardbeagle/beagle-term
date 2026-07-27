@@ -1,0 +1,821 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const handlers = new Map<string, Set<(payload: unknown) => void>>();
+
+vi.mock('$lib/stores/messages', () => ({
+  send: vi.fn(),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  })
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+let nextAnimationFrameId = 1;
+const animationFrameQueue = new Map<number, FrameRequestCallback>();
+
+vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+  const id = nextAnimationFrameId++;
+  animationFrameQueue.set(id, cb);
+  return id;
+}));
+vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => {
+  animationFrameQueue.delete(id);
+}));
+
+function pumpAnimationFrame(timestamp = 0): void {
+  const callbacks = [...animationFrameQueue.values()];
+  animationFrameQueue.clear();
+  callbacks.forEach((callback) => callback(timestamp));
+}
+
+function emit(type: string, payload: unknown) {
+  const set = handlers.get(type);
+  if (set) set.forEach((h) => h(payload));
+}
+
+import { send } from '$lib/stores/messages';
+import { createExecutionActions } from './execution-actions.svelte';
+import type { DesktopContext, TabState } from './desktop-shared';
+import { createDefaultTabState } from './desktop-shared';
+import type { Execution } from '$lib/types';
+import type { Desktop } from '$lib/types/desktop';
+
+const mockSend = send as ReturnType<typeof vi.fn>;
+
+function createMockContext(): DesktopContext & { processStates: Map<string, TabState>; executionProcessMap: Map<string, string> } {
+  const processStates = new Map<string, TabState>();
+  const executionProcessMap = new Map<string, string>();
+  const desktops: Desktop[] = [];
+
+  return {
+    processStates,
+    executionProcessMap,
+    getDesktops: () => desktops,
+    setDesktops: (d) => { desktops.length = 0; desktops.push(...d); },
+    getActiveDesktopId: () => desktops[0]?.id ?? null,
+    setActiveDesktopId: () => {},
+    getActiveDesktop: () => desktops[0],
+    updateDesktop: () => {},
+    updateProcess: () => {},
+    removeProcess: () => {},
+    addProcess: () => {},
+    setForeground: () => {},
+    getProcessState: (id) => processStates.get(id),
+    updateProcessState: (id, updater) => {
+      const state = processStates.get(id);
+      if (!state) return;
+      updater(state);
+    },
+    initProcessState: (id) => {
+      if (!processStates.has(id)) processStates.set(id, createDefaultTabState());
+    },
+    hasProcessStates: () => processStates.size > 0,
+    processStateEntries: () => processStates.entries(),
+    getDesktopUnreadCount: () => 0,
+    clearDesktopUnread: () => {},
+    incrementDesktopUnread: () => {},
+    getForegroundProcessId: () => null,
+    getActiveSessionId: () => null,
+    getExecutionProcess: (id) => executionProcessMap.get(id),
+    setExecutionProcess: (execId, procId) => executionProcessMap.set(execId, procId),
+    deleteExecutionProcess: (id) => executionProcessMap.delete(id),
+    registerInlinePtyCorrelation: () => {},
+    consumeInlinePtyCorrelation: () => false,
+    persistDesktops: () => {},
+    findDesktopIdByProcessId: () => undefined,
+    appendOutputToExecution: (processId, executionId, items) => {
+      const state = processStates.get(processId);
+      if (!state) return;
+      const exec = state.executions.find(e => e.id === executionId);
+      if (!exec) return;
+      exec.outputs.push(...items);
+    },
+    findProcessBySessionId: () => undefined,
+    findProcessBySessionManagerId: () => undefined
+  };
+}
+
+describe('sm:* execution pipeline handlers', () => {
+  let ctx: ReturnType<typeof createMockContext>;
+  let actions: ReturnType<typeof createExecutionActions>;
+  let unsubs: (() => void)[];
+  const processId = 'proc-1';
+
+  beforeEach(() => {
+    handlers.clear();
+    animationFrameQueue.clear();
+    vi.mocked(requestAnimationFrame).mockClear();
+    vi.mocked(cancelAnimationFrame).mockClear();
+
+    ctx = createMockContext();
+    ctx.processStates.set(processId, createDefaultTabState());
+
+    actions = createExecutionActions(ctx);
+    unsubs = actions.subscribeTerminalEvents();
+  });
+
+  function wireExecution(executionId: string): void {
+    ctx.executionProcessMap.set(executionId, processId);
+    const state = ctx.processStates.get(processId)!;
+    const exec: Execution = {
+      id: executionId,
+      command: 'Get-Process',
+      sessionId: 'sess-1',
+      startTime: new Date(),
+      outputs: []
+    };
+    state.executions.push(exec);
+    state.activeExecutionIds.push(executionId);
+  }
+
+  function getExecution(executionId: string): Execution | undefined {
+    return ctx.processStates.get(processId)?.executions.find(e => e.id === executionId);
+  }
+
+  it('sm:output appends text output to the matching execution', () => {
+    const executionId = 'exec-1';
+    wireExecution(executionId);
+
+    emit('sm:output', {
+      sessionId: 'sm-1',
+      executionId,
+      output: { content: 'hello world', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    pumpAnimationFrame();
+
+    const exec = getExecution(executionId);
+    expect(exec).toBeDefined();
+    expect(exec!.outputs).toHaveLength(1);
+    expect(exec!.outputs[0].type).toBe('text');
+    if (exec!.outputs[0].type === 'text') {
+      expect(exec!.outputs[0].block.content).toBe('hello world');
+    }
+  });
+
+  it('sm:object appends object output to the matching execution', () => {
+    const executionId = 'exec-2';
+    wireExecution(executionId);
+
+    const objData = { __BeagleWidget: 'CodeGrid', columns: ['Name'], rows: [['foo']] };
+    emit('sm:object', {
+      sessionId: 'sm-1',
+      executionId,
+      data: objData
+    });
+    pumpAnimationFrame();
+
+    const exec = getExecution(executionId);
+    expect(exec).toBeDefined();
+    expect(exec!.outputs).toHaveLength(1);
+    expect(exec!.outputs[0].type).toBe('object');
+    if (exec!.outputs[0].type === 'object') {
+      expect(exec!.outputs[0].data).toEqual(objData);
+    }
+  });
+
+  it('sm:complete marks execution as done with exit code', () => {
+    const executionId = 'exec-3';
+    wireExecution(executionId);
+
+    emit('sm:complete', {
+      sessionId: 'sm-1',
+      executionId,
+      exitCode: 0,
+      cwd: '/home/user'
+    });
+
+    const exec = getExecution(executionId);
+    expect(exec).toBeDefined();
+    expect(exec!.endTime).toBeDefined();
+    expect(exec!.exitCode).toBe(0);
+
+    const state = ctx.processStates.get(processId)!;
+    expect(state.activeExecutionIds).not.toContain(executionId);
+  });
+
+  it('sm:complete removes execution from process tracking', () => {
+    const executionId = 'exec-4';
+    wireExecution(executionId);
+
+    emit('sm:complete', {
+      sessionId: 'sm-1',
+      executionId,
+      exitCode: 0
+    });
+
+    expect(ctx.executionProcessMap.has(executionId)).toBe(false);
+  });
+
+  it('sm:complete refreshes command history so ArrowUp can recall the command', () => {
+    // The legacy terminal:complete path requested history; sm:complete did not, so once
+    // execution moved to the daemon `state.history` stayed empty and ArrowUp recalled nothing.
+    const executionId = 'exec-history-refresh';
+    wireExecution(executionId);
+    ctx.setDesktops([
+      {
+        id: 'desktop-1',
+        name: 'D1',
+        processes: [{ id: processId, sessionId: 'sess-1' }]
+      } as never
+    ]);
+    mockSend.mockClear();
+
+    emit('sm:complete', { sessionId: 'sm-1', executionId, exitCode: 0 });
+
+    expect(mockSend).toHaveBeenCalledWith('getHistory', { sessionId: 'sess-1' });
+  });
+
+  it('sm:exec:error appends error output to the matching execution', () => {
+    const executionId = 'exec-5';
+    wireExecution(executionId);
+
+    emit('sm:exec:error', {
+      sessionId: 'sm-1',
+      executionId,
+      error: 'Command not found'
+    });
+    pumpAnimationFrame();
+
+    const exec = getExecution(executionId);
+    expect(exec).toBeDefined();
+    expect(exec!.outputs).toHaveLength(1);
+    expect(exec!.outputs[0].type).toBe('error');
+    if (exec!.outputs[0].type === 'error') {
+      expect(exec!.outputs[0].message).toBe('Command not found');
+    }
+  });
+
+  it('sm:output with unknown executionId is silently ignored', () => {
+    emit('sm:output', {
+      sessionId: 'sm-1',
+      executionId: 'nonexistent',
+      output: { content: 'ignored', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+
+    const state = ctx.processStates.get(processId)!;
+    expect(state.executions).toHaveLength(0);
+  });
+
+  it('sm:complete with unknown executionId is silently ignored', () => {
+    emit('sm:complete', {
+      sessionId: 'sm-1',
+      executionId: 'nonexistent',
+      exitCode: 0
+    });
+
+    // No crash, no state mutation
+    expect(ctx.processStates.get(processId)!.executions).toHaveLength(0);
+  });
+
+  it('multiple sm:output messages accumulate on the same execution', () => {
+    const executionId = 'exec-multi';
+    wireExecution(executionId);
+
+    emit('sm:output', {
+      sessionId: 'sm-1',
+      executionId,
+      output: { content: 'line 1', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    emit('sm:output', {
+      sessionId: 'sm-1',
+      executionId,
+      output: { content: 'line 2', stream: 'stderr', timestamp: new Date().toISOString() }
+    });
+    pumpAnimationFrame();
+
+    const exec = getExecution(executionId);
+    expect(exec).toBeDefined();
+    expect(exec!.outputs).toHaveLength(2);
+    expect(exec!.outputs[0].type).toBe('text');
+    expect(exec!.outputs[1].type).toBe('text');
+  });
+
+  it('coalesces a burst of output into one append on the next animation frame', () => {
+    const executionId = 'exec-coalesced';
+    wireExecution(executionId);
+    const append = vi.spyOn(ctx, 'appendOutputToExecution');
+
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'one', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    emit('sm:object', { sessionId: 'sm-1', executionId, data: { value: 2 } });
+
+    expect(append).not.toHaveBeenCalled();
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+
+    pumpAnimationFrame();
+
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledWith(processId, executionId, [
+      expect.objectContaining({ type: 'text' }),
+      expect.objectContaining({ type: 'object', data: { value: 2 } })
+    ]);
+  });
+
+  it('flushes buffered output before completing an execution', () => {
+    const executionId = 'exec-flush-complete';
+    wireExecution(executionId);
+
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'last line', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    emit('sm:complete', { sessionId: 'sm-1', executionId, exitCode: 0 });
+
+    const exec = getExecution(executionId)!;
+    expect(exec.outputs).toHaveLength(1);
+    expect(exec.endTime).toBeDefined();
+    expect(exec.exitCode).toBe(0);
+
+    pumpAnimationFrame();
+    expect(exec.outputs).toHaveLength(1);
+  });
+
+  it('cancels the pending frame and drops buffered output on teardown', () => {
+    const executionId = 'exec-teardown';
+    wireExecution(executionId);
+
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'discard me', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    unsubs.forEach((unsubscribe) => unsubscribe());
+
+    expect(cancelAnimationFrame).toHaveBeenCalledTimes(1);
+    expect(animationFrameQueue.size).toBe(0);
+    pumpAnimationFrame();
+    expect(getExecution(executionId)!.outputs).toHaveLength(0);
+  });
+
+  it('sm:complete with nonzero exit code sets the correct exitCode', () => {
+    const executionId = 'exec-fail';
+    wireExecution(executionId);
+
+    emit('sm:complete', {
+      sessionId: 'sm-1',
+      executionId,
+      exitCode: 1,
+      cwd: '/home/user'
+    });
+
+    const exec = getExecution(executionId);
+    expect(exec).toBeDefined();
+    expect(exec!.exitCode).toBe(1);
+    expect(exec!.endTime).toBeDefined();
+  });
+});
+
+describe('execute() routes to sm:exec or execute based on sessionManagerId', () => {
+  const processId = 'proc-1';
+  const desktopId = 'desktop-1';
+
+  function setup(opts: { sessionId: string; sessionManagerId?: string }) {
+    handlers.clear();
+    mockSend.mockClear();
+
+    const desktop: Desktop = {
+      id: desktopId,
+      name: 'Test',
+      processes: [{
+        id: processId,
+        sessionId: opts.sessionId,
+        sessionManagerId: opts.sessionManagerId,
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: processId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    };
+
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    ctx.processStates.set(processId, createDefaultTabState());
+
+    // Override getForegroundProcessId to return our process
+    ctx.getForegroundProcessId = () => processId;
+    ctx.getActiveDesktop = () => desktop;
+
+    const actions = createExecutionActions(ctx);
+    actions.subscribeTerminalEvents();
+    return { ctx, actions };
+  }
+
+  it('sends sm:exec when process has sessionManagerId', () => {
+    const { ctx } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    const actions = createExecutionActions(ctx);
+    actions.execute('Get-Process');
+
+    expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({
+      sessionManagerId: 'sm-1',
+      command: 'Get-Process'
+    }));
+    expect(mockSend).not.toHaveBeenCalledWith('execute', expect.anything());
+  });
+
+  it('includes executionId in sm:exec payload', () => {
+    const { ctx } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    const actions = createExecutionActions(ctx);
+    actions.execute('Get-Process');
+
+    const call = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec');
+    expect(call).toBeDefined();
+    expect(call![1].executionId).toMatch(/^pending-/);
+  });
+
+  it('includes bashMode in sm:exec payload', () => {
+    const { ctx } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    const actions = createExecutionActions(ctx);
+    actions.execute('ls -la', false);
+
+    expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({
+      command: 'ls -la',
+      bashMode: false
+    }));
+  });
+
+  it('throws when process has no sessionManagerId', () => {
+    const { ctx } = setup({ sessionId: 'sess-1' });
+    const actions = createExecutionActions(ctx);
+
+    expect(() => actions.execute('Get-Process')).toThrow(
+      'Process proc-1 has no sessionManagerId'
+    );
+  });
+
+  it('executionId in sm:exec matches the pending execution in process state', () => {
+    const { ctx } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    const actions = createExecutionActions(ctx);
+    actions.execute('Get-Process');
+
+    const call = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec');
+    const sentExecutionId = call![1].executionId;
+
+    const state = ctx.processStates.get(processId)!;
+    expect(state.executions).toHaveLength(1);
+    expect(state.executions[0].id).toBe(sentExecutionId);
+    expect(state.pendingCommandQueue).toContain(sentExecutionId);
+  });
+});
+
+describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () => {
+  const processId = 'proc-1';
+  const desktopId = 'desktop-1';
+
+  function setup(opts: { sessionId: string; sessionManagerId?: string }) {
+    handlers.clear();
+    mockSend.mockClear();
+
+    const desktop: Desktop = {
+      id: desktopId,
+      name: 'Test',
+      processes: [{
+        id: processId,
+        sessionId: opts.sessionId,
+        sessionManagerId: opts.sessionManagerId,
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: processId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    };
+
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    const tabState = createDefaultTabState();
+    tabState.activeExecutionIds.push('exec-active');
+    ctx.processStates.set(processId, tabState);
+
+    ctx.getForegroundProcessId = () => processId;
+    ctx.getActiveDesktop = () => desktop;
+
+    const actions = createExecutionActions(ctx);
+    actions.subscribeTerminalEvents();
+    return { ctx, actions };
+  }
+
+  it('sends sm:cancel with sessionManagerId and executionId', () => {
+    const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    actions.cancel();
+
+    expect(mockSend).toHaveBeenCalledWith('sm:cancel', {
+      sessionManagerId: 'sm-1',
+      executionId: 'exec-active'
+    });
+    expect(mockSend).not.toHaveBeenCalledWith('cancel', expect.anything());
+  });
+
+  it('throws when process has no sessionManagerId', () => {
+    const { actions } = setup({ sessionId: 'sess-1' });
+
+    expect(() => actions.cancel()).toThrow(
+      'Process proc-1 has no sessionManagerId'
+    );
+  });
+});
+
+describe('sm:exec:started handler', () => {
+  const processId = 'proc-1';
+  const desktopId = 'desktop-1';
+
+  function setup() {
+    handlers.clear();
+    mockSend.mockClear();
+
+    const desktop: Desktop = {
+      id: desktopId,
+      name: 'Test',
+      processes: [{
+        id: processId,
+        sessionId: 'sess-1',
+        sessionManagerId: 'sm-1',
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: processId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    };
+
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    ctx.processStates.set(processId, createDefaultTabState());
+
+    ctx.getForegroundProcessId = () => processId;
+    ctx.getActiveDesktop = () => desktop;
+    ctx.findProcessBySessionManagerId = (smId: string) => {
+      const d = ctx.getDesktops().find(d => d.processes.some(p => p.sessionManagerId === smId));
+      if (!d) return undefined;
+      const p = d.processes.find(p => p.sessionManagerId === smId);
+      if (!p) return undefined;
+      return { desktopId: d.id, processId: p.id };
+    };
+
+    const actions = createExecutionActions(ctx);
+    actions.subscribeTerminalEvents();
+    return { ctx, actions };
+  }
+
+  it('remaps pending execution to server executionId', () => {
+    const { ctx, actions } = setup();
+    actions.execute('Get-Process');
+
+    const smExecCall = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec');
+    const pendingId = smExecCall![1].executionId;
+
+    const serverExecId = 'server-exec-abc';
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: serverExecId });
+
+    const state = ctx.processStates.get(processId)!;
+    const exec = state.executions.find(e => e.id === serverExecId);
+    expect(exec).toBeDefined();
+    expect(exec!.command).toBe('Get-Process');
+
+    // Pending id should no longer exist
+    const oldExec = state.executions.find(e => e.id === pendingId);
+    expect(oldExec).toBeUndefined();
+
+    // Server executionId is in active list
+    expect(state.activeExecutionIds).toContain(serverExecId);
+  });
+
+  it('server executionId is tracked in execution-to-process map', () => {
+    const { ctx, actions } = setup();
+    actions.execute('ls');
+
+    const serverExecId = 'server-exec-xyz';
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: serverExecId });
+
+    expect(ctx.executionProcessMap.get(serverExecId)).toBe(processId);
+  });
+
+  it('subsequent sm:output routes to remapped execution', () => {
+    const { ctx, actions } = setup();
+    actions.execute('echo hello');
+
+    const serverExecId = 'server-exec-route';
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: serverExecId });
+
+    emit('sm:output', {
+      sessionId: 'sm-1',
+      executionId: serverExecId,
+      output: { content: 'hello', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    pumpAnimationFrame();
+
+    const state = ctx.processStates.get(processId)!;
+    const exec = state.executions.find(e => e.id === serverExecId);
+    expect(exec).toBeDefined();
+    expect(exec!.outputs).toHaveLength(1);
+    expect(exec!.outputs[0].type).toBe('text');
+  });
+});
+
+describe('sm:exec:started clientExecutionId routing', () => {
+  const processIdA = 'proc-a';
+  const processIdB = 'proc-b';
+  const desktopIdA = 'desktop-a';
+  const desktopIdB = 'desktop-b';
+
+  function setupTwoDesktops() {
+    handlers.clear();
+    mockSend.mockClear();
+
+    const makeDesktop = (dId: string, pId: string, smId: string): Desktop => ({
+      id: dId,
+      name: dId,
+      processes: [{
+        id: pId,
+        sessionId: 'sess-' + pId,
+        sessionManagerId: smId,
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: pId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    });
+
+    // Both processes share the same session manager id to simulate multi-tab scenario
+    const sharedSmId = 'sm-shared';
+    const ctx = createMockContext();
+    ctx.setDesktops([
+      makeDesktop(desktopIdA, processIdA, sharedSmId),
+      makeDesktop(desktopIdB, processIdB, sharedSmId),
+    ]);
+    ctx.processStates.set(processIdA, createDefaultTabState());
+    ctx.processStates.set(processIdB, createDefaultTabState());
+
+    ctx.findProcessBySessionManagerId = (smId: string) => {
+      const d = ctx.getDesktops().find(d => d.processes.some(p => p.sessionManagerId === smId));
+      if (!d) return undefined;
+      const p = d.processes.find(p => p.sessionManagerId === smId);
+      if (!p) return undefined;
+      return { desktopId: d.id, processId: p.id };
+    };
+
+    const actions = createExecutionActions(ctx);
+    actions.subscribeTerminalEvents();
+    return { ctx, actions, sharedSmId };
+  }
+
+  it('routes output to correct process using clientExecutionId when sessionManagerId is shared', () => {
+    const { ctx, sharedSmId } = setupTwoDesktops();
+
+    // Set up process B as the active foreground process
+    ctx.getForegroundProcessId = () => processIdB;
+    ctx.getActiveDesktop = () => ctx.getDesktops().find(d => d.id === desktopIdB)!;
+
+    const stateB = ctx.processStates.get(processIdB)!;
+    stateB.executions.push({
+      id: 'pending-b',
+      command: 'ls',
+      sessionId: 'sess-' + processIdB,
+      startTime: new Date(),
+      outputs: []
+    });
+    stateB.pendingCommandQueue.push('pending-b');
+    ctx.executionProcessMap.set('pending-b', processIdB);
+
+    // sm:exec:started arrives with clientExecutionId pointing to process B's pending
+    emit('sm:exec:started', {
+      sessionId: sharedSmId,
+      executionId: 'server-b-1',
+      clientExecutionId: 'pending-b'
+    });
+
+    // Output must go to process B, not A
+    expect(ctx.executionProcessMap.get('server-b-1')).toBe(processIdB);
+    expect(ctx.executionProcessMap.get('server-b-1')).not.toBe(processIdA);
+
+    const stateA = ctx.processStates.get(processIdA)!;
+    expect(stateA.executions.find(e => e.id === 'server-b-1')).toBeUndefined();
+    expect(stateB.executions.find(e => e.id === 'server-b-1')).toBeDefined();
+    expect(stateB.activeExecutionIds).toContain('server-b-1');
+  });
+});
+
+describe('createPtyExecution passes sessionManagerId', () => {
+  const processId = 'proc-pty';
+  const desktopId = 'desktop-pty';
+
+  function setup(opts: { sessionId: string; sessionManagerId?: string }) {
+    handlers.clear();
+    mockSend.mockClear();
+
+    const desktop: Desktop = {
+      id: desktopId,
+      name: 'PTY Test',
+      processes: [{
+        id: processId,
+        sessionId: opts.sessionId,
+        sessionManagerId: opts.sessionManagerId,
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: processId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    };
+
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    ctx.processStates.set(processId, createDefaultTabState());
+    ctx.getForegroundProcessId = () => processId;
+    ctx.getActiveSessionId = () => opts.sessionId;
+
+    const actions = createExecutionActions(ctx);
+    return { ctx, actions };
+  }
+
+  it('includes sessionManagerId in pty execution output when provided', () => {
+    const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-pty-1' });
+
+    const execId = actions.createPtyExecution('/x bash', {
+      command: 'bash',
+      args: [],
+      sessionManagerId: 'sm-pty-1'
+    });
+
+    expect(execId).toBeTruthy();
+    const state = ctx.processStates.get(processId)!;
+    const exec = state.executions.find(e => e.id === execId);
+    expect(exec).toBeDefined();
+    expect(exec!.outputs).toHaveLength(1);
+    const ptyOutput = exec!.outputs[0];
+    expect(ptyOutput.type).toBe('pty');
+    if (ptyOutput.type === 'pty') {
+      expect(ptyOutput.sessionManagerId).toBe('sm-pty-1');
+    }
+  });
+
+  it('omits sessionManagerId in pty output when not provided (fallback)', () => {
+    const { ctx, actions } = setup({ sessionId: 'sess-1' });
+
+    const execId = actions.createPtyExecution('/x bash', {
+      command: 'bash',
+      args: []
+    });
+
+    expect(execId).toBeTruthy();
+    const state = ctx.processStates.get(processId)!;
+    const exec = state.executions.find(e => e.id === execId);
+    const ptyOutput = exec!.outputs[0];
+    expect(ptyOutput.type).toBe('pty');
+    if (ptyOutput.type === 'pty') {
+      expect(ptyOutput.sessionManagerId).toBeUndefined();
+    }
+  });
+
+  it('preserves all pty output fields alongside sessionManagerId', () => {
+    const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+
+    const execId = actions.createPtyExecution('/x htop', {
+      command: 'htop',
+      args: ['--tree'],
+      host: 'wsl://Ubuntu',
+      psSessionId: 'ps-1',
+      sessionManagerId: 'sm-1'
+    });
+
+    const state = ctx.processStates.get(processId)!;
+    const exec = state.executions.find(e => e.id === execId);
+    const ptyOutput = exec!.outputs[0];
+    expect(ptyOutput.type).toBe('pty');
+    if (ptyOutput.type === 'pty') {
+      expect(ptyOutput.command).toBe('htop');
+      expect(ptyOutput.args).toEqual(['--tree']);
+      expect(ptyOutput.host).toBe('wsl://Ubuntu');
+      expect(ptyOutput.psSessionId).toBe('ps-1');
+      expect(ptyOutput.sessionManagerId).toBe('sm-1');
+    }
+  });
+});

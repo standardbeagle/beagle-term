@@ -1,0 +1,80 @@
+@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;600&family=Inter:wght@400;500;600;700&display=swap');
+
+:root {
+  --ifm-font-family-base: 'Inter', system-ui, -apple-system, sans-serif;
+  --ifm-font-family-monospace: 'Fira Code', 'Cascadia Code', Consolas, monospace;
+  --ifm-color-primary: #3b82f6;
+  --ifm-color-primary-dark: #2563eb;
+  --ifm-color-primary-darker: #1d4ed8;
+  --ifm-color-primary-darkest: #1e40af;
+  --ifm-color-primary-light: #60a5fa;
+  --ifm-color-primary-lighter: #93c5fd;
+  --ifm-color-primary-lightest: #bfdbfe;
+  --ifm-code-font-size: 90%;
+  --ifm-navbar-height: 4rem;
+}
+
+[data-theme='dark'] {
+  --ifm-background-color: #0f172a;
+  --ifm-background-surface-color: #1e293b;
+  --ifm-navbar-background-color: #1e293b;
+  --ifm-footer-background-color: #0f172a;
+}
+
+.navbar {
+  backdrop-filter: blur(8px);
+}
+
+.navbar__title {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.menu__link {
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+.menu__link--active {
+  background-color: var(--ifm-color-primary);
+  color: white;
+}
+
+.admonition {
+  border-radius: 8px;
+}
+
+.admonition-icon svg {
+  width: 1.2rem;
+  height: 1.2rem;
+}
+
+.card {
+  border-radius: 12px;
+  border: 1px solid var(--ifm-color-emphasis-200);
+}
+
+.card:hover {
+  border-color: var(--ifm-color-primary);
+}
+
+.card__title {
+  font-weight: 600;
+}
+
+code {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.85em;
+}
+
+pre {
+  border-radius: 8px;
+}
+
+blockquote {
+  border-left-color: var(--ifm-color-primary);
+}
+
+.pagination-nav__link {
+  border-radius: 8px;
+}

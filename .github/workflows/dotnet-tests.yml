@@ -1,0 +1,58 @@
+name: .NET Tests
+
+# Runs the xUnit suite on every PR and push to main. Integration tests that need
+# WSL / SSH-Docker / a live remote are written as [SkippableFact] + Skip.If(...), so
+# on a runner without those fixtures they report as skipped (visible), not passed.
+# Category=Live tests (which hit real external services) are excluded here.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/dotnet-tests.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/dotnet-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set PowerShell SDK home
+        shell: pwsh
+        run: |
+          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
+
+      # LocalSessionBridge + integration tests spawn the real session-server; build it into the
+      # GUI output dir so those tests can find BeagleTerm.SessionServer.dll (else createSession fails).
+      - name: Build session server
+        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
+
+      - name: Run tests
+        run: >
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
+          -c Debug
+          -p:SkipFrontend=true
+          --filter "Category!=Live"
+          --logger "trx;LogFileName=test-results.trx"
+          --results-directory ${{ github.workspace }}/test-results
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-results
+          path: ${{ github.workspace }}/test-results

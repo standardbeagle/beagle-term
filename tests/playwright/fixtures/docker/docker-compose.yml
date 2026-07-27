@@ -1,0 +1,5 @@
+services:
+  docker-target:
+    build: .
+    container_name: beagleterm-docker-fixture
+    # No ports needed — BeagleTerm connects via docker exec PTY

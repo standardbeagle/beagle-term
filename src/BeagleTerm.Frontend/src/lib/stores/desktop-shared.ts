@@ -1,0 +1,114 @@
+/**
+ * Shared state context for desktop sub-stores.
+ *
+ * The facade (desktop.svelte.ts) owns the $state signals and provides
+ * accessor/mutator functions via this interface so sub-stores can read
+ * and write shared state without owning Svelte 5 runes directly.
+ */
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { Execution, HistoryEntry } from '$lib/types';
+
+export interface TabState {
+  executions: Execution[];
+  activeExecutionIds: string[];
+  pendingCommandQueue: string[];
+  history: HistoryEntry[];
+  historyIndex: number;
+  inputBuffer: string;
+}
+
+export function createDefaultTabState(): TabState {
+  return {
+    executions: [],
+    activeExecutionIds: [],
+    pendingCommandQueue: [],
+    history: [],
+    historyIndex: -1,
+    inputBuffer: ''
+  };
+}
+
+/**
+ * Executions retained per process. Under the tmux model a session lives for days, so without a
+ * bound the list grows by one Execution per command forever — each holding up to MAX_OUTPUTS
+ * output records. This is the scrollback depth of the rich-output pane; older commands scroll
+ * off exactly as terminal scrollback does.
+ */
+export const MAX_EXECUTIONS = 500;
+
+/**
+ * Appends an execution and evicts the oldest ones beyond {@link MAX_EXECUTIONS}.
+ *
+ * Live executions are never evicted: one still running (`activeExecutionIds`) or still awaiting
+ * its server-assigned id (`pendingCommandQueue`) is an active routing target for in-flight
+ * output, so dropping it would strand that output.
+ */
+export function appendExecution(state: TabState, execution: Execution): void {
+  state.executions.push(execution);
+
+  let overflow = state.executions.length - MAX_EXECUTIONS;
+  if (overflow <= 0) return;
+
+  state.executions = state.executions.filter((e) => {
+    if (overflow <= 0) return true;
+    if (state.activeExecutionIds.includes(e.id)) return true;
+    if (state.pendingCommandQueue.includes(e.id)) return true;
+    overflow--;
+    return false;
+  });
+}
+
+export interface DesktopContext {
+  // Desktop state accessors
+  getDesktops(): Desktop[];
+  setDesktops(desktops: Desktop[]): void;
+  getActiveDesktopId(): string | null;
+  setActiveDesktopId(id: string | null): void;
+  getActiveDesktop(): Desktop | undefined;
+
+  // Desktop mutation helpers
+  updateDesktop(id: string, updater: (d: Desktop) => Desktop): void;
+  updateProcess(desktopId: string, processId: string, updater: (p: DesktopProcess) => DesktopProcess): void;
+  removeProcess(desktopId: string, processId: string): void;
+
+  // Backend-authoritative process membership/foreground. The backend LayoutService
+  // owns process membership + foreground; these apply the change optimistically for
+  // snappy UX (preserving creation-time runtime fields) and mirror the matching
+  // command. The desktop:layout broadcast reconciles structure back, merging runtime.
+  addProcess(desktopId: string, process: DesktopProcess): void;
+  setForeground(desktopId: string, processId: string | null): void;
+
+  // Process state accessors
+  getProcessState(processId: string): TabState | undefined;
+  updateProcessState(processId: string, updater: (state: TabState) => void): void;
+  initProcessState(processId: string): void;
+  hasProcessStates(): boolean;
+  processStateEntries(): IterableIterator<[string, TabState]>;
+
+  // Unread counts
+  getDesktopUnreadCount(desktopId: string): number;
+  clearDesktopUnread(desktopId: string): void;
+  incrementDesktopUnread(desktopId: string, count: number): void;
+
+  // Foreground derived state
+  getForegroundProcessId(): string | null;
+  getActiveSessionId(): string | null;
+
+  // Execution-to-process tracking
+  getExecutionProcess(executionId: string): string | undefined;
+  setExecutionProcess(executionId: string, processId: string): void;
+  deleteExecutionProcess(executionId: string): void;
+
+  // Inline PTY correlations
+  registerInlinePtyCorrelation(correlationId: string): void;
+  consumeInlinePtyCorrelation(correlationId: string): boolean;
+
+  // Persistence
+  persistDesktops(): void;
+
+  // Output append (fast path)
+  findDesktopIdByProcessId(processId: string): string | undefined;
+  appendOutputToExecution(processId: string, executionId: string, items: import('$lib/types').TerminalOutput[]): void;
+  findProcessBySessionId(sessionId: string): { desktopId: string; processId: string } | undefined;
+  findProcessBySessionManagerId(sessionManagerId: string): { desktopId: string; processId: string } | undefined;
+}

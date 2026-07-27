@@ -1,0 +1,354 @@
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Unit tests for ViewMessageHandler and supporting types (MimeTypes, viewer type classification,
+/// path traversal validation, and message handler integration).
+/// </summary>
+public class ViewMessageHandlerTests
+{
+    // ---- MimeTypes.GetMimeType ----
+
+    [Theory]
+    [InlineData("file.txt", "text/plain")]
+    [InlineData("file.md", "text/markdown")]
+    [InlineData("file.json", "application/json")]
+    [InlineData("file.cs", "text/x-csharp")]
+    [InlineData("file.py", "text/x-python")]
+    [InlineData("file.png", "image/png")]
+    [InlineData("file.jpg", "image/jpeg")]
+    [InlineData("file.mp4", "video/mp4")]
+    [InlineData("file.mp3", "audio/mpeg")]
+    [InlineData("file.pdf", "application/pdf")]
+    [InlineData("file.zip", "application/zip")]
+    [InlineData("file.exe", "application/octet-stream")]
+    [InlineData("file.unknown", "application/octet-stream")]
+    [InlineData("file", "application/octet-stream")]
+    public void GetMimeType_ReturnsCorrectType(string filename, string expected)
+    {
+        Assert.Equal(expected, MimeTypes.GetMimeType(filename));
+    }
+
+    [Theory]
+    [InlineData("file.TXT", "text/plain")]
+    [InlineData("file.JSON", "application/json")]
+    [InlineData("file.Png", "image/png")]
+    public void GetMimeType_CaseInsensitive(string filename, string expected)
+    {
+        Assert.Equal(expected, MimeTypes.GetMimeType(filename));
+    }
+
+    // ---- ViewMessageHandler.GetViewerType ----
+
+    [Theory]
+    [InlineData("text/plain", "text")]
+    [InlineData("text/markdown", "text")]
+    [InlineData("text/x-csharp", "text")]
+    [InlineData("image/png", "image")]
+    [InlineData("image/jpeg", "image")]
+    [InlineData("image/svg+xml", "image")]
+    [InlineData("audio/mpeg", "media")]
+    [InlineData("audio/wav", "media")]
+    [InlineData("video/mp4", "media")]
+    [InlineData("video/webm", "media")]
+    [InlineData("application/pdf", "pdf")]
+    [InlineData("application/json", "text")]
+    [InlineData("application/xml", "text")]
+    [InlineData("application/javascript", "text")]
+    [InlineData("application/typescript", "text")]
+    [InlineData("application/zip", "binary")]
+    [InlineData("application/octet-stream", "binary")]
+    public void GetViewerType_ClassifiesCorrectly(string mimeType, string expected)
+    {
+        Assert.Equal(expected, ViewMessageHandler.GetViewerType(mimeType));
+    }
+
+    // ---- ViewMessageHandler.PathContainsTraversal ----
+
+    [Theory]
+    [InlineData("../../etc/passwd")]
+    [InlineData("/home/../../../etc/passwd")]
+    [InlineData("foo/../../bar")]
+    [InlineData("..")]
+    [InlineData("foo/..")]
+    [InlineData("C:\\Users\\..\\..\\Windows\\system32")]
+    public void PathContainsTraversal_DetectsTraversal(string path)
+    {
+        Assert.True(ViewMessageHandler.PathContainsTraversal(path));
+    }
+
+    [Fact]
+    public void PathContainsTraversal_DetectsNullByte()
+    {
+        Assert.True(ViewMessageHandler.PathContainsTraversal("file.txt\0.exe"));
+    }
+
+    [Theory]
+    [InlineData("/home/user/file.txt")]
+    [InlineData("C:\\Users\\user\\file.txt")]
+    [InlineData("relative/path/file.txt")]
+    [InlineData("file.txt")]
+    [InlineData("/tmp/my..file.txt")]
+    public void PathContainsTraversal_AllowsValidPaths(string path)
+    {
+        Assert.False(ViewMessageHandler.PathContainsTraversal(path));
+    }
+
+    // ---- Message handler integration (view:open, view:readFile) ----
+
+    private readonly RecordingTransport _transport;
+    private readonly MessageSender _sender;
+    private readonly Dictionary<string, Func<JsonElement, Task>> _routes;
+
+    public ViewMessageHandlerTests()
+    {
+        _transport = new RecordingTransport();
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        _sender = new MessageSender(_transport, jsonOptions);
+
+        // Use test constructor with a local file-backed context stub.
+        var context = new LocalFileSessionContext();
+        var handler = new ViewMessageHandler(_sender, _ => context);
+
+        _routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => _routes[type] = h);
+    }
+
+    private Task Dispatch(string type, object payload)
+    {
+        var json = JsonSerializer.Serialize(payload);
+        var element = JsonDocument.Parse(json).RootElement;
+        return _routes[type](element);
+    }
+
+    private List<(string Type, JsonElement Payload)> GetMessages()
+    {
+        var results = new List<(string, JsonElement)>();
+        foreach (var raw in _transport.Messages)
+        {
+            var doc = JsonDocument.Parse(raw);
+            var type = doc.RootElement.GetProperty("type").GetString()!;
+            var payload = doc.RootElement.GetProperty("payload");
+            results.Add((type, payload));
+        }
+        return results;
+    }
+
+    [Fact]
+    public async Task ViewOpen_NonexistentFile_ReturnsNotFound()
+    {
+        await Dispatch("view:open", new { path = "C:\\nonexistent\\file.txt" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:info", msgs[0].Type);
+        Assert.False(msgs[0].Payload.GetProperty("exists").GetBoolean());
+    }
+
+    [Fact]
+    public async Task ViewOpen_ExistingFile_ReturnsInfo()
+    {
+        // Use a file we know exists
+        var path = typeof(ViewMessageHandlerTests).Assembly.Location;
+        await Dispatch("view:open", new { path });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:info", msgs[0].Type);
+        Assert.True(msgs[0].Payload.GetProperty("exists").GetBoolean());
+        Assert.True(msgs[0].Payload.GetProperty("size").GetInt64() > 0);
+    }
+
+    [Fact]
+    public async Task ViewReadFile_NonexistentFile_ReturnsError()
+    {
+        await Dispatch("view:readFile", new { path = "C:\\nonexistent\\file.txt" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:fileContent", msgs[0].Type);
+        Assert.True(msgs[0].Payload.TryGetProperty("error", out _));
+    }
+
+    [Fact]
+    public async Task ViewReadFile_ExistingTextFile_ReturnsContent()
+    {
+        // Create a temp file
+        var tmpFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tmpFile, "hello world");
+            await Dispatch("view:readFile", new { path = tmpFile });
+            var msgs = GetMessages();
+            Assert.Single(msgs);
+            Assert.Equal("view:fileContent", msgs[0].Type);
+            Assert.Equal("hello world", msgs[0].Payload.GetProperty("content").GetString());
+            Assert.False(msgs[0].Payload.GetProperty("truncated").GetBoolean());
+        }
+        finally
+        {
+            File.Delete(tmpFile);
+        }
+    }
+
+    [Fact]
+    public async Task ViewOpen_TraversalPath_ReturnsError()
+    {
+        await Dispatch("view:open", new { path = "../../etc/passwd" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("error", msgs[0].Type);
+    }
+
+    [Fact]
+    public void AllViewHandlers_Registered()
+    {
+        Assert.True(_routes.ContainsKey("view:open"));
+        Assert.True(_routes.ContainsKey("view:readFile"));
+        Assert.True(_routes.ContainsKey("view:openExternal"));
+    }
+
+    // ---- HandleViewOpenExternal ----
+
+    [Fact]
+    public async Task ViewOpenExternal_NonexistentFile_ReturnsError()
+    {
+        await Dispatch("view:openExternal", new { path = "/nonexistent/file.docx" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:openExternal:result", msgs[0].Type);
+        Assert.False(msgs[0].Payload.GetProperty("success").GetBoolean());
+        Assert.Equal("File not found locally. Use /download to transfer remote files first.", msgs[0].Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ViewOpenExternal_TraversalPath_ReturnsError()
+    {
+        await Dispatch("view:openExternal", new { path = "../../etc/passwd" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("error", msgs[0].Type);
+    }
+
+    [Fact]
+    public async Task ViewOpenExternal_EmptyPath_ReturnsError()
+    {
+        await Dispatch("view:openExternal", new { path = "" });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("error", msgs[0].Type);
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        public List<string> Messages { get; } = new();
+        public event Action<string>? MessageReceived;
+
+        public void Send(string message) => Messages.Add(message);
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        internal void SuppressWarnings() => MessageReceived?.Invoke("");
+    }
+
+    /// <summary>
+    /// Minimal ISessionContext stub that delegates file ops to the local filesystem.
+    /// Only file-related methods are implemented; others throw since they are not exercised.
+    /// </summary>
+    private sealed class LocalFileSessionContext : ISessionContext
+    {
+        public string Id => "test";
+        public string? Host => null;
+
+        public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
+            string path, CancellationToken ct = default)
+        {
+            if (!File.Exists(path))
+                return Task.FromResult((false, 0L, (string?)"File not found"));
+            var info = new FileInfo(path);
+            return Task.FromResult((true, info.Length, (string?)null));
+        }
+
+        public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
+            string path, long maxSize, CancellationToken ct = default)
+        {
+            if (!File.Exists(path))
+                return (null, false, 0, "File not found");
+            var info = new FileInfo(path);
+            var truncated = info.Length > maxSize;
+            string content;
+            if (truncated)
+            {
+                using var reader = new StreamReader(path);
+                var buffer = new char[maxSize];
+                var read = await reader.ReadAsync(buffer, 0, (int)maxSize);
+                content = new string(buffer, 0, read);
+            }
+            else
+            {
+                content = await File.ReadAllTextAsync(path, ct);
+            }
+            return (content, truncated, info.Length, null);
+        }
+
+        // Unused in view handler tests — throw to catch accidental calls.
+        public Task<int> ExecuteAsync(string command, Action<OutputBlock> onOutput,
+            Action<ObjectData> onObject, Action<string> onError,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public void Cancel() => throw new NotSupportedException();
+        public TabCompletionResult? GetCompletions(string input, int cursorPosition,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public string GetCurrentDirectory() => Directory.GetCurrentDirectory();
+        public IReadOnlyList<HistoryEntry> GetHistory() => throw new NotSupportedException();
+        public bool ShouldUsePty(string command) => throw new NotSupportedException();
+        public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
+        public EnvironmentInfo GetEnvironmentInfo() => throw new NotSupportedException();
+        public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
+        public Dictionary<string, string> GetEnvironmentVariables() => throw new NotSupportedException();
+        public bool SetEnvironmentVariable(string name, string value) => throw new NotSupportedException();
+        public bool DeleteEnvironmentVariable(string name) => throw new NotSupportedException();
+        public CommandAnalysis AnalyzeCommand(string command) => throw new NotSupportedException();
+        public string? TranspileBash(string command) => throw new NotSupportedException();
+        public void ClearScreen() => throw new NotSupportedException();
+        public Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
+            string command, string arguments, string? workingDirectory = null,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
+            string path, string? cwd, CancellationToken ct = default)
+        {
+            var resolved = string.IsNullOrEmpty(cwd) || Path.IsPathRooted(path)
+                ? path
+                : Path.Combine(cwd, path);
+
+            if (!File.Exists(resolved))
+                return Task.FromResult<(string?, bool, string?)>(("", true, null));
+
+            var content = File.ReadAllText(resolved);
+            return Task.FromResult<(string?, bool, string?)>((content, false, null));
+        }
+
+        public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
+            string path, string? cwd, string content, CancellationToken ct = default)
+        {
+            var resolved = string.IsNullOrEmpty(cwd) || System.IO.Path.IsPathRooted(path)
+                ? path
+                : System.IO.Path.Combine(cwd, path);
+
+            var directory = System.IO.Path.GetDirectoryName(resolved);
+            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+                Directory.CreateDirectory(directory);
+
+            File.WriteAllText(resolved, content);
+            return Task.FromResult<(bool, string?, string?)>((true, resolved, null));
+        }
+
+        public void Dispose() { }
+    }
+}

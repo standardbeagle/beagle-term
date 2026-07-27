@@ -1,0 +1,588 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const { handlers, mockSend, connectionListeners, remoteManagerIds } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  connectionListeners: new Set<(change: { status: string; reconnected: boolean }) => void>(),
+  remoteManagerIds: new Set<string>()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  onConnectionChange: vi.fn((handler: (change: { status: string; reconnected: boolean }) => void) => {
+    connectionListeners.add(handler);
+    return () => { connectionListeners.delete(handler); };
+  })
+}));
+
+// isRemoteSessionManager is pulled in by process.svelte to filter out remote managers
+// (only local sessions are reconciled through the local bridge). Drive it via a set.
+vi.mock('$lib/utils/source', () => ({
+  isRemoteSessionManager: (smId?: string) => !!smId && remoteManagerIds.has(smId)
+}));
+
+function emitConnectionChange(change: { status: string; reconnected: boolean }) {
+  connectionListeners.forEach((h) => h(change));
+}
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+function emit(type: string, payload: unknown) {
+  const set = handlers.get(type);
+  if (set) set.forEach((h) => h(payload));
+}
+
+/** Encode a plain ASCII string to base64 (matches what the session server sends). */
+function b64(text: string): string {
+  return btoa(text);
+}
+
+/** Decode a Uint8Array back to a string for test assertions. */
+function fromBytes(data: Uint8Array): string {
+  return new TextDecoder().decode(data);
+}
+
+import { processStore } from './process.svelte';
+
+describe('processStore', () => {
+  beforeEach(() => {
+    handlers.clear();
+    remoteManagerIds.clear();
+    mockSend.mockClear();
+    processStore.cleanup();
+    processStore.initialize();
+  });
+
+  describe('spawnProcess', () => {
+    it('sends process:spawn with sessionManagerId, command, cols, rows', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+
+      expect(mockSend).toHaveBeenCalledOnce();
+      const [type, payload] = mockSend.mock.calls[0];
+      expect(type).toBe('process:spawn');
+      expect(payload.sessionManagerId).toBe('sm-1');
+      expect(payload.command).toBe('bash');
+      expect(payload.cols).toBe(80);
+      expect(payload.rows).toBe(24);
+      expect(payload.correlationId).toEqual(expect.any(String));
+    });
+
+    it('sends process:spawn with optional args', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24, ['-l', '--norc']);
+
+      const [, payload] = mockSend.mock.calls[0];
+      expect(payload.args).toEqual(['-l', '--norc']);
+    });
+
+    it('returns the correlationId for matching spawned responses', () => {
+      const cid = processStore.spawnProcess('sm-1', 'bash', 80, 24);
+
+      expect(typeof cid).toBe('string');
+      expect(cid.length).toBeGreaterThan(0);
+      const [, payload] = mockSend.mock.calls[0];
+      expect(payload.correlationId).toBe(cid);
+    });
+  });
+
+  describe('process:spawned message', () => {
+    it('updates store with new process entry', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('process:spawned', {
+        correlationId,
+        processId: 'proc-1',
+        pid: 1234,
+        sessionManagerId: 'sm-1'
+      });
+
+      const proc = processStore.getProcess('proc-1');
+      expect(proc).toBeDefined();
+      expect(proc!.id).toBe('proc-1');
+      expect(proc!.pid).toBe(1234);
+      expect(proc!.sessionManagerId).toBe('sm-1');
+      expect(proc!.command).toBe('bash');
+      expect(proc!.state).toBe('running');
+      expect(proc!.kind).toBe('pty');
+      expect(proc!.exitCode).toBeNull();
+      expect(proc!.cols).toBe(80);
+      expect(proc!.rows).toBe(24);
+    });
+
+    it('ignores process:spawned without matching correlationId', () => {
+      emit('process:spawned', {
+        correlationId: 'unknown',
+        processId: 'proc-x',
+        pid: 999,
+        sessionManagerId: 'sm-1'
+      });
+
+      expect(processStore.getProcess('proc-x')).toBeUndefined();
+    });
+  });
+
+  describe('process:output message', () => {
+    it('routes base64-decoded bytes to correct process via output callback', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('process:spawned', {
+        correlationId,
+        processId: 'proc-1',
+        pid: 1234,
+        sessionManagerId: 'sm-1'
+      });
+
+      const outputData: string[] = [];
+      processStore.onOutput('proc-1', (data) => outputData.push(fromBytes(data)));
+
+      emit('process:output', { processId: 'proc-1', data: b64('hello world') });
+
+      expect(outputData).toEqual(['hello world']);
+    });
+
+    it('ignores output for unknown processes', () => {
+      const outputData: string[] = [];
+      processStore.onOutput('unknown', (data) => outputData.push(fromBytes(data)));
+
+      emit('process:output', { processId: 'unknown', data: b64('stray data') });
+
+      expect(outputData).toEqual([]);
+    });
+
+    it('supports multiple output listeners per process', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      const out1: string[] = [];
+      const out2: string[] = [];
+      processStore.onOutput('proc-1', (d) => out1.push(fromBytes(d)));
+      processStore.onOutput('proc-1', (d) => out2.push(fromBytes(d)));
+
+      emit('process:output', { processId: 'proc-1', data: b64('data') });
+
+      expect(out1).toEqual(['data']);
+      expect(out2).toEqual(['data']);
+    });
+
+    it('unsubscribe stops delivery', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      const out: string[] = [];
+      const unsub = processStore.onOutput('proc-1', (d) => out.push(fromBytes(d)));
+
+      emit('process:output', { processId: 'proc-1', data: b64('first') });
+      unsub();
+      emit('process:output', { processId: 'proc-1', data: b64('second') });
+
+      expect(out).toEqual(['first']);
+    });
+  });
+
+  describe('process:exited message', () => {
+    it('updates process state to exited with exit code', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      emit('process:exited', { processId: 'proc-1', exitCode: 0 });
+
+      const proc = processStore.getProcess('proc-1');
+      expect(proc!.state).toBe('exited');
+      expect(proc!.exitCode).toBe(0);
+      expect(proc!.exitedAt).toEqual(expect.any(String));
+    });
+
+    it('records non-zero exit codes', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      emit('process:exited', { processId: 'proc-1', exitCode: 137 });
+
+      expect(processStore.getProcess('proc-1')!.exitCode).toBe(137);
+    });
+  });
+
+  describe('backgroundProcess', () => {
+    it('sends process:background and updates local state', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      mockSend.mockClear();
+
+      processStore.backgroundProcess('proc-1');
+
+      expect(mockSend).toHaveBeenCalledWith('process:background', { processId: 'proc-1', sessionManagerId: 'sm-1' });
+      expect(processStore.getProcess('proc-1')!.state).toBe('backgrounded');
+    });
+
+    it('ignores background for unknown processes', () => {
+      processStore.backgroundProcess('unknown');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('ignores background for exited processes', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      emit('process:exited', { processId: 'proc-1', exitCode: 0 });
+      mockSend.mockClear();
+
+      processStore.backgroundProcess('proc-1');
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('foregroundProcess', () => {
+    it('sends process:foreground and backgrounds current foreground', () => {
+      // Create two processes
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId: cid1, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      processStore.spawnProcess('sm-1', 'vim', 80, 24);
+      const cid2 = mockSend.mock.calls[1][1].correlationId;
+      emit('process:spawned', { correlationId: cid2, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1' });
+
+      // foreground proc-1 to make it the current fg
+      processStore.foregroundProcess('proc-1');
+      mockSend.mockClear();
+
+      // Now foreground proc-2 should background proc-1
+      processStore.foregroundProcess('proc-2');
+
+      expect(mockSend).toHaveBeenCalledWith('process:foreground', { processId: 'proc-2', sessionManagerId: 'sm-1' });
+      expect(processStore.getProcess('proc-1')!.state).toBe('backgrounded');
+      expect(processStore.foregroundProcessId).toBe('proc-2');
+    });
+
+    it('ignores foreground for unknown processes', () => {
+      processStore.foregroundProcess('unknown');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('ignores foreground for exited processes', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      emit('process:exited', { processId: 'proc-1', exitCode: 0 });
+      mockSend.mockClear();
+
+      processStore.foregroundProcess('proc-1');
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('foreground fallback', () => {
+    it('selects next eligible process when backgrounding foreground process', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId: cid1, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      processStore.spawnProcess('sm-1', 'vim', 80, 24);
+      const cid2 = mockSend.mock.calls[1][1].correlationId;
+      emit('process:spawned', { correlationId: cid2, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1' });
+
+      // Make proc-2 foreground
+      processStore.foregroundProcess('proc-2');
+
+      // Background proc-2 should fall back to proc-1
+      processStore.backgroundProcess('proc-2');
+
+      expect(processStore.foregroundProcessId).toBe('proc-1');
+    });
+
+    it('sets foreground to null when no eligible processes remain', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId: cid1, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      processStore.foregroundProcess('proc-1');
+      processStore.backgroundProcess('proc-1');
+
+      expect(processStore.foregroundProcessId).toBeNull();
+    });
+  });
+
+  describe('killProcess', () => {
+    it('sends process:kill', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      mockSend.mockClear();
+
+      processStore.killProcess('proc-1');
+
+      expect(mockSend).toHaveBeenCalledWith('process:kill', { processId: 'proc-1', sessionManagerId: 'sm-1' });
+    });
+
+    it('ignores kill for unknown processes', () => {
+      processStore.killProcess('unknown');
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('AI process spawn', () => {
+    it('treats claude command as a regular pty process with no special handling', () => {
+      processStore.spawnProcess('sm-1', 'claude', 120, 40);
+
+      const [type, payload] = mockSend.mock.calls[0];
+      expect(type).toBe('process:spawn');
+      expect(payload.command).toBe('claude');
+      expect(payload.cols).toBe(120);
+      expect(payload.rows).toBe(40);
+    });
+
+    it('claude process appears as regular pty in store', () => {
+      processStore.spawnProcess('sm-1', 'claude', 120, 40);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('process:spawned', {
+        correlationId,
+        processId: 'proc-claude',
+        pid: 5678,
+        sessionManagerId: 'sm-1'
+      });
+
+      const proc = processStore.getProcess('proc-claude');
+      expect(proc!.kind).toBe('pty');
+      expect(proc!.command).toBe('claude');
+      expect(proc!.state).toBe('running');
+    });
+  });
+
+  describe('processes getter', () => {
+    it('exposes all tracked processes', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      expect(processStore.processes.size).toBe(1);
+      expect(processStore.processes.has('proc-1')).toBe(true);
+    });
+  });
+
+  describe('getProcessesForSessionManager', () => {
+    it('returns only processes belonging to the given session manager', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId: cid1, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      processStore.spawnProcess('sm-2', 'zsh', 80, 24);
+      const cid2 = mockSend.mock.calls[1][1].correlationId;
+      emit('process:spawned', { correlationId: cid2, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-2' });
+
+      const sm1Procs = processStore.getProcessesForSessionManager('sm-1');
+      expect(sm1Procs).toHaveLength(1);
+      expect(sm1Procs[0].id).toBe('proc-1');
+    });
+  });
+
+  describe('sendInput', () => {
+    it('sends process:input with processId and base64-encoded data', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      mockSend.mockClear();
+
+      processStore.sendInput('proc-1', 'ls -la\n');
+
+      expect(mockSend).toHaveBeenCalledWith('process:input', { processId: 'proc-1', data: b64('ls -la\n') });
+    });
+  });
+
+  describe('resizeProcess', () => {
+    it('sends process:resize with processId, cols, rows', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      mockSend.mockClear();
+
+      processStore.resizeProcess('proc-1', 120, 40);
+
+      expect(mockSend).toHaveBeenCalledWith('process:resize', { processId: 'proc-1', cols: 120, rows: 40, sessionManagerId: 'sm-1' });
+    });
+  });
+
+  describe('PTY session lifecycle via process protocol', () => {
+    function spawnAndCreate(smId: string, cmd: string) {
+      processStore.spawnProcess(smId, cmd, 80, 24);
+      const correlationId = mockSend.mock.calls[mockSend.mock.calls.length - 1][1].correlationId;
+      emit('process:spawned', { correlationId, processId: `proc-${cmd}`, pid: 100, sessionManagerId: smId });
+      return `proc-${cmd}`;
+    }
+
+    it('spawns a PTY process and receives base64-decoded output via onOutput', () => {
+      const procId = spawnAndCreate('sm-1', 'bash');
+      const received: string[] = [];
+      processStore.onOutput(procId, (data) => received.push(fromBytes(data)));
+
+      emit('process:output', { processId: procId, data: b64('hello world\r\n') });
+
+      expect(received).toEqual(['hello world\r\n']);
+    });
+
+    it('sends base64-encoded input via sendInput after spawn', () => {
+      const procId = spawnAndCreate('sm-1', 'bash');
+      mockSend.mockClear();
+
+      processStore.sendInput(procId, 'ls\r');
+
+      expect(mockSend).toHaveBeenCalledWith('process:input', { processId: procId, data: b64('ls\r') });
+    });
+
+    it('sends resize via resizeProcess after spawn', () => {
+      const procId = spawnAndCreate('sm-1', 'bash');
+      mockSend.mockClear();
+
+      processStore.resizeProcess(procId, 120, 40);
+
+      expect(mockSend).toHaveBeenCalledWith('process:resize', { processId: procId, cols: 120, rows: 40, sessionManagerId: 'sm-1' });
+    });
+
+    it('kills process via killProcess after spawn', () => {
+      const procId = spawnAndCreate('sm-1', 'bash');
+      mockSend.mockClear();
+
+      processStore.killProcess(procId);
+
+      expect(mockSend).toHaveBeenCalledWith('process:kill', { processId: procId, sessionManagerId: 'sm-1' });
+    });
+
+    it('transitions to exited state on process:exited', () => {
+      const procId = spawnAndCreate('sm-1', 'bash');
+
+      emit('process:exited', { processId: procId, exitCode: 0 });
+
+      const proc = processStore.getProcess(procId);
+      expect(proc!.state).toBe('exited');
+      expect(proc!.exitCode).toBe(0);
+    });
+
+    it('unsubscribes output listener via returned cleanup function', () => {
+      const procId = spawnAndCreate('sm-1', 'bash');
+      const received: string[] = [];
+      const unsub = processStore.onOutput(procId, (data) => received.push(fromBytes(data)));
+
+      emit('process:output', { processId: procId, data: b64('before') });
+      unsub();
+      emit('process:output', { processId: procId, data: b64('after') });
+
+      expect(received).toEqual(['before']);
+    });
+  });
+
+  describe('reconcile on bridge reconnect', () => {
+    function spawnLive(smId: string, procId: string) {
+      processStore.spawnProcess(smId, 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[mockSend.mock.calls.length - 1][1].correlationId;
+      emit('process:spawned', { correlationId, processId: procId, pid: 1, sessionManagerId: smId });
+    }
+
+    it('sends session:reconcile grouped by session manager on reconnect', () => {
+      spawnLive('sm-1', 'proc-a');
+      spawnLive('sm-1', 'proc-b');
+      spawnLive('sm-2', 'proc-c');
+      mockSend.mockClear();
+
+      emitConnectionChange({ status: 'connected', reconnected: true });
+
+      expect(mockSend).toHaveBeenCalledOnce();
+      const [type, payload] = mockSend.mock.calls[0];
+      expect(type).toBe('session:reconcile');
+      const sessions = payload.sessions as { sessionManagerId: string; processIds: string[] }[];
+      const sm1 = sessions.find((s) => s.sessionManagerId === 'sm-1');
+      const sm2 = sessions.find((s) => s.sessionManagerId === 'sm-2');
+      expect(sm1!.processIds.sort()).toEqual(['proc-a', 'proc-b']);
+      expect(sm2!.processIds).toEqual(['proc-c']);
+    });
+
+    it('excludes remote session managers (reconciled via the workspace path)', () => {
+      remoteManagerIds.add('sm-remote');
+      spawnLive('sm-1', 'proc-local');
+      spawnLive('sm-remote', 'proc-remote');
+      mockSend.mockClear();
+
+      emitConnectionChange({ status: 'connected', reconnected: true });
+
+      const [, payload] = mockSend.mock.calls[0];
+      const sessions = payload.sessions as { sessionManagerId: string }[];
+      expect(sessions.map((s) => s.sessionManagerId)).toEqual(['sm-1']);
+    });
+
+    it('excludes exited processes', () => {
+      spawnLive('sm-1', 'proc-a');
+      spawnLive('sm-1', 'proc-b');
+      emit('process:exited', { processId: 'proc-b', exitCode: 0 });
+      mockSend.mockClear();
+
+      emitConnectionChange({ status: 'connected', reconnected: true });
+
+      const [, payload] = mockSend.mock.calls[0];
+      const sessions = payload.sessions as { sessionManagerId: string; processIds: string[] }[];
+      expect(sessions[0].processIds).toEqual(['proc-a']);
+    });
+
+    it('does not send when there are no live local processes', () => {
+      remoteManagerIds.add('sm-remote');
+      spawnLive('sm-remote', 'proc-remote');
+      mockSend.mockClear();
+
+      emitConnectionChange({ status: 'connected', reconnected: true });
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('does not reconcile on the first connect (reconnected=false)', () => {
+      spawnLive('sm-1', 'proc-a');
+      mockSend.mockClear();
+
+      emitConnectionChange({ status: 'connected', reconnected: false });
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('does not reconcile on disconnect', () => {
+      spawnLive('sm-1', 'proc-a');
+      mockSend.mockClear();
+
+      emitConnectionChange({ status: 'disconnected', reconnected: false });
+
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cleanup', () => {
+    it('clears state and unsubscribes from messages', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      expect(processStore.getProcess('proc-1')).toBeDefined();
+
+      processStore.cleanup();
+
+      expect(processStore.getProcess('proc-1')).toBeUndefined();
+      expect(processStore.processes.size).toBe(0);
+      expect(processStore.foregroundProcessId).toBeNull();
+
+      // Subsequent messages are ignored
+      emit('process:spawned', { correlationId: 'x', processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1' });
+      expect(processStore.getProcess('proc-2')).toBeUndefined();
+    });
+  });
+});

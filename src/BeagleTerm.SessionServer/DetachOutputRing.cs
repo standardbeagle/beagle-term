@@ -1,0 +1,155 @@
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Shared caps for detached-output buffering. Both PTY id-spaces use these — <c>ManagedSession</c>
+/// (the <c>session.*</c> space) and <c>ManagedProcess</c> (the <c>process.*</c> space) — so a
+/// detached PTY costs the same bounded memory whichever RPC surface created it.
+/// </summary>
+internal static class DetachBufferLimits
+{
+    /// <summary>
+    /// The BYTE budget is the primary bound — it matches the OOM failure mode (a chatty detached
+    /// PTY accumulating output overnight). Configurable via env for ops tuning; default 2 MB of
+    /// decoded output per session/process.
+    /// </summary>
+    internal static readonly long MaxBytes =
+        ParseEnvLong("BEAGLE_DETACH_BUFFER_BYTES", 2L * 1024 * 1024);
+
+    /// <summary>Preallocation ceiling, so a flood of tiny chunks is bounded too.</summary>
+    internal const int MaxChunks = 8192;
+
+    private static long ParseEnvLong(string name, long fallback)
+    {
+        var raw = Environment.GetEnvironmentVariable(name);
+        return long.TryParse(raw, out var v) && v > 0 ? v : fallback;
+    }
+}
+
+/// <summary>
+/// Fixed-capacity, byte-capped FIFO ring buffer for a detached PTY's output.
+/// Backed by a single preallocated slot array, so appending costs nothing beyond the caller's
+/// chunk string itself (no realloc/copy churn as it grows — the failure mode of the old
+/// unbounded <c>List&lt;string&gt;</c>). When the byte budget or slot capacity would be exceeded,
+/// the oldest chunk(s) are dropped and their decoded byte count is accumulated so replay can emit
+/// a single truncation marker.
+///
+/// Not thread-safe by itself — the owner (<c>ManagedSession</c> / <c>ManagedProcess</c>) serializes
+/// all access under its <c>_bufferLock</c>. Chunks are stored base64-encoded (the wire form) with
+/// their decoded byte length, which is what both the byte cap and the dropped-bytes marker are
+/// measured in.
+/// </summary>
+internal sealed class DetachOutputRing
+{
+    private readonly struct Chunk
+    {
+        public readonly string Data;
+        public readonly int DecodedBytes;
+        public readonly long Seq;
+        public Chunk(string data, int decodedBytes, long seq)
+        {
+            Data = data;
+            DecodedBytes = decodedBytes;
+            Seq = seq;
+        }
+    }
+
+    private readonly Chunk[] _slots;
+    private readonly long _maxBytes;
+    private int _head;              // index of the oldest chunk
+    private int _count;
+    private long _bufferedBytes;
+    private long _droppedBytes;         // cumulative decoded bytes evicted by overflow
+    private long _announcedDroppedBytes; // dropped bytes already surfaced via a truncation marker
+    private long _seqCounter;
+
+    public DetachOutputRing(long maxBytes, int slotCapacity)
+    {
+        if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        if (slotCapacity <= 0) throw new ArgumentOutOfRangeException(nameof(slotCapacity));
+        _maxBytes = maxBytes;
+        _slots = new Chunk[slotCapacity];
+    }
+
+    public int Count => _count;
+    public long BufferedBytes => _bufferedBytes;
+    public long DroppedBytes => _droppedBytes;
+    public bool IsEmpty => _count == 0;
+
+    /// <summary>
+    /// Appends a chunk, first evicting the oldest chunks while the new one would exceed the slot
+    /// capacity or the byte budget. A single chunk larger than the whole budget is still stored
+    /// (PTY reads are &lt;= 4 KB, far below any MB-scale cap); the invariant is only that total
+    /// buffered bytes never grow without bound.
+    /// </summary>
+    public void Append(string data, int decodedBytes)
+    {
+        while (_count > 0 && (_count == _slots.Length || _bufferedBytes + decodedBytes > _maxBytes))
+            EvictOldest();
+
+        int tail = (_head + _count) % _slots.Length;
+        _slots[tail] = new Chunk(data, decodedBytes, unchecked(_seqCounter++));
+        _count++;
+        _bufferedBytes += decodedBytes;
+    }
+
+    private void EvictOldest()
+    {
+        var c = _slots[_head];
+        _slots[_head] = default; // drop the string reference so it can be GC'd
+        _head = (_head + 1) % _slots.Length;
+        _count--;
+        _bufferedBytes -= c.DecodedBytes;
+        _droppedBytes += c.DecodedBytes;
+    }
+
+    /// <summary>Peeks the oldest chunk without removing it. The returned <paramref name="seq"/>
+    /// identifies it for a later <see cref="RemoveOldest"/> after a successful send.</summary>
+    public bool TryPeek(out string data, out long seq)
+    {
+        if (_count == 0) { data = ""; seq = -1; return false; }
+        var c = _slots[_head];
+        data = c.Data;
+        seq = c.Seq;
+        return true;
+    }
+
+    /// <summary>
+    /// Removes the oldest chunk iff it still matches <paramref name="seq"/> — i.e. it was not
+    /// concurrently evicted by an <see cref="Append"/> between the peek and this call. Returning
+    /// false means the peeked chunk was already dropped as overflow; the caller must not remove
+    /// the (newer, unsent) chunk now at the head.
+    /// </summary>
+    public bool RemoveOldest(long seq)
+    {
+        if (_count == 0) return false;
+        var c = _slots[_head];
+        if (c.Seq != seq) return false;
+        _slots[_head] = default;
+        _head = (_head + 1) % _slots.Length;
+        _count--;
+        _bufferedBytes -= c.DecodedBytes;
+        return true;
+    }
+
+    /// <summary>
+    /// Decoded bytes dropped by overflow that have not yet been surfaced in a truncation marker.
+    /// The caller sends a single <c>[beagleterm: N bytes ... dropped]</c> marker for this amount,
+    /// then calls <see cref="CommitDropMarker"/> only after the send is confirmed — so a failed
+    /// send does not silently lose the marker.
+    /// </summary>
+    public long PendingDropBytes => _droppedBytes - _announcedDroppedBytes;
+
+    /// <summary>Marks <paramref name="bytes"/> of dropped output as announced, after the marker
+    /// carrying that count was successfully delivered.</summary>
+    public void CommitDropMarker(long bytes) => _announcedDroppedBytes += bytes;
+
+    /// <summary>
+    /// The single truncation marker text for <paramref name="droppedBytes"/> of lost output,
+    /// already base64-encoded for the wire. Shared so both id-spaces surface gaps identically.
+    /// </summary>
+    public static string BuildDropMarkerData(long droppedBytes)
+    {
+        var marker = $"\r\n[beagleterm: {droppedBytes} bytes of detached output dropped]\r\n";
+        return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(marker));
+    }
+}

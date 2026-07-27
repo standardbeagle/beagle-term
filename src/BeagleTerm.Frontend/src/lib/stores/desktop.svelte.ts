@@ -1,0 +1,943 @@
+/**
+ * Desktop store facade — composes sub-stores and re-exports the same public API.
+ *
+ * IMPORTANT: Component render state that must survive desktop switches MUST be
+ * stored here via ExecutionRenderState, NOT in DOM attributes (dataset, inline
+ * styles) or component-local variables. Svelte destroys all components for a
+ * hidden desktop and recreates them when the user switches back — DOM state is
+ * lost on every switch. Use updateExecutionRenderState() / getExecutionRenderState()
+ * to persist and restore visual state like shrunk heights, scroll positions, etc.
+ */
+import { flushSync } from 'svelte';
+import { send, on } from '$lib/stores/messages';
+import { environmentStore } from '$lib/stores/environment.svelte';
+import { connectionKeyFromUri } from '$lib/stores/connection.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
+import type { ConnectionKind } from '$lib/types/session-models';
+import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
+import { createDefaultTabState, type DesktopContext, type TabState } from './desktop-shared';
+import { createDesktopCore } from './desktop-core.svelte';
+import { createProcessState } from './process-state.svelte';
+import { createExecutionActions } from './execution-actions.svelte';
+import { createHistoryStore } from './history-store.svelte';
+
+const MAX_OUTPUTS = 10000;
+
+const inlinePtyCorrelations = new Set<string>();
+
+function createDesktopStore() {
+  let desktops = $state<Desktop[]>([]);
+  let activeDesktopId = $state<string | null>(null);
+
+  const activeDesktop = $derived(
+    activeDesktopId ? desktops.find((d) => d.id === activeDesktopId) : undefined
+  );
+
+  let unsubscribes: (() => void)[] = [];
+
+  let processStates = $state<Map<string, TabState>>(new Map());
+  const executionToProcess = new Map<string, string>();
+  let desktopUnreadCounts = $state<Map<string, number>>(new Map());
+
+  // --- Foreground process derived state ---
+
+  const foregroundProcessId = $derived(activeDesktop?.foregroundProcessId ?? null);
+  const activeForegroundProc = $derived(
+    foregroundProcessId
+      ? activeDesktop?.processes.find((p) => p.id === foregroundProcessId) ?? null
+      : null
+  );
+  const activeSessionId = $derived(activeForegroundProc?.sessionId ?? null);
+  const ptyProcesses = $derived(
+    desktops.flatMap((d) => d.processes.filter((p) => p.type === 'pty'))
+  );
+  const activePtyProcess = $derived(
+    activeForegroundProc?.type === 'pty' ? activeForegroundProc : null
+  );
+  const activePtySessionId = $derived(activePtyProcess?.sessionId ?? null);
+  const backgroundedPtyProcesses = $derived(
+    desktops.flatMap((d) => d.processes.filter((p) => p.type === 'pty' && p.state === 'backgrounded'))
+  );
+  const detachedPtyProcesses = $derived(
+    desktops.flatMap((d) => d.processes.filter((p) => p.type === 'pty' && p.state === 'detached'))
+  );
+  const foregroundState = $derived(
+    foregroundProcessId ? processStates.get(foregroundProcessId) ?? null : null
+  );
+  const executions = $derived(foregroundState?.executions ?? []);
+  const activeExecutionIds = $derived(foregroundState?.activeExecutionIds ?? []);
+  const isExecuting = $derived(activeExecutionIds.length > 0);
+  const isSessionReady = $derived(activeSessionId !== null);
+  const currentExecution = $derived(
+    activeExecutionIds.length > 0
+      ? foregroundState?.executions.find((e) => e.id === activeExecutionIds[activeExecutionIds.length - 1]) ?? null
+      : null
+  );
+  const inputBuffer = $derived(foregroundState?.inputBuffer ?? '');
+  const connectionStatus = $derived(
+    activeForegroundProc?.connectionStatus ?? sessionManagerStore.connectingMessage ?? null
+  );
+  const history = $derived(foregroundState?.history ?? []);
+
+  /**
+   * Executions for a SPECIFIC desktop's foreground process.
+   *
+   * Unlike the global `executions` derived (which follows `activeDesktopId`),
+   * this reads only `desktops` + `processStates` — neither depends on which
+   * desktop is active. Each desktop's `Terminal` renders its OWN list, so
+   * switching desktops does NOT change another desktop's list and therefore
+   * does NOT destroy its keyed execution blocks. That is what keeps a live PTY
+   * (e.g. `claude`) mounted and alive across tab switches instead of being
+   * torn down and respawned. It also stops every mounted desktop's Terminal
+   * from rendering the active desktop's executions (a latent duplicate-render).
+   */
+  function executionsForDesktop(desktopId: string) {
+    const d = desktops.find((x) => x.id === desktopId);
+    const fg = d?.foregroundProcessId ?? null;
+    return fg ? processStates.get(fg)?.executions ?? [] : [];
+  }
+
+  // --- Immutable update helpers ---
+
+  function updateDesktop(id: string, updater: (d: Desktop) => Desktop) {
+    desktops = desktops.map((d) => (d.id === id ? updater(d) : d));
+  }
+
+  function updateProcess(desktopId: string, processId: string, updater: (p: DesktopProcess) => DesktopProcess) {
+    updateDesktop(desktopId, (d) => ({
+      ...d,
+      processes: d.processes.map((p) => (p.id === processId ? updater(p) : p))
+    }));
+  }
+
+  function removeProcess(desktopId: string, processId: string) {
+    updateDesktop(desktopId, (d) => ({
+      ...d,
+      processes: d.processes.filter((p) => p.id !== processId),
+      foregroundProcessId: d.foregroundProcessId === processId ? null : d.foregroundProcessId
+    }));
+    processStates.delete(processId);
+    send('desktop:removeProcess', { processId });
+  }
+
+  /** Serializes a frontend process to the backend desktop:* process payload. */
+  function backendProcessPayload(p: DesktopProcess) {
+    return {
+      id: p.id,
+      name: p.name,
+      type: p.type,
+      command: p.command,
+      connectionProfileId: p.connectionProfileId,
+      sourceKind: p.source?.kind,
+      sourceUri: p.source?.uri,
+      cwd: p.source?.cwd,
+      state: p.state,
+      isForeground: true
+    };
+  }
+
+  /**
+   * Adds a process to a desktop: optimistic local insert (snappy render, preserves
+   * creation-time runtime fields like sessionManagerId/source) + a backend command
+   * so the authoritative LayoutService persists the membership for restore.
+   */
+  function addProcess(desktopId: string, process: DesktopProcess) {
+    updateDesktop(desktopId, (d) => ({
+      ...d,
+      processes: [...d.processes, process],
+      foregroundProcessId: process.id
+    }));
+    if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
+    send('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
+  }
+
+  /** Sets a desktop's foreground process (optimistic local + backend command). */
+  function setForeground(desktopId: string, processId: string | null) {
+    updateDesktop(desktopId, (d) => ({ ...d, foregroundProcessId: processId }));
+    if (processId) send('desktop:setForeground', { desktopId, processId });
+  }
+
+  function updateProcessStateFn(processId: string, updater: (state: TabState) => void) {
+    const current = processStates.get(processId);
+    if (!current) return;
+    const updated = $state.snapshot(current) as TabState;
+    updater(updated);
+    const next = new Map(processStates);
+    next.set(processId, updated);
+    processStates = next;
+  }
+
+  function findDesktopIdByProcessId(processId: string): string | undefined {
+    for (const desktop of desktops) {
+      if (desktop.processes.some((p) => p.id === processId)) return desktop.id;
+    }
+    return undefined;
+  }
+
+  function appendOutputToExecution(processId: string, executionId: string, items: TerminalOutput[]) {
+    const current = processStates.get(processId);
+    if (!current) return;
+    const exec = current.executions.find((e) => e.id === executionId);
+    if (!exec) return;
+
+    const ownerDesktopId = findDesktopIdByProcessId(processId);
+    if (ownerDesktopId && ownerDesktopId !== activeDesktopId) {
+      const prev = desktopUnreadCounts.get(ownerDesktopId) ?? 0;
+      const n = new Map(desktopUnreadCounts);
+      n.set(ownerDesktopId, prev + items.length);
+      desktopUnreadCounts = n;
+    }
+
+    const newOutputs = [...exec.outputs, ...items];
+    if (newOutputs.length > MAX_OUTPUTS) newOutputs.splice(0, newOutputs.length - MAX_OUTPUTS);
+
+    const newExec = { ...exec, outputs: newOutputs };
+    const newExecs = current.executions.map((e) => (e.id === executionId ? newExec : e));
+    const updated: TabState = { ...current, executions: newExecs };
+    const nextStates = new Map(processStates);
+    nextStates.set(processId, updated);
+    processStates = nextStates;
+  }
+
+  function findProcessBySessionId(sessionId: string): { desktopId: string; processId: string } | undefined {
+    for (const desktop of desktops) {
+      const proc = desktop.processes.find((p) => p.sessionId === sessionId);
+      if (proc) return { desktopId: desktop.id, processId: proc.id };
+    }
+    return undefined;
+  }
+
+  function findProcessBySessionManagerId(sessionManagerId: string): { desktopId: string; processId: string } | undefined {
+    for (const desktop of desktops) {
+      const proc = desktop.processes.find((p) => p.sessionManagerId === sessionManagerId);
+      if (proc) return { desktopId: desktop.id, processId: proc.id };
+    }
+    return undefined;
+  }
+
+  // --- Build shared context for sub-stores ---
+
+  const ctx: DesktopContext = {
+    persistDesktops: () => { /* late-bound below */ },
+    getDesktops: () => desktops,
+    setDesktops: (v) => { desktops = v; },
+    getActiveDesktopId: () => activeDesktopId,
+    setActiveDesktopId: (v) => { activeDesktopId = v; },
+    getActiveDesktop: () => activeDesktop,
+    updateDesktop,
+    updateProcess,
+    removeProcess,
+    addProcess,
+    setForeground,
+    getProcessState: (id) => processStates.get(id),
+    updateProcessState: updateProcessStateFn,
+    initProcessState: (id) => {
+      if (!processStates.has(id)) {
+        processStates.set(id, createDefaultTabState());
+      }
+    },
+    hasProcessStates: () => processStates.size > 0,
+    processStateEntries: () => processStates.entries(),
+    getDesktopUnreadCount: (id) => desktopUnreadCounts.get(id) ?? 0,
+    clearDesktopUnread: (id) => {
+      if (desktopUnreadCounts.has(id)) {
+        const n = new Map(desktopUnreadCounts);
+        n.delete(id);
+        desktopUnreadCounts = n;
+      }
+    },
+    incrementDesktopUnread: (id, count) => {
+      const prev = desktopUnreadCounts.get(id) ?? 0;
+      const n = new Map(desktopUnreadCounts);
+      n.set(id, prev + count);
+      desktopUnreadCounts = n;
+    },
+    getForegroundProcessId: () => foregroundProcessId,
+    getActiveSessionId: () => activeSessionId,
+    getExecutionProcess: (id) => executionToProcess.get(id),
+    setExecutionProcess: (execId, procId) => { executionToProcess.set(execId, procId); },
+    deleteExecutionProcess: (id) => { executionToProcess.delete(id); },
+    registerInlinePtyCorrelation: (id) => { inlinePtyCorrelations.add(id); },
+    consumeInlinePtyCorrelation: (id) => {
+      if (inlinePtyCorrelations.has(id)) {
+        inlinePtyCorrelations.delete(id);
+        return true;
+      }
+      return false;
+    },
+    findDesktopIdByProcessId,
+    appendOutputToExecution,
+    findProcessBySessionId,
+    findProcessBySessionManagerId
+  };
+
+  // --- Create sub-stores ---
+
+  const core = createDesktopCore(ctx);
+  ctx.persistDesktops = core.persistDesktops;
+  const proc = createProcessState(ctx);
+  const exec = createExecutionActions(ctx);
+  const hist = createHistoryStore(ctx);
+
+  // --- Initialization: restore persisted desktops ---
+
+  /**
+   * Renders the backend's authoritative layout (from desktop:restored) into the
+   * frontend, then re-bootstraps live sessions for restored PowerShell processes.
+   * Dead/non-restorable processes (PTYs, exited) are filtered out AND removed from
+   * the backend so its persisted membership converges to what we render.
+   */
+  function renderRestoredLayout(restorePayload: { desktops: any[] }) {
+    if (!restorePayload.desktops || restorePayload.desktops.length === 0) return;
+
+    const seenDesktopIds = new Set<string>();
+    const seenProcessIds = new Set<string>();
+    const droppedProcessIds: string[] = [];
+    let activeId: string | null = null;
+
+    const uniqueDesktops = restorePayload.desktops.filter((d: any) => {
+      if (seenDesktopIds.has(d.id)) return false;
+      seenDesktopIds.add(d.id);
+      return true;
+    });
+
+    // flushSync: renderRestoredLayout runs inside the `desktop:restored` WS handler, so the
+    // restored layout + active-desktop selection must paint now rather than on next interaction.
+    flushSync(() => {
+    desktops = uniqueDesktops.map((d: any) => {
+      if (d.isActive) activeId = d.id;
+
+      let foregroundId: string | null = null;
+      const processes = d.processes
+        .filter((p: any) => {
+          if (seenProcessIds.has(p.id)) return false;
+          seenProcessIds.add(p.id);
+          return true;
+        })
+        .map((p: any) => {
+          const isPty = p.type === 'pty';
+          const resolvedState = isPty ? 'exited' : 'detached';
+          if (p.isForeground && !isPty) foregroundId = p.id;
+          return {
+            id: p.id, sessionId: undefined, type: p.type,
+            name: p.name, command: p.command, state: resolvedState,
+            sessionManagerId: undefined,
+            connectionProfileId: p.connectionProfileId,
+            source: p.sourceKind
+              ? { kind: p.sourceKind, uri: p.sourceUri ?? undefined, cwd: p.cwd ?? undefined }
+              : undefined,
+            startedAt: new Date().toISOString(), pid: undefined
+          };
+        });
+
+      for (const p of processes) if (p.state === 'exited') droppedProcessIds.push(p.id);
+      const live = processes.filter((p: any) => p.state !== 'exited');
+
+      const processIds = new Set(live.map((p: any) => p.id));
+      if (foregroundId && !processIds.has(foregroundId)) foregroundId = null;
+      if (!foregroundId && live.length > 0) foregroundId = live[0].id;
+
+      return {
+        id: d.id, name: d.name,
+        foregroundProcessId: foregroundId,
+        createdAt: d.createdAt ?? new Date().toISOString(),
+        processes: live, outputStream: []
+      };
+    });
+
+    // On restore, prefer the persisted active desktop when it actually has processes
+    // — that preserves the user's last-active choice in the common case. Only redirect
+    // when the persisted active is genuinely empty: a prior session frequently leaves a
+    // freshly created, still-empty desktop as the persisted active one, and reopening
+    // into that blank desktop is jarring. Fall back to the first non-empty desktop, then
+    // the persisted active, then the first desktop, so we always land somewhere valid.
+    const firstNonEmpty = desktops.find((d) => d.processes.length > 0);
+    const activeDesktop = desktops.find((d) => d.id === activeId);
+    activeDesktopId =
+      (activeDesktop && activeDesktop.processes.length > 0 ? activeId : null)
+      ?? firstNonEmpty?.id ?? activeId ?? desktops[0]?.id ?? null;
+    });
+
+    // Converge the backend's persisted membership to what we render.
+    for (const id of droppedProcessIds) send('desktop:removeProcess', { processId: id });
+
+    for (const desktop of desktops) {
+      for (const p of desktop.processes) {
+        ctx.initProcessState(p.id);
+        if (p.state !== 'detached') continue;
+        p.state = 'running';
+
+        const src = p.source;
+        const isRemote = !!(src && src.kind !== 'local' && src.uri);
+        const smKind = (isRemote ? src!.kind : 'local') as ConnectionKind;
+        const smUri = isRemote ? src!.uri! : null;
+
+        const existingSmId = smUri
+          ? [...sessionManagerStore.sessionManagers.entries()]
+              .find(([, sm]) => sm.connectionUri === smUri)?.[0]
+          : undefined;
+
+        if (existingSmId) {
+          ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: existingSmId }));
+          if (isRemote) {
+            send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: existingSmId });
+          } else {
+            send('createSession', { name: p.name || 'PowerShell', processId: p.id });
+          }
+        } else {
+          // For local restore, reuse the (persisted, stable) process id as the session
+          // key so we reattach to the same daemon runspace this desktop had before the
+          // reload — preserving its cwd/history/variables — rather than a fresh one.
+          // Remote reattaches by connectionUri (no key).
+          const sessionKey = isRemote ? undefined : p.id;
+          sessionManagerStore.createSessionManager(smKind, smUri, undefined, sessionKey).then((result) => {
+            ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: result.sessionManagerId }));
+            if (isRemote) {
+              send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
+            } else {
+              send('createSession', { name: p.name || 'PowerShell', processId: p.id });
+            }
+          }).catch((err: Error) => {
+            console.error('[desktop] createSessionManager failed on restore:', err.message);
+            ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, connectionStatus: `Connection failed: ${err.message}` }));
+          });
+        }
+      }
+    }
+  }
+
+  function initializeDesktops(_options: { restore?: boolean } = {}): (() => void)[] {
+    // Thin renderer: never invent a desktop locally. The backend LayoutService
+    // owns desktop existence and guarantees >= 1 desktop; we render whatever it
+    // sends. This avoids the frontend/backend desktop-id divergence and the reload
+    // snapshot-clobber race that the old optimistic-local approach suffered.
+    // No flushSync: this runs synchronously from initialize() in App.svelte's onMount, not a
+    // WS on() handler — Svelte flushes lifecycle-driven state itself.
+    desktops = [];
+    activeDesktopId = null;
+
+    const unsubs: (() => void)[] = [];
+
+    // One-shot initial render + session re-bootstrap.
+    const restoreUnsub = on<{ desktops: any[] }>('desktop:restored', (restorePayload) => {
+      restoreUnsub();
+      renderRestoredLayout(restorePayload);
+    });
+    unsubs.push(restoreUnsub);
+
+    // Adopt active session managers (so the sidebar shows connection info without
+    // waiting for sm:connect round-trips), then request the authoritative layout.
+    let activeListTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    const activeListUnsub = on<{
+      sessionManagers: Array<{ sessionManagerId: string; connectionKind: string; connectionUri: string | null }>;
+    }>('sm:active-list', (payload) => {
+      if (activeListTimeoutId !== null) {
+        clearTimeout(activeListTimeoutId);
+        activeListTimeoutId = null;
+      }
+      activeListUnsub();
+
+      for (const sm of payload.sessionManagers) {
+        if (sm.connectionUri) {
+          sessionManagerStore.adoptSessionManager({
+            id: sm.sessionManagerId,
+            connectionKind: sm.connectionKind as ConnectionKind,
+            connectionUri: sm.connectionUri,
+            cwd: '',
+            env: {},
+            shellPath: '',
+            state: 'connected'
+          });
+        }
+      }
+
+      send('desktop:restore', {});
+    });
+    unsubs.push(activeListUnsub);
+
+    send('sm:list-active', {});
+
+    activeListTimeoutId = setTimeout(() => {
+      activeListTimeoutId = null;
+      activeListUnsub();
+      send('desktop:restore', {});
+    }, 5000);
+
+    return unsubs;
+  }
+
+  // --- Event subscriptions for session/connection/PTY lifecycle ---
+
+  function subscribeLifecycleEvents(): (() => void)[] {
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      on<{ host: string; stage: string; message: string }>('workspace:progress', (payload) => {
+        for (const desktop of desktops) {
+          const pending = desktop.processes.find((p) => {
+            if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
+            const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+            return sm && sm.connectionKind !== 'local' && sm.connectionUri === payload.host;
+          });
+          if (pending) {
+            flushSync(() => {
+              updateProcess(desktop.id, pending.id, (p) => ({ ...p, connectionStatus: payload.message }));
+            });
+            return;
+          }
+        }
+      })
+    );
+
+    unsubs.push(
+      on<{ host: string; error: string; processId?: string }>('workspace:error', (payload) => {
+        if (payload.processId) {
+          for (const desktop of desktops) {
+            const pending = desktop.processes.find((p) => p.id === payload.processId);
+            if (pending) {
+              removeProcess(desktop.id, pending.id);
+              break;
+            }
+          }
+        } else {
+          // Legacy fallback — first WSL pending process.
+          for (const desktop of desktops) {
+            const pending = desktop.processes.find((p) => {
+              if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
+              const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+              return sm?.connectionKind === 'wsl';
+            });
+            if (pending) {
+              removeProcess(desktop.id, pending.id);
+              break;
+            }
+          }
+        }
+        console.error(`[workspace:error] ${payload.host}: ${payload.error}`);
+        alert(`Workspace connection failed: ${payload.error}`);
+      })
+    );
+
+    unsubs.push(
+      on<{ desktopId: string; name: string; args?: string }>('slash:unknown', (payload) => {
+        const argsPart = payload.args ? ` ${payload.args}` : '';
+        notificationStore.showToast('Unknown command', `/${payload.name}${argsPart} — no handler registered`, 'warning');
+      })
+    );
+
+    unsubs.push(
+      on<{ sessionId: string; name: string; host?: string; desktopId?: string; type?: string; cwd?: string; processId?: string }>('session:created', (payload) => {
+        // Preferred path: exact processId correlation (see rules/correlation-ids.md).
+        // The request carries a processId; the response echoes it so we can match
+        // the response to the exact pending process that initiated it, even when
+        // multiple creates race.
+        if (payload.processId) {
+          for (const desktop of desktops) {
+            const pending = desktop.processes.find((p) => p.id === payload.processId);
+            if (pending) {
+              if (pending.sessionId) return;
+              // flushSync: sets sessionId (gates input readiness) from a WS handler — paint now.
+              flushSync(() => {
+                updateProcess(desktop.id, pending.id, (p) => ({ ...p, sessionId: payload.sessionId }));
+              });
+              send('getEnvironment', { sessionId: payload.sessionId });
+              send('getHistory', { sessionId: payload.sessionId });
+              return;
+            }
+          }
+          // processId was sent but no matching process exists (stale response,
+          // process was killed before response arrived). Don't fall through to
+          // the legacy first-match scan — that's the race we're fixing.
+          return;
+        }
+
+        // Legacy fallback: host/connection-kind match. Used only when the sender
+        // didn't include a processId (e.g. older backend or server-initiated attach
+        // with desktopId+host below).
+        for (const desktop of desktops) {
+          const pending = desktop.processes.find((p) => {
+            if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
+            const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+            if (payload.host) return sm?.connectionUri === payload.host;
+            return !sm || sm.connectionKind === 'local';
+          });
+          if (pending) {
+            // flushSync: sets sessionId (gates input readiness) from a WS handler — paint now.
+            flushSync(() => {
+              updateProcess(desktop.id, pending.id, (p) => ({ ...p, sessionId: payload.sessionId }));
+            });
+            send('getEnvironment', { sessionId: payload.sessionId });
+            send('getHistory', { sessionId: payload.sessionId });
+            return;
+          }
+        }
+
+        if (payload.desktopId && payload.host) {
+          const targetDesktop = desktops.find((d) => d.id === payload.desktopId);
+          if (targetDesktop) {
+            const processId = crypto.randomUUID();
+            // Derive the connection kind from the host URI scheme so the remote
+            // source persists — otherwise this attached remote session falls back
+            // to local on restart (same bug as createPowerShellProcess).
+            const host = payload.host;
+            const sourceKind: ProcessSource['kind'] =
+              host.startsWith('wsl://') ? 'wsl'
+              : host.startsWith('ssh://') ? 'ssh'
+              : host.startsWith('docker://') ? 'docker'
+              : 'workspace';
+            const process: DesktopProcess = {
+              id: processId, sessionId: payload.sessionId, type: 'powershell',
+              name: payload.name || 'Attached Session',
+              command: payload.name || 'Attached Session',
+              state: 'running',
+              source: { kind: sourceKind, uri: host, cwd: payload.cwd },
+              startedAt: new Date().toISOString()
+            };
+            // flushSync: adds an attached session process from a WS handler — paint now.
+            const targetDesktopId = payload.desktopId;
+            flushSync(() => {
+              addProcess(targetDesktopId, process);
+            });
+            send('getEnvironment', { sessionId: payload.sessionId });
+            send('getHistory', { sessionId: payload.sessionId });
+          }
+        }
+      })
+    );
+
+    unsubs.push(
+      on<{ error: string; processId?: string }>('session:error', (payload) => {
+        if (payload.processId) {
+          for (const desktop of desktops) {
+            const pending = desktop.processes.find((p) => p.id === payload.processId);
+            if (pending) {
+              flushSync(() => {
+                removeProcess(desktop.id, pending.id);
+              });
+              break;
+            }
+          }
+        } else {
+          // Legacy fallback — first local pending process.
+          for (const desktop of desktops) {
+            const pending = desktop.processes.find((p) => {
+              if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
+              const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+              return !sm || sm.connectionKind === 'local';
+            });
+            if (pending) {
+              flushSync(() => {
+                removeProcess(desktop.id, pending.id);
+              });
+              break;
+            }
+          }
+        }
+        console.error(`[session:error] ${payload.error}`);
+        alert(`Session failed to start: ${payload.error}`);
+      })
+    );
+
+    unsubs.push(
+      on<{ sessionId: string }>('session:closed', (payload) => {
+        for (const desktop of desktops) {
+          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
+          if (p) {
+            // flushSync: removes a closed session from a WS handler — paint now.
+            flushSync(() => {
+              removeProcess(desktop.id, p.id);
+            });
+            core.persistDesktops();
+            return;
+          }
+        }
+      })
+    );
+
+    unsubs.push(
+      on<{ connectionKey: string; state: string }>('connection:stateChanged', (payload) => {
+        if (payload.state === 'disconnected' || payload.state === 'failed') {
+          flushSync(() => {
+            for (const desktop of desktops) {
+              for (const p of desktop.processes) {
+                const procSm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
+                if (p.state !== 'exited' && connectionKeyFromUri(procSm?.connectionUri ?? undefined) === payload.connectionKey) {
+                  updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'detached' }));
+                }
+              }
+            }
+          });
+        }
+      })
+    );
+
+    unsubs.push(
+      on<{
+        connectionKey: string;
+        alive: { sessionId: string; host: string; type: string }[];
+        lost: string[];
+        exited: { sessionId: string; exitCode: number | null; type: string }[];
+      }>('session:reconciled', (payload) => {
+        const { connectionKey, alive, lost, exited } = payload;
+
+        flushSync(() => {
+          for (const entry of alive) {
+            for (const desktop of desktops) {
+              const p = desktop.processes.find((p) => p.sessionId === entry.sessionId);
+              if (p && p.state === 'detached') {
+                updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'running' }));
+              }
+            }
+          }
+          for (const sessionId of lost) {
+            for (const desktop of desktops) {
+              const p = desktop.processes.find((p) => p.sessionId === sessionId);
+              if (p) updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
+            }
+          }
+          for (const entry of exited) {
+            for (const desktop of desktops) {
+              const p = desktop.processes.find((p) => p.sessionId === entry.sessionId);
+              if (p) updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
+            }
+          }
+        });
+
+        const hostname = connectionKey.includes('@')
+          ? connectionKey.split('@')[1]?.split(':')[0] ?? connectionKey
+          : connectionKey;
+
+        if (alive.length > 0) {
+          const plural = alive.length === 1 ? 'session' : 'sessions';
+          notificationStore.showToast('Reconnected', `Reconnected to ${hostname} \u2014 ${alive.length} ${plural} restored`, 'success');
+        }
+        const lostAndExited = lost.length + exited.length;
+        if (lostAndExited > 0) {
+          const plural = lostAndExited === 1 ? 'session' : 'sessions';
+          notificationStore.showToast('Session lost', `${lostAndExited} ${plural} lost on ${hostname}`, 'warning');
+        }
+      })
+    );
+
+    unsubs.push(
+      on<PtyCreatedPayload>('pty:created', (payload) => {
+        if (payload.correlationId && ctx.consumeInlinePtyCorrelation(payload.correlationId)) return;
+
+        const targetDesktopId = payload.desktopId || activeDesktopId;
+
+        // Bind to a pending PTY (created but awaiting its sessionId) ONLY within the desktop this
+        // event targets. Scanning every desktop for "the first pending PTY" let a pty:created for
+        // desktop B claim a pending process on desktop A, so two quick starts could swap sessionIds
+        // — input/kill would then hit the wrong PTY. Prefer an exact correlationId match.
+        const targetDesktop = targetDesktopId
+          ? desktops.find((d) => d.id === targetDesktopId)
+          : undefined;
+        if (targetDesktop) {
+          const pending =
+            (payload.correlationId
+              ? targetDesktop.processes.find(
+                  (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId
+                    && p.correlationId === payload.correlationId
+                )
+              : undefined)
+            ?? targetDesktop.processes.find(
+              (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId
+            );
+          if (pending) {
+            // flushSync: binds sessionId/pid to a pending PTY from a WS handler — paint now.
+            flushSync(() => {
+              updateProcess(targetDesktop.id, pending.id, (p) => ({
+                ...p, sessionId: payload.sessionId, pid: payload.pid, name: payload.name || p.name
+              }));
+            });
+            return;
+          }
+        }
+
+        if (targetDesktopId) {
+          const processId = crypto.randomUUID();
+          const process: DesktopProcess = {
+            id: processId, sessionId: payload.sessionId, type: 'pty',
+            name: payload.name || payload.command, command: payload.command,
+            state: 'running',
+            source: {
+              kind: payload.transport === 'ssh' ? 'ssh' :
+                     payload.transport === 'wsl' ? 'wsl' :
+                     payload.transport === 'workspace' ? 'workspace' : 'local',
+              hostname: payload.host !== 'local' ? payload.host : undefined,
+              cwd: payload.cwd
+            },
+            startedAt: new Date().toISOString(), pid: payload.pid
+          };
+          // flushSync: adds a new PTY process from a WS handler — paint now.
+          flushSync(() => {
+            addProcess(targetDesktopId, process);
+          });
+        }
+      })
+    );
+
+    unsubs.push(
+      on<PtyExitedPayload>('pty:exited', (payload) => {
+        for (const desktop of desktops) {
+          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
+          if (p) {
+            const desktopId = desktop.id;
+            const processId = p.id;
+            const remaining = desktop.processes.filter((pp) => pp.id !== processId);
+            const fallbackId = (
+              [...remaining].reverse().find((pp) => pp.type === 'powershell') ??
+              remaining[remaining.length - 1]
+            )?.id ?? null;
+            queueMicrotask(() => {
+              removeProcess(desktopId, processId);
+              if (fallbackId) {
+                setForeground(desktopId, fallbackId);
+                const fallbackProc = desktop.processes.find((pp) => pp.id === fallbackId);
+                if (fallbackProc?.sessionId) environmentStore.refresh(fallbackProc.sessionId);
+              }
+            });
+            return;
+          }
+        }
+      })
+    );
+
+    unsubs.push(
+      on<PtyBackgroundedPayload>('pty:backgrounded', (payload) => {
+        for (const desktop of desktops) {
+          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
+          if (p) {
+            // flushSync: backgrounds a PTY from a WS handler — paint now.
+            flushSync(() => {
+              updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'backgrounded' }));
+              if (desktop.foregroundProcessId === p.id) {
+                setForeground(desktop.id, null);
+              }
+            });
+            return;
+          }
+        }
+      })
+    );
+
+    unsubs.push(
+      on<PtyForegroundedPayload>('pty:foregrounded', (payload) => {
+        for (const desktop of desktops) {
+          const p = desktop.processes.find((p) => p.sessionId === payload.sessionId);
+          if (p) {
+            // flushSync: foregrounds a PTY (and backgrounds the prior fg) from a WS handler — paint now.
+            flushSync(() => {
+              if (desktop.foregroundProcessId && desktop.foregroundProcessId !== p.id) {
+                const currentFg = desktop.processes.find((pp) => pp.id === desktop.foregroundProcessId);
+                if (currentFg && currentFg.state === 'running') {
+                  updateProcess(desktop.id, currentFg.id, (pp) => ({ ...pp, state: 'backgrounded' }));
+                }
+              }
+              updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'running' }));
+              setForeground(desktop.id, p.id);
+            });
+            if (p.sessionId) environmentStore.refresh(p.sessionId);
+            return;
+          }
+        }
+      })
+    );
+
+    return unsubs;
+  }
+
+  // --- Lifecycle ---
+
+  function initialize(options: { restore?: boolean } = {}) {
+    cleanup();
+    const restoreUnsubs = initializeDesktops(options);
+    unsubscribes.push(...restoreUnsubs);
+    unsubscribes.push(...subscribeLifecycleEvents());
+    unsubscribes.push(...exec.subscribeTerminalEvents());
+    unsubscribes.push(...hist.subscribeHistoryEvents());
+  }
+
+  function cleanup() {
+    unsubscribes.forEach((unsub) => unsub());
+    unsubscribes = [];
+    executionToProcess.clear();
+    processStates = new Map();
+    desktops = [];
+    activeDesktopId = null;
+  }
+
+  return {
+    get desktops() { return desktops; },
+    get activeDesktopId() { return activeDesktopId; },
+    get activeDesktop() { return activeDesktop; },
+    get activeSessionId() { return activeSessionId; },
+    get activeForegroundProcess() { return activeForegroundProc; },
+    get ptyProcesses() { return ptyProcesses; },
+    get activePtyProcess() { return activePtyProcess; },
+    get activePtySessionId() { return activePtySessionId; },
+    get backgroundedPtyProcesses() { return backgroundedPtyProcesses; },
+    get detachedPtyProcesses() { return detachedPtyProcesses; },
+    get executions() { return executions; },
+    executionsForDesktop,
+    get isExecuting() { return isExecuting; },
+    get activeExecutionIds() { return activeExecutionIds; },
+    get isSessionReady() { return isSessionReady; },
+    get currentExecution() { return currentExecution; },
+    get history() { return history; },
+    get inputBuffer() { return inputBuffer; },
+    get connectionStatus() { return connectionStatus; },
+
+    initialize,
+    cleanup,
+    persistDesktops: core.persistDesktops,
+    createDesktop: core.createDesktop,
+    closeDesktop: core.closeDesktop,
+    setActiveDesktop: core.setActiveDesktop,
+    cycleDesktop: core.cycleDesktop,
+    setActiveDesktopByIndex: core.setActiveDesktopByIndex,
+    reorderDesktops: core.reorderDesktops,
+    renameDesktop: core.renameDesktop,
+    createPowerShellProcess: proc.createPowerShellProcess,
+    createAndConnectProcess: proc.createAndConnectProcess,
+    createPtyProcess: proc.createPtyProcess,
+    backgroundProcess: proc.backgroundProcess,
+    foregroundProcess: proc.foregroundProcess,
+    killProcess: proc.killProcess,
+    closePtySession: proc.closePtySession,
+    detachPtySession: proc.detachPtySession,
+    reattachPtySession: proc.reattachPtySession,
+    renamePtySession: proc.renamePtySession,
+    backgroundPtySession: proc.backgroundPtySession,
+    foregroundPtySession: proc.foregroundPtySession,
+    foregroundNextProcess: proc.foregroundNextProcess,
+    backgroundForegroundProcess: proc.backgroundForegroundProcess,
+    killForegroundProcess: proc.killForegroundProcess,
+    killAllProcesses: proc.killAllProcesses,
+    execute: exec.execute,
+    cancel: exec.cancel,
+    navigateHistory: hist.navigateHistory,
+    clear: exec.clear,
+    setInput: exec.setInput,
+    markBackgrounded: exec.markBackgrounded,
+    addSystemInfo: exec.addSystemInfo,
+    addSystemError: exec.addSystemError,
+    createAiExecution: exec.createAiExecution,
+    updateAiExecution: exec.updateAiExecution,
+    updateExecutionRenderState: exec.updateExecutionRenderState,
+    getExecutionRenderState: exec.getExecutionRenderState,
+    createXtermSnapshot: exec.createXtermSnapshot,
+    registerInlinePtyCorrelation: ctx.registerInlinePtyCorrelation,
+    createPtyExecution: exec.createPtyExecution,
+    completePtyExecution: exec.completePtyExecution,
+    isDesktopExecuting: core.isDesktopExecuting,
+    hasDesktopError: core.hasDesktopError,
+    getDesktopSourceKind: core.getDesktopSourceKind,
+    getDesktopUnreadCount: core.getDesktopUnreadCount,
+    renameProcess: proc.renameProcess
+  };
+}
+
+export const desktopStore = createDesktopStore();

@@ -1,0 +1,572 @@
+namespace BeagleTerm.Pty.Transport;
+
+// Pure connection-identity / URI-parsing / config-record logic (dROA7H1iEnji), moved into
+// BeagleTerm.Core so shared connection models are reusable without dragging the desktop
+// app's transport implementations into Core. Concrete bridges/transports + the persisted
+// ConnectionProfile factory (TransportConfigProfileFactory) stay in BeagleTerm. Namespace is
+// unchanged (BeagleTerm.Pty.Transport) so existing consumers resolve without edits.
+
+/// <summary>
+/// Resolved SSH config for a host alias. Fields are null when not specified in config.
+/// </summary>
+public sealed record SshHostConfig
+{
+    public string? HostName { get; init; }
+    public string? User { get; init; }
+    public int? Port { get; init; }
+    public IReadOnlyList<string>? IdentityFiles { get; init; }
+}
+
+/// <summary>
+/// Base class for transport-specific configuration.
+/// Null config means local transport.
+/// </summary>
+public abstract record TransportConfig
+{
+    /// <summary>
+    /// Parse a host URI string into the appropriate TransportConfig.
+    /// Returns null for local transport. Resolves bare aliases and enriches
+    /// SSH/Workspace URIs via ~/.ssh/config.
+    /// </summary>
+    /// <remarks>
+    /// Supported formats:
+    ///   null / "local"                  -> null (local)
+    ///   "devbox"                        -> resolved via SSH config -> SshTransportConfig
+    ///   "ssh://user@host:port"          -> SshTransportConfig (enriched by SSH config)
+    ///   "user@host"                     -> SshTransportConfig (enriched by SSH config)
+    ///   "workspace://user@host:port"    -> WorkspaceTransportConfig (enriched by SSH config)
+    ///   "docker://container"            -> DockerTransportConfig
+    ///   "wsl://distro"                  -> WslTransportConfig
+    /// </remarks>
+    public static TransportConfig? Parse(string? hostUri)
+        => Parse(hostUri, sshConfigPath: null);
+
+    /// <summary>
+    /// Parse with an explicit SSH config path (for testing).
+    /// </summary>
+    public static TransportConfig? Parse(string? hostUri, string? sshConfigPath)
+    {
+        if (string.IsNullOrWhiteSpace(hostUri) || hostUri == "local")
+            return null;
+
+        // SSH: ssh://user@host:port or ssh://alias
+        if (hostUri.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase))
+        {
+            var (hostname, port, username) = ParseHostUri(hostUri[6..]);
+            var config = new SshTransportConfig
+            {
+                Hostname = hostname,
+                Port = port,
+                Username = username
+            };
+            return ApplySshConfig(config, hostname, port, sshConfigPath);
+        }
+
+        // Workspace: workspace://user@host:port (remote dev server over SSH)
+        if (hostUri.StartsWith("workspace://", StringComparison.OrdinalIgnoreCase))
+        {
+            var (hostname, port, username) = ParseHostUri(hostUri[12..]);
+            var config = new WorkspaceTransportConfig
+            {
+                Hostname = hostname,
+                Port = port,
+                Username = username
+            };
+            return ApplySshConfig(config, hostname, port, sshConfigPath);
+        }
+
+        // Docker: docker://container
+        if (hostUri.StartsWith("docker://", StringComparison.OrdinalIgnoreCase))
+        {
+            var container = hostUri[9..].Trim('/');
+            if (string.IsNullOrEmpty(container))
+                throw new ArgumentException("Docker container name is required");
+            return new DockerTransportConfig { Container = container };
+        }
+
+        // WSL: wsl://distro
+        if (hostUri.StartsWith("wsl://", StringComparison.OrdinalIgnoreCase))
+        {
+            var distro = hostUri[6..].Trim('/');
+            return new WslTransportConfig
+            {
+                Distro = string.IsNullOrEmpty(distro) ? null : distro
+            };
+        }
+
+        // Bare user@host format -> SSH
+        if (hostUri.Contains('@'))
+        {
+            var (hostname, port, username) = ParseHostUri(hostUri);
+            var config = new SshTransportConfig
+            {
+                Hostname = hostname,
+                Port = port,
+                Username = username
+            };
+            return ApplySshConfig(config, hostname, port, sshConfigPath);
+        }
+
+        // Bare alias (no @, no scheme) -> resolve via SSH config
+        return ResolveBareAlias(hostUri, sshConfigPath);
+    }
+
+    /// <summary>
+    /// Lists SSH Host entries from ~/.ssh/config suitable for UI display.
+    /// Returns (alias, resolved config) pairs. Skips wildcard and negated patterns.
+    /// </summary>
+    internal static IEnumerable<(string Alias, SshHostConfig Config)> ListSshHosts(
+        string? sshConfigPath = null)
+    {
+        sshConfigPath ??= DefaultSshConfigPath();
+        if (!File.Exists(sshConfigPath))
+            yield break;
+
+        var lines = File.ReadAllLines(sshConfigPath);
+        var blocks = SshConfigReader.ParseBlocks(lines);
+
+        foreach (var block in blocks)
+        {
+            foreach (var pattern in block.Patterns)
+            {
+                if (pattern.Contains('*') || pattern.Contains('?') || pattern.StartsWith('!'))
+                    continue;
+
+                var config = SshConfigReader.ApplyMatchingBlocks(pattern, blocks);
+                if (config is not null)
+                    yield return (pattern, config);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resolves a bare alias (e.g., "devbox") through SSH config.
+    /// </summary>
+    private static TransportConfig ResolveBareAlias(string alias, string? sshConfigPath)
+    {
+        var resolved = SshConfigReader.Resolve(alias, sshConfigPath);
+        if (resolved is null)
+            throw new ArgumentException(
+                $"Unknown host alias '{alias}'. " +
+                "Add a Host entry in ~/.ssh/config or use an explicit URI (ssh://user@host).");
+
+        var hostname = resolved.HostName ?? alias;
+        var port = resolved.Port ?? 22;
+
+        if (port < 1 || port > 65535)
+            throw new ArgumentException($"Invalid SSH port: {port}");
+
+        return new SshTransportConfig
+        {
+            Hostname = hostname,
+            Port = port,
+            Username = resolved.User,
+            IdentityFiles = resolved.IdentityFiles
+        };
+    }
+
+    /// <summary>
+    /// Enriches an SSH or Workspace config with SSH config values.
+    /// URI-explicit values win; SSH config fills gaps. Port 22 (default) is
+    /// treated as "not specified" and can be overridden.
+    /// </summary>
+    private static TransportConfig ApplySshConfig(TransportConfig config, string hostname,
+        int parsedPort, string? sshConfigPath)
+    {
+        var resolved = SshConfigReader.Resolve(hostname, sshConfigPath);
+        if (resolved is null)
+            return config;
+
+        bool portIsDefault = parsedPort == 22;
+
+        return config switch
+        {
+            SshTransportConfig ssh => ssh with
+            {
+                Hostname = resolved.HostName ?? ssh.Hostname,
+                Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ssh.Port,
+                Username = ssh.Username ?? resolved.User,
+                IdentityFiles = ssh.IdentityFiles ?? resolved.IdentityFiles
+            },
+            WorkspaceTransportConfig ws => ws with
+            {
+                Hostname = resolved.HostName ?? ws.Hostname,
+                Port = portIsDefault && resolved.Port.HasValue ? resolved.Port.Value : ws.Port,
+                Username = ws.Username ?? resolved.User,
+                IdentityFiles = ws.IdentityFiles ?? resolved.IdentityFiles
+            },
+            _ => config
+        };
+    }
+
+    private static (string Hostname, int Port, string? Username) ParseHostUri(string hostPart)
+    {
+        string? username = null;
+        string hostname;
+        int port = 22;
+
+        var atIndex = hostPart.IndexOf('@');
+        if (atIndex >= 0)
+        {
+            username = hostPart[..atIndex];
+            hostPart = hostPart[(atIndex + 1)..];
+        }
+
+        // Handle IPv6 addresses in brackets
+        if (hostPart.StartsWith('['))
+        {
+            var closeBracket = hostPart.IndexOf(']');
+            if (closeBracket < 0)
+                throw new ArgumentException("Invalid IPv6 address format");
+            hostname = hostPart[1..closeBracket];
+            var afterBracket = hostPart[(closeBracket + 1)..];
+            if (afterBracket.StartsWith(':') && int.TryParse(afterBracket[1..], out var v6Port))
+                port = v6Port;
+        }
+        else
+        {
+            var colonIndex = hostPart.IndexOf(':');
+            if (colonIndex >= 0)
+            {
+                hostname = hostPart[..colonIndex];
+                if (int.TryParse(hostPart[(colonIndex + 1)..], out var parsedPort))
+                    port = parsedPort;
+            }
+            else
+            {
+                hostname = hostPart;
+            }
+        }
+
+        if (string.IsNullOrEmpty(hostname))
+            throw new ArgumentException("SSH hostname is required");
+
+        if (port < 1 || port > 65535)
+            throw new ArgumentException($"Invalid SSH port: {port}");
+
+        return (hostname, port, username);
+    }
+
+    internal static string DefaultSshConfigPath()
+    {
+        var testConfig = Environment.GetEnvironmentVariable("BEAGLETERM_SSH_CONFIG");
+        if (!string.IsNullOrWhiteSpace(testConfig))
+            return Path.GetFullPath(testConfig);
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(home, ".ssh", "config");
+    }
+}
+
+/// <summary>SSH transport configuration.</summary>
+public sealed record SshTransportConfig : TransportConfig
+{
+    public required string Hostname { get; init; }
+    public int Port { get; init; } = 22;
+    public string? Username { get; init; }
+    public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
+    public IReadOnlyList<string>? IdentityFiles { get; init; }
+}
+
+/// <summary>Remote workspace transport configuration (SSH-based dev server).</summary>
+public sealed record WorkspaceTransportConfig : TransportConfig
+{
+    public required string Hostname { get; init; }
+    public int Port { get; init; } = 22;
+    public string? Username { get; init; }
+    public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
+    public IReadOnlyList<string>? IdentityFiles { get; init; }
+    public string? ServerVersion { get; init; }
+}
+
+public enum SshAuthMethod
+{
+    Agent,
+    KeyFile,
+    Password
+}
+
+/// <summary>Docker exec transport configuration.</summary>
+public sealed record DockerTransportConfig : TransportConfig
+{
+    public required string Container { get; init; }
+    public string? DockerHost { get; init; }
+}
+
+/// <summary>WSL transport configuration.</summary>
+public sealed record WslTransportConfig : TransportConfig
+{
+    /// <summary>WSL distribution name. Null means default distribution.</summary>
+    public string? Distro { get; init; }
+}
+
+/// <summary>Local SessionServer transport configuration (TCP on 127.0.0.1).</summary>
+public sealed record LocalTransportConfig : TransportConfig;
+
+/// <summary>
+/// Reads ~/.ssh/config to resolve Host aliases to connection parameters.
+/// Used for UI display (alias resolution, host listing). Actual SSH connections
+/// use Tmds.Ssh's native SshConfigSettings which handles ProxyJump, Include,
+/// Match, and other advanced directives.
+/// </summary>
+internal static class SshConfigReader
+{
+    /// <summary>
+    /// Resolves an alias against the SSH config file.
+    /// Returns null if the config file doesn't exist or no matching Host block is found.
+    /// </summary>
+    public static SshHostConfig? Resolve(string alias, string? configPath = null)
+    {
+        configPath ??= TransportConfig.DefaultSshConfigPath();
+
+        if (!File.Exists(configPath))
+            return null;
+
+        var lines = File.ReadAllLines(configPath);
+        var blocks = ParseBlocks(lines);
+        return ApplyMatchingBlocks(alias, blocks);
+    }
+
+    /// <summary>
+    /// Parses SSH config lines into blocks. Each block has a set of Host patterns
+    /// and a dictionary of directives. Lines before the first Host directive are
+    /// treated as Host * (global defaults).
+    /// </summary>
+    internal static SshConfigBlock[] ParseBlocks(IEnumerable<string> lines)
+    {
+        var blocks = new List<SshConfigBlock>();
+        var currentPatterns = new[] { "*" }; // implicit global block
+        var currentDirectives = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.Trim();
+
+            if (line.Length == 0 || line[0] == '#')
+                continue;
+
+            var (key, value) = ParseDirective(line);
+            if (key is null)
+                continue;
+
+            // Skip Match blocks entirely (not supported in reader)
+            if (key.Equals("Match", StringComparison.OrdinalIgnoreCase))
+            {
+                if (currentDirectives.Count > 0)
+                    blocks.Add(new SshConfigBlock(currentPatterns, currentDirectives));
+                currentPatterns = [];
+                currentDirectives = new(StringComparer.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (key.Equals("Host", StringComparison.OrdinalIgnoreCase))
+            {
+                if (currentDirectives.Count > 0)
+                    blocks.Add(new SshConfigBlock(currentPatterns, currentDirectives));
+
+                currentPatterns = value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                currentDirectives = new(StringComparer.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (!currentDirectives.TryGetValue(key, out var existing))
+            {
+                existing = [];
+                currentDirectives[key] = existing;
+            }
+            existing.Add(value);
+        }
+
+        if (currentDirectives.Count > 0)
+            blocks.Add(new SshConfigBlock(currentPatterns, currentDirectives));
+
+        return blocks.ToArray();
+    }
+
+    /// <summary>
+    /// Applies matching blocks to resolve a host alias. First-match-wins per directive,
+    /// except IdentityFile which accumulates across all matching blocks.
+    /// </summary>
+    internal static SshHostConfig? ApplyMatchingBlocks(string alias, SshConfigBlock[] blocks)
+    {
+        string? hostName = null;
+        string? user = null;
+        int? port = null;
+        List<string>? identityFiles = null;
+        bool anyMatch = false;
+
+        foreach (var block in blocks)
+        {
+            if (!BlockMatchesAlias(block.Patterns, alias))
+                continue;
+
+            anyMatch = true;
+
+            if (hostName is null && block.TryGetFirst("HostName", out var hn))
+                hostName = hn;
+
+            if (user is null && block.TryGetFirst("User", out var u))
+                user = u;
+
+            if (port is null && block.TryGetFirst("Port", out var portStr)
+                && int.TryParse(portStr, out var p))
+                port = p;
+
+            if (block.TryGetAll("IdentityFile", out var files))
+            {
+                identityFiles ??= [];
+                foreach (var f in files)
+                    identityFiles.Add(ExpandTilde(f));
+            }
+        }
+
+        if (!anyMatch)
+            return null;
+
+        return new SshHostConfig
+        {
+            HostName = hostName,
+            User = user,
+            Port = port,
+            IdentityFiles = identityFiles?.Count > 0 ? identityFiles : null
+        };
+    }
+
+    private static bool BlockMatchesAlias(string[] patterns, string alias)
+    {
+        if (patterns.Length == 0)
+            return false;
+
+        bool hasPositiveMatch = false;
+
+        foreach (var pattern in patterns)
+        {
+            if (pattern.StartsWith('!'))
+            {
+                if (MatchPattern(pattern[1..], alias))
+                    return false;
+            }
+            else
+            {
+                if (MatchPattern(pattern, alias))
+                    hasPositiveMatch = true;
+            }
+        }
+
+        return hasPositiveMatch;
+    }
+
+    /// <summary>
+    /// Matches a pattern against a hostname using SSH-style wildcards.
+    /// * matches any sequence of characters, ? matches exactly one character.
+    /// </summary>
+    internal static bool MatchPattern(string pattern, string hostname)
+    {
+        int pi = 0, ti = 0;
+        int starPi = -1, starTi = -1;
+        var text = hostname.AsSpan();
+        var pat = pattern.AsSpan();
+
+        while (ti < text.Length)
+        {
+            if (pi < pat.Length && pat[pi] == '*')
+            {
+                starPi = pi;
+                starTi = ti;
+                pi++;
+            }
+            else if (pi < pat.Length && (pat[pi] == '?' || pat[pi] == text[ti]))
+            {
+                pi++;
+                ti++;
+            }
+            else if (starPi >= 0)
+            {
+                pi = starPi + 1;
+                starTi++;
+                ti = starTi;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (pi < pat.Length && pat[pi] == '*')
+            pi++;
+
+        return pi == pat.Length;
+    }
+
+    internal static string ExpandTilde(string path)
+    {
+        if (path.StartsWith("~/") || path == "~")
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return path.Length == 1 ? home : Path.Combine(home, path[2..]);
+        }
+        return path;
+    }
+
+    private static (string? Key, string Value) ParseDirective(string line)
+    {
+        int sepIndex = -1;
+
+        for (int i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '=' || line[i] == ' ' || line[i] == '\t')
+            {
+                sepIndex = i;
+                break;
+            }
+        }
+
+        if (sepIndex < 1)
+            return (null, "");
+
+        var key = line[..sepIndex];
+        var rest = line[(sepIndex + 1)..].TrimStart();
+
+        if (line[sepIndex] != '=' && rest.StartsWith('='))
+            rest = rest[1..].TrimStart();
+
+        return (key, rest);
+    }
+}
+
+/// <summary>
+/// A parsed block from an SSH config file: Host patterns + directives.
+/// </summary>
+internal sealed class SshConfigBlock
+{
+    public string[] Patterns { get; }
+    private readonly Dictionary<string, List<string>> _directives;
+
+    public SshConfigBlock(string[] patterns, Dictionary<string, List<string>> directives)
+    {
+        Patterns = patterns;
+        _directives = new Dictionary<string, List<string>>(directives, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public bool TryGetFirst(string key, out string value)
+    {
+        if (_directives.TryGetValue(key, out var list) && list.Count > 0)
+        {
+            value = list[0];
+            return true;
+        }
+        value = "";
+        return false;
+    }
+
+    public bool TryGetAll(string key, out List<string> values)
+    {
+        if (_directives.TryGetValue(key, out var list) && list.Count > 0)
+        {
+            values = list;
+            return true;
+        }
+        values = [];
+        return false;
+    }
+}

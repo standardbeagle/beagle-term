@@ -1,0 +1,234 @@
+using System.Reflection;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using BeagleTerm.Tests.Integration;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Regression tests for "failed command reported as success" (correctness review findings #3, #4):
+///
+///  1. Command completion must report the runspace's real exit code, not a hardcoded 0. A native
+///     command that fails nonzero without throwing a .NET exception (e.g. <c>git push</c>) must
+///     surface its actual code through SessionManagerInstance.LastExitCode and the sm.complete
+///     notification, while a successful cmdlet still reports 0 (even after a prior native failure
+///     left a stale $LASTEXITCODE).
+///
+///  2. ManagedProcess's PTY exit-code handoff between the exit event and the read loop must be
+///     thread-safe: the read loop must observe the real exit code, never synthesize 0 over it.
+///
+/// SessionServer-namespace tests are excluded by the fast gate, so run these directly, e.g.:
+///   dotnet test --filter FullyQualifiedName~CommandExitCodeTests
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("IntegrationServer")]
+public class CommandExitCodeTests
+{
+    /// <summary>A native/external command that exits with the given code (sets $LASTEXITCODE).</summary>
+    private static string FailingNativeCommand(int code) =>
+        OperatingSystem.IsWindows() ? $"cmd /c exit {code}" : $"sh -c \"exit {code}\"";
+
+    // ---- Bug #1: real exit code, not hardcoded 0 ---------------------------
+
+    [Fact]
+    public async Task LastExitCode_FailedNativeCommand_ReportsRealCode()
+    {
+        using var sm = new SessionManagerInstance("exit-native-fail", "test");
+
+        await sm.ExecuteAsync(FailingNativeCommand(7), _ => { }, _ => { }, _ => { });
+
+        Assert.Equal(7, sm.LastExitCode);
+    }
+
+    [Fact]
+    public async Task LastExitCode_SuccessfulCmdlet_ReportsZero_DespiteStaleLastExitCode()
+    {
+        using var sm = new SessionManagerInstance("exit-cmdlet-ok", "test");
+
+        // Leave a stale nonzero $LASTEXITCODE behind from a failed native command...
+        await sm.ExecuteAsync(FailingNativeCommand(7), _ => { }, _ => { }, _ => { });
+        Assert.Equal(7, sm.LastExitCode);
+
+        // ...a subsequent pure-cmdlet success must still report 0 (via $?, not stale $LASTEXITCODE).
+        await sm.ExecuteAsync("Write-Output 'ok'", _ => { }, _ => { }, _ => { });
+        Assert.Equal(0, sm.LastExitCode);
+    }
+
+    [Fact]
+    public async Task LastExitCode_SuccessfulNativeCommand_ReportsZero()
+    {
+        using var sm = new SessionManagerInstance("exit-native-ok", "test");
+
+        await sm.ExecuteAsync(FailingNativeCommand(0), _ => { }, _ => { }, _ => { });
+
+        Assert.Equal(0, sm.LastExitCode);
+    }
+
+    [Fact]
+    public async Task SmComplete_FailedNativeCommand_CarriesRealExitCode()
+    {
+        var (server, bridge) = await InProcessSessionServer.CreateAsync();
+        await using var _ = server;
+
+        var completeTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? execId = null;
+
+        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+        {
+            if (e.Method != "sm.complete" || e.Params is not { } p) return;
+            if (execId != null && p.TryGetProperty("executionId", out var idEl)
+                && idEl.GetString() != execId) return;
+            if (p.TryGetProperty("exitCode", out var ecEl))
+                completeTcs.TrySetResult(ecEl.GetInt32());
+        }
+
+        bridge.NotificationReceived += OnNotification;
+        try
+        {
+            // bashMode:false so the native command is not routed through the bash transpiler.
+            var resp = await bridge.SendRequestAsync("sm.exec",
+                new { command = FailingNativeCommand(7), bashMode = false });
+            Assert.False(resp.IsError, $"sm.exec failed: {resp.Error?.Message}");
+            execId = resp.Result!.Value.GetProperty("executionId").GetString();
+
+            var exitCode = await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(7, exitCode);
+        }
+        finally
+        {
+            bridge.NotificationReceived -= OnNotification;
+        }
+    }
+
+    [Fact]
+    public async Task PsComplete_FailedNativeCommand_CarriesRealExitCode()
+    {
+        // Terminal path server leg: ps.execute -> ps.complete must carry the real exit code
+        // (ps.execute runs through the same SessionManagerInstance.ExecuteAsync as sm.exec).
+        var (server, bridge) = await InProcessSessionServer.CreateAsync();
+        await using var _ = server;
+
+        var completeTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? execId = null;
+
+        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+        {
+            if (e.Method != "ps.complete" || e.Params is not { } p) return;
+            if (execId != null && p.TryGetProperty("executionId", out var idEl)
+                && idEl.GetString() != execId) return;
+            if (p.TryGetProperty("exitCode", out var ecEl))
+                completeTcs.TrySetResult(ecEl.GetInt32());
+        }
+
+        bridge.NotificationReceived += OnNotification;
+        try
+        {
+            var resp = await bridge.SendRequestAsync("ps.execute",
+                new { command = FailingNativeCommand(7) });
+            Assert.False(resp.IsError, $"ps.execute failed: {resp.Error?.Message}");
+            execId = resp.Result!.Value.GetProperty("executionId").GetString();
+
+            var exitCode = await completeTcs.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(7, exitCode);
+        }
+        finally
+        {
+            bridge.NotificationReceived -= OnNotification;
+        }
+    }
+
+    // ---- Bug #2: thread-safe ManagedProcess exit-code handoff --------------
+
+    [Fact]
+    public async Task ManagedProcess_ReadLoop_HonorsRealExitCode_OverSynthesizedZero()
+    {
+        // WaitForExit(0) returns true, so the read loop's synthesize-exit-0 path is always
+        // available. The real exit code delivered by ProcessExited must win every time; a
+        // non-volatile handoff could let the read loop miss the write and report 0.
+        for (int iter = 0; iter < 25; iter++)
+        {
+            var pty = new ExitablePty();
+            var model = new ProcessModel
+            {
+                Id = $"proc-{iter}",
+                SessionManagerId = "sm",
+                Kind = ProcessKind.Pty,
+                Command = "x",
+                Name = "x",
+                StartedAt = DateTime.UtcNow
+            };
+
+            var observed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var mp = new ManagedProcess(model, pty, (_, _, code) => observed.TrySetResult(code));
+
+            var client = new ServerClient(
+                new StreamReader(Stream.Null),
+                new StreamWriter(Stream.Null) { AutoFlush = true });
+            mp.AttachAndStartReading(client);
+
+            // End the read loop (EOF) and deliver the real exit code, racing the synth-0 window.
+            pty.Reader.SignalEof();
+            pty.FireExited(42);
+
+            var code = await observed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(42, code);
+            Assert.Equal(42, model.ExitCode);
+
+            mp.Dispose();
+        }
+    }
+
+    // ---- fakes -------------------------------------------------------------
+
+    /// <summary>Blocks in ReadAsync until signaled, then returns 0 (EOF) so the read loop exits.</summary>
+    private sealed class SignalableReader : Stream
+    {
+        private readonly TaskCompletionSource _eof = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void SignalEof() => _eof.TrySetResult();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            using (ct.Register(() => _eof.TrySetResult()))
+                await _eof.Task;
+            return 0;
+        }
+
+        public override int Read(byte[] b, int o, int c) =>
+            ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long o, SeekOrigin w) => throw new NotSupportedException();
+        public override void SetLength(long v) => throw new NotSupportedException();
+        public override void Write(byte[] b, int o, int c) => throw new NotSupportedException();
+    }
+
+    private sealed class ExitablePty : IPtyConnection
+    {
+        public SignalableReader Reader { get; } = new();
+        public Stream ReaderStream => Reader;
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 4242;
+        public int ExitCode => 0;
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+        // true => the read loop's "synthesize exit 0" branch is available; the real code must still win.
+        public bool WaitForExit(int ms) => true;
+        public void Kill() { }
+        public void Resize(int cols, int rows) { }
+        public void Dispose() => Reader.SignalEof();
+        public void FireExited(int code) => ProcessExited?.Invoke(this, MakeExitArgs(code));
+    }
+
+    /// <summary>Porta.Pty.PtyExitedEventArgs has only a non-public ctor; build one via reflection.</summary>
+    private static PtyExitedEventArgs MakeExitArgs(int code) =>
+        (PtyExitedEventArgs)Activator.CreateInstance(
+            typeof(PtyExitedEventArgs),
+            BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null, args: new object[] { code }, culture: null)!;
+}

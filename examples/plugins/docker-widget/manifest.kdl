@@ -1,0 +1,19 @@
+plugin {
+  name "docker-container-widget"
+  version "1.0.0"
+  author "BeagleTerm Community"
+  description "Interactive Docker container management widget with status, actions, and log viewer"
+  license "MIT"
+
+  widgets {
+    widget "dockerContainer" {
+      component "dist/widget.js"
+      title "Docker Containers"
+      description "Shows container status with start/stop/restart controls"
+    }
+  }
+
+  beagleterm {
+    min-version "1.0.0"
+  }
+}

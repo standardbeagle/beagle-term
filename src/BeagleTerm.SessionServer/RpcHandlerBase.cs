@@ -1,0 +1,60 @@
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Interface for all RPC method group handlers (ps.*, session.*, sm.*, etc.).
+/// </summary>
+internal interface IRpcHandler
+{
+    Task HandleAsync(string method, ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// Base class for RPC handlers that eliminates repeated switch dispatch,
+/// MethodNotFound default handling, and parameter extraction helpers.
+/// Concrete handlers register methods in their constructor via <see cref="Register"/>.
+/// </summary>
+internal abstract class RpcHandlerBase : IRpcHandler
+{
+    private readonly Dictionary<string, Func<ServerClient, JsonRpcRequest, CancellationToken, Task>> _methods = new();
+
+    /// <summary>
+    /// Registers a handler for a specific RPC method name (e.g. "ps.execute").
+    /// </summary>
+    protected void Register(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handler)
+    {
+        _methods[method] = handler;
+    }
+
+    /// <inheritdoc />
+    public async Task HandleAsync(string method, ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_methods.TryGetValue(method, out var handler))
+        {
+            await handler(client, request, cancellationToken);
+        }
+        else if (!request.IsNotification)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.MethodNotFound,
+                $"Method '{method}' not found", cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Extracts an integer parameter from the request, or null if not present or not a 32-bit
+    /// integer. A JSON number that isn't a valid Int32 (fractional, out of range, exponent form)
+    /// yields null rather than throwing — <see cref="JsonElement.GetInt32"/> would throw
+    /// <see cref="FormatException"/>/<see cref="OverflowException"/>, which a client could use to
+    /// tear down the connection (the dispatch loop has no per-request catch of its own).
+    /// </summary>
+    protected static int? GetIntParam(JsonRpcRequest request, string name)
+    {
+        var element = request.GetParam(name);
+        if (element is not { } el) return null;
+        return el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var value) ? value : null;
+    }
+}

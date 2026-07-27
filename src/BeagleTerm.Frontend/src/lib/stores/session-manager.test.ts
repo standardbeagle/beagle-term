@@ -1,0 +1,613 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const { handlers, mockSend } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  })
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+function emit(type: string, payload: unknown) {
+  const set = handlers.get(type);
+  if (set) set.forEach((h) => h(payload));
+}
+
+import { sessionManagerStore } from './session-manager.svelte';
+
+describe('sessionManagerStore', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    sessionManagerStore.cleanup();
+    sessionManagerStore.initialize();
+  });
+
+  describe('createSessionManager', () => {
+    it('sends sm:connect with kind, uri, and correlationId', () => {
+      sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+
+      expect(mockSend).toHaveBeenCalledOnce();
+      const [type, payload] = mockSend.mock.calls[0];
+      expect(type).toBe('sm:connect');
+      expect(payload.connectionKind).toBe('ssh');
+      expect(payload.connectionUri).toBe('ssh://user@host:22');
+      expect(payload.correlationId).toEqual(expect.any(String));
+    });
+
+    it('sends sm:connect with optional requestedCwd', () => {
+      sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', '/home/user');
+
+      const [, payload] = mockSend.mock.calls[0];
+      expect(payload.requestedCwd).toBe('/home/user');
+    });
+
+    it('returns a promise that resolves on sm:connected', async () => {
+      const promise = sessionManagerStore.createSessionManager('local', null);
+
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-1',
+        cwd: '/home/user',
+        env: { HOME: '/home/user' },
+        shell: '/bin/bash'
+      });
+
+      const result = await promise;
+      expect(result.sessionManagerId).toBe('sm-1');
+      expect(result.warning).toBeUndefined();
+    });
+
+    it('stores the session manager proxy in the store on sm:connected', async () => {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-1',
+        cwd: '/home/user',
+        env: { HOME: '/home/user' },
+        shell: '/bin/bash'
+      });
+
+      await promise;
+
+      const sm = sessionManagerStore.getSessionManager('sm-1');
+      expect(sm).toBeDefined();
+      expect(sm!.connectionKind).toBe('ssh');
+      expect(sm!.connectionUri).toBe('ssh://user@host:22');
+      expect(sm!.cwd).toBe('/home/user');
+      expect(sm!.env).toEqual({ HOME: '/home/user' });
+      expect(sm!.shellPath).toBe('/bin/bash');
+      expect(sm!.state).toBe('connected');
+    });
+  });
+
+  describe('sm:connected message', () => {
+    it('updates store with sessionManagerId, cwd, env, shell', async () => {
+      const promise = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-wsl',
+        cwd: '/home/wsluser',
+        env: { SHELL: '/bin/zsh', USER: 'wsluser' },
+        shell: '/bin/zsh'
+      });
+
+      await promise;
+
+      const sm = sessionManagerStore.getSessionManager('sm-wsl');
+      expect(sm).toBeDefined();
+      expect(sm!.id).toBe('sm-wsl');
+      expect(sm!.cwd).toBe('/home/wsluser');
+      expect(sm!.env).toEqual({ SHELL: '/bin/zsh', USER: 'wsluser' });
+      expect(sm!.shellPath).toBe('/bin/zsh');
+    });
+
+    it('surfaces warning to caller when present', async () => {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-warn',
+        cwd: '/tmp',
+        env: {},
+        shell: '/bin/sh',
+        warning: 'Requested cwd not found, using /tmp'
+      });
+
+      const result = await promise;
+      expect(result.warning).toBe('Requested cwd not found, using /tmp');
+    });
+  });
+
+  describe('sm:state-changed message', () => {
+    async function setupConnectedSm(id: string): Promise<void> {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const correlationId = mockSend.mock.calls[mockSend.mock.calls.length - 1][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: id,
+        cwd: '/home/user',
+        env: {},
+        shell: '/bin/bash'
+      });
+      await promise;
+    }
+
+    it('updates connection state to reconnecting with attempt', async () => {
+      await setupConnectedSm('sm-1');
+
+      emit('sm:state-changed', {
+        sessionManagerId: 'sm-1',
+        state: 'reconnecting',
+        attempt: 2
+      });
+
+      const sm = sessionManagerStore.getSessionManager('sm-1');
+      expect(sm!.state).toBe('reconnecting');
+    });
+
+    it('updates connection state to disconnected', async () => {
+      await setupConnectedSm('sm-1');
+
+      emit('sm:state-changed', {
+        sessionManagerId: 'sm-1',
+        state: 'disconnected'
+      });
+
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('disconnected');
+    });
+
+    it('updates connection state to failed', async () => {
+      await setupConnectedSm('sm-1');
+
+      emit('sm:state-changed', {
+        sessionManagerId: 'sm-1',
+        state: 'failed'
+      });
+
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('failed');
+    });
+
+    it('updates connection state back to connected', async () => {
+      await setupConnectedSm('sm-1');
+
+      emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'disconnected' });
+      emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'connected' });
+
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
+    });
+
+    it('ignores state changes for unknown session managers', () => {
+      emit('sm:state-changed', {
+        sessionManagerId: 'unknown',
+        state: 'failed'
+      });
+
+      expect(sessionManagerStore.getSessionManager('unknown')).toBeUndefined();
+    });
+  });
+
+  describe('sm:complete message', () => {
+    // Backend sends sessionId (= sessionManagerId) via DESIGN-1a CorrelationTuple injection.
+    // The payload field is `sessionId`, NOT `sessionManagerId`.
+    it('updates cwd when payload uses sessionId field', async () => {
+      const promise = sessionManagerStore.createSessionManager('local', null);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-local',
+        cwd: '/home/user',
+        env: {},
+        shell: '/bin/bash'
+      });
+      await promise;
+
+      emit('sm:complete', {
+        sessionId: 'sm-local',
+        executionId: 'exec-1',
+        exitCode: 0,
+        cwd: '/home/user/projects'
+      });
+
+      expect(sessionManagerStore.getSessionManager('sm-local')!.cwd).toBe('/home/user/projects');
+    });
+
+    it('does not update cwd when cwd is absent in payload', async () => {
+      const promise = sessionManagerStore.createSessionManager('local', null);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-local',
+        cwd: '/home/user',
+        env: {},
+        shell: '/bin/bash'
+      });
+      await promise;
+
+      emit('sm:complete', {
+        sessionId: 'sm-local',
+        executionId: 'exec-1',
+        exitCode: 0
+      });
+
+      expect(sessionManagerStore.getSessionManager('sm-local')!.cwd).toBe('/home/user');
+    });
+
+    it('ignores complete payload that uses old sessionManagerId field (no update)', async () => {
+      // Regression guard: if backend ever sends sessionManagerId instead of sessionId,
+      // nothing should crash and no update should occur.
+      const promise = sessionManagerStore.createSessionManager('local', null);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-local',
+        cwd: '/home/user',
+        env: {},
+        shell: '/bin/bash'
+      });
+      await promise;
+
+      emit('sm:complete', {
+        sessionManagerId: 'sm-local', // wrong field — backend sends sessionId
+        executionId: 'exec-1',
+        exitCode: 0,
+        cwd: '/should-not-update'
+      } as never);
+
+      // CWD must remain unchanged because the handler reads payload.sessionId (undefined here)
+      expect(sessionManagerStore.getSessionManager('sm-local')!.cwd).toBe('/home/user');
+    });
+
+    it('ignores complete for unknown session managers', () => {
+      emit('sm:complete', {
+        sessionId: 'unknown',
+        executionId: 'exec-1',
+        exitCode: 0,
+        cwd: '/tmp'
+      });
+
+      expect(sessionManagerStore.getSessionManager('unknown')).toBeUndefined();
+    });
+
+    it('updates cwd independently for two session managers', async () => {
+      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://a');
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+      const p2 = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const cid2 = mockSend.mock.calls[1][1].correlationId;
+
+      emit('sm:connected', { correlationId: cid1, sessionManagerId: 'sm-1', cwd: '/home/host1', env: {}, shell: '/bin/bash' });
+      emit('sm:connected', { correlationId: cid2, sessionManagerId: 'sm-2', cwd: '/home/wsl', env: {}, shell: '/bin/bash' });
+      await Promise.all([p1, p2]);
+
+      emit('sm:complete', { sessionId: 'sm-1', executionId: 'e1', exitCode: 0, cwd: '/home/host1/projects' });
+
+      expect(sessionManagerStore.getSessionManager('sm-1')!.cwd).toBe('/home/host1/projects');
+      expect(sessionManagerStore.getSessionManager('sm-2')!.cwd).toBe('/home/wsl');
+    });
+  });
+
+  describe('sm:env message', () => {
+    it('updates environment info in store', async () => {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-ssh',
+        cwd: '/home/user',
+        env: { HOME: '/home/user' },
+        shell: '/bin/bash'
+      });
+      await promise;
+
+      emit('sm:env', {
+        sessionManagerId: 'sm-ssh',
+        env: { HOME: '/home/user', PATH: '/usr/bin', TERM: 'xterm-256color' }
+      });
+
+      expect(sessionManagerStore.getSessionManager('sm-ssh')!.env).toEqual({
+        HOME: '/home/user',
+        PATH: '/usr/bin',
+        TERM: 'xterm-256color'
+      });
+    });
+
+    it('ignores env updates for unknown session managers', () => {
+      emit('sm:env', {
+        sessionManagerId: 'unknown',
+        env: { FOO: 'bar' }
+      });
+
+      expect(sessionManagerStore.getSessionManager('unknown')).toBeUndefined();
+    });
+  });
+
+  describe('multiple session managers tracked independently', () => {
+    it('tracks two session managers with separate state', async () => {
+      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host1:22');
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+
+      const p2 = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const cid2 = mockSend.mock.calls[1][1].correlationId;
+
+      emit('sm:connected', {
+        correlationId: cid1,
+        sessionManagerId: 'sm-1',
+        cwd: '/home/host1',
+        env: { HOST: 'host1' },
+        shell: '/bin/bash'
+      });
+
+      emit('sm:connected', {
+        correlationId: cid2,
+        sessionManagerId: 'sm-2',
+        cwd: '/home/wsl',
+        env: { HOST: 'wsl' },
+        shell: '/bin/zsh'
+      });
+
+      await Promise.all([p1, p2]);
+
+      const sm1 = sessionManagerStore.getSessionManager('sm-1');
+      const sm2 = sessionManagerStore.getSessionManager('sm-2');
+
+      expect(sm1!.connectionKind).toBe('ssh');
+      expect(sm1!.cwd).toBe('/home/host1');
+      expect(sm2!.connectionKind).toBe('wsl');
+      expect(sm2!.cwd).toBe('/home/wsl');
+    });
+
+    it('state changes affect only the targeted session manager', async () => {
+      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://a');
+      const cid1 = mockSend.mock.calls[0][1].correlationId;
+      const p2 = sessionManagerStore.createSessionManager('ssh', 'ssh://b');
+      const cid2 = mockSend.mock.calls[1][1].correlationId;
+
+      emit('sm:connected', { correlationId: cid1, sessionManagerId: 'sm-a', cwd: '/', env: {}, shell: '/bin/sh' });
+      emit('sm:connected', { correlationId: cid2, sessionManagerId: 'sm-b', cwd: '/', env: {}, shell: '/bin/sh' });
+      await Promise.all([p1, p2]);
+
+      emit('sm:state-changed', { sessionManagerId: 'sm-a', state: 'failed' });
+
+      expect(sessionManagerStore.getSessionManager('sm-a')!.state).toBe('failed');
+      expect(sessionManagerStore.getSessionManager('sm-b')!.state).toBe('connected');
+    });
+  });
+
+  describe('reconnect', () => {
+    it('sends sm:reconnect message', () => {
+      sessionManagerStore.reconnect('sm-1');
+      expect(mockSend).toHaveBeenCalledWith('sm:reconnect', { sessionManagerId: 'sm-1' });
+    });
+  });
+
+  describe('cancelReconnect', () => {
+    it('sends sm:cancel-reconnect message', () => {
+      sessionManagerStore.cancelReconnect('sm-1');
+      expect(mockSend).toHaveBeenCalledWith('sm:cancel-reconnect', { sessionManagerId: 'sm-1' });
+    });
+  });
+
+  describe('sessionManagers getter', () => {
+    it('exposes all tracked session managers', async () => {
+      const promise = sessionManagerStore.createSessionManager('local', null);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-local',
+        cwd: '/home',
+        env: {},
+        shell: '/bin/bash'
+      });
+      await promise;
+
+      const all = sessionManagerStore.sessionManagers;
+      expect(all.size).toBe(1);
+      expect(all.has('sm-local')).toBe(true);
+    });
+  });
+
+  describe('cleanup', () => {
+    it('clears state and unsubscribes from messages', async () => {
+      const promise = sessionManagerStore.createSessionManager('local', null);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('sm:connected', {
+        correlationId,
+        sessionManagerId: 'sm-1',
+        cwd: '/',
+        env: {},
+        shell: '/bin/sh'
+      });
+      await promise;
+
+      expect(sessionManagerStore.getSessionManager('sm-1')).toBeDefined();
+
+      sessionManagerStore.cleanup();
+
+      expect(sessionManagerStore.getSessionManager('sm-1')).toBeUndefined();
+      expect(sessionManagerStore.sessionManagers.size).toBe(0);
+
+      // Subsequent messages are ignored
+      emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'failed' });
+      expect(sessionManagerStore.getSessionManager('sm-1')).toBeUndefined();
+    });
+  });
+
+  describe('disconnect', () => {
+    it('sends sm:disconnect message', () => {
+      sessionManagerStore.disconnect('sm-1');
+      expect(mockSend).toHaveBeenCalledWith('sm:disconnect', { sessionManagerId: 'sm-1' });
+    });
+  });
+
+  // Helper to create a connected session manager in the store
+  async function setupSm(id: string, kind: 'local' | 'ssh' | 'wsl' | 'docker' = 'ssh', uri: string | null = 'ssh://user@host:22'): Promise<void> {
+    const promise = sessionManagerStore.createSessionManager(kind, uri);
+    const correlationId = mockSend.mock.calls[mockSend.mock.calls.length - 1][1].correlationId;
+    emit('sm:connected', {
+      correlationId,
+      sessionManagerId: id,
+      cwd: '/home/user',
+      env: {},
+      shell: '/bin/bash'
+    });
+    await promise;
+  }
+
+  function makeProcess(id: string, sessionManagerId?: string): import('$lib/types/desktop').DesktopProcess {
+    return {
+      id,
+      sessionManagerId,
+      type: 'powershell',
+      name: `proc-${id}`,
+      command: 'pwsh',
+      state: 'running',
+      source: { kind: 'local' },
+      startedAt: new Date().toISOString()
+    };
+  }
+
+  describe('getStateForProcess', () => {
+    it('returns state for a process with a tracked sessionManagerId', async () => {
+      await setupSm('sm-1');
+      const proc = makeProcess('p1', 'sm-1');
+      expect(sessionManagerStore.getStateForProcess(proc)).toBe('connected');
+    });
+
+    it('returns undefined for a process without sessionManagerId', () => {
+      const proc = makeProcess('p1');
+      expect(sessionManagerStore.getStateForProcess(proc)).toBeUndefined();
+    });
+
+    it('returns undefined for a process with an unknown sessionManagerId', () => {
+      const proc = makeProcess('p1', 'sm-unknown');
+      expect(sessionManagerStore.getStateForProcess(proc)).toBeUndefined();
+    });
+
+    it('reflects state changes on the session manager', async () => {
+      await setupSm('sm-1');
+      const proc = makeProcess('p1', 'sm-1');
+
+      emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'reconnecting', attempt: 1 });
+      expect(sessionManagerStore.getStateForProcess(proc)).toBe('reconnecting');
+    });
+  });
+
+  describe('getWorstStateForProcesses', () => {
+    it('returns undefined when no processes have a session manager', () => {
+      const procs = [makeProcess('p1'), makeProcess('p2')];
+      expect(sessionManagerStore.getWorstStateForProcesses(procs)).toBeUndefined();
+    });
+
+    it('returns undefined for empty process list', () => {
+      expect(sessionManagerStore.getWorstStateForProcesses([])).toBeUndefined();
+    });
+
+    it('returns the single state when one process has a session manager', async () => {
+      await setupSm('sm-1');
+      const procs = [makeProcess('p1', 'sm-1'), makeProcess('p2')];
+      expect(sessionManagerStore.getWorstStateForProcesses(procs)).toBe('connected');
+    });
+
+    it('returns the worst state across multiple session managers', async () => {
+      await setupSm('sm-1', 'ssh', 'ssh://a');
+      await setupSm('sm-2', 'wsl', 'wsl://Ubuntu');
+
+      emit('sm:state-changed', { sessionManagerId: 'sm-2', state: 'failed' });
+
+      const procs = [makeProcess('p1', 'sm-1'), makeProcess('p2', 'sm-2')];
+      expect(sessionManagerStore.getWorstStateForProcesses(procs)).toBe('failed');
+    });
+
+    it('deduplicates processes sharing the same sessionManagerId', async () => {
+      await setupSm('sm-1');
+      const procs = [makeProcess('p1', 'sm-1'), makeProcess('p2', 'sm-1')];
+      expect(sessionManagerStore.getWorstStateForProcesses(procs)).toBe('connected');
+    });
+  });
+
+  describe('isRemoteProcess', () => {
+    it('returns true for a process with a non-local session manager', async () => {
+      await setupSm('sm-1', 'ssh', 'ssh://user@host:22');
+      const proc = makeProcess('p1', 'sm-1');
+      expect(sessionManagerStore.isRemoteProcess(proc)).toBe(true);
+    });
+
+    it('returns false for a process with a local session manager', async () => {
+      await setupSm('sm-local', 'local', null);
+      const proc = makeProcess('p1', 'sm-local');
+      expect(sessionManagerStore.isRemoteProcess(proc)).toBe(false);
+    });
+
+    it('returns false for a process without sessionManagerId', () => {
+      const proc = makeProcess('p1');
+      expect(sessionManagerStore.isRemoteProcess(proc)).toBe(false);
+    });
+
+    it('returns false for a process with unknown sessionManagerId', () => {
+      const proc = makeProcess('p1', 'sm-unknown');
+      expect(sessionManagerStore.isRemoteProcess(proc)).toBe(false);
+    });
+  });
+
+  describe('hasRemoteProcesses', () => {
+    it('returns true if any process is remote', async () => {
+      await setupSm('sm-1', 'ssh', 'ssh://user@host:22');
+      await setupSm('sm-local', 'local', null);
+      const procs = [makeProcess('p1', 'sm-local'), makeProcess('p2', 'sm-1')];
+      expect(sessionManagerStore.hasRemoteProcesses(procs)).toBe(true);
+    });
+
+    it('returns false if all processes are local', async () => {
+      await setupSm('sm-local', 'local', null);
+      const procs = [makeProcess('p1', 'sm-local'), makeProcess('p2')];
+      expect(sessionManagerStore.hasRemoteProcesses(procs)).toBe(false);
+    });
+
+    it('returns false for empty process list', () => {
+      expect(sessionManagerStore.hasRemoteProcesses([])).toBe(false);
+    });
+  });
+
+  describe('getConnectedSessionManagerIds', () => {
+    it('returns IDs of connected session managers', async () => {
+      await setupSm('sm-1', 'ssh', 'ssh://a');
+      await setupSm('sm-2', 'wsl', 'wsl://Ubuntu');
+
+      const ids = sessionManagerStore.getConnectedSessionManagerIds();
+      expect(ids).toContain('sm-1');
+      expect(ids).toContain('sm-2');
+      expect(ids).toHaveLength(2);
+    });
+
+    it('excludes disconnected session managers', async () => {
+      await setupSm('sm-1', 'ssh', 'ssh://a');
+      await setupSm('sm-2', 'wsl', 'wsl://Ubuntu');
+
+      emit('sm:state-changed', { sessionManagerId: 'sm-2', state: 'disconnected' });
+
+      const ids = sessionManagerStore.getConnectedSessionManagerIds();
+      expect(ids).toEqual(['sm-1']);
+    });
+
+    it('returns empty array when no session managers exist', () => {
+      expect(sessionManagerStore.getConnectedSessionManagerIds()).toEqual([]);
+    });
+  });
+});

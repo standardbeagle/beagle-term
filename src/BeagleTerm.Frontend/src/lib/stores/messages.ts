@@ -1,0 +1,379 @@
+import type { Message } from '$lib/types';
+import type { DatabaseRequestMap, DatabaseResponseMap } from '$lib/types/database';
+
+type MessageHandler = (payload: unknown) => void;
+
+/**
+ * Frontend mirror of BeagleTrace categories. Populated from the backend
+ * `config:trace` message (sent in response to our `config:trace:subscribe`
+ * handshake on connect) and optionally OR'd with a `localStorage.BEAGLE_TRACE`
+ * dev override. Backend env var remains authoritative — the localStorage value
+ * can only ADD categories, never remove ones the backend is already emitting
+ * on (they are independent diagnostic surfaces).
+ *
+ * When the set is empty, `traceBus()` is a single `.size === 0` check and
+ * returns without allocation — matches the backend's zero-cost-when-off contract.
+ */
+const enabledTraceCategories = new Set<string>();
+
+const KNOWN_TRACE_CATEGORIES = new Set([
+  'routing',
+  'pty',
+  'bridge',
+  'auth',
+  'transport',
+]);
+
+function loadLocalStorageTraceOverride(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage?.getItem('BEAGLE_TRACE');
+    if (!raw) return [];
+    return raw
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => KNOWN_TRACE_CATEGORIES.has(t));
+  } catch {
+    // localStorage may throw (private mode, disabled storage) — silently ignore.
+    return [];
+  }
+}
+
+function updateTraceCategories(backendCategories: string[]): void {
+  enabledTraceCategories.clear();
+  for (const cat of backendCategories) {
+    if (typeof cat === 'string') enabledTraceCategories.add(cat.toLowerCase());
+  }
+  for (const cat of loadLocalStorageTraceOverride()) {
+    enabledTraceCategories.add(cat);
+  }
+}
+
+/**
+ * Tag a message-bus operation as belonging to a trace category. When that
+ * category is enabled, emits `console.debug('[beagle-trace]', {op, ...detail})`.
+ * Zero allocation when no categories are enabled: the Set check short-circuits
+ * before `detail` is ever evaluated (caller passes a literal object inline).
+ */
+function traceBus(category: string, op: string, detail: Record<string, unknown>): void {
+  if (enabledTraceCategories.size === 0) return;
+  if (!enabledTraceCategories.has(category)) return;
+  // eslint-disable-next-line no-console
+  console.debug('[beagle-trace]', { op, category, ...detail });
+}
+
+// Derive WebSocket URL from current page location to work through any proxy
+function getWebSocketUrl(): string {
+  if (typeof window === 'undefined') return 'ws://localhost:5280';
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = window.location.host;
+  return `${protocol}//${host}/ws`;
+}
+
+/** Status of the GUI↔backend transport link (dev WebSocket or Photino native bridge). */
+export type BridgeConnectionStatus = 'connecting' | 'connected' | 'disconnected';
+
+export interface BridgeConnectionChange {
+  status: BridgeConnectionStatus;
+  /** True when this 'connected' follows an earlier drop (a genuine reconnect, not first connect). */
+  reconnected: boolean;
+}
+
+type ConnectionListener = (change: BridgeConnectionChange) => void;
+
+class MessageBridge {
+  private handlers = new Map<string, Set<MessageHandler>>();
+  private initialized = false;
+  private ws: WebSocket | null = null;
+  private pendingMessages: string[] = [];
+
+  // Transport-link status, distinct from any per-host remote connection state. Lets stores learn
+  // the backend link dropped/reconnected (show a disconnected indicator, fail-fast pending RPCs).
+  private connectionStatus: BridgeConnectionStatus = 'connecting';
+  private hasConnectedBefore = false;
+  private connectionListeners = new Set<ConnectionListener>();
+
+  // Cap the reconnect-gap queue so a long backend outage can't grow it without bound. Oldest
+  // messages are dropped first (they're the most stale).
+  private static readonly MAX_PENDING = 1000;
+
+  constructor() {
+    this.initialize();
+  }
+
+  /** Current transport-link status. */
+  getConnectionStatus(): BridgeConnectionStatus {
+    return this.connectionStatus;
+  }
+
+  /**
+   * Subscribe to transport-link status changes (connecting/connected/disconnected).
+   * Returns an unsubscribe function.
+   */
+  onConnectionChange(handler: ConnectionListener): () => void {
+    this.connectionListeners.add(handler);
+    return () => {
+      this.connectionListeners.delete(handler);
+    };
+  }
+
+  private setConnectionStatus(status: BridgeConnectionStatus, reconnected = false): void {
+    if (this.connectionStatus === status) return;
+    this.connectionStatus = status;
+    const change: BridgeConnectionChange = { status, reconnected };
+    this.connectionListeners.forEach((listener) => {
+      try {
+        listener(change);
+      } catch (err) {
+        console.error('[MessageBridge] connection listener error:', err);
+      }
+    });
+  }
+
+  /** Enqueue a message that can't be sent right now (reconnect gap), bounded. */
+  private enqueuePending(json: string, type: string): void {
+    if (this.pendingMessages.length >= MessageBridge.MAX_PENDING) {
+      this.pendingMessages.shift(); // drop oldest
+      console.warn('[MessageBridge] pending queue full, dropping oldest message before queueing:', type);
+    }
+    this.pendingMessages.push(json);
+  }
+
+  private initialize() {
+    if (this.initialized) return;
+    this.initialized = true;
+
+    if (typeof window === 'undefined') return;
+
+    // Check if running inside Photino
+    const isPhotino = 'external' in window && typeof (window as any).external?.sendMessage === 'function';
+
+    if (isPhotino) {
+      // Photino-specific message handler
+      (window as any).external.receiveMessage = (message: string) => {
+        this.handleIncomingMessage(message);
+      };
+      // WebView2 (Windows) dispatches messages via chrome.webview, not window.external
+      if ((window as any).chrome?.webview) {
+        (window as any).chrome.webview.addEventListener('message', (event: any) => {
+          this.handleIncomingMessage(event.data);
+        });
+      }
+      // Photino is immediately "connected" — handshake now. The native bridge has no
+      // reconnect lifecycle, so this is a one-shot transition to connected.
+      this.subscribeTraceConfig();
+      this.hasConnectedBefore = true;
+      this.setConnectionStatus('connected');
+    } else {
+      // Browser dev mode - connect via WebSocket
+      this.connectWebSocket();
+    }
+
+    // Wire the backend config:trace reply into the local category set. Registered
+    // once at bridge init so reconnects (which re-subscribe) refresh the set.
+    this.on<{ categories?: string[] }>('config:trace', (payload) => {
+      const cats = Array.isArray(payload?.categories) ? payload!.categories! : [];
+      updateTraceCategories(cats);
+      traceBus('transport', 'config_trace_received', { categories: Array.from(enabledTraceCategories) });
+    });
+  }
+
+  /**
+   * Handshake: ask backend which BEAGLE_TRACE categories are enabled.
+   * Called on every (re)connect so frontend state mirrors the backend process.
+   */
+  private subscribeTraceConfig(): void {
+    this.send('config:trace:subscribe', {});
+  }
+
+  private connectWebSocket() {
+    // Clean up any existing socket to prevent stale event handlers from firing
+    // after we've created a new connection.
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      // Only close if not already closing/closed
+      if (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING) {
+        this.ws.close();
+      }
+      this.ws = null;
+    }
+
+    const wsUrl = getWebSocketUrl();
+    console.log('[MessageBridge] Connecting to dev server:', wsUrl);
+
+    this.setConnectionStatus('connecting');
+
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      if (this.ws !== ws) return; // Stale socket
+      console.log('[MessageBridge] Connected to dev server');
+
+      // Send any pending messages that were queued while CONNECTING.
+      // Filter out any messages that can't be sent (socket may have closed
+      // between queueing and this flush — rare but possible).
+      const toSend = this.pendingMessages;
+      this.pendingMessages = [];
+      for (const msg of toSend) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(msg);
+        }
+      }
+
+      // Backend is the authoritative source for BEAGLE_TRACE — handshake every connect.
+      this.subscribeTraceConfig();
+
+      // Announce the link is up. `reconnected` is true only when we'd connected before, so
+      // subscribers can distinguish first-connect from recovery (e.g. to trigger a resync).
+      const reconnected = this.hasConnectedBefore;
+      this.hasConnectedBefore = true;
+      this.setConnectionStatus('connected', reconnected);
+    };
+
+    ws.onmessage = (event) => {
+      if (this.ws !== ws) return; // Stale socket
+      this.handleIncomingMessage(event.data);
+    };
+
+    ws.onclose = () => {
+      if (this.ws !== ws) return; // Stale socket
+      console.log('[MessageBridge] Disconnected from dev server');
+      this.ws = null;
+
+      // Notify subscribers the link dropped BEFORE the reconnect timer, so stores can fail-fast
+      // pending RPCs and surface a disconnected indicator instead of hanging.
+      this.setConnectionStatus('disconnected');
+
+      // Reconnect after a delay
+      setTimeout(() => this.connectWebSocket(), 2000);
+    };
+
+    ws.onerror = (error) => {
+      if (this.ws !== ws) return; // Stale socket — ignore
+      // WebSocket errors are intentionally vague (security spec).
+      // If the socket is still CONNECTING, this is usually a transient
+      // connection failure that onclose + reconnect will handle.
+      // Only log as error if we're fully connected (unexpected interruption).
+      const isConnected = ws.readyState === WebSocket.OPEN;
+      const logFn = isConnected ? console.error : console.warn;
+      logFn('[MessageBridge] WebSocket error (will retry):', {
+        readyState: ws.readyState,
+        url: ws.url,
+        isTrusted: (error as any).isTrusted,
+      });
+    };
+  }
+
+  private handleIncomingMessage(data: string | unknown) {
+    try {
+      const message: Message = typeof data === 'string' ? JSON.parse(data) : data;
+
+      if (!message.type) {
+        console.warn('Received message without type:', message);
+        return;
+      }
+
+      // Routing category covers message-bus dispatch (in + out).
+      traceBus('routing', 'bus_receive', { messageType: message.type });
+
+      const handlers = this.handlers.get(message.type);
+      if (handlers) {
+        handlers.forEach((handler) => {
+          try {
+            handler(message.payload);
+          } catch (err) {
+            console.error(`Error in handler for ${message.type}:`, err);
+          }
+        });
+      }
+    } catch (err) {
+      console.error('Failed to parse message:', err, data);
+    }
+  }
+
+  /**
+   * Subscribe to a message type
+   */
+  on<T>(type: string, handler: (payload: T) => void): () => void {
+    if (!this.handlers.has(type)) {
+      this.handlers.set(type, new Set());
+    }
+    this.handlers.get(type)!.add(handler as MessageHandler);
+
+    // Return unsubscribe function
+    return () => {
+      this.handlers.get(type)?.delete(handler as MessageHandler);
+    };
+  }
+
+  /**
+   * Send a message to the C# backend
+   */
+  send<T>(type: string, payload: T) {
+    const message: Message<T> = { type, payload };
+    const json = JSON.stringify(message);
+
+    traceBus('routing', 'bus_send', { messageType: type });
+
+    if (typeof window === 'undefined') return;
+
+    // Photino message sending
+    if ('external' in window && typeof (window as any).external?.sendMessage === 'function') {
+      (window as any).external.sendMessage(json);
+    } else if (typeof (window as any).chrome?.webview?.postMessage === 'function') {
+      // WebView2 fallback
+      (window as any).chrome.webview.postMessage(json);
+    } else if (this.ws) {
+      // WebSocket dev mode
+      // Use readyState directly to avoid races with onclose/onerror handlers.
+      // OPEN = 1, CONNECTING = 0, CLOSING = 2, CLOSED = 3
+      if (this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(json);
+      } else {
+        // CONNECTING, CLOSING, or CLOSED — queue for the (imminent) reconnect rather than
+        // silently dropping. The onopen handler flushes the queue. Bounded so a long outage
+        // can't grow it without limit.
+        this.enqueuePending(json, type);
+      }
+    } else {
+      // Dev mode during the reconnect gap: the socket has been nulled and not yet recreated.
+      // Queue so the message survives to the next connect instead of being lost.
+      this.enqueuePending(json, type);
+    }
+  }
+}
+
+// Singleton instance
+export const messageBridge = new MessageBridge();
+
+// Convenience functions
+export function send<K extends keyof DatabaseRequestMap>(type: K, payload: DatabaseRequestMap[K]): void;
+// K defaults to string so the repo-wide single-type-arg pattern `send<Payload>('x', …)` still
+// resolves (explicit type args disable inference for the rest — without the default, every legacy
+// call would need a second arg). Untyped db:* calls still route to the sealed map overload above.
+export function send<T, K extends string = string>(type: K extends `db:${string}` ? never : K, payload: T): void;
+export function send<T>(type: string, payload: T) {
+  messageBridge.send(type, payload);
+}
+
+export function on<K extends keyof DatabaseResponseMap>(type: K, handler: (payload: DatabaseResponseMap[K]) => void): () => void;
+// See send(): the K default keeps the legacy `on<Payload>('x', …)` single-type-arg calls working.
+export function on<T, K extends string = string>(type: K extends `db:${string}` ? never : K, handler: (payload: T) => void): () => void;
+export function on<T>(type: string, handler: (payload: T) => void): () => void {
+  return messageBridge.on(type, handler);
+}
+
+/** Subscribe to GUI↔backend transport-link status changes. Returns an unsubscribe function. */
+export function onConnectionChange(handler: (change: BridgeConnectionChange) => void): () => void {
+  return messageBridge.onConnectionChange(handler);
+}
+
+/** Current GUI↔backend transport-link status. */
+export function getConnectionStatus(): BridgeConnectionStatus {
+  return messageBridge.getConnectionStatus();
+}

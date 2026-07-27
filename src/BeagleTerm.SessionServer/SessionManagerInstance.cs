@@ -1,0 +1,1093 @@
+using System.Collections.Concurrent;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
+using Porta.Pty;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Owns a PowerShell runspace, the authoritative CWD, and environment variables
+/// for a single session manager connection. All ps.* RPC methods delegate here.
+/// CWD is tracked after every command and returned in every ps.complete.
+///
+/// Environment variables are tracked per-session via an overlay dictionary because
+/// PowerShell runspaces share process-level environment. The overlay ensures two
+/// SessionManagerInstances in the same process have independent env state.
+/// </summary>
+internal sealed class SessionManagerInstance : IDisposable
+{
+    private readonly PowerShellHost _host;
+    private readonly BeagleJobManager _jobManager;
+    private readonly object _cwdLock = new();
+    private readonly Dictionary<string, string?> _envOverlay = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _envLock = new();
+    private readonly ConcurrentDictionary<string, ManagedProcess> _processes = new();
+    private readonly ConsoleProcess _console;
+    // Serializes command execution per session. The PowerShell runspace is non-reentrant:
+    // two concurrent ExecuteAsync calls would issue overlapping BeginInvoke on one runspace,
+    // throwing PSInvalidOperationException or interleaving output. The GUI has this queue
+    // (TerminalExecutionHandler); the daemon previously fired Task.Run with no gate.
+    private readonly SemaphoreSlim _execGate = new(1, 1);
+    private string _cwd;
+    // 0 = live, 1 = disposed. Interlocked so the abandoned-session sweep timer and the shutdown
+    // path (SessionServer.DisposeAsync) can't both pass the guard and double-dispose the runspace/
+    // job manager/exec gate — the sweep and shutdown run on different threads with no lock between.
+    private int _disposed;
+
+    public string Id { get; }
+    public string ClientId { get; private set; }
+    public ConnectionKind ConnectionKind { get; }
+    public string? ConnectionUri { get; }
+
+    /// <summary>
+    /// The key under which this session is registered in the reattach index
+    /// (sessionKey when the client supplied one — e.g. a per-desktop local
+    /// session — otherwise the connectionUri). Used so disconnect removes the
+    /// correct index entry.
+    /// </summary>
+    public string? IndexKey { get; set; }
+    public SessionManagerState State { get; private set; } = SessionManagerState.Connected;
+    public DateTime Created { get; }
+    public PowerShellHost Host => _host;
+    public BeagleJobManager JobManager => _jobManager;
+    public ConsoleProcess Console => _console;
+    public ShellConfig ShellConfig { get; private set; } = null!;
+
+    /// <summary>
+    /// The authoritative current working directory. Updated after every successful
+    /// Set-Location; unchanged when Set-Location fails (US-15.1a safety).
+    /// </summary>
+    public string Cwd
+    {
+        get { lock (_cwdLock) return _cwd; }
+    }
+
+    /// <summary>
+    /// Exit code of the most recently completed <see cref="ExecuteAsync"/> command,
+    /// derived from the runspace's $? / $LASTEXITCODE at completion and captured under
+    /// the exec gate so it reflects exactly the command that just ran. A failed native
+    /// command (e.g. <c>git push</c> returning nonzero with no .NET exception) reports
+    /// its real code here instead of a hardcoded 0.
+    /// </summary>
+    public int LastExitCode { get; private set; }
+
+    public SessionManagerInstance(string sessionId, string clientId,
+        ConnectionKind connectionKind = ConnectionKind.Local, string? connectionUri = null,
+        string? defaultPsBashRc = null)
+    {
+        Id = sessionId;
+        ClientId = clientId;
+        ConnectionKind = connectionKind;
+        ConnectionUri = connectionUri;
+        Created = DateTime.UtcNow;
+
+        InitializeShellConfig();
+
+        var env = new Dictionary<string, string>();
+        if (ShellConfig.ExtractedPath != null) env["PATH"] = ShellConfig.ExtractedPath;
+
+        _jobManager = new BeagleJobManager(() => Cwd);
+        _host = new PowerShellHost($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
+            _jobManager,
+            converters: BeagleServices.Converters,
+            services: BeagleServices.Registrations,
+            environmentVariables: env.Count > 0 ? env : null,
+            defaultPsBashRcContent: defaultPsBashRc);
+
+        _cwd = _host.GetCurrentDirectory();
+        _console = new ConsoleProcess(sessionId);
+    }
+
+    /// <summary>
+    /// Detects the login shell, extracts PATH from it, and stores the result as ShellConfig.
+    /// Called once during construction. Shell version is detected by running --version.
+    /// </summary>
+    private void InitializeShellConfig()
+    {
+        var loginShell = ShellResolver.GetDefaultShell();
+        var extractedPath = ShellResolver.GetLoginShellPath();
+        var locale = Environment.GetEnvironmentVariable("LANG");
+        var shellVersion = ShellResolver.GetShellVersion(loginShell);
+
+        ShellConfig = new ShellConfig
+        {
+            LoginShell = loginShell,
+            ExtractedPath = extractedPath,
+            ProfileSourced = extractedPath != null,
+            Locale = locale,
+            ShellVersion = shellVersion
+        };
+    }
+
+    /// <summary>
+    /// Execute a command. After completion, CWD is refreshed from the runspace.
+    /// If the command was a cd to a nonexistent path, Set-Location will have failed
+    /// inside PowerShell, so GetCurrentDirectory() returns the unchanged value.
+    /// </summary>
+    public async Task ExecuteAsync(
+        string command,
+        Action<OutputBlock> onOutput,
+        Action<ObjectData> onObject,
+        Action<string> onError,
+        CancellationToken cancellationToken = default)
+    {
+        if (ConnectionKind != ConnectionKind.Local)
+        {
+            throw new InvalidOperationException(
+                $"Cannot execute PowerShell commands on a {ConnectionKind} session. " +
+                "Execution must be routed through the remote session bridge.");
+        }
+
+        // Serialize: only one command runs on the runspace at a time. Queued callers wait
+        // here (FIFO is not guaranteed by SemaphoreSlim, but mutual exclusion is).
+        await _execGate.WaitAsync(cancellationToken);
+        try
+        {
+            await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken);
+            LastExitCode = ReadCapturedExitCode();
+            RefreshCwd();
+        }
+        finally
+        {
+            // Persist for ArrowUp recall (ps.getHistory reads this file). Only the legacy GUI-side
+            // SessionManager did this; once execution moved to the daemon nothing recorded the
+            // command, so history recall silently returned nothing for anything typed in the app.
+            // Recording server-side is also correct under the tmux model: a remote session's
+            // history belongs to the REMOTE host, not the GUI machine.
+            //
+            // In the finally so a failed or cancelled command is still recalled — shells record
+            // what you typed, not only what succeeded. Never let a history-file problem surface
+            // as a command failure.
+            try { PowerShellHost.AppendToHistoryFile(command); }
+            catch (Exception ex) { ServerLog.Log($"History append failed for {Id}: {ex.Message}"); }
+
+            _execGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Sync CWD from client when it may have drifted (e.g., after a PTY session).
+    /// Only applies if the path is valid.
+    /// </summary>
+    public void SyncCwdFromClient(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path == Cwd)
+            return;
+
+        _host.SetCurrentDirectory(path);
+        RefreshCwd();
+    }
+
+    public void Cancel() => _host.Cancel();
+
+    public string? TranspileBash(string command)
+    {
+        if (ConnectionKind != ConnectionKind.Local)
+            return null;
+
+        return _host.TryTranspileBash(command);
+    }
+
+    public object? GetCompletions(string input, int cursorPosition, CancellationToken cancellationToken)
+        => _host.GetCompletions(input, cursorPosition, cancellationToken);
+
+    public object GetChildren(string path) => _host.GetChildren(path);
+
+    public System.Management.Automation.Runspaces.Runspace GetRunspace() => _host.GetRunspace();
+
+    /// <summary>
+    /// Returns environment variables with per-session overlay applied.
+    /// Base vars come from the PowerShell runspace; overlay adds/replaces/removes per-session.
+    /// </summary>
+    public Dictionary<string, string> GetEnvironmentVariables()
+    {
+        var result = _host.GetEnvironmentVariables();
+
+        lock (_envLock)
+        {
+            foreach (var (name, value) in _envOverlay)
+            {
+                if (value == null)
+                    result.Remove(name);
+                else
+                    result[name] = value;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Sets an environment variable in this session. The value is stored ONLY in the
+    /// per-session overlay; the process-global environment is deliberately left untouched.
+    /// PowerShell runspaces share one process-level env block, so a global write here
+    /// (Set-Item Env: / Environment.SetEnvironmentVariable) would leak into every other
+    /// SessionManagerInstance in the same daemon and into every subsequently spawned PTY.
+    /// Reads (<see cref="GetEnvironmentVariables"/>) and spawned-process env
+    /// (<see cref="BuildProcessEnvironment"/>) layer this overlay over the base, so the
+    /// value stays visible to this session and its children without polluting the block.
+    /// </summary>
+    public bool SetEnvironmentVariable(string name, string value)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        lock (_envLock)
+        {
+            _envOverlay[name] = value;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Deletes an environment variable from this session. Records a null tombstone in the
+    /// per-session overlay so GetEnvironmentVariables excludes it even if the process env
+    /// still has it from the base. Like the write path, this never mutates the shared
+    /// process-global block (see <see cref="SetEnvironmentVariable"/>).
+    /// </summary>
+    public bool DeleteEnvironmentVariable(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        lock (_envLock)
+        {
+            _envOverlay[name] = null;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Returns environment info for the session: user, hostname, cwd, home, platform, etc.
+    /// </summary>
+    public SessionEnvironmentInfo GetEnvironmentInfo()
+    {
+        var cwd = Cwd;
+        var user = Environment.UserName;
+        var hostname = Environment.MachineName;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var platform = Environment.OSVersion.Platform.ToString();
+
+        string psVersion = "7.4";
+        try
+        {
+            var runspace = _host.GetRunspace();
+            var versionObj = runspace.SessionStateProxy.GetVariable("PSVersionTable");
+            if (versionObj is System.Collections.Hashtable ht && ht["PSVersion"] is { } ver)
+            {
+                psVersion = ver.ToString() ?? "7.4";
+            }
+        }
+        catch { /* fall back to hardcoded */ }
+
+        return new SessionEnvironmentInfo
+        {
+            User = user,
+            Hostname = hostname,
+            Cwd = cwd,
+            Home = home,
+            Platform = platform,
+            PsVersion = psVersion,
+            LoginShell = ShellConfig.LoginShell,
+            ShellVersion = ShellConfig.ShellVersion
+        };
+    }
+
+    // --- Connection Lifecycle ---
+
+    /// <summary>
+    /// UTC time this session manager was detached by a client disconnect, or null while
+    /// attached. Used by the abandonment sweep to dispose detached SMs that are never
+    /// reattached (so keeping sm.* alive for reattach doesn't leak runspaces forever).
+    /// </summary>
+    public DateTime? DisconnectedAt { get; private set; }
+
+    /// <summary>
+    /// Marks this session manager detached (client dropped) but keeps it alive so the same
+    /// connection can reattach later — the tmux contract. Stamps <see cref="DisconnectedAt"/>.
+    /// </summary>
+    public void MarkDisconnected()
+    {
+        DisconnectedAt = DateTime.UtcNow;
+        State = SessionManagerState.Disconnected;
+    }
+
+    /// <summary>
+    /// Reattaches a client to this session manager after reconnect.
+    /// Transitions state back to Connected and updates the client binding.
+    /// </summary>
+    public bool Reattach(string clientId)
+    {
+        ClientId = clientId;
+        State = SessionManagerState.Connected;
+        DisconnectedAt = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Transitions this session manager to a new state.
+    /// Returns false if the transition is not valid.
+    /// </summary>
+    public bool TryTransitionState(SessionManagerState newState)
+    {
+        var valid = (State, newState) switch
+        {
+            (SessionManagerState.Connected, SessionManagerState.Disconnected) => true,
+            (SessionManagerState.Disconnected, SessionManagerState.Reconnecting) => true,
+            (SessionManagerState.Reconnecting, SessionManagerState.Connected) => true,
+            (SessionManagerState.Reconnecting, SessionManagerState.Failed) => true,
+            (SessionManagerState.Disconnected, SessionManagerState.Failed) => true,
+            _ => false
+        };
+
+        if (!valid) return false;
+        State = newState;
+        return true;
+    }
+
+    /// <summary>
+    /// Returns reconciliation info: processes categorized as alive, exited, or lost.
+    /// Alive = Running or Backgrounded; Exited = Exited with known exit code.
+    /// Lost processes have no representation here (they would be missing entirely after a server restart).
+    /// </summary>
+    public (List<ProcessReconcileInfo> Alive, List<ProcessReconcileInfo> Exited) Reconcile()
+    {
+        var alive = new List<ProcessReconcileInfo>();
+        var exited = new List<ProcessReconcileInfo>();
+
+        // Console process is always alive
+        alive.Add(new ProcessReconcileInfo
+        {
+            Id = _console.Model.Id,
+            Kind = _console.Model.Kind,
+            Name = _console.Model.Name,
+            State = _console.Model.State
+        });
+
+        foreach (var managed in _processes.Values)
+        {
+            var info = new ProcessReconcileInfo
+            {
+                Id = managed.Model.Id,
+                Kind = managed.Model.Kind,
+                Name = managed.Model.Name,
+                State = managed.Model.State,
+                ExitCode = managed.Model.ExitCode
+            };
+
+            if (managed.Model.State == ProcessModelState.Exited)
+                exited.Add(info);
+            else
+                alive.Add(info);
+        }
+
+        return (alive, exited);
+    }
+
+    // --- Process Management ---
+
+    /// <summary>
+    /// Spawns a PTY process owned by this session manager.
+    /// The process inherits the session manager's CWD and environment snapshot.
+    /// </summary>
+    public async Task<ManagedProcess> SpawnProcessAsync(
+        string command, string[]? args, int cols, int rows,
+        Action<string, string, int>? onExited,
+        CancellationToken cancellationToken = default)
+    {
+        var cwd = Cwd;
+        var env = BuildProcessEnvironment(cols, rows);
+
+        var processId = Guid.NewGuid().ToString("N");
+        var ptyConnection = await PtyProvider.SpawnAsync(new PtyOptions
+        {
+            App = command,
+            CommandLine = args ?? Array.Empty<string>(),
+            Cols = cols,
+            Rows = rows,
+            Cwd = cwd,
+            Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
+            Environment = env
+        }, cancellationToken);
+        // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
+        // for other sessions (Porta.Pty omits this — see PtyCloexec).
+        BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
+
+        var model = new ProcessModel
+        {
+            Id = processId,
+            SessionManagerId = Id,
+            Pid = ptyConnection.Pid,
+            Kind = ProcessKind.Pty,
+            Command = command,
+            Name = Path.GetFileName(command),
+            Cols = cols,
+            Rows = rows,
+            StartedAt = DateTime.UtcNow
+        };
+
+        var managed = new ManagedProcess(model, ptyConnection, onExited);
+        if (!_processes.TryAdd(processId, managed))
+        {
+            ptyConnection.Kill();
+            ptyConnection.Dispose();
+            throw new InvalidOperationException("Failed to register process");
+        }
+
+        return managed;
+    }
+
+    /// <summary>
+    /// Gets a managed process by ID, or null if not found.
+    /// </summary>
+    public ManagedProcess? GetProcess(string processId)
+    {
+        return _processes.TryGetValue(processId, out var process) ? process : null;
+    }
+
+    /// <summary>
+    /// Returns all managed processes for this session manager.
+    /// </summary>
+    public IEnumerable<ManagedProcess> GetAllProcesses() => _processes.Values;
+
+    /// <summary>
+    /// Disposes and removes processes that exited before <paramref name="cutoff"/>.
+    ///
+    /// Without this the dictionary had no removal path except the session manager's own
+    /// <see cref="Dispose"/>, so under the tmux model (a session manager lives as long as the
+    /// daemon) every PTY process ever spawned stayed resident after exiting with its
+    /// <see cref="IPtyConnection"/> undisposed — leaking the PTY master fd until the daemon died.
+    ///
+    /// Exited processes are kept for a TTL rather than reaped on exit so a GUI that was
+    /// disconnected at exit time still learns the exit code via <see cref="Reconcile"/> when it
+    /// reattaches. Running/backgrounded/detached processes are never touched.
+    /// </summary>
+    public int ReapExitedProcesses(DateTime cutoff) => ReapExitedProcesses(_processes, cutoff);
+
+    /// <summary>
+    /// The reaping policy, over the process map directly so it is unit-testable without a
+    /// PowerShell runspace.
+    /// </summary>
+    internal static int ReapExitedProcesses(
+        ConcurrentDictionary<string, ManagedProcess> processes, DateTime cutoff)
+    {
+        var reaped = 0;
+        foreach (var (id, process) in processes)
+        {
+            if (process.Model.State != ProcessModelState.Exited) continue;
+            if (process.Model.ExitedAt is not { } exitedAt || exitedAt >= cutoff) continue;
+
+            // Remove first: only the winner of the race disposes, so a concurrent sweep or
+            // shutdown can't double-dispose the PTY connection.
+            if (!processes.TryRemove(id, out var dead)) continue;
+
+            try { dead.Dispose(); } catch { /* best effort — the fd is going away regardless */ }
+            reaped++;
+        }
+        return reaped;
+    }
+
+    /// <summary>
+    /// Builds the environment for a spawned process. Inherits the server's
+    /// process env, overlays the session manager's env variables, and sets
+    /// terminal-specific vars.
+    /// </summary>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows)
+    {
+        var env = new Dictionary<string, string>();
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is string key && entry.Value is string value)
+                env[key] = value;
+        }
+
+        // Overlay session manager's env vars
+        var sessionEnv = GetEnvironmentVariables();
+        foreach (var (key, value) in sessionEnv)
+            env[key] = value;
+
+        // PTY-specific vars
+        env["TERM"] = "xterm-256color";
+        env["COLORTERM"] = "truecolor";
+        env["COLUMNS"] = cols.ToString();
+        env["LINES"] = rows.ToString();
+
+        if (!env.ContainsKey("HOME"))
+            env["HOME"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!env.ContainsKey("LANG"))
+            env["LANG"] = "en_US.UTF-8";
+
+        return env;
+    }
+
+    // Appended to every executed command so $? and $LASTEXITCODE are snapshotted in the SAME
+    // pipeline, right after the user command, into a global that survives the execution engine's
+    // post-command Get-Location (which resets $? to true). The assignment emits no pipeline output.
+    private const string ExitCaptureVar = "__BeagleLastExit";
+    private const string ExitCaptureSuffix =
+        "\n$global:" + ExitCaptureVar + " = [pscustomobject]@{ Ok = [bool]$?; Code = $LASTEXITCODE }";
+
+    /// <summary>
+    /// Reads the exit-state snapshot captured by <see cref="ExitCaptureSuffix"/>. $? is the
+    /// authoritative success flag: a successful cmdlet reports 0 even when a prior native command
+    /// left a stale nonzero $LASTEXITCODE. Only when $? is false do we surface a native failure's
+    /// $LASTEXITCODE (when nonzero); otherwise a generic 1.
+    /// </summary>
+    private int ReadCapturedExitCode()
+    {
+        if (_host.GetVariable(ExitCaptureVar) is not System.Management.Automation.PSObject snapshot)
+            return 0;
+
+        var succeeded = snapshot.Properties["Ok"]?.Value is bool ok && ok;
+        if (succeeded)
+            return 0;
+        return snapshot.Properties["Code"]?.Value is int code && code != 0 ? code : 1;
+    }
+
+    private void RefreshCwd()
+    {
+        var newCwd = _host.GetCurrentDirectory();
+        lock (_cwdLock)
+        {
+            _cwd = newCwd;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
+        // Dispose all owned processes
+        foreach (var (_, process) in _processes)
+        {
+            process.Dispose();
+        }
+        _processes.Clear();
+
+        _host.Dispose();
+        _jobManager.Dispose();
+        _execGate.Dispose();
+    }
+}
+
+/// <summary>
+/// Info about a process for reconciliation after reconnect.
+/// </summary>
+internal sealed class ProcessReconcileInfo
+{
+    public required string Id { get; init; }
+    public required ProcessKind Kind { get; init; }
+    public required string Name { get; init; }
+    public required ProcessModelState State { get; init; }
+    public int? ExitCode { get; init; }
+}
+
+/// <summary>
+/// Environment info returned by SessionManagerInstance.GetEnvironmentInfo().
+/// </summary>
+internal sealed class SessionEnvironmentInfo
+{
+    public required string User { get; init; }
+    public required string Hostname { get; init; }
+    public required string Cwd { get; init; }
+    public required string Home { get; init; }
+    public required string Platform { get; init; }
+    public required string PsVersion { get; init; }
+    public required string LoginShell { get; init; }
+    public string? ShellVersion { get; init; }
+}
+
+/// <summary>
+/// The implicit console process for a session manager. Not an OS process --
+/// it is the append-only history timeline that captures job output and system
+/// messages. Always present, always running, never exits.
+/// </summary>
+internal sealed class ConsoleProcess
+{
+    // Bound the retained console history so long-lived sessions don't grow without limit
+    // (and GetHistory's per-call snapshot copy stays bounded). Matches the frontend
+    // MAX_OUTPUTS=10000 cap. A Queue gives O(1) oldest-entry eviction.
+    private const int MaxHistoryEntries = 10000;
+
+    private readonly object _lock = new();
+    private readonly Queue<HistoryEntryModel> _history = new();
+    private long _nextSeq = 1;
+
+    public ProcessModel Model { get; }
+
+    public ConsoleProcess(string sessionManagerId)
+    {
+        Model = new ProcessModel
+        {
+            Id = $"console-{sessionManagerId}",
+            SessionManagerId = sessionManagerId,
+            Kind = ProcessKind.Console,
+            Command = "console",
+            Name = "console",
+            StartedAt = DateTime.UtcNow
+        };
+    }
+
+    public HistoryEntryModel AppendOutput(object? data)
+    {
+        return Append(HistoryEntryKind.Output, data);
+    }
+
+    public HistoryEntryModel AppendObject(object? data)
+    {
+        return Append(HistoryEntryKind.Object, data);
+    }
+
+    public HistoryEntryModel AppendError(object? data)
+    {
+        return Append(HistoryEntryKind.Error, data);
+    }
+
+    public HistoryEntryModel AppendSystem(object? data)
+    {
+        return Append(HistoryEntryKind.System, data);
+    }
+
+    /// <summary>
+    /// Returns a snapshot copy of the history entries.
+    /// </summary>
+    public List<HistoryEntryModel> GetHistory()
+    {
+        lock (_lock)
+        {
+            return new List<HistoryEntryModel>(_history);
+        }
+    }
+
+    private HistoryEntryModel Append(HistoryEntryKind kind, object? data)
+    {
+        lock (_lock)
+        {
+            var entry = new HistoryEntryModel
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                Seq = _nextSeq++,
+                Timestamp = DateTime.UtcNow,
+                Kind = kind,
+                Data = data
+            };
+            _history.Enqueue(entry);
+            if (_history.Count > MaxHistoryEntries)
+                _history.Dequeue();
+            return entry;
+        }
+    }
+}
+
+/// <summary>
+/// A PTY process owned by a SessionManagerInstance. Wraps an IPtyConnection
+/// and a ProcessModel, forwarding output to an attached client and firing
+/// exit notifications via a callback.
+/// </summary>
+internal sealed class ManagedProcess : IDisposable
+{
+    private readonly IPtyConnection _connection;
+    private readonly Action<string, string, int>? _onExited;
+    // Guards _outputBuffer AND the _attachedClient/_forwarding publication, so append and
+    // attach/replay are serialized: every chunk is routed through the buffer under this lock and
+    // the drain decides delivery under it too. All sections are short and synchronous — no await
+    // is ever held across _bufferLock.
+    private readonly object _bufferLock = new();
+    private readonly DetachOutputRing _outputBuffer;
+    // Serializes the two drainers (attach/foreground replay and post-append live delivery) so
+    // buffered output always precedes live output and no chunk is sent twice or stranded.
+    private readonly SemaphoreSlim _deliverGate = new(1, 1);
+    private CancellationTokenSource? _readCts;
+    private Task? _readTask;
+    private volatile ServerClient? _attachedClient;
+    private volatile bool _forwarding = true;
+    private int _disposed;
+    private readonly object _exitLock = new();
+    private int? _pendingExitCode;
+
+    /// <summary>
+    /// The PTY exit code once known. Written by <see cref="OnProcessExited"/> on the event
+    /// thread and read by <see cref="ReadOutputAsync"/> on the read-loop thread. A plain
+    /// non-volatile <c>int?</c> gave no memory barrier, so the poll could miss the write and
+    /// synthesize exitCode=0. Every access goes through <see cref="_exitLock"/> so the read
+    /// loop always observes the real code.
+    /// </summary>
+    private int? PendingExitCode
+    {
+        get { lock (_exitLock) return _pendingExitCode; }
+        set { lock (_exitLock) _pendingExitCode = value; }
+    }
+
+    public ProcessModel Model { get; }
+    public string Id => Model.Id;
+    public bool IsRunning => Model.State == ProcessModelState.Running;
+
+    /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
+    internal long BufferedBytes { get { lock (_bufferLock) return _outputBuffer.BufferedBytes; } }
+
+    /// <summary>Chunks currently held in the detach buffer (diagnostics/tests).</summary>
+    internal int BufferedChunkCount { get { lock (_bufferLock) return _outputBuffer.Count; } }
+
+    public ManagedProcess(ProcessModel model, IPtyConnection connection,
+        Action<string, string, int>? onExited)
+        : this(model, connection, onExited,
+            DetachBufferLimits.MaxBytes, DetachBufferLimits.MaxChunks)
+    {
+    }
+
+    /// <summary>Test seam: lets a test drive overflow without an MB-scale fixture.</summary>
+    internal ManagedProcess(ProcessModel model, IPtyConnection connection,
+        Action<string, string, int>? onExited, long detachBufferMaxBytes, int detachBufferMaxChunks)
+    {
+        Model = model;
+        _connection = connection;
+        _onExited = onExited;
+        _outputBuffer = new DetachOutputRing(detachBufferMaxBytes, detachBufferMaxChunks);
+        _connection.ProcessExited += OnProcessExited;
+    }
+
+    /// <summary>
+    /// Attaches a client and starts reading PTY output. Call once after creation.
+    /// </summary>
+    public void AttachAndStartReading(ServerClient client)
+    {
+        _attachedClient = client;
+        _readCts = new CancellationTokenSource();
+        _readTask = ReadOutputAsync(_readCts.Token);
+
+        if (PendingExitCode is not null)
+            _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+    }
+
+    public void WriteInput(string base64Data)
+    {
+        if (Model.State == ProcessModelState.Exited)
+            throw new InvalidOperationException("Process has exited");
+
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(base64Data); }
+        catch (FormatException ex)
+        {
+            throw new ArgumentException($"Invalid base64 input: {ex.Message}", nameof(base64Data));
+        }
+        _connection.WriterStream.Write(bytes);
+        _connection.WriterStream.Flush();
+    }
+
+    public void Resize(int cols, int rows)
+    {
+        if (Model.State == ProcessModelState.Exited)
+            throw new InvalidOperationException("Process has exited");
+
+        _connection.Resize(cols, rows);
+        Model.Cols = cols;
+        Model.Rows = rows;
+    }
+
+    public void Kill()
+    {
+        if (Model.State == ProcessModelState.Exited)
+            return;
+
+        try
+        {
+            _connection.Kill();
+        }
+        catch
+        {
+            // Process may have already exited
+        }
+    }
+
+    /// <summary>
+    /// Transitions to Backgrounded state. Output is buffered on the server
+    /// instead of forwarded to the attached client.
+    /// </summary>
+    public bool Background()
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Backgrounded))
+            return false;
+
+        lock (_bufferLock)
+            _forwarding = false;
+        return true;
+    }
+
+    /// <summary>
+    /// Transitions from Backgrounded back to Running. Replays buffered output
+    /// to the attached client and resumes live forwarding.
+    /// </summary>
+    public async Task<bool> ForegroundAsync()
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+            return false;
+
+        // Resume forwarding BEFORE draining: the drain is the serialization point, so a chunk
+        // appended while it runs is picked up by that same drain instead of being stranded.
+        lock (_bufferLock)
+            _forwarding = true;
+        await DeliverBufferedOutputAsync();
+        return true;
+    }
+
+    /// <summary>
+    /// Transitions to Detached state. Clears the attached client and buffers
+    /// output on the server. The process stays alive for later reattach.
+    /// </summary>
+    public bool Detach()
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached))
+            return false;
+
+        lock (_bufferLock)
+        {
+            _forwarding = false;
+            _attachedClient = null;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Reattaches a client to a detached process. Transitions back to Running,
+    /// replays buffered output, and optionally resizes the PTY.
+    /// </summary>
+    public async Task<bool> AttachAsync(ServerClient client, int? cols, int? rows)
+    {
+        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+            return false;
+
+        lock (_bufferLock)
+        {
+            _attachedClient = client;
+            _forwarding = true;
+        }
+
+        if (cols is > 0 && rows is > 0)
+        {
+            try
+            {
+                _connection.Resize(cols.Value, rows.Value);
+                Model.Cols = cols.Value;
+                Model.Rows = rows.Value;
+            }
+            catch { /* Process may have exited between state check and resize */ }
+        }
+
+        await DeliverBufferedOutputAsync();
+        return true;
+    }
+
+    /// <summary>
+    /// Drains buffered output to the attached client. Invoked on attach/foreground (replay) and,
+    /// via the read loop, after every live append. Both callers serialize on
+    /// <see cref="_deliverGate"/> so buffered chunks always precede live ones with no gaps or
+    /// duplicates. A chunk is only removed from the ring after its delivery is confirmed, so a
+    /// send into a dead transport retains the tail for the next attach instead of losing it.
+    /// </summary>
+    private async Task DeliverBufferedOutputAsync()
+    {
+        await _deliverGate.WaitAsync();
+        try
+        {
+            while (true)
+            {
+                ServerClient client;
+                long droppedBytes;
+                bool hasChunk;
+                string data = "";
+                long seq = -1;
+                lock (_bufferLock)
+                {
+                    // Detached, backgrounded, or never attached: leave the buffer intact.
+                    if (!_forwarding || _attachedClient is not { } attached)
+                        return;
+                    client = attached;
+
+                    // Emit a truncation marker first if output was dropped since the last one, so
+                    // it lands in the stream where the gap occurred (ahead of the surviving
+                    // chunks). Only PEEK the pending count — it is committed after a confirmed
+                    // send so a failed send doesn't silently swallow the marker.
+                    droppedBytes = _outputBuffer.PendingDropBytes;
+                    hasChunk = droppedBytes == 0 && _outputBuffer.TryPeek(out data, out seq);
+                    if (droppedBytes == 0 && !hasChunk)
+                        return; // fully drained
+                }
+
+                if (droppedBytes > 0)
+                {
+                    var markerData = DetachOutputRing.BuildDropMarkerData(droppedBytes);
+                    if (!await TrySendOutputAsync(client, markerData))
+                        return; // marker not committed — retried on the next attach
+                    lock (_bufferLock)
+                        _outputBuffer.CommitDropMarker(droppedBytes);
+                    continue; // the marker does not consume a buffered chunk
+                }
+
+                if (!await TrySendOutputAsync(client, data))
+                    return; // write failed: chunk stays buffered, replays on next attach
+                lock (_bufferLock)
+                    _outputBuffer.RemoveOldest(seq);
+            }
+        }
+        finally
+        {
+            _deliverGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Sends one output notification. On transport failure (VPN blip — the exact case this buffer
+    /// exists for) detaches the client so the unsent tail is retained and replayed on reattach,
+    /// rather than being consumed and lost. Returns false when the send failed.
+    /// </summary>
+    private async Task<bool> TrySendOutputAsync(ServerClient client, string data)
+    {
+        var notification = JsonRpcProtocol.SerializeNotification("process.output", new
+        {
+            processId = Id,
+            data
+        });
+        try
+        {
+            await client.WriteLineAsync(notification, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            // Defensive: WriteLineAsync currently swallows transport errors, but don't rely on it.
+            ServerLog.Log($"Process {Id} output delivery threw: {ex.Message}");
+        }
+
+        // WriteLineAsync marks the client faulted (and returns) on a dead transport instead of
+        // throwing. If the write didn't land, stop forwarding so the unsent chunk is retained and
+        // replayed on the next attach rather than being consumed and lost.
+        if (client.IsFaulted)
+        {
+            lock (_bufferLock)
+            {
+                if (ReferenceEquals(_attachedClient, client))
+                {
+                    _attachedClient = null;
+                    _forwarding = false;
+                }
+            }
+            ServerLog.Log($"Process {Id} output delivery failed (client faulted), retained for replay on reattach");
+            return false;
+        }
+
+        return true;
+    }
+
+    private async Task ReadOutputAsync(CancellationToken cancellationToken)
+    {
+        var buffer = new byte[4096];
+
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                int bytesRead;
+                try
+                {
+                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
+                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
+                    // Dispose() Kills+disposes _connection, closing the master fd so
+                    // the orphaned read unblocks.
+                    bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
+                        _connection.ReaderStream, buffer, cancellationToken);
+                }
+                catch (OperationCanceledException) { break; }
+                catch (IOException) { break; }
+
+                if (bytesRead == 0) break;
+
+                var data = Convert.ToBase64String(buffer, 0, bytesRead);
+
+                // Route EVERY chunk through the buffer, then drain to the attached client (if any).
+                // Buffering first — rather than writing live output directly when a client happens
+                // to be attached — is what makes attach/replay/append atomic: buffered chunks
+                // always precede live ones, and a chunk appended during an in-flight attach is
+                // picked up by that same drain instead of being stranded. When detached or
+                // backgrounded the drain is a no-op and the chunk waits in the (byte-capped) ring.
+                lock (_bufferLock)
+                    _outputBuffer.Append(data, bytesRead);
+                await DeliverBufferedOutputAsync();
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Process {Id} read error: {ex.Message}");
+        }
+
+        // Wait for exit event if it hasn't arrived yet
+        if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
+        {
+            for (int i = 0; i < 50 && PendingExitCode is null; i++)
+                await Task.Delay(100);
+        }
+
+        // Synthesize exit if ProcessExited never fired. Use ??= under the lock so a real
+        // exit code arriving concurrently is never clobbered by the synthesized 0.
+        if (PendingExitCode is null)
+        {
+            try
+            {
+                if (_connection.WaitForExit(0))
+                {
+                    lock (_exitLock) _pendingExitCode ??= 0;
+                    ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+                    Model.ExitCode = PendingExitCode ?? 0;
+                }
+            }
+            catch { }
+        }
+
+        if (PendingExitCode is { } exitCode)
+        {
+            if (Model.State != ProcessModelState.Exited)
+            {
+                ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+                Model.ExitCode = exitCode;
+            }
+            _onExited?.Invoke(Model.SessionManagerId, Id, exitCode);
+        }
+    }
+
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    {
+        PendingExitCode = e.ExitCode;
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+        Model.ExitCode = e.ExitCode;
+        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
+        _readCts?.Cancel();
+        _connection.ProcessExited -= OnProcessExited;
+
+        if (Model.State != ProcessModelState.Exited)
+        {
+            try
+            {
+                _connection.Kill();
+                _connection.WaitForExit(1000);
+            }
+            catch { }
+        }
+
+        try { _readTask?.Wait(TimeSpan.FromSeconds(1)); }
+        catch { }
+
+        _readCts?.Dispose();
+        _connection.Dispose();
+        try { _deliverGate.Dispose(); } catch { }
+
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
+    }
+}

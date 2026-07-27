@@ -1,0 +1,215 @@
+using System.Text.Json;
+using BeagleTerm.Pty.Transport;
+
+namespace BeagleTerm.PowerShell;
+
+/// <summary>
+/// AI and Copilot session operations delegated from <see cref="BridgeSessionContext"/>.
+/// Handles create/send/close for Claude AI CLI sessions and Copilot SDK sessions
+/// via JSON-RPC calls through a shared bridge accessor.
+/// </summary>
+internal sealed class BridgeAiContext
+{
+    private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
+
+    public BridgeAiContext(Func<CancellationToken, Task<ISessionBridge>> getBridge)
+    {
+        _getBridge = getBridge;
+    }
+
+    public async Task<int> CreateAiSessionAsync(
+        string sessionId, string command, string[] args, string? cwd,
+        CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("ai.create", new
+        {
+            sessionId,
+            command,
+            args,
+            cwd
+        }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote ai.create failed: {response.Error!.Message} (code {response.Error.Code})");
+
+        var pid = 0;
+        if (response.Result is { } result && result.TryGetProperty("pid", out var pidEl)
+            && pidEl.ValueKind == JsonValueKind.Number)
+        {
+            pid = pidEl.GetInt32();
+        }
+
+        return pid;
+    }
+
+    public async Task SendAiInputAsync(string sessionId, string text, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("ai.input", new
+        {
+            sessionId,
+            text
+        }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote ai.input failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    public async Task<bool> CloseAiSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("ai.close", new
+        {
+            sessionId
+        }, ct);
+
+        if (response.IsError)
+            return false;
+
+        if (response.Result is { } result && result.TryGetProperty("closed", out var closedEl))
+            return closedEl.ValueKind == JsonValueKind.True;
+
+        return true;
+    }
+
+    public async Task<string> CreateCopilotSessionAsync(
+        string sessionId, string? correlationId, string? model, string? systemPrompt,
+        string? initialPrompt, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.create", new
+        {
+            sessionId,
+            correlationId,
+            model,
+            systemPrompt,
+            initialPrompt
+        }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.create failed: {response.Error!.Message} (code {response.Error.Code})");
+
+        if (response.Result is { } result && result.TryGetProperty("sessionId", out var sidEl))
+            return sidEl.GetString() ?? sessionId;
+
+        return sessionId;
+    }
+
+    public async Task SendCopilotMessageAsync(string sessionId, string content, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.send", new
+        {
+            sessionId,
+            content
+        }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.send failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    public async Task AbortCopilotSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.abort", new { sessionId }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.abort failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    public async Task KillCopilotSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.kill", new { sessionId }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.kill failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    public async Task<JsonElement?> ListCopilotModelsAsync(CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.listModels", new { }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.listModels failed: {response.Error!.Message} (code {response.Error.Code})");
+
+        return response.Result;
+    }
+
+    public async Task<JsonElement?> GetCopilotAuthStatusAsync(CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.authStatus", new { }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.authStatus failed: {response.Error!.Message} (code {response.Error.Code})");
+
+        return response.Result;
+    }
+
+    // --- ACP (Agent Client Protocol) session operations ---
+
+    public async Task CreateAcpSessionAsync(
+        string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
+        CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.create", new
+        {
+            sessionId,
+            correlationId,
+            command,
+            cwd,
+            initialPrompt
+        }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote acp.create failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    public async Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.input", new { sessionId, content }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote acp.input failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
+    public async Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        await bridge.SendRequestAsync("acp.close", new { sessionId }, ct);
+    }
+
+    public async Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        await bridge.SendRequestAsync("acp.abort", new { sessionId }, ct);
+    }
+
+    public async Task RespondAcpPermissionAsync(
+        string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        await bridge.SendRequestAsync("acp.permissionResponse", new
+        {
+            sessionId,
+            requestId,
+            optionId,
+            cancelled
+        }, ct);
+    }
+}

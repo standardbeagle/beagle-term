@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BeagleTerm System Stats</title>
+<style>
+/* ================================================================
+   BASE RESET & THEME
+   ================================================================ */
+*, *::before, *::after {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+:root {
+    --bg-primary: #0a0a0f;
+    --bg-card: rgba(18, 18, 28, 0.65);
+    --bg-card-hover: rgba(24, 24, 38, 0.75);
+    --border-card: rgba(255, 255, 255, 0.06);
+    --border-glow: rgba(0, 255, 242, 0.15);
+    --cyan: #00fff2;
+    --magenta: #ff00e5;
+    --blue: #0066ff;
+    --green: #00ff88;
+    --orange: #ff9500;
+    --red: #ff3366;
+    --yellow: #ffee00;
+    --fg-primary: #e8e8f0;
+    --fg-secondary: #8888aa;
+    --fg-muted: #555570;
+    --font-mono: 'SF Mono', 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+    --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    --radius: 12px;
+    --glass-blur: 16px;
+}
+
+html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background: var(--bg-primary);
+    color: var(--fg-primary);
+    -webkit-font-smoothing: antialiased;
+}
+
+body {
+    background:
+        radial-gradient(ellipse at 20% 50%, rgba(0, 102, 255, 0.06) 0%, transparent 60%),
+        radial-gradient(ellipse at 80% 20%, rgba(255, 0, 229, 0.04) 0%, transparent 50%),
+        radial-gradient(ellipse at 50% 80%, rgba(0, 255, 242, 0.03) 0%, transparent 50%),
+        var(--bg-primary);
+}
+
+/* ================================================================
+   FLOATING PARTICLES (background dust motes)
+   ================================================================ */
+#particles-canvas {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 0;
+}
+
+/* ================================================================
+   GRID LAYOUT
+   ================================================================ */
+.dashboard {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-rows: auto auto;
+    gap: 14px;
+    padding: 14px;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+
+/* ================================================================
+   CARD (glassmorphism)
+   ================================================================ */
+.card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-card);
+    border-radius: var(--radius);
+    backdrop-filter: blur(var(--glass-blur));
+    -webkit-backdrop-filter: blur(var(--glass-blur));
+    padding: 16px;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    /* Staggered entrance animation */
+    opacity: 0;
+    transform: translateY(20px) scale(0.97);
+    animation: card-enter 0.6s cubic-bezier(0.23, 1, 0.32, 1) forwards;
+    transition: border-color 0.5s ease, box-shadow 0.5s ease;
+}
+.card:nth-child(1) { animation-delay: 0.05s; }
+.card:nth-child(2) { animation-delay: 0.12s; }
+.card:nth-child(3) { animation-delay: 0.19s; }
+.card:nth-child(4) { animation-delay: 0.26s; }
+.card:nth-child(5) { animation-delay: 0.33s; }
+.card:nth-child(6) { animation-delay: 0.40s; }
+
+@keyframes card-enter {
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 1px;
+    background: linear-gradient(90deg,
+        transparent,
+        rgba(0, 255, 242, 0.2),
+        rgba(255, 0, 229, 0.2),
+        transparent
+    );
+    opacity: 0.5;
+}
+
+.card.glow-high {
+    border-color: rgba(255, 51, 102, 0.4);
+    box-shadow: 0 0 30px rgba(255, 51, 102, 0.08), inset 0 0 30px rgba(255, 51, 102, 0.03);
+}
+
+.card.glow-medium {
+    border-color: rgba(255, 149, 0, 0.3);
+    box-shadow: 0 0 20px rgba(255, 149, 0, 0.05);
+}
+
+.card-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 1.5px;
+    color: var(--fg-secondary);
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.card-title .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.card-title .value-badge {
+    margin-left: auto;
+    font-size: 13px;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.card-body {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+}
+
+/* ================================================================
+   TOOLTIP
+   ================================================================ */
+#tooltip {
+    position: fixed;
+    z-index: 1000;
+    background: rgba(10, 10, 18, 0.95);
+    border: 1px solid rgba(0, 255, 242, 0.25);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fg-primary);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.15s;
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    max-width: 250px;
+}
+#tooltip.visible { opacity: 1; }
+#tooltip .tt-label { color: var(--fg-secondary); font-size: 10px; margin-bottom: 2px; }
+#tooltip .tt-value { font-weight: 700; }
+
+/* ================================================================
+   CANVAS (shared)
+   ================================================================ */
+canvas {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+}
+
+/* ================================================================
+   PROCESS TABLE
+   ================================================================ */
+.proc-table {
+    width: 100%;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+.proc-table thead {
+    position: sticky;
+    top: 0;
+}
+.proc-table th {
+    text-align: left;
+    color: var(--fg-secondary);
+    font-weight: 600;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--border-card);
+    background: rgba(10, 10, 15, 0.9);
+}
+.proc-table th:nth-child(1) { width: 15%; }
+.proc-table th:nth-child(2) { width: 37%; }
+.proc-table th:nth-child(3) { width: 16%; text-align: right; }
+.proc-table th:nth-child(4) { width: 16%; text-align: right; }
+.proc-table th:nth-child(5) { width: 16%; }
+
+.proc-table td {
+    padding: 3px 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-bottom: 1px solid rgba(255,255,255,0.02);
+    transition: background 0.3s;
+}
+.proc-table td:nth-child(3),
+.proc-table td:nth-child(4) { text-align: right; }
+
+.proc-table tr {
+    cursor: pointer;
+    transition: background 0.2s, transform 0.3s;
+}
+.proc-table tr:hover td {
+    background: rgba(0, 255, 242, 0.04);
+}
+.proc-table tr.selected td {
+    background: rgba(0, 255, 242, 0.08);
+}
+.proc-table tr.entering {
+    animation: row-enter 0.3s ease-out;
+}
+@keyframes row-enter {
+    from { opacity: 0; transform: translateX(-10px); }
+    to { opacity: 1; transform: translateX(0); }
+}
+
+.proc-spark {
+    display: inline-block;
+    vertical-align: middle;
+}
+
+.proc-scrollable {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.1) transparent;
+}
+.proc-scrollable::-webkit-scrollbar { width: 4px; }
+.proc-scrollable::-webkit-scrollbar-track { background: transparent; }
+.proc-scrollable::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 2px; }
+</style>
+</head>
+<body>
+<canvas id="particles-canvas"></canvas>
+<div id="tooltip"></div>
+<div class="dashboard">
+    <!-- 1. CPU Cores -->
+    <div class="card" id="card-cpu">
+        <div class="card-title">
+            <span class="dot" style="background:var(--cyan)"></span>
+            CPU Cores
+            <span class="value-badge" id="cpu-avg" style="color:var(--cyan)">0%</span>
+        </div>
+        <div class="card-body"><canvas id="cpu-canvas"></canvas></div>
+    </div>
+
+    <!-- 2. Memory -->
+    <div class="card" id="card-memory">
+        <div class="card-title">
+            <span class="dot" style="background:var(--magenta)"></span>
+            Memory
+            <span class="value-badge" id="mem-badge" style="color:var(--magenta)">0%</span>
+        </div>
+        <div class="card-body"><canvas id="mem-canvas"></canvas></div>
+    </div>
+
+    <!-- 3. CPU History -->
+    <div class="card" id="card-history">
+        <div class="card-title">
+            <span class="dot" style="background:var(--blue)"></span>
+            CPU History (60s)
+            <span class="value-badge" id="hist-badge" style="color:var(--blue)">0%</span>
+        </div>
+        <div class="card-body"><canvas id="history-canvas"></canvas></div>
+    </div>
+
+    <!-- 4. Network I/O -->
+    <div class="card" id="card-network">
+        <div class="card-title">
+            <span class="dot" style="background:var(--green)"></span>
+            Network I/O
+            <span class="value-badge" id="net-badge" style="color:var(--green)">0 B/s</span>
+        </div>
+        <div class="card-body"><canvas id="net-canvas"></canvas></div>
+    </div>
+
+    <!-- 5. Disk Usage -->
+    <div class="card" id="card-disk">
+        <div class="card-title">
+            <span class="dot" style="background:var(--orange)"></span>
+            Disk Usage
+        </div>
+        <div class="card-body"><canvas id="disk-canvas"></canvas></div>
+    </div>
+
+    <!-- 6. Top Processes -->
+    <div class="card" id="card-procs">
+        <div class="card-title">
+            <span class="dot" style="background:var(--yellow)"></span>
+            Top Processes
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;">
+            <table class="proc-table">
+                <thead>
+                    <tr>
+                        <th>PID</th>
+                        <th>Name</th>
+                        <th>CPU%</th>
+                        <th>MEM%</th>
+                        <th>Trend</th>
+                    </tr>
+                </thead>
+            </table>
+            <div class="proc-scrollable">
+                <table class="proc-table">
+                    <tbody id="proc-body"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// ================================================================
+// STATE
+// ================================================================
+const DPR = window.devicePixelRatio || 1;
+
+const state = {
+    cpu: [],
+    cpuHistory: [],          // array of arrays, last 60 samples of per-core values
+    cpuAvgHistory: [],       // last 60 avg values
+    memory: { total: 0, used: 0, available: 0, percent: 0 },
+    memHistory: [],          // last 60 memory percent values
+    processes: [],
+    procCpuHistory: {},      // pid -> last N cpu values for sparkline
+    network: { bytes_sent: 0, bytes_recv: 0 },
+    netSentHistory: [],      // rates in bytes/sec, last 60
+    netRecvHistory: [],
+    prevNet: null,
+    prevNetTime: 0,
+    disk: [],
+    load: [0, 0, 0],
+    timestamp: 0,
+    selectedCore: -1,        // -1 = none, 0..N = selected core
+    selectedPid: -1,
+    historyDragOffset: 0,
+    isDragging: false,
+    dragStartX: 0,
+    dragStartOffset: 0,
+    frameCount: 0,
+    particles: [],           // graph-line particles
+};
+
+const MAX_HISTORY = 60;
+
+// Animation targets for smooth interpolation
+const anim = {
+    cpuBars: [],
+    memPercent: 0,
+    memRingAngle: 0,
+    netSent: [],
+    netRecv: [],
+};
+
+// ================================================================
+// UTILITY
+// ================================================================
+function lerp(a, b, t) { return a + (b - a) * t; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+function formatBytes(b) {
+    if (b < 1024) return b.toFixed(0) + ' B';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+function formatRate(b) {
+    if (b < 1024) return b.toFixed(0) + ' B/s';
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB/s';
+    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB/s';
+    return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB/s';
+}
+
+function usageColor(pct) {
+    if (pct < 50) {
+        const t = pct / 50;
+        return `rgb(${Math.round(lerp(0, 255, t))}, ${Math.round(lerp(255, 238, t))}, ${Math.round(lerp(136, 0, t))})`;
+    }
+    const t = (pct - 50) / 50;
+    return `rgb(255, ${Math.round(lerp(238, 51, t))}, ${Math.round(lerp(0, 102, t))})`;
+}
+
+function coreHue(i, total) {
+    return (i / Math.max(1, total)) * 300 + 160;
+}
+
+function coreColor(i, total, alpha) {
+    return `hsla(${coreHue(i, total)}, 90%, 65%, ${alpha || 1})`;
+}
+
+// High-DPI canvas setup
+function setupCanvas(canvas) {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    if (canvas.width !== w * DPR || canvas.height !== h * DPR) {
+        canvas.width = w * DPR;
+        canvas.height = h * DPR;
+        canvas.style.width = w + 'px';
+        canvas.style.height = h + 'px';
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    return { ctx, w, h };
+}
+
+// ================================================================
+// TOOLTIP
+// ================================================================
+const tooltipEl = document.getElementById('tooltip');
+
+function showTooltip(x, y, label, value, color) {
+    tooltipEl.innerHTML = `<div class="tt-label">${label}</div><div class="tt-value" style="color:${color || 'var(--cyan)'}">${value}</div>`;
+    tooltipEl.classList.add('visible');
+    const rect = tooltipEl.getBoundingClientRect();
+    const bx = document.body.clientWidth;
+    const by = document.body.clientHeight;
+    let tx = x + 12;
+    let ty = y - 10;
+    if (tx + rect.width > bx - 10) tx = x - rect.width - 12;
+    if (ty + rect.height > by - 10) ty = y - rect.height - 10;
+    if (ty < 5) ty = 5;
+    tooltipEl.style.left = tx + 'px';
+    tooltipEl.style.top = ty + 'px';
+}
+
+function hideTooltip() {
+    tooltipEl.classList.remove('visible');
+}
+
+// ================================================================
+// BACKGROUND PARTICLES (floating dust motes)
+// ================================================================
+const bgParticles = [];
+const bgCanvas = document.getElementById('particles-canvas');
+const bgCtx = bgCanvas.getContext('2d');
+
+function initBgParticles() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    bgCanvas.width = w * DPR;
+    bgCanvas.height = h * DPR;
+    bgCanvas.style.width = w + 'px';
+    bgCanvas.style.height = h + 'px';
+    bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    for (let i = 0; i < 60; i++) {
+        bgParticles.push({
+            x: Math.random() * w,
+            y: Math.random() * h,
+            vx: (Math.random() - 0.5) * 0.15,
+            vy: (Math.random() - 0.5) * 0.1 - 0.05,
+            size: Math.random() * 1.5 + 0.5,
+            alpha: Math.random() * 0.25 + 0.05,
+            pulse: Math.random() * Math.PI * 2,
+        });
+    }
+}
+
+function drawBgParticles() {
+    const w = bgCanvas.width / DPR;
+    const h = bgCanvas.height / DPR;
+    bgCtx.clearRect(0, 0, w, h);
+    for (const p of bgParticles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.pulse += 0.01;
+        if (p.x < -10) p.x = w + 10;
+        if (p.x > w + 10) p.x = -10;
+        if (p.y < -10) p.y = h + 10;
+        if (p.y > h + 10) p.y = -10;
+        const a = p.alpha * (0.6 + 0.4 * Math.sin(p.pulse));
+        bgCtx.beginPath();
+        bgCtx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        bgCtx.fillStyle = `rgba(200, 210, 255, ${a})`;
+        bgCtx.fill();
+    }
+}
+
+// ================================================================
+// 1. CPU CORES BAR CHART
+// ================================================================
+function drawCpuCores() {
+    const canvas = document.getElementById('cpu-canvas');
+    const { ctx, w, h } = setupCanvas(canvas);
+    const cores = state.cpu;
+    if (!cores.length) return;
+
+    const n = cores.length;
+    const barGap = 4;
+    const barHeight = Math.max(8, Math.min(28, (h - 4) / n - barGap));
+    const totalH = n * (barHeight + barGap) - barGap;
+    const startY = Math.max(0, (h - totalH) / 2);
+
+    // Animate bar values
+    while (anim.cpuBars.length < n) anim.cpuBars.push(0);
+    for (let i = 0; i < n; i++) {
+        anim.cpuBars[i] = lerp(anim.cpuBars[i], cores[i], 0.15);
+    }
+
+    ctx.clearRect(0, 0, w, h);
+
+    const labelW = n >= 10 ? 38 : 30;
+    const barX = labelW;
+    const barW = w - labelW - 55;
+
+    for (let i = 0; i < n; i++) {
+        const y = startY + i * (barHeight + barGap);
+        const val = anim.cpuBars[i];
+        const pct = clamp(val, 0, 100);
+        const fillW = (pct / 100) * barW;
+        const hue = coreHue(i, n);
+        const isSelected = state.selectedCore === i;
+        const dimmed = state.selectedCore >= 0 && !isSelected;
+        const alpha = dimmed ? 0.25 : 1;
+
+        // Label
+        ctx.font = `600 ${Math.min(11, barHeight - 1)}px ${getComputedStyle(document.body).getPropertyValue('--font-mono')}`;
+        ctx.fillStyle = `hsla(${hue}, 70%, 70%, ${alpha})`;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`C${i}`, 2, y + barHeight / 2);
+
+        // Background track
+        ctx.fillStyle = `rgba(255, 255, 255, ${dimmed ? 0.015 : 0.04})`;
+        ctx.beginPath();
+        ctx.roundRect(barX, y, barW, barHeight, 4);
+        ctx.fill();
+
+        // Filled bar with gradient
+        if (fillW > 2) {
+            const grad = ctx.createLinearGradient(barX, 0, barX + fillW, 0);
+            grad.addColorStop(0, `hsla(${hue}, 90%, 55%, ${alpha * 0.9})`);
+            grad.addColorStop(1, `hsla(${hue}, 90%, 65%, ${alpha})`);
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.roundRect(barX, y, fillW, barHeight, 4);
+            ctx.fill();
+
+            // Glow on bar
+            if (isSelected || (!dimmed && pct > 70)) {
+                ctx.shadowColor = `hsla(${hue}, 100%, 60%, 0.5)`;
+                ctx.shadowBlur = 10;
+                ctx.fillStyle = 'transparent';
+                ctx.beginPath();
+                ctx.roundRect(barX, y, fillW, barHeight, 4);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        // Percentage text
+        ctx.font = `700 ${Math.min(11, barHeight - 1)}px ${getComputedStyle(document.body).getPropertyValue('--font-mono')}`;
+        ctx.fillStyle = `rgba(232, 232, 240, ${alpha})`;
+        ctx.textAlign = 'right';
+        ctx.fillText(`${pct.toFixed(1)}%`, w - 4, y + barHeight / 2);
+        ctx.textAlign = 'left';
+    }
+
+    // Update badge
+    const avg = cores.reduce((a, b) => a + b, 0) / cores.length;
+    const badge = document.getElementById('cpu-avg');
+    badge.textContent = avg.toFixed(1) + '%';
+    badge.style.color = usageColor(avg);
+
+    // Card glow
+    const card = document.getElementById('card-cpu');
+    card.classList.toggle('glow-high', avg > 80);
+    card.classList.toggle('glow-medium', avg > 50 && avg <= 80);
+}
+
+// CPU canvas click handler
+document.getElementById('cpu-canvas').addEventListener('click', function(e) {
+    const rect = this.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const n = state.cpu.length;
+    if (!n) return;
+    const barGap = 4;
+    const barHeight = Math.max(8, Math.min(28, (rect.height - 4) / n - barGap));
+    const totalH = n * (barHeight + barGap) - barGap;
+    const startY = Math.max(0, (rect.height - totalH) / 2);
+    const idx = Math.floor((y - startY) / (barHeight + barGap));
+    if (idx >= 0 && idx < n) {
+        state.selectedCore = state.selectedCore === idx ? -1 : idx;
+    }
+});
+
+// CPU canvas hover handler
+document.getElementById('cpu-canvas').addEventListener('mousemove', function(e) {
+    const rect = this.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const n = state.cpu.length;
+    if (!n) return;
+    const barGap = 4;
+    const barHeight = Math.max(8, Math.min(28, (rect.height - 4) / n - barGap));
+    const totalH = n * (barHeight + barGap) - barGap;
+    const startY = Math.max(0, (rect.height - totalH) / 2);
+    const idx = Math.floor((y - startY) / (barHeight + barGap));
+    if (idx >= 0 && idx < n) {
+        showTooltip(e.clientX, e.clientY, `Core ${idx}`, `${state.cpu[idx].toFixed(1)}%`, coreColor(idx, n));
+    } else {
+        hideTooltip();
+    }
+});
+document.getElementById('cpu-canvas').addEventListener('mouseleave', hideTooltip);
+
+// ================================================================
+// 2. MEMORY DONUT/RING CHART
+// ================================================================
+function drawMemory() {
+    const canvas = document.getElementById('mem-canvas');
+    const { ctx, w, h } = setupCanvas(canvas);
+    const mem = state.memory;
+
+    anim.memPercent = lerp(anim.memPercent, mem.percent, 0.1);
+    anim.memRingAngle += 0.005; // rotating overlay
+
+    ctx.clearRect(0, 0, w, h);
+
+    const cx = w / 2;
+    const cy = h / 2;
+    const outerR = Math.min(cx, cy) - 12;
+    const innerR = outerR * 0.62;
+    const startAngle = -Math.PI / 2;
+    const usedAngle = (anim.memPercent / 100) * Math.PI * 2;
+
+    // Background ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+    ctx.arc(cx, cy, innerR, Math.PI * 2, 0, true);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.fill();
+
+    // Used portion
+    if (usedAngle > 0.01) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, outerR, startAngle, startAngle + usedAngle);
+        ctx.arc(cx, cy, innerR, startAngle + usedAngle, startAngle, true);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(cx - outerR, cy, cx + outerR, cy);
+        grad.addColorStop(0, 'rgba(255, 0, 229, 0.9)');
+        grad.addColorStop(0.5, 'rgba(180, 0, 255, 0.85)');
+        grad.addColorStop(1, 'rgba(100, 0, 255, 0.8)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Glow
+        ctx.shadowColor = 'rgba(255, 0, 229, 0.4)';
+        ctx.shadowBlur = 15;
+        ctx.beginPath();
+        ctx.arc(cx, cy, outerR, startAngle, startAngle + usedAngle);
+        ctx.arc(cx, cy, innerR, startAngle + usedAngle, startAngle, true);
+        ctx.closePath();
+        ctx.fillStyle = 'transparent';
+        ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+
+    // Available portion (subtle)
+    const freeAngle = Math.PI * 2 - usedAngle;
+    if (freeAngle > 0.01) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, outerR, startAngle + usedAngle, startAngle + Math.PI * 2);
+        ctx.arc(cx, cy, innerR, startAngle + Math.PI * 2, startAngle + usedAngle, true);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(0, 255, 136, 0.06)';
+        ctx.fill();
+    }
+
+    // Rotating gradient overlay
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(anim.memRingAngle);
+    const overlayGrad = ctx.createConicGradient(0, 0, 0);
+    overlayGrad.addColorStop(0, 'rgba(255, 255, 255, 0.04)');
+    overlayGrad.addColorStop(0.25, 'rgba(255, 255, 255, 0)');
+    overlayGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.04)');
+    overlayGrad.addColorStop(0.75, 'rgba(255, 255, 255, 0)');
+    overlayGrad.addColorStop(1, 'rgba(255, 255, 255, 0.04)');
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR + 1, 0, Math.PI * 2);
+    ctx.arc(0, 0, innerR - 1, Math.PI * 2, 0, true);
+    ctx.fillStyle = overlayGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // Tick marks around the ring
+    ctx.save();
+    ctx.translate(cx, cy);
+    for (let i = 0; i < 40; i++) {
+        const angle = (i / 40) * Math.PI * 2 - Math.PI / 2;
+        const len = i % 5 === 0 ? 6 : 3;
+        const r1 = outerR + 2;
+        const r2 = outerR + 2 + len;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(angle) * r1, Math.sin(angle) * r1);
+        ctx.lineTo(Math.cos(angle) * r2, Math.sin(angle) * r2);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${i % 5 === 0 ? 0.15 : 0.06})`;
+        ctx.lineWidth = i % 5 === 0 ? 1.5 : 0.75;
+        ctx.stroke();
+    }
+    ctx.restore();
+
+    // Center text
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const pctStr = anim.memPercent.toFixed(1);
+    ctx.font = `700 ${Math.max(18, outerR * 0.38)}px ${getComputedStyle(document.body).getPropertyValue('--font-mono')}`;
+    ctx.fillStyle = usageColor(anim.memPercent);
+    ctx.fillText(pctStr + '%', cx, cy - 6);
+
+    ctx.font = `500 ${Math.max(9, outerR * 0.14)}px ${getComputedStyle(document.body).getPropertyValue('--font-sans')}`;
+    ctx.fillStyle = 'var(--fg-secondary)';
+    ctx.fillStyle = '#8888aa';
+    ctx.fillText(`${formatBytes(mem.used)} / ${formatBytes(mem.total)}`, cx, cy + outerR * 0.25);
+
+    // Badge
+    const badge = document.getElementById('mem-badge');
+    badge.textContent = mem.percent.toFixed(1) + '%';
+    badge.style.color = usageColor(mem.percent);
+
+    // Card glow
+    const card = document.getElementById('card-memory');
+    card.classList.toggle('glow-high', mem.percent > 85);
+    card.classList.toggle('glow-medium', mem.percent > 60 && mem.percent <= 85);
+}
+
+document.getElementById('mem-canvas').addEventListener('mousemove', function(e) {
+    const mem = state.memory;
+    showTooltip(e.clientX, e.clientY, 'Memory',
+        `Used: ${formatBytes(mem.used)}\nAvail: ${formatBytes(mem.available)}\nTotal: ${formatBytes(mem.total)}`,
+        'var(--magenta)');
+});
+document.getElementById('mem-canvas').addEventListener('mouseleave', hideTooltip);
+
+// ================================================================
+// 3. CPU HISTORY LINE CHART
+// ================================================================
+
+// Graph-line particles
+const lineParticles = [];
+
+function spawnLineParticle(x, y, color) {
+    if (lineParticles.length > 80) return;
+    lineParticles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * 1.5,
+        vy: (Math.random() - 0.5) * 1.5 - 0.5,
+        life: 1,
+        decay: 0.015 + Math.random() * 0.02,
+        size: Math.random() * 2 + 1,
+        color,
+    });
+}
+
+function updateLineParticles(ctx) {
+    for (let i = lineParticles.length - 1; i >= 0; i--) {
+        const p = lineParticles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= p.decay;
+        if (p.life <= 0) {
+            lineParticles.splice(i, 1);
+            continue;
+        }
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+        ctx.fillStyle = p.color.replace(/[\d.]+\)$/, `${p.life * 0.6})`);
+        ctx.fill();
+    }
+}
+
+function drawCpuHistory() {
+    const canvas = document.getElementById('history-canvas');
+    const { ctx, w, h } = setupCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const history = state.cpuAvgHistory;
+    const padL = 2, padR = 2, padT = 4, padB = 16;
+    const gw = w - padL - padR;
+    const gh = h - padT - padB;
+
+    // Draw subtle grid lines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.lineWidth = 0.5;
+    for (let pct = 25; pct <= 75; pct += 25) {
+        const gy = padT + gh * (1 - pct / 100);
+        ctx.beginPath();
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + gw, gy);
+        ctx.stroke();
+        // Pulse effect on grid lines
+        const pulseAlpha = 0.02 + 0.015 * Math.sin(state.frameCount * 0.02 + pct * 0.1);
+        ctx.strokeStyle = `rgba(0, 102, 255, ${pulseAlpha})`;
+        ctx.beginPath();
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + gw, gy);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+    }
+
+    // Label axes
+    ctx.font = `500 9px ${getComputedStyle(document.body).getPropertyValue('--font-mono')}`;
+    ctx.fillStyle = 'rgba(136, 136, 170, 0.5)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('0%', padL, h - padB + 2);
+    ctx.fillText('100%', padL, padT - 1);
+
+    if (history.length < 2) return;
+
+    // If specific core is selected, show it; otherwise show average
+    const showSelectedCore = state.selectedCore >= 0 && state.cpuHistory.length > 0;
+
+    // Draw line with gradient fill
+    function drawLine(data, color, fillColor, glowColor) {
+        const n = data.length;
+        const step = gw / (MAX_HISTORY - 1);
+
+        // Gradient fill under the line
+        ctx.beginPath();
+        ctx.moveTo(padL + (MAX_HISTORY - n) * step, padT + gh);
+        for (let i = 0; i < n; i++) {
+            const x = padL + (MAX_HISTORY - n + i) * step;
+            const y = padT + gh * (1 - clamp(data[i], 0, 100) / 100);
+            if (i === 0) ctx.lineTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.lineTo(padL + (MAX_HISTORY - 1) * step, padT + gh);
+        ctx.closePath();
+        const fillGrad = ctx.createLinearGradient(0, padT, 0, padT + gh);
+        fillGrad.addColorStop(0, fillColor.replace(/[\d.]+\)$/, '0.25)'));
+        fillGrad.addColorStop(1, fillColor.replace(/[\d.]+\)$/, '0.01)'));
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        // Line with glow
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = color;
+        for (let i = 0; i < n; i++) {
+            const x = padL + (MAX_HISTORY - n + i) * step;
+            const y = padT + gh * (1 - clamp(data[i], 0, 100) / 100);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // Spawn particles on the last point
+        if (n > 0 && Math.random() < 0.3) {
+            const lastX = padL + (MAX_HISTORY - 1) * step;
+            const lastY = padT + gh * (1 - clamp(data[n - 1], 0, 100) / 100);
+            spawnLineParticle(lastX, lastY, glowColor);
+        }
+    }
+
+    if (showSelectedCore) {
+        const coreIdx = state.selectedCore;
+        const coreData = state.cpuHistory.map(s => s[coreIdx] || 0);
+        const clr = coreColor(coreIdx, state.cpu.length);
+        drawLine(coreData, clr, clr, clr);
+        // Also draw avg as dim line
+        ctx.globalAlpha = 0.2;
+        drawLine(history, 'rgba(0, 102, 255, 0.5)', 'rgba(0, 102, 255, 0.1)', 'rgba(0, 102, 255, 0.3)');
+        ctx.globalAlpha = 1;
+    } else {
+        drawLine(history, '#0088ff', 'rgba(0, 102, 255, 0.3)', 'rgba(0, 102, 255, 0.5)');
+    }
+
+    // Draw particles
+    updateLineParticles(ctx);
+
+    // Current value dot
+    if (history.length > 0) {
+        const step = gw / (MAX_HISTORY - 1);
+        const lastVal = history[history.length - 1];
+        const lastX = padL + (MAX_HISTORY - 1) * step;
+        const lastY = padT + gh * (1 - clamp(lastVal, 0, 100) / 100);
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#0088ff';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+    }
+
+    // Badge
+    const badge = document.getElementById('hist-badge');
+    if (history.length > 0) {
+        const last = history[history.length - 1];
+        badge.textContent = last.toFixed(1) + '%';
+        badge.style.color = usageColor(last);
+    }
+}
+
+// History canvas hover
+document.getElementById('history-canvas').addEventListener('mousemove', function(e) {
+    const rect = this.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const padL = 2, padR = 2;
+    const gw = rect.width - padL - padR;
+    const step = gw / (MAX_HISTORY - 1);
+    const dataLen = state.cpuAvgHistory.length;
+    const idx = Math.round((x - padL) / step) - (MAX_HISTORY - dataLen);
+    if (idx >= 0 && idx < dataLen) {
+        const val = state.cpuAvgHistory[idx];
+        const secsAgo = dataLen - 1 - idx;
+        showTooltip(e.clientX, e.clientY, `${secsAgo}s ago`, `CPU: ${val.toFixed(1)}%`, 'var(--blue)');
+    } else {
+        hideTooltip();
+    }
+});
+document.getElementById('history-canvas').addEventListener('mouseleave', hideTooltip);
+
+// ================================================================
+// 4. NETWORK I/O DUAL AREA CHART
+// ================================================================
+function drawNetwork() {
+    const canvas = document.getElementById('net-canvas');
+    const { ctx, w, h } = setupCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const sent = state.netSentHistory;
+    const recv = state.netRecvHistory;
+    const padL = 2, padR = 2, padT = 4, padB = 18;
+    const gw = w - padL - padR;
+    const gh = h - padT - padB;
+
+    const allVals = [...sent, ...recv];
+    const maxVal = Math.max(1024, ...allVals) * 1.1;
+
+    // Grid
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.lineWidth = 0.5;
+    for (let i = 1; i <= 3; i++) {
+        const gy = padT + gh * (1 - i / 4);
+        ctx.beginPath();
+        ctx.moveTo(padL, gy);
+        ctx.lineTo(padL + gw, gy);
+        ctx.stroke();
+    }
+
+    function drawArea(data, strokeColor, fillTopColor, fillBottomColor, glowColor) {
+        const n = data.length;
+        if (n < 2) return;
+        const step = gw / (MAX_HISTORY - 1);
+
+        // Fill
+        ctx.beginPath();
+        ctx.moveTo(padL + (MAX_HISTORY - n) * step, padT + gh);
+        for (let i = 0; i < n; i++) {
+            const x = padL + (MAX_HISTORY - n + i) * step;
+            const y = padT + gh * (1 - clamp(data[i], 0, maxVal) / maxVal);
+            ctx.lineTo(x, y);
+        }
+        ctx.lineTo(padL + (MAX_HISTORY - 1) * step, padT + gh);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, padT, 0, padT + gh);
+        grad.addColorStop(0, fillTopColor);
+        grad.addColorStop(1, fillBottomColor);
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Line
+        ctx.shadowColor = glowColor;
+        ctx.shadowBlur = 6;
+        ctx.beginPath();
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = strokeColor;
+        for (let i = 0; i < n; i++) {
+            const x = padL + (MAX_HISTORY - n + i) * step;
+            const y = padT + gh * (1 - clamp(data[i], 0, maxVal) / maxVal);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // Data packet dots flowing along the line
+        if (n > 2) {
+            const t = (state.frameCount * 0.05) % n;
+            const idx = Math.floor(t);
+            const frac = t - idx;
+            if (idx < n - 1) {
+                const x1 = padL + (MAX_HISTORY - n + idx) * step;
+                const y1 = padT + gh * (1 - clamp(data[idx], 0, maxVal) / maxVal);
+                const x2 = padL + (MAX_HISTORY - n + idx + 1) * step;
+                const y2 = padT + gh * (1 - clamp(data[idx + 1], 0, maxVal) / maxVal);
+                const px = lerp(x1, x2, frac);
+                const py = lerp(y1, y2, frac);
+                ctx.beginPath();
+                ctx.arc(px, py, 3, 0, Math.PI * 2);
+                ctx.fillStyle = strokeColor;
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(px, py, 6, 0, Math.PI * 2);
+                ctx.fillStyle = glowColor;
+                ctx.fill();
+            }
+        }
+    }
+
+    // Receive (green)
+    drawArea(recv,
+        'rgba(0, 255, 136, 0.9)',
+        'rgba(0, 255, 136, 0.15)',
+        'rgba(0, 255, 136, 0.01)',
+        'rgba(0, 255, 136, 0.3)');
+
+    // Sent (cyan)
+    drawArea(sent,
+        'rgba(0, 255, 242, 0.9)',
+        'rgba(0, 255, 242, 0.1)',
+        'rgba(0, 255, 242, 0.01)',
+        'rgba(0, 255, 242, 0.3)');
+
+    // Legend
+    ctx.font = `500 9px ${getComputedStyle(document.body).getPropertyValue('--font-mono')}`;
+    ctx.textBaseline = 'top';
+    const legendY = h - padB + 3;
+    ctx.fillStyle = 'rgba(0, 255, 136, 0.7)';
+    ctx.fillRect(padL, legendY, 10, 2);
+    ctx.fillText(' recv', padL + 12, legendY - 3);
+    ctx.fillStyle = 'rgba(0, 255, 242, 0.7)';
+    ctx.fillRect(padL + 65, legendY, 10, 2);
+    ctx.fillText(' sent', padL + 77, legendY - 3);
+
+    // Scale
+    ctx.fillStyle = 'rgba(136, 136, 170, 0.4)';
+    ctx.textAlign = 'right';
+    ctx.fillText(formatRate(maxVal), w - padR, padT);
+    ctx.textAlign = 'left';
+
+    // Badge
+    const badge = document.getElementById('net-badge');
+    const lastRecv = recv.length > 0 ? recv[recv.length - 1] : 0;
+    const lastSent = sent.length > 0 ? sent[sent.length - 1] : 0;
+    badge.innerHTML = `<span style="color:var(--green)">\u2193${formatRate(lastRecv)}</span> <span style="color:var(--cyan)">\u2191${formatRate(lastSent)}</span>`;
+}
+
+document.getElementById('net-canvas').addEventListener('mousemove', function(e) {
+    const rect = this.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const padL = 2, padR = 2;
+    const gw = rect.width - padL - padR;
+    const step = gw / (MAX_HISTORY - 1);
+    const dataLen = state.netRecvHistory.length;
+    const idx = Math.round((x - padL) / step) - (MAX_HISTORY - dataLen);
+    if (idx >= 0 && idx < dataLen) {
+        const s = state.netSentHistory[idx] || 0;
+        const r = state.netRecvHistory[idx] || 0;
+        showTooltip(e.clientX, e.clientY, `${dataLen - 1 - idx}s ago`,
+            `Recv: ${formatRate(r)}\nSent: ${formatRate(s)}`, 'var(--green)');
+    } else {
+        hideTooltip();
+    }
+});
+document.getElementById('net-canvas').addEventListener('mouseleave', hideTooltip);
+
+// ================================================================
+// 5. DISK USAGE HORIZONTAL STACKED BARS
+// ================================================================
+function drawDisk() {
+    const canvas = document.getElementById('disk-canvas');
+    const { ctx, w, h } = setupCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+
+    const disks = state.disk;
+    if (!disks.length) {
+        ctx.font = `500 12px ${getComputedStyle(document.body).getPropertyValue('--font-sans')}`;
+        ctx.fillStyle = '#555570';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('No disk data', w / 2, h / 2);
+        return;
+    }
+
+    const barH = Math.min(32, Math.max(18, (h - 8) / disks.length - 12));
+    const labelH = 14;
+    const totalItemH = barH + labelH + 8;
+    const startY = Math.max(4, (h - disks.length * totalItemH) / 2);
+
+    const colors = [
+        { used: '#ff9500', free: 'rgba(255, 149, 0, 0.1)' },
+        { used: '#00fff2', free: 'rgba(0, 255, 242, 0.1)' },
+        { used: '#ff00e5', free: 'rgba(255, 0, 229, 0.1)' },
+        { used: '#0066ff', free: 'rgba(0, 102, 255, 0.1)' },
+        { used: '#00ff88', free: 'rgba(0, 255, 136, 0.1)' },
+    ];
+
+    for (let i = 0; i < disks.length; i++) {
+        const d = disks[i];
+        const y = startY + i * totalItemH;
+        const c = colors[i % colors.length];
+
+        // Label
+        ctx.font = `600 10px ${getComputedStyle(document.body).getPropertyValue('--font-mono')}`;
+        ctx.fillStyle = '#8888aa';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(d.mount, 4, y);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = c.used;
+        ctx.fillText(`${d.percent.toFixed(1)}% (${formatBytes(d.used)} / ${formatBytes(d.total)})`, w - 4, y);
+
+        // Bar background
+        const barY = y + labelH;
+        ctx.fillStyle = c.free;
+        ctx.beginPath();
+        ctx.roundRect(4, barY, w - 8, barH, 6);
+        ctx.fill();
+
+        // Used portion
+        const usedW = (d.percent / 100) * (w - 8);
+        if (usedW > 2) {
+            const grad = ctx.createLinearGradient(4, 0, 4 + usedW, 0);
+            grad.addColorStop(0, c.used + 'cc');
+            grad.addColorStop(1, c.used);
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.roundRect(4, barY, usedW, barH, 6);
+            ctx.fill();
+
+            // Subtle glow
+            ctx.shadowColor = c.used + '44';
+            ctx.shadowBlur = 8;
+            ctx.fillStyle = 'transparent';
+            ctx.beginPath();
+            ctx.roundRect(4, barY, usedW, barH, 6);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+        }
+    }
+}
+
+document.getElementById('disk-canvas').addEventListener('mousemove', function(e) {
+    const rect = this.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const disks = state.disk;
+    if (!disks.length) return;
+    const barH = Math.min(32, Math.max(18, (rect.height - 8) / disks.length - 12));
+    const totalItemH = barH + 14 + 8;
+    const startY = Math.max(4, (rect.height - disks.length * totalItemH) / 2);
+    const idx = Math.floor((y - startY) / totalItemH);
+    if (idx >= 0 && idx < disks.length) {
+        const d = disks[idx];
+        showTooltip(e.clientX, e.clientY, d.mount,
+            `Used: ${formatBytes(d.used)}\nFree: ${formatBytes(d.total - d.used)}\nTotal: ${formatBytes(d.total)}\n${d.percent.toFixed(1)}%`,
+            'var(--orange)');
+    } else {
+        hideTooltip();
+    }
+});
+document.getElementById('disk-canvas').addEventListener('mouseleave', hideTooltip);
+
+// ================================================================
+// 6. TOP PROCESSES TABLE
+// ================================================================
+const prevProcOrder = [];
+
+function drawProcesses() {
+    const tbody = document.getElementById('proc-body');
+    const procs = state.processes.slice(0, 15);
+
+    // Update sparkline history
+    for (const p of procs) {
+        if (!state.procCpuHistory[p.pid]) state.procCpuHistory[p.pid] = [];
+        state.procCpuHistory[p.pid].push(p.cpu_percent);
+        if (state.procCpuHistory[p.pid].length > 20) {
+            state.procCpuHistory[p.pid].shift();
+        }
+    }
+
+    // Determine which PIDs are new
+    const currentPids = procs.map(p => p.pid);
+    const newPids = new Set(currentPids.filter(pid => !prevProcOrder.includes(pid)));
+    prevProcOrder.length = 0;
+    prevProcOrder.push(...currentPids);
+
+    // Build table HTML
+    let html = '';
+    for (const p of procs) {
+        const isNew = newPids.has(p.pid);
+        const isSelected = state.selectedPid === p.pid;
+        const cpuColor = usageColor(p.cpu_percent);
+        const memColor = usageColor(p.memory_percent);
+        const spark = renderMiniSparkSvg(state.procCpuHistory[p.pid] || [p.cpu_percent]);
+
+        html += `<tr class="${isNew ? 'entering' : ''} ${isSelected ? 'selected' : ''}" data-pid="${p.pid}">`;
+        html += `<td style="color:#8888aa">${p.pid}</td>`;
+        html += `<td>${p.name}</td>`;
+        html += `<td style="color:${cpuColor};font-weight:600">${p.cpu_percent.toFixed(1)}%</td>`;
+        html += `<td style="color:${memColor};font-weight:600">${p.memory_percent.toFixed(1)}%</td>`;
+        html += `<td class="proc-spark">${spark}</td>`;
+        html += '</tr>';
+    }
+    tbody.innerHTML = html;
+
+    // Attach click handlers
+    tbody.querySelectorAll('tr').forEach(tr => {
+        tr.addEventListener('click', () => {
+            const pid = parseInt(tr.dataset.pid);
+            state.selectedPid = state.selectedPid === pid ? -1 : pid;
+        });
+    });
+}
+
+function renderMiniSparkSvg(values) {
+    const w = 50;
+    const h = 16;
+    if (values.length < 2) return `<svg width="${w}" height="${h}"></svg>`;
+    const max = Math.max(1, ...values);
+    const step = w / (values.length - 1);
+    let d = '';
+    for (let i = 0; i < values.length; i++) {
+        const x = i * step;
+        const y = h - (values[i] / max) * (h - 2) - 1;
+        d += i === 0 ? `M${x},${y}` : `L${x},${y}`;
+    }
+    return `<svg width="${w}" height="${h}" style="vertical-align:middle">
+        <path d="${d}" fill="none" stroke="rgba(0,255,242,0.5)" stroke-width="1.5" stroke-linejoin="round"/>
+    </svg>`;
+}
+
+// ================================================================
+// DATA INGESTION
+// ================================================================
+function processStats(data) {
+    // CPU
+    if (data.cpu) {
+        state.cpu = data.cpu;
+        state.cpuHistory.push([...data.cpu]);
+        if (state.cpuHistory.length > MAX_HISTORY) state.cpuHistory.shift();
+        const avg = data.cpu.reduce((a, b) => a + b, 0) / data.cpu.length;
+        state.cpuAvgHistory.push(avg);
+        if (state.cpuAvgHistory.length > MAX_HISTORY) state.cpuAvgHistory.shift();
+    }
+
+    // Memory
+    if (data.memory) {
+        state.memory = data.memory;
+        state.memHistory.push(data.memory.percent);
+        if (state.memHistory.length > MAX_HISTORY) state.memHistory.shift();
+    }
+
+    // Processes
+    if (data.processes) {
+        state.processes = data.processes;
+    }
+
+    // Network (convert cumulative to rate)
+    if (data.network) {
+        const now = data.timestamp || (Date.now() / 1000);
+        if (state.prevNet) {
+            const dt = now - state.prevNetTime;
+            if (dt > 0) {
+                const sentRate = Math.max(0, (data.network.bytes_sent - state.prevNet.bytes_sent) / dt);
+                const recvRate = Math.max(0, (data.network.bytes_recv - state.prevNet.bytes_recv) / dt);
+                state.netSentHistory.push(sentRate);
+                state.netRecvHistory.push(recvRate);
+                if (state.netSentHistory.length > MAX_HISTORY) state.netSentHistory.shift();
+                if (state.netRecvHistory.length > MAX_HISTORY) state.netRecvHistory.shift();
+            }
+        }
+        state.prevNet = { ...data.network };
+        state.prevNetTime = now;
+    }
+
+    // Disk
+    if (data.disk) {
+        state.disk = data.disk;
+    }
+
+    // Load
+    if (data.load) {
+        state.load = data.load;
+    }
+
+    state.timestamp = data.timestamp || Date.now() / 1000;
+}
+
+// ================================================================
+// ANIMATION LOOP
+// ================================================================
+function frame() {
+    state.frameCount++;
+    drawBgParticles();
+    drawCpuCores();
+    drawMemory();
+    drawCpuHistory();
+    drawNetwork();
+    drawDisk();
+    // Processes update less frequently (in processStats)
+    requestAnimationFrame(frame);
+}
+
+// ================================================================
+// POSTMESSAGE LISTENER
+// ================================================================
+window.addEventListener('message', function(e) {
+    if (e.data && typeof e.data === 'object' && ('cpu' in e.data || 'memory' in e.data)) {
+        processStats(e.data);
+        drawProcesses();
+    }
+});
+
+// ================================================================
+// WINDOW RESIZE
+// ================================================================
+let resizeTimeout;
+window.addEventListener('resize', function() {
+    clearTimeout(resizeTimeout);
+    resizeTimeout = setTimeout(() => {
+        initBgParticles();
+    }, 200);
+});
+
+// ================================================================
+// INIT
+// ================================================================
+initBgParticles();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

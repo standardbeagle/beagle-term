@@ -1,0 +1,104 @@
+// Session architecture data model types (Slice 0).
+// These types exist alongside the old types in desktop.ts and index.ts.
+// They will be adopted incrementally by later slices.
+
+export type ConnectionKind = 'local' | 'ssh' | 'wsl' | 'docker';
+
+export type SessionManagerState = 'connected' | 'reconnecting' | 'disconnected' | 'failed';
+
+export type ProcessKind = 'pty' | 'job' | 'console';
+
+export type ProcessModelState = 'running' | 'backgrounded' | 'exited' | 'detached';
+
+export type HistoryEntryKind = 'output' | 'object' | 'error' | 'snapshot' | 'system';
+
+export interface SessionManagerModel {
+  id: string;
+  connectionKind: ConnectionKind;
+  connectionUri: string | null;
+  cwd: string;
+  env: Record<string, string>;
+  shellPath: string;
+  state: SessionManagerState;
+}
+
+export interface ProcessModel {
+  id: string;
+  sessionManagerId: string;
+  pid: number | null;
+  kind: ProcessKind;
+  command: string;
+  name: string;
+  state: ProcessModelState;
+  exitCode: number | null;
+  cols: number;
+  rows: number;
+  history: HistoryEntryModel[];
+  startedAt: string;
+  exitedAt: string | null;
+}
+
+export interface HistoryEntryModel {
+  id: string;
+  seq: number;
+  timestamp: string;
+  kind: HistoryEntryKind;
+  data: unknown;
+}
+
+export type DesktopLayoutKind = 'single' | 'tiled';
+
+export interface DesktopLayout {
+  kind: DesktopLayoutKind;
+}
+
+export interface DesktopModel {
+  id: string;
+  name: string;
+  defaultSessionManagerId: string;
+  layout: DesktopLayout;
+  foregroundProcessId: string | null;
+  processIds: string[];
+  sortOrder: number;
+}
+
+export interface DesktopSnapshot {
+  id: string;
+  name: string;
+  defaultSessionManagerId: string;
+  layout: DesktopLayout;
+  foregroundProcessId: string | null;
+  processIds: string[];
+  sortOrder: number;
+}
+
+const validTransitions: ReadonlySet<string> = new Set([
+  'running->backgrounded',
+  'running->exited',
+  'running->detached',
+  'backgrounded->running',
+  'backgrounded->exited',
+  'backgrounded->detached',
+  'detached->running',
+  'detached->exited',
+]);
+
+/**
+ * Returns true if the transition from one ProcessModelState to another is valid.
+ */
+export function isValidTransition(from: ProcessModelState, to: ProcessModelState): boolean {
+  return validTransitions.has(`${from}->${to}`);
+}
+
+/**
+ * Attempts to transition a process to the given state.
+ * Returns the new state if valid, or null if the transition is rejected.
+ * Does not mutate the input process.
+ */
+export function tryTransition(
+  process: Pick<ProcessModel, 'state'>,
+  to: ProcessModelState,
+): ProcessModelState | null {
+  if (!isValidTransition(process.state, to)) return null;
+  return to;
+}

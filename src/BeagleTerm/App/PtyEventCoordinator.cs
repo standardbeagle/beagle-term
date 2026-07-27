@@ -1,0 +1,147 @@
+using BeagleTerm.Utilities;
+using System.Collections.Concurrent;
+using BeagleTerm.Pty;
+
+namespace BeagleTerm.App;
+
+/// <summary>
+/// Coordinates PTY session lifecycle events, owning the deferred exit
+/// race condition logic for fast-exiting processes.
+/// </summary>
+internal sealed class PtyEventCoordinator : IDisposable
+{
+    private readonly PtySessionManager _ptySessionManager;
+    private readonly Action<string, object> _send;
+    private readonly Action<string> _unregisterSession;
+
+    // Track which PTY sessions are backgrounded (sessionId -> isBackgrounded)
+    private readonly ConcurrentDictionary<string, bool> _backgroundedPtySessions = new();
+
+    // Buffer pty:exited events that arrive before pty:created is sent
+    private readonly ConcurrentDictionary<string, int?> _deferredPtyExits = new();
+    private readonly ConcurrentDictionary<string, long> _deferredPtyExitTimes = new();
+    private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent = new();
+    private Timer? _deferredPtyExitSweepTimer;
+    private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
+    private bool _disposed;
+
+    public PtyEventCoordinator(
+        PtySessionManager ptySessionManager,
+        Action<string, object> send,
+        Action<string> unregisterSession)
+    {
+        _ptySessionManager = ptySessionManager;
+        _send = send;
+        _unregisterSession = unregisterSession;
+
+        WireSessionExited();
+        StartSweepTimer();
+    }
+
+    public ConcurrentDictionary<string, bool> BackgroundedPtySessions => _backgroundedPtySessions;
+    public ConcurrentDictionary<string, int?> DeferredPtyExits => _deferredPtyExits;
+    public ConcurrentDictionary<string, long> DeferredPtyExitTimes => _deferredPtyExitTimes;
+    public ConcurrentDictionary<string, byte> PtyCreatedSent => _ptyCreatedSent;
+
+    public void MarkPtyCreatedSent(string sessionId)
+        => _ptyCreatedSent[sessionId] = 0;
+
+    private void WireSessionExited()
+    {
+        EventHandler<PtyExitEventArgs> handler = (_, e) =>
+        {
+            _backgroundedPtySessions.TryRemove(e.SessionId, out var _);
+            _unregisterSession(e.SessionId);
+            DiagnosticLog.Log($"pty:exited sessionId={e.SessionId} exitCode={e.ExitCode}");
+
+            if (!_ptyCreatedSent.TryRemove(e.SessionId, out var _))
+            {
+                DiagnosticLog.Log($"pty:exited DEFERRED (pty:created not yet sent) sessionId={e.SessionId}");
+                _deferredPtyExits[e.SessionId] = e.ExitCode;
+                _deferredPtyExitTimes[e.SessionId] = Environment.TickCount64;
+
+                var capturedSessionId = e.SessionId;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10));
+                    FlushDeferredPtyExit(capturedSessionId);
+                });
+                return;
+            }
+
+            try
+            {
+                _send("pty:exited", new { sessionId = e.SessionId, exitCode = e.ExitCode });
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"Failed to send pty:exited for session {e.SessionId}: {ex.Message}");
+            }
+        };
+
+        _tracker.Track(
+            () => _ptySessionManager.SessionExited += handler,
+            () => _ptySessionManager.SessionExited -= handler);
+    }
+
+    private void StartSweepTimer()
+    {
+        _deferredPtyExitSweepTimer = new Timer(_ => SweepDeferredPtyExits(), null,
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>
+    /// Flushes a single deferred PTY exit after a timeout.
+    /// </summary>
+    private void FlushDeferredPtyExit(string sessionId)
+    {
+        if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode))
+            return;
+
+        _deferredPtyExitTimes.TryRemove(sessionId, out _);
+
+        DiagnosticLog.Log($"pty:exited TIMEOUT (deferred exit not consumed within 10s) sessionId={sessionId} exitCode={exitCode}");
+
+        try
+        {
+            _send("pty:created", new
+            {
+                sessionId,
+                error = "PTY process exited before session was fully created",
+                exitCode
+            });
+            _send("pty:exited", new { sessionId, exitCode });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"Failed to flush deferred pty:exited for session {sessionId}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Periodic safety-net sweep that flushes any deferred PTY exits older than 30 seconds.
+    /// </summary>
+    private void SweepDeferredPtyExits()
+    {
+        if (_deferredPtyExitTimes.IsEmpty)
+            return;
+
+        var cutoff = Environment.TickCount64 - 30_000;
+        foreach (var kvp in _deferredPtyExitTimes)
+        {
+            if (kvp.Value < cutoff)
+            {
+                DiagnosticLog.Log($"pty:exited SWEEP (stale deferred exit) sessionId={kvp.Key}");
+                FlushDeferredPtyExit(kvp.Key);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _tracker.Dispose();
+        _deferredPtyExitSweepTimer?.Dispose();
+    }
+}

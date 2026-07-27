@@ -1,0 +1,109 @@
+using BeagleTerm.Copilot;
+using BeagleTerm.Layout;
+using BeagleTerm.Notifications;
+using BeagleTerm.Plugins;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Store;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App;
+
+/// <summary>
+/// Creates and owns all service instances. Provides them to handlers
+/// and other components via exposed properties.
+/// </summary>
+internal sealed class ServiceContainer : IDisposable
+{
+    private readonly SessionManager _sessionManager;
+    private readonly LocalSessionBridgeManager _localBridgeManager = new();
+    private bool _disposed;
+
+    public ServiceContainer(SessionManager sessionManager)
+    {
+        _sessionManager = sessionManager;
+        BackgroundManager = new BackgroundProcessManager();
+        PtySessionManager = new PtySessionManager();
+        CopilotService = new CopilotService();
+        AcpService = new Acp.AcpService(msg => DiagnosticLog.Log(msg));
+        ProcessWatcher = new ProcessWatcher();
+        NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
+        PluginService = new PluginService();
+        PluginService.ScanPlugins();
+        ControlSocket = new ControlSocket();
+        SessionStore = new SessionStore();
+        SessionContextManager = new SessionContextManager(
+            sessionManager,
+            WorkspaceConnectionManager.Default,
+            WslConnectionManager.Default,
+            _localBridgeManager);
+        ConnectionProfileService = new ConnectionProfileService(SessionStore);
+        ViewFileServer = new();
+        LayoutService = new LayoutService(SessionStore);
+    }
+
+    public BackgroundProcessManager BackgroundManager { get; }
+    public PtySessionManager PtySessionManager { get; }
+    public CopilotService CopilotService { get; }
+    public Acp.AcpService AcpService { get; }
+    public ProcessWatcher ProcessWatcher { get; }
+    public NotificationService NotificationService { get; }
+    public PluginService PluginService { get; }
+    public ControlSocket ControlSocket { get; }
+    public SessionStore SessionStore { get; }
+    public SessionContextManager SessionContextManager { get; }
+    public ConnectionProfileService ConnectionProfileService { get; }
+    public ViewFileServer ViewFileServer { get; }
+    public LayoutService LayoutService { get; }
+    public LocalSessionBridgeManager LocalBridgeManager => _localBridgeManager;
+    public SessionManager SessionManager => _sessionManager;
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        PtySessionManager.DetachAllSessions();
+
+        try
+        {
+            var sessionsToSave = PtySessionManager.ListSessions()
+                .Select(s => s.ToSessionInfo())
+                .ToList();
+            if (sessionsToSave.Count > 0)
+            {
+                foreach (var s in sessionsToSave)
+                {
+                    SessionStore.UpsertPtySession(new Store.PtySessionRecord
+                    {
+                        Id = s.Id,
+                        Name = s.Name,
+                        Command = s.Command,
+                        Cwd = s.Cwd,
+                        Host = s.Host,
+                        TransportKind = s.TransportKind,
+                        Pid = s.Pid,
+                        State = s.State.ToString().ToLowerInvariant(),
+                        CreatedAt = s.Created,
+                        LastAttachedAt = s.LastAttached,
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"Failed to save sessions on shutdown: {ex.Message}");
+        }
+
+        PtySessionManager.Dispose();
+        CopilotService.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        AcpService.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        ProcessWatcher.Dispose();
+        NotificationService.Dispose();
+        SessionContextManager.Dispose();
+        _localBridgeManager.Dispose();
+        SessionStore.Dispose();
+    }
+}

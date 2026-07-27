@@ -1,0 +1,347 @@
+/**
+ * Process state store — process CRUD, PTY session management, and process lifecycle.
+ *
+ * This is a sub-store of the desktop facade. It receives shared state accessors
+ * via the context object and must not own any $state signals directly.
+ */
+import { send } from '$lib/stores/messages';
+import { environmentStore } from '$lib/stores/environment.svelte';
+import { isRemoteSessionManager } from '$lib/utils/source';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { processStore } from '$lib/stores/process.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import type { DesktopProcess } from '$lib/types/desktop';
+import type { DesktopContext } from './desktop-shared';
+import type { ConnectionKind } from '$lib/types/session-models';
+
+export function createProcessState(ctx: DesktopContext) {
+
+  function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): void {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return;
+
+    if (!sessionManagerId) {
+      // Generate the process id up front so it doubles as the local session's stable
+      // key (see createSessionManager): the desktop's runspace stays isolated AND
+      // reattaches to the same runspace after a page reload.
+      const pid = processId ?? crypto.randomUUID();
+      sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
+        createPowerShellProcess(desktopId, result.sessionManagerId, pid);
+      }).catch((err: Error) => {
+        console.error('[process-state] createSessionManager failed:', err.message);
+        notificationStore.showToast('Connection failed', err.message, 'error');
+      });
+      return;
+    }
+
+    const resolvedProcessId = processId ?? crypto.randomUUID();
+    const isRemote = isRemoteSessionManager(sessionManagerId);
+    const sm = sessionManagerStore.getSessionManager(sessionManagerId);
+
+    if (isRemote && sm?.connectionUri) {
+      // Pass sessionManagerId so the backend keys the legacy session context on the
+      // SAME id as the bridge session manager (see WorkspaceMessageHandler) — this
+      // converges proc.sessionId and proc.sessionManagerId on remote channels.
+      send('workspace:openTab', { host: sm.connectionUri, processId: resolvedProcessId, sessionManagerId });
+    } else {
+      send('createSession', { name: 'PowerShell', processId: resolvedProcessId });
+    }
+
+    const hostname = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
+    const process: DesktopProcess = {
+      id: resolvedProcessId,
+      sessionManagerId,
+      type: 'powershell',
+      name: isRemote ? (hostname ?? 'Remote') : 'PowerShell',
+      command: 'pwsh',
+      state: 'running',
+      startedAt: new Date().toISOString(),
+      // Persist the connection so restore reconnects to the SAME remote host after
+      // a restart/reload. Without this, sourceKind/sourceUri persist as null and a
+      // restored remote desktop silently falls back to a local session.
+      ...(isRemote && sm?.connectionUri
+        ? { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd: sm.cwd } }
+        : {})
+    };
+
+    ctx.addProcess(desktopId, process);
+  }
+
+  // Creates a visible process stub immediately, then connects the session manager in the
+  // background. This keeps the Terminal on screen during the connection so progress steps
+  // are visible rather than being hidden behind ConnectionAutocomplete.
+  function createAndConnectProcess(desktopId: string, kind: ConnectionKind, uri: string, displayName: string): void {
+    const processId = crypto.randomUUID();
+    const hostname = uri.replace(/^[a-z]+:\/\//, '');
+    const stub: DesktopProcess = {
+      id: processId,
+      type: 'powershell',
+      name: displayName || hostname,
+      command: 'pwsh',
+      state: 'running',
+      source: { kind, uri },
+      startedAt: new Date().toISOString(),
+      connectionStatus: 'Connecting...'
+    };
+
+    ctx.addProcess(desktopId, stub);
+
+    sessionManagerStore.createSessionManager(kind, uri).then((result) => {
+      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+      send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
+    }).catch((err: Error) => {
+      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${err.message}` }));
+      notificationStore.showToast('Connection failed', err.message, 'error');
+    });
+  }
+
+  function createPtyProcess(
+    desktopId: string,
+    command?: string,
+    args?: string[],
+    sessionManagerId?: string,
+    options?: { name?: string; cols?: number; rows?: number; cwd?: string; environment?: Record<string, string> },
+    processId?: string
+  ): string {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return '';
+
+    if (!sessionManagerId) {
+      // Pass the process id as the SM's stable session key (mirrors
+      // createPowerShellProcess): without it, session-manager.svelte gives keyless
+      // local connects a random key, so the PTY's daemon runspace is unreattachable
+      // AND never disconnected on kill — one orphaned runspace leaks per PTY.
+      const pid = processId ?? crypto.randomUUID();
+      sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
+        createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid);
+      }).catch((err: Error) => {
+        console.error('[process-state] createSessionManager failed (PTY):', err.message);
+        notificationStore.showToast('Connection failed', err.message, 'error');
+      });
+      return '';
+    }
+
+    const resolvedProcessId = processId ?? crypto.randomUUID();
+    const correlationId = processStore.spawnProcess(
+      sessionManagerId,
+      command ?? 'shell',
+      options?.cols ?? 80,
+      options?.rows ?? 24,
+      args
+    );
+
+    const process: DesktopProcess = {
+      id: resolvedProcessId,
+      sessionManagerId,
+      type: 'pty',
+      name: options?.name ?? command ?? 'shell',
+      command: command ?? 'shell',
+      state: 'running',
+      startedAt: new Date().toISOString()
+    };
+
+    ctx.addProcess(desktopId, process);
+
+    return correlationId;
+  }
+
+  function backgroundProcess(desktopId: string, processId: string): void {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return;
+    const proc = desktop.processes.find((p) => p.id === processId);
+    if (!proc) return;
+
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'backgrounded' }));
+
+    if (desktop.foregroundProcessId === processId) {
+      const remaining = desktop.processes.filter(
+        (p) => p.id !== processId && p.state !== 'exited'
+      );
+      const fallback = (
+        [...remaining].reverse().find((p) => p.type === 'powershell') ??
+        remaining[remaining.length - 1]
+      ) ?? null;
+      ctx.setForeground(desktopId, fallback?.id ?? null);
+      if (fallback?.sessionId) {
+        environmentStore.refresh(fallback.sessionId);
+      }
+    }
+
+    if (proc.type === 'pty' && proc.sessionId) {
+      send('pty:background', { sessionId: proc.sessionId });
+    }
+  }
+
+  function foregroundProcess(desktopId: string, processId: string): void {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return;
+    const proc = desktop.processes.find((p) => p.id === processId);
+    if (!proc) return;
+
+    if (desktop.foregroundProcessId && desktop.foregroundProcessId !== processId) {
+      const currentFg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
+      if (currentFg && currentFg.state === 'running') {
+        ctx.updateProcess(desktopId, currentFg.id, (p) => ({ ...p, state: 'backgrounded' }));
+      }
+    }
+
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, state: 'running' }));
+    ctx.setForeground(desktopId, processId);
+
+    if (proc.type === 'pty' && proc.sessionId) {
+      send('pty:foreground', { sessionId: proc.sessionId });
+    }
+
+    if (proc.sessionId) {
+      environmentStore.refresh(proc.sessionId);
+    }
+  }
+
+  // Remote session managers are SHARED per connectionUri: a second
+  // createSessionManager('wsl','wsl://Ubuntu') reattaches and returns the SAME
+  // sessionManagerId, and the restore path reuses existingSmId across every process
+  // with the same smUri. sm:disconnect fully Disposes the SessionManagerInstance on
+  // the daemon, so it must only fire when THIS is the last process using that sm —
+  // otherwise killing one of two processes on the same remote host disposes the
+  // survivor's runspace. Scans ALL desktops, not just the current one.
+  function isLastProcessUsingSm(sessionManagerId: string, excludeProcessId: string): boolean {
+    for (const desktop of ctx.getDesktops()) {
+      for (const p of desktop.processes) {
+        if (p.id === excludeProcessId) continue;
+        if (p.sessionManagerId === sessionManagerId) return false;
+      }
+    }
+    return true;
+  }
+
+  function killProcess(desktopId: string, processId: string): void {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return;
+    const proc = desktop.processes.find((p) => p.id === processId);
+    if (!proc) return;
+
+    if (proc.type === 'powershell') {
+      // sm:disconnect routes through the bridge registry keyed by sessionManagerId,
+      // not the process .sessionId (a different id space on remote channels). Only
+      // send it when no OTHER process still shares this sessionManagerId, or we'd
+      // dispose a runspace a sibling remote process is still using.
+      if (proc.sessionManagerId && isLastProcessUsingSm(proc.sessionManagerId, processId)) {
+        send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
+      }
+    } else if (proc.type === 'pty') {
+      if (proc.sessionId) send('pty:close', { sessionId: proc.sessionId });
+      // A PTY's SessionManagerInstance is per-process (stable-keyed on the process id),
+      // so it must be disposed on kill or its daemon runspace leaks. Apply the same
+      // last-user guard as powershell in case a future flow ever shares a PTY's sm.
+      if (proc.sessionManagerId && isLastProcessUsingSm(proc.sessionManagerId, processId)) {
+        send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
+      }
+    }
+
+    ctx.removeProcess(desktopId, processId);
+  }
+
+  function renameProcess(desktopId: string, processId: string, name: string) {
+    ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name }));
+  }
+
+  // --- PTY-specific session management ---
+
+  function findPtyProcessBySessionId(sessionId: string): { desktopId: string; processId: string } | undefined {
+    for (const desktop of ctx.getDesktops()) {
+      const proc = desktop.processes.find((p) => p.type === 'pty' && p.sessionId === sessionId);
+      if (proc) return { desktopId: desktop.id, processId: proc.id };
+    }
+    return undefined;
+  }
+
+  function closePtySession(sessionId: string): void {
+    const match = findPtyProcessBySessionId(sessionId);
+    if (!match) return;
+    send('pty:close', { sessionId });
+    killProcess(match.desktopId, match.processId);
+  }
+
+  function detachPtySession(sessionId: string): void {
+    const match = findPtyProcessBySessionId(sessionId);
+    if (!match) return;
+    send('pty:detach', { sessionId });
+    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, state: 'detached' }));
+  }
+
+  function reattachPtySession(sessionId: string): void {
+    send('pty:foreground', { sessionId });
+  }
+
+  function renamePtySession(sessionId: string, name: string): void {
+    const match = findPtyProcessBySessionId(sessionId);
+    if (!match) return;
+    ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name }));
+    send('session:rename', { sessionId, name });
+  }
+
+  function backgroundPtySession(sessionId: string): void {
+    const match = findPtyProcessBySessionId(sessionId);
+    if (!match) return;
+    send('pty:background', { sessionId });
+    backgroundProcess(match.desktopId, match.processId);
+  }
+
+  function foregroundPtySession(sessionId: string): void {
+    send('pty:foreground', { sessionId });
+  }
+
+  // --- Convenience methods for foreground process ---
+
+  function foregroundNextProcess() {
+    const desktop = ctx.getActiveDesktop();
+    if (!desktop || desktop.processes.length <= 1) return;
+    const bgProcesses = desktop.processes.filter(
+      (p) => p.state === 'backgrounded' || (p.state === 'running' && p.id !== desktop.foregroundProcessId)
+    );
+    if (bgProcesses.length === 0) return;
+    foregroundProcess(desktop.id, bgProcesses[0].id);
+  }
+
+  function backgroundForegroundProcess() {
+    const desktop = ctx.getActiveDesktop();
+    if (!desktop?.foregroundProcessId) return;
+    backgroundProcess(desktop.id, desktop.foregroundProcessId);
+  }
+
+  function killForegroundProcess() {
+    const desktop = ctx.getActiveDesktop();
+    if (!desktop?.foregroundProcessId) return;
+    killProcess(desktop.id, desktop.foregroundProcessId);
+  }
+
+  function killAllProcesses() {
+    const desktop = ctx.getActiveDesktop();
+    if (!desktop) return;
+    for (const proc of desktop.processes) {
+      if (proc.state !== 'exited') {
+        killProcess(desktop.id, proc.id);
+      }
+    }
+  }
+
+  return {
+    createPowerShellProcess,
+    createAndConnectProcess,
+    createPtyProcess,
+    backgroundProcess,
+    foregroundProcess,
+    killProcess,
+    renameProcess,
+    closePtySession,
+    detachPtySession,
+    reattachPtySession,
+    renamePtySession,
+    backgroundPtySession,
+    foregroundPtySession,
+    foregroundNextProcess,
+    backgroundForegroundProcess,
+    killForegroundProcess,
+    killAllProcesses
+  };
+}

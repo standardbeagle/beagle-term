@@ -1,0 +1,620 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Store;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Unit tests for ProfileMessageHandler: profile CRUD roundtrips,
+/// desktop save/restore, connection history, detection, SSH import,
+/// error handling, and deserialization helpers.
+/// </summary>
+public class ProfileMessageHandlerTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly SessionStore _store;
+    private readonly ConnectionProfileService _profileService;
+    private readonly RecordingTransport _transport;
+    private readonly MessageSender _sender;
+    private readonly ProfileMessageHandler _handler;
+    private readonly JsonSerializerOptions _jsonOptions;
+    private readonly Dictionary<string, Func<JsonElement, Task>> _handlers = new();
+
+    public ProfileMessageHandlerTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempDir);
+        var dbPath = Path.Combine(_tempDir, "sessions.db");
+        _store = new SessionStore(dbPath);
+        _profileService = new ConnectionProfileService(_store);
+        _transport = new RecordingTransport();
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            WriteIndented = false,
+            Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+        };
+        _sender = new MessageSender(_transport, _jsonOptions);
+        _handler = new ProfileMessageHandler(_sender, _profileService, _store);
+        _handler.Register((type, handler) => _handlers[type] = handler);
+    }
+
+    public void Dispose()
+    {
+        _store.Dispose();
+        if (Directory.Exists(_tempDir))
+            Directory.Delete(_tempDir, recursive: true);
+    }
+
+    // -- Handler Registration -------------------------------------------------
+
+    [Fact]
+    public void Register_RegistersAllExpectedMessageTypes()
+    {
+        var expectedTypes = new[]
+        {
+            "profile:list", "profile:get", "profile:create", "profile:update",
+            "profile:delete", "profile:import-ssh", "profile:detect-wsl",
+            "profile:detect-docker", "profile:connect",
+            "history:recent", "history:clear"
+        };
+
+        foreach (var type in expectedTypes)
+            Assert.True(_handlers.ContainsKey(type), $"Missing handler for '{type}'");
+    }
+
+    // -- Profile CRUD ---------------------------------------------------------
+
+    [Fact]
+    public async Task ProfileList_ReturnsEmptyInitially()
+    {
+        await InvokeHandler("profile:list", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:list:result", msg.Type);
+        msg.Payload.GetProperty("profiles"); // Throws if missing
+    }
+
+    [Fact]
+    public async Task ProfileCreate_ValidSsh_ReturnsCreatedProfile()
+    {
+        var payload = """
+        {
+            "profile": {
+                "name": "Test SSH",
+                "transportKind": "ssh",
+                "hostname": "example.com",
+                "port": 22,
+                "username": "user"
+            }
+        }
+        """;
+
+        await InvokeHandler("profile:create", payload);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:created", msg.Type);
+        var profile = msg.Payload.GetProperty("profile");
+        Assert.Equal("Test SSH", profile.GetProperty("name").GetString());
+        Assert.Equal("ssh", profile.GetProperty("transportKind").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileCreate_MissingProfile_ReturnsError()
+    {
+        await InvokeHandler("profile:create", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("profile object", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileCreate_InvalidTransportKind_ReturnsError()
+    {
+        var payload = """
+        {
+            "profile": {
+                "name": "Bad",
+                "transportKind": "invalid"
+            }
+        }
+        """;
+
+        await InvokeHandler("profile:create", payload);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("Invalid TransportKind", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileGet_ExistingProfile_ReturnsProfile()
+    {
+        var created = _profileService.Create(MakeSshProfile("MyServer"));
+
+        await InvokeHandler("profile:get", $"{{ \"id\": \"{created.Id}\" }}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:get:result", msg.Type);
+        Assert.Equal("MyServer", msg.Payload.GetProperty("profile").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileGet_MissingId_ReturnsError()
+    {
+        await InvokeHandler("profile:get", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("requires an id", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileGet_NonexistentId_ReturnsError()
+    {
+        await InvokeHandler("profile:get", """{ "id": "nonexistent" }""");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("not found", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileUpdate_ValidUpdate_ReturnsUpdatedProfile()
+    {
+        var created = _profileService.Create(MakeSshProfile("Original"));
+
+        var payload = $$"""
+        {
+            "id": "{{created.Id}}",
+            "profile": {
+                "name": "Updated",
+                "transportKind": "ssh",
+                "hostname": "updated.com",
+                "port": 2222,
+                "username": "newuser"
+            }
+        }
+        """;
+
+        await InvokeHandler("profile:update", payload);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:updated", msg.Type);
+        Assert.Equal("Updated", msg.Payload.GetProperty("profile").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileUpdate_MissingId_ReturnsError()
+    {
+        await InvokeHandler("profile:update", """{ "profile": { "name": "X", "transportKind": "ssh", "hostname": "h" } }""");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+    }
+
+    [Fact]
+    public async Task ProfileUpdate_NonexistentId_ReturnsError()
+    {
+        var payload = """
+        {
+            "id": "nonexistent",
+            "profile": {
+                "name": "X",
+                "transportKind": "ssh",
+                "hostname": "h"
+            }
+        }
+        """;
+
+        await InvokeHandler("profile:update", payload);
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("not found", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileDelete_ExistingProfile_ReturnsDeletedId()
+    {
+        var created = _profileService.Create(MakeSshProfile("ToDelete"));
+
+        await InvokeHandler("profile:delete", $"{{ \"id\": \"{created.Id}\" }}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:deleted", msg.Type);
+        Assert.Equal(created.Id, msg.Payload.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileDelete_NonexistentId_ReturnsError()
+    {
+        await InvokeHandler("profile:delete", """{ "id": "nonexistent" }""");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("not found", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileDelete_MissingId_ReturnsError()
+    {
+        await InvokeHandler("profile:delete", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("requires an id", msg.Payload.GetProperty("error").GetString());
+    }
+
+    // -- Profile CRUD Roundtrip -----------------------------------------------
+
+    [Fact]
+    public async Task ProfileCrudRoundtrip_CreateListGetUpdateDelete()
+    {
+        // Create
+        await InvokeHandler("profile:create", """
+        {
+            "profile": {
+                "name": "Roundtrip",
+                "transportKind": "ssh",
+                "hostname": "test.com",
+                "port": 22
+            }
+        }
+        """);
+        var createMsg = GetLastMessage();
+        Assert.Equal("profile:created", createMsg.Type);
+        var id = createMsg.Payload.GetProperty("profile").GetProperty("id").GetString()!;
+
+        // List
+        await InvokeHandler("profile:list", "{}");
+        var listMsg = GetLastMessage();
+        Assert.Equal("profile:list:result", listMsg.Type);
+        var profiles = listMsg.Payload.GetProperty("profiles");
+        Assert.Equal(1, profiles.GetArrayLength());
+
+        // Get
+        await InvokeHandler("profile:get", $"{{ \"id\": \"{id}\" }}");
+        var getMsg = GetLastMessage();
+        Assert.Equal("profile:get:result", getMsg.Type);
+
+        // Update
+        await InvokeHandler("profile:update", $$"""
+        {
+            "id": "{{id}}",
+            "profile": {
+                "name": "Updated",
+                "transportKind": "ssh",
+                "hostname": "updated.com",
+                "port": 2222
+            }
+        }
+        """);
+        var updateMsg = GetLastMessage();
+        Assert.Equal("profile:updated", updateMsg.Type);
+
+        // Delete
+        await InvokeHandler("profile:delete", $"{{ \"id\": \"{id}\" }}");
+        var deleteMsg = GetLastMessage();
+        Assert.Equal("profile:deleted", deleteMsg.Type);
+
+        // Confirm deleted
+        await InvokeHandler("profile:list", "{}");
+        var finalListMsg = GetLastMessage();
+        Assert.Equal(0, finalListMsg.Payload.GetProperty("profiles").GetArrayLength());
+    }
+
+    // -- Detection Handlers ---------------------------------------------------
+
+    [Fact]
+    public async Task DetectWsl_ReturnsDistrosArray()
+    {
+        await InvokeHandler("profile:detect-wsl", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:wsl:result", msg.Type);
+        msg.Payload.GetProperty("distros"); // Throws if missing
+    }
+
+    [Fact]
+    public async Task DetectDocker_ReturnsContainersArray()
+    {
+        await InvokeHandler("profile:detect-docker", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:docker:result", msg.Type);
+        msg.Payload.GetProperty("containers"); // Throws if missing
+    }
+
+    // -- Import SSH -----------------------------------------------------------
+
+    [Fact]
+    public async Task ImportSsh_ReturnsProfileList()
+    {
+        await InvokeHandler("profile:import-ssh", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:list:result", msg.Type);
+    }
+
+    // -- Profile Connect ------------------------------------------------------
+
+    [Fact]
+    public async Task ProfileConnect_MissingId_ReturnsError()
+    {
+        await InvokeHandler("profile:connect", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("requires an id", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileConnect_NonexistentId_ReturnsError()
+    {
+        await InvokeHandler("profile:connect", """{ "id": "nonexistent" }""");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:error", msg.Type);
+        Assert.Contains("not found", msg.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task ProfileConnect_ValidProfile_SendsConnectingAndRecordsHistory()
+    {
+        var created = _profileService.Create(MakeSshProfile("ConnectTest"));
+
+        await InvokeHandler("profile:connect", $"{{ \"id\": \"{created.Id}\", \"desktopId\": \"d1\" }}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("profile:connecting", msg.Type);
+        Assert.Equal(created.Id, msg.Payload.GetProperty("profileId").GetString());
+        Assert.Equal("d1", msg.Payload.GetProperty("desktopId").GetString());
+
+        var history = _store.GetRecentHistory(10);
+        Assert.Single(history);
+        Assert.Equal(created.Id, history[0].ConnectionProfileId);
+    }
+
+    // -- Connection History ---------------------------------------------------
+
+    [Fact]
+    public async Task HistoryRecent_ReturnsEmptyInitially()
+    {
+        await InvokeHandler("history:recent", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("history:recent:result", msg.Type);
+        Assert.Equal(0, msg.Payload.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task HistoryRecent_ReturnsEntries()
+    {
+        _store.AddHistoryEntry(new ConnectionHistoryEntry
+        {
+            SourceKind = "ssh",
+            SourceUri = "workspace://user@host:22",
+            UsedAt = DateTime.UtcNow,
+        });
+
+        await InvokeHandler("history:recent", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("history:recent:result", msg.Type);
+        Assert.Equal(1, msg.Payload.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task HistoryRecent_RespectsLimit()
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            _store.AddHistoryEntry(new ConnectionHistoryEntry
+            {
+                SourceKind = "ssh",
+                SourceUri = $"workspace://user@host{i}:22",
+                UsedAt = DateTime.UtcNow,
+            });
+        }
+
+        await InvokeHandler("history:recent", """{ "limit": 3 }""");
+
+        var msg = GetLastMessage();
+        Assert.Equal(3, msg.Payload.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task HistoryClear_ClearsAllEntries()
+    {
+        _store.AddHistoryEntry(new ConnectionHistoryEntry
+        {
+            SourceKind = "ssh",
+            SourceUri = "workspace://user@host:22",
+            UsedAt = DateTime.UtcNow,
+        });
+
+        await InvokeHandler("history:clear", "{}");
+        var clearMsg = GetLastMessage();
+        Assert.Equal("history:cleared", clearMsg.Type);
+
+        await InvokeHandler("history:recent", "{}");
+        var historyMsg = GetLastMessage();
+        Assert.Equal(0, historyMsg.Payload.GetProperty("entries").GetArrayLength());
+    }
+
+    // -- History Edge Cases ----------------------------------------------------
+
+    [Fact]
+    public async Task HistoryRecent_DefaultLimit_Returns50OrLess()
+    {
+        // The default limit in the handler is 50
+        for (int i = 0; i < 60; i++)
+        {
+            _store.AddHistoryEntry(new ConnectionHistoryEntry
+            {
+                SourceKind = "ssh",
+                SourceUri = $"host-{i}",
+                UsedAt = DateTime.UtcNow.AddMinutes(i),
+            });
+        }
+
+        // No limit specified - should use default of 50
+        await InvokeHandler("history:recent", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("history:recent:result", msg.Type);
+        Assert.Equal(50, msg.Payload.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task HistoryClear_EmptyHistory_Succeeds()
+    {
+        // Clear on empty history should not error
+        await InvokeHandler("history:clear", "{}");
+
+        var msg = GetLastMessage();
+        Assert.Equal("history:cleared", msg.Type);
+    }
+
+    // -- DeserializeProfile ---------------------------------------------------
+
+    [Fact]
+    public void DeserializeProfile_ValidJson_ReturnsProfile()
+    {
+        var json = JsonDocument.Parse("""
+        {
+            "profile": {
+                "name": "Test",
+                "transportKind": "ssh",
+                "hostname": "h.com",
+                "port": 2222,
+                "username": "u",
+                "authMethod": "keyfile"
+            }
+        }
+        """).RootElement;
+
+        var profile = ProfileMessageHandler.DeserializeProfile(json, "profile");
+
+        Assert.NotNull(profile);
+        Assert.Equal("Test", profile!.Name);
+        Assert.Equal("ssh", profile.TransportKind);
+        Assert.Equal("h.com", profile.Hostname);
+        Assert.Equal(2222, profile.Port);
+        Assert.Equal("u", profile.Username);
+        Assert.Equal("keyfile", profile.AuthMethod);
+    }
+
+    [Fact]
+    public void DeserializeProfile_MissingProperty_ReturnsNull()
+    {
+        var json = JsonDocument.Parse("{}").RootElement;
+        var result = ProfileMessageHandler.DeserializeProfile(json, "profile");
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void DeserializeProfile_DefaultPort_Is22()
+    {
+        var json = JsonDocument.Parse("""
+        {
+            "profile": {
+                "name": "Test",
+                "transportKind": "ssh",
+                "hostname": "h.com"
+            }
+        }
+        """).RootElement;
+
+        var profile = ProfileMessageHandler.DeserializeProfile(json, "profile");
+        Assert.Equal(22, profile!.Port);
+    }
+
+    // -- BuildSourceUri -------------------------------------------------------
+
+    [Fact]
+    public void BuildSourceUri_Ssh_ReturnsWorkspaceUri()
+    {
+        var profile = MakeSshProfile("Test");
+        var uri = ProfileMessageHandler.BuildSourceUri(profile);
+        Assert.Equal("workspace://user@example.com:22", uri);
+    }
+
+    [Fact]
+    public void BuildSourceUri_Wsl_ReturnsWslUri()
+    {
+        var profile = new ConnectionProfile
+        {
+            Id = "id1", Name = "WSL", TransportKind = "wsl", Distro = "Ubuntu"
+        };
+        Assert.Equal("wsl://Ubuntu", ProfileMessageHandler.BuildSourceUri(profile));
+    }
+
+    [Fact]
+    public void BuildSourceUri_Docker_ReturnsDockerUri()
+    {
+        var profile = new ConnectionProfile
+        {
+            Id = "id1", Name = "Docker", TransportKind = "docker", Container = "myapp"
+        };
+        Assert.Equal("docker://myapp", ProfileMessageHandler.BuildSourceUri(profile));
+    }
+
+    [Fact]
+    public void BuildSourceUri_Local_ReturnsNull()
+    {
+        var profile = new ConnectionProfile
+        {
+            Id = "id1", Name = "Local", TransportKind = "local"
+        };
+        Assert.Null(ProfileMessageHandler.BuildSourceUri(profile));
+    }
+
+    // -- Helpers --------------------------------------------------------------
+
+    private async Task InvokeHandler(string type, string payloadJson)
+    {
+        var payload = JsonDocument.Parse(payloadJson).RootElement;
+        await _handlers[type](payload);
+    }
+
+    private ParsedMessage GetLastMessage()
+    {
+        Assert.NotEmpty(_transport.Messages);
+        var json = _transport.Messages[^1];
+        var doc = JsonDocument.Parse(json);
+        return new ParsedMessage(
+            doc.RootElement.GetProperty("type").GetString()!,
+            doc.RootElement.GetProperty("payload"));
+    }
+
+    private static ConnectionProfile MakeSshProfile(string name) => new()
+    {
+        Id = Guid.NewGuid().ToString("N"),
+        Name = name,
+        TransportKind = "ssh",
+        Hostname = "example.com",
+        Port = 22,
+        Username = "user",
+    };
+
+    private sealed record ParsedMessage(string Type, JsonElement Payload);
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        public List<string> Messages { get; } = new();
+        public event Action<string>? MessageReceived;
+
+        public void Send(string message) => Messages.Add(message);
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+
+        internal void SuppressWarnings() => MessageReceived?.Invoke("");
+    }
+}

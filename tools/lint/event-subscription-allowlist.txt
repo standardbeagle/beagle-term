@@ -1,0 +1,85 @@
+# Event Subscription Allowlist (baseline)
+#
+# Each entry is `<key>  # rationale`, where the key is
+# `<relative-path>::<normalized-subscription-text>` (leading whitespace trimmed,
+# internal whitespace collapsed) — NOT a line number. Line numbers drifted on
+# every unrelated edit and produced false CI failures / silent misses; the
+# normalized subscription text survives line shifts. The lint tools
+# (`check-event-subscriptions.sh` / `.ps1`) read everything before the first
+# `  #` (two-space + hash) as the key.
+#
+# Regenerate with:  pwsh tools/lint/check-event-subscriptions.ps1 -Keys
+#              (or)  bash tools/lint/check-event-subscriptions.sh --keys
+# Both emit the same ordinal-sorted, de-duplicated key list.
+#
+# Duplicate identical subscriptions in one file collapse to a single key (one
+# entry covers every identical callsite in that file). Keep entries sorted.
+#
+# NEW subscriptions on singleton / long-lived publishers must either be wrapped
+# with `EventSubscriptionTracker.Track(subscribe, unsubscribe)` OR earn an
+# entry here (with rationale). See .claude/rules/event-subscriptions.md.
+
+src/BeagleTerm.Core/Acp/AcpConnection.cs::process.Exited += (_, _) =>  # owned child process; connection lifetime, disposed with process
+src/BeagleTerm.Core/Acp/AcpService.cs::conn.Exited += exitCode =>  # owned ACP connection; connection lifetime, disposed by session/service
+src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Error.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
+src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Warning.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
+src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::outputCollection.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Debug.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Error.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Information.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Verbose.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Warning.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::outputCollection.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
+src/BeagleTerm.SessionServer/AiRpcHandler.cs::_aiManager.OutputReceived += OnAiOutput;  # RPC handler; connection lifetime
+src/BeagleTerm.SessionServer/AiRpcHandler.cs::_aiManager.SessionExited += OnAiExited;  # RPC handler; connection lifetime
+src/BeagleTerm.SessionServer/AiSessionManager.cs::_process.ErrorDataReceived += OnDataReceived;  # owner instance; process lifetime, paired -= at Dispose
+src/BeagleTerm.SessionServer/AiSessionManager.cs::_process.Exited += OnProcessExited;  # owner instance; process lifetime, paired -= at Dispose
+src/BeagleTerm.SessionServer/AiSessionManager.cs::_process.OutputDataReceived += OnDataReceived;  # owner instance; process lifetime, paired -= at Dispose
+src/BeagleTerm.SessionServer/AiSessionManager.cs::session.Exited += OnSessionExited;  # owner instance; process lifetime, paired -= at Dispose
+src/BeagleTerm.SessionServer/AiSessionManager.cs::session.OutputReceived += OnSessionOutput;  # owner instance; process lifetime, paired -= at Dispose
+src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobCreated += (job) =>  # per-session JobManager event; sm lifetime, wired once per session
+src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobOutputAvailable += (jobId, instanceId) =>  # per-session JobManager event; sm lifetime, wired once per session
+src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobRemoved += (instanceId) =>  # per-session JobManager event; sm lifetime, wired once per session
+src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobStateChanged += (job) =>  # per-session JobManager event; sm lifetime, wired once per session
+src/BeagleTerm.SessionServer/Program.cs::Console.CancelKeyPress += (_, e) =>  # Console.CancelKeyPress; process lifetime, fires once at shutdown
+src/BeagleTerm.SessionServer/SessionManagerInstance.cs::_connection.ProcessExited += OnProcessExited;  # ManagedProcess connection-scoped; paired -= in Dispose (owns + disposes _connection)
+src/BeagleTerm.SessionServer/SessionRpcHandler.cs::session.Exited += OnSessionExited;  # session-scoped; paired -= on exit
+src/BeagleTerm.SessionServer/SessionServer.cs::_connection.ProcessExited += OnProcessExited;  # ManagedSession connection-scoped; paired -= in Dispose (owns + disposes _connection)
+src/BeagleTerm/App/AppHost.cs::_window.WindowClosing += OnWindowClosing;  # window lifetime; fires once at shutdown
+src/BeagleTerm/App/DiagnosticLog.cs::AppDomain.CurrentDomain.ProcessExit += (_, _) => FlushOnExit();  # AppDomain.ProcessExit; process lifetime, fires once at shutdown (drain log queue)
+src/BeagleTerm/App/MessageDispatcher.cs::_transport.MessageReceived += HandleMessage;  # transport lifetime; dispatcher owned by MessageRouter
+src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridge.Disconnected += OnBridgeDisconnected;  # context lifetime; paired -= in Dispose/finally
+src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridge.NotificationReceived += handler;  # context lifetime; paired -= in Dispose/finally
+src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridgeManager.BridgeReconnected += OnBridgeReconnected;  # context lifetime; paired -= in Dispose/finally
+src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.Disconnected += OnDisconnected;  # context lifetime; paired -= in Dispose/finally
+src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.NotificationReceived += OnNotification;  # context lifetime; paired -= in Dispose/finally
+src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.NotificationReceived += handler;  # context lifetime; paired -= in Dispose/finally
+src/BeagleTerm/Program.cs::Console.CancelKeyPress += (_, e) =>  # Console.CancelKeyPress; process lifetime, fires once at shutdown
+src/BeagleTerm/Pty/PtySession.cs::_monitor.ModeChanged += OnMonitorModeChanged;  # session/transport lifetime; paired -= in Dispose/on swap
+src/BeagleTerm/Pty/PtySession.cs::_monitor.RichOutput += OnMonitorRichOutput;  # session/transport lifetime; paired -= in Dispose/on swap
+src/BeagleTerm/Pty/PtySession.cs::_transport.Disconnected += OnTransportDisconnected;  # session/transport lifetime; paired -= in Dispose/on swap
+src/BeagleTerm/Pty/PtySession.cs::_transport.ProcessExited += OnTransportProcessExited;  # session/transport lifetime; paired -= in Dispose/on swap
+src/BeagleTerm/Pty/PtySessionManager.cs::session.Exited += OnSessionExited;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.ModeChanged += OnSessionModeChanged;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.OutputReceived += OnSessionOutputReceived;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.RichOutputReceived += OnSessionRichOutputReceived;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.BackgroundStartRequested += OnSocketBackgroundStartRequested;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.IframePostMessageReceived += OnSocketIframePostMessageReceived;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.IframeReleased += OnSocketIframeReleased;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.IframeRequested += OnSocketIframeRequested;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/Transport/LocalPtyTransport.cs::_connection.ProcessExited += OnProcessExited;  # transport lifetime; paired -= in Dispose
+src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.Disconnected += OnBridgeDisconnected;  # bridge lifetime; paired -= in Dispose
+src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.NotificationReceived += OnBridgeNotification;  # bridge lifetime; paired -= in Dispose
+src/BeagleTerm/Pty/Transport/LocalSessionBridgeManager.cs::bridge.Disconnected += OnBridgeDisconnected;  # per-connection; paired -= in OnBridgeDisconnected
+src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs::_bridge.Disconnected += OnBridgeDisconnected;  # owned per-connection _bridge (recreated on reconnect); paired -= on replacement/dispose
+src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs::_bridge.NotificationReceived += OnBridgeNotification;  # owned per-connection _bridge (recreated on reconnect); paired -= on replacement/dispose
+src/BeagleTerm/Pty/Transport/WorkspaceConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
+src/BeagleTerm/Pty/Transport/WorkspaceConnectionManager.cs::newConnection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_connection.Disconnected += OnDisconnected;  # connection/manager lifetime; paired -= in detach/Dispose
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_connection.NotificationReceived += OnNotification;  # connection/manager lifetime; paired -= in detach/Dispose
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_manager.BridgeReconnectFailed += OnManagerReconnectFailed;  # connection/manager lifetime; paired -= in detach/Dispose
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_manager.BridgeReconnected += OnManagerReconnected;  # connection/manager lifetime; paired -= in detach/Dispose
+src/BeagleTerm/Pty/Transport/WslConnection.cs::_bridge.Disconnected += OnBridgeDisconnected;  # connection lifetime; paired -= in Dispose
+src/BeagleTerm/Pty/Transport/WslConnection.cs::_bridge.NotificationReceived += OnBridgeNotification;  # connection lifetime; paired -= in Dispose
+src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
+src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::newConnection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected

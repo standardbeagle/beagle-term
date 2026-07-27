@@ -1,0 +1,495 @@
+using Xunit;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+
+namespace BeagleTerm.Tests;
+
+[Collection("PsRunspaceSerial")]
+public class PowerShellHostTests : IDisposable
+{
+    private readonly PowerShellHost _host = new("TestSession");
+
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task ExecuteAsync_SimpleCommand_ReturnsOutput()
+    {
+        var outputs = new List<OutputBlock>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+
+        await _host.ExecuteAsync(
+            "Write-Output 'Hello, World!'",
+            output => outputs.Add(output),
+            obj => objects.Add(obj),
+            error => errors.Add(error)
+        );
+
+        Assert.Single(outputs);
+        Assert.Equal("Hello, World!", outputs[0].Content);
+        Assert.Equal(OutputStream.Stdout, outputs[0].Stream);
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ErrorCommand_ReturnsError()
+    {
+        var outputs = new List<OutputBlock>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+
+        await _host.ExecuteAsync(
+            "Write-Error 'Test error'",
+            output => outputs.Add(output),
+            obj => objects.Add(obj),
+            error => errors.Add(error)
+        );
+
+        Assert.NotEmpty(errors);
+        Assert.Contains("Test error", errors[0]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_GetProcess_ReturnsObjects()
+    {
+        var outputs = new List<OutputBlock>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+
+        await _host.ExecuteAsync(
+            "Get-Process | Select-Object -First 1",
+            output => outputs.Add(output),
+            obj => objects.Add(obj),
+            error => errors.Add(error)
+        );
+
+        Assert.NotEmpty(objects);
+        Assert.Equal(ObjectKind.Process, objects[0].Kind);
+        Assert.NotEmpty(objects[0].Properties);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CanBeCancelled()
+    {
+        // This test needs its own host since cancellation may leave it in a bad state
+        using var host = new PowerShellHost("CancelTest");
+        var outputs = new List<OutputBlock>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+        using var cts = new CancellationTokenSource();
+
+        var task = host.ExecuteAsync(
+            "Start-Sleep -Seconds 30",
+            output => outputs.Add(output),
+            obj => objects.Add(obj),
+            error => errors.Add(error),
+            cts.Token
+        );
+
+        await Task.Delay(100);
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => task);
+    }
+
+    [Fact]
+    public void GetCurrentDirectory_ReturnsPath()
+    {
+        var cwd = _host.GetCurrentDirectory();
+
+        Assert.NotNull(cwd);
+        Assert.NotEmpty(cwd);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SetsLastResult()
+    {
+        await _host.ExecuteAsync(
+            "Write-Output 42",
+            _ => { }, _ => { }, _ => { });
+
+        var lastResult = _host.GetVariable("__LastResult");
+        Assert.NotNull(lastResult);
+        Assert.Equal("42", lastResult.ToString());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SetsLastObjects()
+    {
+        await _host.ExecuteAsync(
+            "Get-Process | Select-Object -First 1",
+            _ => { }, _ => { }, _ => { });
+
+        var lastObjects = _host.GetVariable("__LastObjects") as ObjectData[];
+        Assert.NotNull(lastObjects);
+        Assert.NotEmpty(lastObjects);
+        Assert.Equal(ObjectKind.Process, lastObjects[0].Kind);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_LastResultPersistsAcrossCommands()
+    {
+        await _host.ExecuteAsync(
+            "Write-Output 'first'",
+            _ => { }, _ => { }, _ => { });
+
+        var result1 = _host.GetVariable("__LastResult");
+        Assert.Equal("first", result1?.ToString());
+
+        await _host.ExecuteAsync(
+            "Write-Output 'second'",
+            _ => { }, _ => { }, _ => { });
+
+        var result2 = _host.GetVariable("__LastResult");
+        Assert.Equal("second", result2?.ToString());
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_NoOutput_SetsLastResultNull()
+    {
+        await _host.ExecuteAsync(
+            "Write-Output 'something'",
+            _ => { }, _ => { }, _ => { });
+
+        await _host.ExecuteAsync(
+            "$null",
+            _ => { }, _ => { }, _ => { });
+
+        var lastResult = _host.GetVariable("__LastResult");
+        Assert.Null(lastResult);
+    }
+
+    [Fact]
+    public void ClearScreen_ClearsScreenObjects()
+    {
+        _host.ClearScreen();
+
+        var screen = _host.GetScreenObjects();
+        Assert.Empty(screen);
+    }
+
+    [Fact]
+    public void GetVariable_ReturnsNullForUndefined()
+    {
+        var result = _host.GetVariable("__NonExistent_Variable_12345");
+
+        Assert.Null(result);
+    }
+}
+
+public class SessionManagerTests
+{
+    [Fact]
+    public void CreateSession_ReturnsNewSession()
+    {
+        using var manager = new SessionManager();
+
+        var session = manager.CreateSession("Test");
+
+        Assert.NotNull(session);
+        Assert.Equal("Test", session.Name);
+    }
+
+    [Fact]
+    public void GetOrCreateDefaultSession_ReturnsSameSession()
+    {
+        using var manager = new SessionManager();
+
+        var session1 = manager.GetOrCreateDefaultSession();
+        var session2 = manager.GetOrCreateDefaultSession();
+
+        Assert.Same(session1, session2);
+    }
+
+    [Fact]
+    public void CloseSession_RemovesSession()
+    {
+        using var manager = new SessionManager();
+        var session = manager.CreateSession("ToClose");
+
+        manager.CloseSession(session.Id);
+
+        Assert.Null(manager.GetSession(session.Id));
+    }
+
+    [Fact]
+    public void ListSessions_ReturnsAllSessions()
+    {
+        using var manager = new SessionManager();
+        manager.CreateSession("Session1");
+        manager.CreateSession("Session2");
+
+        var sessions = manager.ListSessions();
+
+        Assert.Equal(2, sessions.Count);
+    }
+}
+
+public class SessionTests
+{
+    [Fact]
+    public async Task ExecuteAsync_AddsToHistory()
+    {
+        var tempHistoryFile = Path.GetTempFileName();
+        try
+        {
+            using var session = new Session("Test", historyFilePath: tempHistoryFile);
+
+            await session.ExecuteAsync(
+                "Write-Output 'test'",
+                _ => { },
+                _ => { },
+                _ => { }
+            );
+
+            var history = session.GetHistory();
+            Assert.Single(history);
+            Assert.Equal("Write-Output 'test'", history[0].Command);
+        }
+        finally
+        {
+            File.Delete(tempHistoryFile);
+        }
+    }
+
+    [Fact]
+    public void Cancel_DoesNotThrow()
+    {
+        using var session = new Session("Test");
+
+        session.Cancel();
+    }
+}
+
+/// <summary>
+/// A single PowerShell runspace shared by every test in one completion test class.
+/// xUnit constructs a test class once per test, so a <see cref="PowerShellHost"/> instance field
+/// opened (and tore down) a whole runspace — module import, execution-policy bypass, profile
+/// sourcing — for every individual test. The completion tests only query the runspace and never
+/// mutate it, so one host per class is behaviourally identical and dramatically cheaper.
+/// Each class implementing <c>IClassFixture&lt;CompletionHostFixture&gt;</c> gets its own instance.
+/// </summary>
+public sealed class CompletionHostFixture : IDisposable
+{
+    public PowerShellHost Host { get; } = new("TestCompletions");
+
+    public void Dispose() => Host.Dispose();
+}
+
+[Collection("PsRunspaceSerial")]
+public class CompletionTests : IClassFixture<CompletionHostFixture>
+{
+    private readonly PowerShellHost _host;
+
+    public CompletionTests(CompletionHostFixture fixture) => _host = fixture.Host;
+
+    [Fact]
+    public void GetCompletions_GetChildItemDash_ReturnsParameters()
+    {
+        var result = _host.GetCompletions("Get-ChildItem -", 15);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        Assert.Contains(result.Completions, c => c.ResultType == "parameterName");
+    }
+
+    [Fact]
+    public void GetCompletions_LsDash_ReturnsParameters()
+    {
+        var result = _host.GetCompletions("ls -", 4);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        // When PsBash is loaded, ls resolves to Invoke-BashLs which provides
+        // bash-style flag completions as parameterValue (e.g. -l, -a, -h).
+        // Without PsBash, ls resolves to Get-ChildItem with parameterName completions.
+        Assert.Contains(result.Completions, c =>
+            c.ResultType is "parameterName" or "parameterValue");
+    }
+
+    [Fact]
+    public void GetCompletions_LsSpace_ReturnsFileCompletions()
+    {
+        var result = _host.GetCompletions("ls ", 3);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+    }
+
+    [Fact]
+    public void GetCompletions_GetProc_ReturnsCommandCompletions()
+    {
+        var result = _host.GetCompletions("Get-Proc", 8);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        Assert.Contains(result.Completions, c => c.CompletionText == "Get-Process");
+    }
+
+    [Fact]
+    public void GetCompletions_LsDashPartial_ReturnsMatchingParameters()
+    {
+        // When PsBash is loaded, ls resolves to Invoke-BashLs which provides
+        // bash-style flags (-l, -a, -h, etc.) rather than PS parameters (-Path).
+        // Test with a prefix that works for both: "-" returns all flags/params.
+        var result = _host.GetCompletions("ls -", 4);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        // Accept any dash-prefixed parameter/flag completion. The concrete names vary by
+        // environment: PowerShell aliases may expose -Path, PsBash may expose GNU-style
+        // flags, and native /usr/bin/ls completion can return flags such as -A/-D/-P.
+        var hasExpectedCompletion = result.Completions.Any(c =>
+            c.CompletionText.StartsWith('-') &&
+            c.ResultType is "parameterName" or "parameterValue");
+        Assert.True(hasExpectedCompletion,
+            "Expected dash-prefixed parameter or flag completions. Got: " +
+            string.Join(", ", result.Completions.Select(c => c.CompletionText)));
+    }
+
+    [Fact]
+    public void GetCompletions_CatDash_ReturnsParameters()
+    {
+        var result = _host.GetCompletions("cat -", 5);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        // When PsBash is loaded, cat resolves to Invoke-BashCat with bash-style
+        // flag completions (parameterValue). Without PsBash, Get-Content params.
+        Assert.Contains(result.Completions, c =>
+            c.ResultType is "parameterName" or "parameterValue");
+    }
+
+    [Fact]
+    public void GetCompletions_PipedAliasDash_ReturnsParameters()
+    {
+        var result = _host.GetCompletions("ls | sort -", 11);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        // When PsBash is loaded, sort resolves to Invoke-BashSort with bash-style
+        // flag completions (parameterValue) and pipeline sort suggestions (pipelineSort).
+        // Without PsBash, Sort-Object provides parameterName completions.
+        Assert.Contains(result.Completions, c =>
+            c.ResultType is "parameterName" or "parameterValue" or "pipelineSort");
+    }
+}
+
+public class IsAtPipePositionTests
+{
+    [Theory]
+    [InlineData("ls |", 4, true)]
+    [InlineData("ls | ", 5, true)]
+    [InlineData("ls |  ", 6, true)]
+    [InlineData("Get-Process |", 13, true)]
+    [InlineData("Get-Process | ", 14, true)]
+    [InlineData("ls | sort", 9, true)]
+    [InlineData("ls | whe", 8, true)]
+    [InlineData("ls | ?", 6, true)]          // ? alias for Where-Object
+    [InlineData("ls | ? ", 7, true)]         // ? with trailing space
+    [InlineData("ls | %", 6, true)]          // % alias for ForEach-Object
+    [InlineData("ls | % ", 7, true)]         // % with trailing space
+    [InlineData("ls -R | ?", 9, true)]       // with flags before pipe
+    [InlineData("ls -R | ? ", 10, true)]     // with flags + trailing space
+    [InlineData("Get-ChildItem | Where-Object { $_.Name }", 40, false)]
+    [InlineData("ls | sort -Descending", 21, false)]  // two words after pipe
+    [InlineData("ls", 2, false)]
+    [InlineData("ls ", 3, false)]
+    [InlineData("ls -Recurse", 11, false)]
+    [InlineData("", 0, false)]
+    [InlineData("ls | sort | ", 12, true)]
+    public void IsAtPipePosition_DetectsCorrectly(string input, int cursor, bool expected)
+    {
+        var result = PowerShellHost.IsAtPipePosition(input, cursor);
+        Assert.Equal(expected, result);
+    }
+}
+
+[Collection("PsRunspaceSerial")]
+public class PipePositionCompletionTests : IClassFixture<CompletionHostFixture>
+{
+    private readonly PowerShellHost _host;
+
+    public PipePositionCompletionTests(CompletionHostFixture fixture) => _host = fixture.Host;
+
+    [Fact]
+    public void GetCompletions_TrailingPipe_ReturnsInstantCompletions()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = _host.GetCompletions("ls | ", 5);
+        sw.Stop();
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"Pipe completions took {sw.ElapsedMilliseconds}ms, expected <1000ms");
+    }
+
+    [Fact]
+    public void GetCompletions_TrailingPipe_IncludesCommonCommands()
+    {
+        var result = _host.GetCompletions("ls | ", 5);
+
+        Assert.NotNull(result);
+        var texts = result.Completions.Select(c => c.CompletionText).ToList();
+        Assert.Contains("Where-Object", texts);
+        Assert.Contains("Select-Object", texts);
+        Assert.Contains("Sort-Object", texts);
+        Assert.Contains("ForEach-Object", texts);
+    }
+
+    [Fact]
+    public void GetCompletions_TrailingPipe_IncludesAliases()
+    {
+        var result = _host.GetCompletions("ls | ", 5);
+
+        Assert.NotNull(result);
+        var texts = result.Completions.Select(c => c.CompletionText).ToList();
+        Assert.Contains("?", texts);
+        Assert.Contains("%", texts);
+        Assert.Contains("select", texts);
+        Assert.Contains("sort", texts);
+        Assert.Contains("ft", texts);
+        Assert.Contains("fl", texts);
+        Assert.Contains("gm", texts);
+    }
+
+    [Fact]
+    public void GetCompletions_LsRPipeQuestionMark_ReturnsFilterCompletions()
+    {
+        var result = _host.GetCompletions("ls -R | ? ", 10);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        Assert.Contains(result.Completions, c =>
+            c.CompletionKind != null && c.CompletionKind.StartsWith("pipeline"));
+    }
+
+    [Fact]
+    public void GetCompletions_LsRPipeQuestionMarkNoSpace_ReturnsCompletions()
+    {
+        var result = _host.GetCompletions("ls -R | ?", 9);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+    }
+
+    [Fact]
+    public void GetCompletions_LsPipePercentSpace_ReturnsForEachCompletions()
+    {
+        var result = _host.GetCompletions("ls | % ", 7);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+    }
+
+    [Fact]
+    public void GetCompletions_UnknownCommandPipe_StillReturnsCommonCommands()
+    {
+        var result = _host.GetCompletions("SomeUnknownCmd | ", 17);
+
+        Assert.NotNull(result);
+        Assert.NotEmpty(result.Completions);
+        var texts = result.Completions.Select(c => c.CompletionText).ToList();
+        Assert.Contains("Where-Object", texts);
+    }
+}

@@ -1,0 +1,42 @@
+# Go
+go/beagleterm-sdk
+
+# .NET
+dotnet/**/bin/
+dotnet/**/obj/
+dotnet/**/*.user
+
+# Java
+java/.gradle/
+java/build/
+java/src/main/java/**/*.class
+
+# TypeScript
+typescript/node_modules/
+typescript/dist/
+typescript/package-lock.json
+
+# C
+c/build/
+c/**/*.o
+c/**/*.so
+c/**/*.dylib
+c/**/*.a
+
+# Python
+python/__pycache__/
+python/**/__pycache__/
+python/*.egg-info/
+python/dist/
+python/.pytest_cache/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

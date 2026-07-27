@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+# SSH fixture setup script - builds and starts ALL Docker SSH fixture containers.
+# Generates test keys if missing, deploys workspace server where needed,
+# and writes isolated SSH client state under tests/playwright/.ssh-test-state.
+#
+# Containers:
+#   beagleterm-ssh-fixture    (port 2232) — RSA key auth, workspace server (FD)  [2232, not 2222: avoids host portproxy squatting 2222]
+#   beagleterm-ssh-password   (port 2223) — password-only auth, workspace server (FD)
+#   beagleterm-ssh-multiauth  (port 2224) — key + password, workspace server (FD)
+#   beagleterm-ssh-noserver   (port 2225) — RSA key auth, NO workspace server
+#   beagleterm-ssh-ed25519    (port 2226) — ED25519 key, workspace server (FD)
+#   beagleterm-ssh-ecdsa      (port 2227) — ECDSA key, workspace server (FD)
+#   beagleterm-ssh-passphrase (port 2228) — passphrase RSA key, workspace server (FD)
+#   beagleterm-ssh-nodotnet   (port 2229) — RSA key auth, NO .NET, workspace server (SC)
+#
+# On Windows (Git Bash / MSYS), delegates Docker commands to WSL.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+
+IS_WINDOWS=false
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+    IS_WINDOWS=true
+fi
+
+compose() {
+    if $IS_WINDOWS; then
+        local wsl_dir="/mnt${SCRIPT_DIR}"
+        wsl -e bash -c "cd $wsl_dir && docker compose $*"
+    else
+        docker compose -f "$SCRIPT_DIR/docker-compose.yml" "$@"
+    fi
+}
+
+docker_cmd() {
+    if $IS_WINDOWS; then
+        wsl docker "$@"
+    else
+        docker "$@"
+    fi
+}
+
+# ── Generate test keys if missing ────────────────────────────────────────
+echo "==> Checking test SSH keys..."
+cd "$SCRIPT_DIR"
+
+generate_key() {
+    local file="$1" type="$2" bits="$3" passphrase="$4" comment="$5"
+    if [ ! -f "$file" ]; then
+        echo "    Generating $comment ($type)..."
+        if [ -n "$bits" ]; then
+            ssh-keygen -t "$type" -b "$bits" -f "$file" -N "$passphrase" -C "$comment" -q
+        else
+            ssh-keygen -t "$type" -f "$file" -N "$passphrase" -C "$comment" -q
+        fi
+    fi
+}
+
+generate_key test_key rsa 4096 "" "beagle-test-rsa"
+generate_key test_key_ed25519 ed25519 "" "" "beagle-test-ed25519"
+generate_key test_key_ecdsa ecdsa 384 "" "beagle-test-ecdsa"
+generate_key test_key_passphrase rsa 4096 "testphrase" "beagle-test-passphrase"
+echo "==> All test keys present."
+
+# ── Build and start all containers ───────────────────────────────────────
+echo "==> Building SSH fixture containers..."
+compose build
+
+echo "==> Starting SSH fixture containers..."
+compose up -d
+
+echo "==> Waiting for SSH servers to be ready..."
+CONTAINERS=(
+    "beagleterm-ssh-fixture:2232"
+    "beagleterm-ssh-password:2223"
+    "beagleterm-ssh-multiauth:2224"
+    "beagleterm-ssh-noserver:2225"
+    "beagleterm-ssh-ed25519:2226"
+    "beagleterm-ssh-ecdsa:2227"
+    "beagleterm-ssh-passphrase:2228"
+    "beagleterm-ssh-nodotnet:2229"
+)
+
+for entry in "${CONTAINERS[@]}"; do
+    name="${entry%%:*}"
+    port="${entry##*:}"
+    for i in {1..30}; do
+        if $IS_WINDOWS; then
+            if wsl -e bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port'" 2>/dev/null; then
+                echo "    $name (port $port) ready"
+                break
+            fi
+        else
+            if timeout 2 bash -c "echo > /dev/tcp/localhost/$port" 2>/dev/null; then
+                echo "    $name (port $port) ready"
+                break
+            fi
+        fi
+        if [ "$i" -eq 30 ]; then
+            echo "    WARNING: $name (port $port) not ready after 30s"
+        fi
+        sleep 1
+    done
+done
+
+# ── Deploy workspace server to all containers except ssh-noserver ────────
+SERVER_DIR=""
+for candidate in \
+    "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64-fd" \
+    "$REPO_ROOT/publish/session-server/linux-x64-fd" \
+    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64-fd"; do
+    if [ -f "$candidate/BeagleTerm.SessionServer.dll" ]; then
+        SERVER_DIR="$candidate"
+        break
+    fi
+done
+
+# Containers that get the workspace server
+WORKSPACE_CONTAINERS=(
+    "beagleterm-ssh-fixture"
+    "beagleterm-ssh-password"
+    "beagleterm-ssh-multiauth"
+    "beagleterm-ssh-ed25519"
+    "beagleterm-ssh-ecdsa"
+    "beagleterm-ssh-passphrase"
+)
+
+if [ -n "$SERVER_DIR" ]; then
+    echo "==> Deploying workspace server (framework-dependent) to fixture containers..."
+    for container in "${WORKSPACE_CONTAINERS[@]}"; do
+        echo "    Deploying to $container..."
+        if $IS_WINDOWS; then
+            WSL_DIR="/mnt${SERVER_DIR}"
+            wsl -e bash -c "docker exec $container pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
+            wsl -e bash -c "docker exec $container rm -rf /home/testuser/.beagle-term"
+            wsl -e bash -c "docker cp '$WSL_DIR' $container:/home/testuser/.beagle-term"
+            wsl -e bash -c "docker exec $container chown -R testuser:testuser /home/testuser/.beagle-term"
+            wsl -e bash -c "docker exec $container bash -c 'cd /home/testuser/.beagle-term && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
+            wsl -e bash -c "docker restart $container"
+        else
+            docker exec "$container" pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true
+            docker exec "$container" rm -rf /home/testuser/.beagle-term
+            docker cp "$SERVER_DIR" "$container:/home/testuser/.beagle-term"
+            docker exec "$container" chown -R testuser:testuser /home/testuser/.beagle-term
+            docker exec "$container" bash -c 'cd /home/testuser/.beagle-term && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'
+            docker restart "$container"
+        fi
+    done
+    echo "==> Waiting for containers to restart..."
+    sleep 5
+    echo "==> Workspace server deployed to ${#WORKSPACE_CONTAINERS[@]} containers."
+else
+    echo "==> No workspace server directory found (need linux-x64-fd build)."
+    echo "==> Run './scripts/dev-build.ps1' or './scripts/build.sh' first."
+    echo "==> workspace:// session tests will be skipped."
+fi
+
+# ── Deploy SC (self-contained) binary to no-dotnet container ─────────────
+SC_SERVER_DIR=""
+for candidate in \
+    "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64" \
+    "$REPO_ROOT/publish/session-server/linux-x64" \
+    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64"; do
+    if [ -f "$candidate/BeagleTerm.SessionServer" ]; then
+        SC_SERVER_DIR="$candidate"
+        break
+    fi
+done
+
+if [ -n "$SC_SERVER_DIR" ]; then
+    echo "==> Deploying workspace server (self-contained) to beagleterm-ssh-nodotnet..."
+    if $IS_WINDOWS; then
+        WSL_SC_DIR="/mnt${SC_SERVER_DIR}"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet rm -rf /home/testuser/.beagle-term"
+        wsl -e bash -c "docker cp '$WSL_SC_DIR' beagleterm-ssh-nodotnet:/home/testuser/.beagle-term"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser /home/testuser/.beagle-term"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet bash -c 'cd /home/testuser/.beagle-term && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
+        wsl -e bash -c "docker restart beagleterm-ssh-nodotnet"
+    else
+        docker exec beagleterm-ssh-nodotnet pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true
+        docker exec beagleterm-ssh-nodotnet rm -rf /home/testuser/.beagle-term
+        docker cp "$SC_SERVER_DIR" beagleterm-ssh-nodotnet:/home/testuser/.beagle-term
+        docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser /home/testuser/.beagle-term
+        docker exec beagleterm-ssh-nodotnet bash -c 'cd /home/testuser/.beagle-term && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'
+        docker restart beagleterm-ssh-nodotnet
+    fi
+    sleep 3
+    echo "==> SC workspace server deployed to beagleterm-ssh-nodotnet."
+else
+    echo "==> No SC server binary found (need linux-x64 self-contained build)."
+    echo "==> Run 'dotnet publish -r linux-x64 --self-contained true' first."
+    echo "==> No-dotnet workspace:// session tests will be skipped."
+fi
+
+# ── Install SSH config entries ───────────────────────────────────────────
+SSH_STATE_DIR="$SCRIPT_DIR/../../.ssh-test-state"
+SSH_CONFIG_POSIX="$SSH_STATE_DIR/config.posix"
+SSH_CONFIG_WINDOWS="$SSH_STATE_DIR/config.windows"
+KNOWN_HOSTS="$SSH_STATE_DIR/known_hosts"
+MARKER_BEGIN="# BEGIN beagle-term-test-fixture"
+MARKER_END="# END beagle-term-test-fixture"
+
+mkdir -p "$SSH_STATE_DIR"
+chmod 700 "$SSH_STATE_DIR"
+
+# Resolve key paths (needs native OS path on Windows, not Git Bash /c/...)
+windows_path() {
+    local path="$1"
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -w "$path"
+    elif command -v wslpath >/dev/null 2>&1; then
+        wslpath -w "$path"
+    else
+        echo "$path"
+    fi
+}
+
+RSA_KEY_POSIX="$SCRIPT_DIR/test_key"
+ED25519_KEY_POSIX="$SCRIPT_DIR/test_key_ed25519"
+ECDSA_KEY_POSIX="$SCRIPT_DIR/test_key_ecdsa"
+PASSPHRASE_KEY_POSIX="$SCRIPT_DIR/test_key_passphrase"
+RSA_KEY_WINDOWS="$(windows_path "$RSA_KEY_POSIX")"
+ED25519_KEY_WINDOWS="$(windows_path "$ED25519_KEY_POSIX")"
+ECDSA_KEY_WINDOWS="$(windows_path "$ECDSA_KEY_POSIX")"
+PASSPHRASE_KEY_WINDOWS="$(windows_path "$PASSPHRASE_KEY_POSIX")"
+
+write_ssh_config_block() {
+    local config_file="$1"
+    local rsa_key="$2"
+    local ed25519_key="$3"
+    local ecdsa_key="$4"
+    local passphrase_key="$5"
+    local config_known_hosts="$6"
+
+    mkdir -p "$(dirname "$config_file")"
+    chmod 700 "$(dirname "$config_file")" 2>/dev/null || true
+
+    # Remove any stale entry first
+    if [ -f "$config_file" ]; then
+        sed -i "/$MARKER_BEGIN/,/$MARKER_END/d" "$config_file"
+    fi
+
+    # Ensure a blank line before our block
+    echo "" >> "$config_file"
+    cat >> "$config_file" <<EOF
+$MARKER_BEGIN
+# RSA key auth (primary fixture)
+Host beagle-test-ssh
+  HostName 127.0.0.1
+  Port 2232
+  User testuser
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# Password-only auth (use sshpass or PasswordProvider)
+Host beagle-test-ssh-password
+  HostName 127.0.0.1
+  Port 2223
+  User testuser
+  PreferredAuthentications password
+  PubkeyAuthentication no
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# Both key + password auth
+Host beagle-test-ssh-multiauth
+  HostName 127.0.0.1
+  Port 2224
+  User testuser
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# Key auth, no workspace server
+Host beagle-test-ssh-noserver
+  HostName 127.0.0.1
+  Port 2225
+  User testuser
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# ED25519 key auth
+Host beagle-test-ssh-ed25519
+  HostName 127.0.0.1
+  Port 2226
+  User testuser
+  IdentityFile $ed25519_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# ECDSA key auth
+Host beagle-test-ssh-ecdsa
+  HostName 127.0.0.1
+  Port 2227
+  User testuser
+  IdentityFile $ecdsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# Passphrase-protected key (passphrase: testphrase)
+Host beagle-test-ssh-passphrase
+  HostName 127.0.0.1
+  Port 2228
+  User testuser
+  IdentityFile $passphrase_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+
+# RSA key auth, no .NET runtime (self-contained binary deployment)
+Host beagle-test-ssh-nodotnet
+  HostName 127.0.0.1
+  Port 2229
+  User testuser
+  IdentityFile $rsa_key
+  StrictHostKeyChecking no
+  UserKnownHostsFile $config_known_hosts
+$MARKER_END
+EOF
+    chmod 600 "$config_file" 2>/dev/null || true
+}
+
+write_ssh_config_block "$SSH_CONFIG_POSIX" \
+    "$RSA_KEY_POSIX" "$ED25519_KEY_POSIX" "$ECDSA_KEY_POSIX" "$PASSPHRASE_KEY_POSIX" \
+    "$KNOWN_HOSTS"
+write_ssh_config_block "$SSH_CONFIG_WINDOWS" \
+    "$RSA_KEY_WINDOWS" "$ED25519_KEY_WINDOWS" "$ECDSA_KEY_WINDOWS" "$PASSPHRASE_KEY_WINDOWS" \
+    "$(windows_path "$KNOWN_HOSTS")"
+
+# Pin every published fixture port to the deterministic container host key.
+HOST_PUBLIC_KEY="$(cut -d' ' -f1-2 "$SCRIPT_DIR/ssh_host_ed25519_key.pub")"
+: > "$KNOWN_HOSTS"
+for port in 2232 2223 2224 2225 2226 2227 2228 2229; do
+    printf '[127.0.0.1]:%s %s\n' "$port" "$HOST_PUBLIC_KEY" >> "$KNOWN_HOSTS"
+done
+chmod 600 "$KNOWN_HOSTS"
+
+echo ""
+echo "==> Isolated SSH test state written (no user/system SSH files touched):"
+echo "    POSIX config:   $SSH_CONFIG_POSIX"
+echo "    Windows config: $SSH_CONFIG_WINDOWS"
+echo "    known_hosts: $KNOWN_HOSTS"
+echo "    beagle-test-ssh           → :2232 (RSA key, workspace server FD)"
+echo "    beagle-test-ssh-password  → :2223 (password: testpass, workspace server FD)"
+echo "    beagle-test-ssh-multiauth → :2224 (RSA key + password, workspace server FD)"
+echo "    beagle-test-ssh-noserver  → :2225 (RSA key, no workspace server)"
+echo "    beagle-test-ssh-ed25519   → :2226 (ED25519 key, workspace server FD)"
+echo "    beagle-test-ssh-ecdsa     → :2227 (ECDSA key, workspace server FD)"
+echo "    beagle-test-ssh-passphrase→ :2228 (passphrase key: testphrase, workspace server FD)"
+echo "    beagle-test-ssh-nodotnet  → :2229 (RSA key, no .NET, workspace server SC)"
+echo ""
+echo "==> Test connections:"
+echo "    Windows: ssh -F \"$SSH_CONFIG_WINDOWS\" beagle-test-ssh"
+echo "    POSIX:   ssh -F \"$SSH_CONFIG_POSIX\" beagle-test-ssh"
