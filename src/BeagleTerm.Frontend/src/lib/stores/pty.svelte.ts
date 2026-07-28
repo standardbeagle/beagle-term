@@ -26,6 +26,19 @@ export interface WorkspaceConnection {
 }
 
 /**
+ * Outcome of a `pty:resolveCommand` round-trip.
+ *
+ * `failure` is set when the command type could not be determined at all —
+ * timeout, bridge rejection, or a backend-reported error. It is a user-facing
+ * reason string, not a debug detail: callers surface it instead of routing the
+ * command anywhere.
+ */
+export interface PtyResolveOutcome {
+  recommendPty: boolean;
+  failure?: string;
+}
+
+/**
  * Cap on retained rich-output chunks per session. Bounds memory on long-lived sessions
  * (the buffer was previously pushed to without limit). Mirrors desktop store MAX_OUTPUTS.
  */
@@ -67,7 +80,7 @@ function createPtyStore() {
   const pendingResolves = new Map<
     string,
     {
-      resolve: (recommendPty: boolean) => void;
+      resolve: (outcome: PtyResolveOutcome) => void;
       reject: (error: Error) => void;
       timeoutId: ReturnType<typeof setTimeout>;
     }
@@ -151,15 +164,17 @@ function createPtyStore() {
         if (pending) {
           clearTimeout(pending.timeoutId);
           pendingResolves.delete(payload.requestId);
-          // The backend attaches `error` only when it could not determine the command
-          // type and fell back to PTY. Surface it instead of silently misrouting.
+          // The backend attaches `error` only when it could not determine the
+          // command type. Report it as a failure so the caller can show it —
+          // launching a PTY here renders an empty terminal with no explanation.
           if (payload.error) {
             console.error(
-              `[pty] resolveCommand("${payload.command}") backend error, ` +
-                `defaulting to PTY: ${payload.error}`
+              `[pty] resolveCommand("${payload.command}") backend error: ${payload.error}`
             );
+            pending.resolve({ recommendPty: false, failure: payload.error });
+          } else {
+            pending.resolve({ recommendPty: payload.recommendPty });
           }
-          pending.resolve(payload.recommendPty);
         }
       })
     );
@@ -376,27 +391,42 @@ function createPtyStore() {
   /**
    * Resolve whether a command should run in PTY mode by asking the backend.
    * The backend checks CommandAliasResolver overrides, PS aliases, then Get-Command.
-   * Returns true if the command should use PTY (native executable / external script),
-   * false if PowerShell-native (cmdlet, function, alias, script).
-   * On timeout, logs a visible error and defaults to PTY only as a last resort
-   * (a silent timeout default previously masked the `ls` misroute bug).
+   *
+   * `recommendPty` is true for a native executable / external script, false for
+   * PowerShell-native (cmdlet, function, alias, script).
+   *
+   * When resolution *fails* — the request times out, the bridge rejects, or the
+   * backend reports it could not classify the command — `failure` carries the
+   * reason and `recommendPty` is false. Callers must surface `failure` to the
+   * user rather than launching a PTY: defaulting to PTY on failure produced a
+   * blank terminal with no error for an unknown command, an unreachable bridge,
+   * and a dead backend alike.
    */
-  function resolveCommand(command: string, sessionId?: string): Promise<boolean> {
+  function resolveCommand(command: string, sessionId?: string): Promise<PtyResolveOutcome> {
     return new Promise((resolve) => {
       const requestId = crypto.randomUUID();
 
       const timeoutMs = sessionId ? 10_000 : 3_000;
+      const fail = (reason: string): PtyResolveOutcome => {
+        console.error(`[pty] resolveCommand("${command}"): ${reason}`);
+        return { recommendPty: false, failure: reason };
+      };
+
       const timeoutId = setTimeout(() => {
         pendingResolves.delete(requestId);
-        console.error(
-          `[pty] resolveCommand("${command}") timed out after ${timeoutMs}ms ` +
-            `(sessionId=${sessionId ?? 'local'}); defaulting to PTY. ` +
-            `The session bridge may be slow or broken.`
+        resolve(
+          fail(
+            `Timed out after ${timeoutMs}ms (sessionId=${sessionId ?? 'local'}). ` +
+              `The session bridge may be slow, disconnected, or unavailable.`
+          )
         );
-        resolve(true);
       }, timeoutMs);
 
-      pendingResolves.set(requestId, { resolve, reject: () => resolve(true), timeoutId });
+      pendingResolves.set(requestId, {
+        resolve,
+        reject: () => resolve(fail('The session bridge rejected the request.')),
+        timeoutId
+      });
 
       send('pty:resolveCommand', { command, requestId, sessionId });
     });

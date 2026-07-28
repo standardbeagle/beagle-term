@@ -137,7 +137,16 @@
   onclick={onActivate}
   ondblclick={startRename}
   oncontextmenu={(e) => { if (onContextMenu) onContextMenu(e); }}
-  onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') onActivate(); }}
+  onkeydown={(e) => {
+    if (e.key === 'Enter' || e.key === ' ') { onActivate(); return; }
+    // Keyboard equivalent of the mouse-only close affordance (see the
+    // aria-hidden close button below).
+    if (canClose && (e.key === 'Delete' || e.key === 'Backspace')) {
+      e.preventDefault();
+      onClose();
+    }
+  }}
+  aria-label="{desktop.name}{canClose ? ' — press Delete to close' : ''}"
   ondragstart={(e) => { if (onDragStart) onDragStart(e); }}
   ondragover={(e) => { if (onDragOver) onDragOver(e); }}
   ondragleave={(e) => { if (onDragLeave) onDragLeave(e); }}
@@ -192,12 +201,23 @@
         <span class="card-name tab-name">{desktop.name}</span>
       {/if}
       {#if canClose}
-        <button
-          type="button"
+        <!--
+          Deliberately a <span>, not a <button>: any focusable descendant of
+          role="tab" is an axe-core serious finding (nested-interactive), and
+          axe counts tabindex="-1" as focusable, so demoting a button is not
+          enough. This is a hover-revealed, mouse-only affordance (onmousedown,
+          never a click/keyboard handler), so it loses nothing by leaving the
+          a11y tree — keyboard users close the desktop with Delete/Backspace on
+          the tab itself, wired in the onkeydown above, which is strictly more
+          than they could do before.
+        -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <span
           class="card-close tab-close"
+          aria-hidden="true"
           onmousedown={(e) => { e.stopPropagation(); e.preventDefault(); onClose(); }}
           title="Close desktop"
-        >&times;</button>
+        >&times;</span>
       {/if}
     </div>
     <div class="card-detail">

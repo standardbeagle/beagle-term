@@ -3,6 +3,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { connectionStore } from '$lib/stores/connection.svelte';
   import { getConnectionKind } from '$lib/utils/source';
   import type { ConnectionKind } from '$lib/types/session-models';
 
@@ -17,6 +18,14 @@
     onOpenConnectionPicker,
     onOpenProcessPicker
   }: Props = $props();
+
+  // GUI↔backend transport link. Distinct from the per-host connection indicator
+  // below: that one describes which host the foreground process runs on, this one
+  // describes whether the GUI can still reach the backend at all. Without it a dead
+  // backend was indistinguishable from a healthy one — the UI kept reporting the
+  // last-known host and accepted input that could never be delivered.
+  const bridgeStatus = $derived(connectionStore.bridgeStatus);
+  const bridgeDown = $derived(bridgeStatus !== 'connected');
 
   // PTY status derived values
   const activePtyProcess = $derived(desktopStore.activePtyProcess);
@@ -127,6 +136,20 @@
 
 <footer class="status-bar">
   <div class="left">
+    {#if bridgeDown}
+      <span
+        class="item bridge-status"
+        class:reconnecting={bridgeStatus === 'connecting'}
+        role="status"
+        title={bridgeStatus === 'connecting'
+          ? 'Reconnecting to the BeagleTerm backend — commands cannot run until the link is restored.'
+          : 'Disconnected from the BeagleTerm backend — commands cannot run until the link is restored.'}
+      >
+        <span class="bridge-dot"></span>
+        {bridgeStatus === 'connecting' ? 'Reconnecting…' : 'Backend disconnected'}
+      </span>
+      <span class="separator">|</span>
+    {/if}
     <button
       class="item connection-indicator"
       onclick={onOpenConnectionPicker}
@@ -280,6 +303,29 @@
 
   .ps-version {
     color: var(--fg-muted);
+  }
+
+  /* GUI↔backend transport link — only rendered while the link is down. */
+  .bridge-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--intent-error);
+    font-weight: 600;
+  }
+
+  .bridge-status.reconnecting {
+    color: var(--intent-warning);
+  }
+
+  .bridge-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background-color: currentColor;
+    animation: pulse 1s ease-in-out infinite;
   }
 
   /* Connection indicator */

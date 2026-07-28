@@ -11,8 +11,12 @@ export const darkTheme: Theme = {
     'surface-hover': '#3e3e42',
     'surface-selected': '#37373d',
     'text-primary': '#d4d4d4',
-    'text-muted': '#808080',
-    'text-subtle': '#6a6a6a',
+    'text-muted': '#9d9d9d',
+    // #6a6a6a scored 2.5:1 on surface-overlay — a WCAG AA failure for the
+    // small body text that uses it (desktop-card process counts, settings
+    // hints, keybinding help). #9a9a9a clears 4.5:1 on both surface-base and
+    // surface-overlay while staying visibly subordinate to text-primary.
+    'text-subtle': '#9a9a9a',
     'text-on-accent': '#ffffff',
     'border': '#3e3e42',
     'border-strong': '#4e4e52',

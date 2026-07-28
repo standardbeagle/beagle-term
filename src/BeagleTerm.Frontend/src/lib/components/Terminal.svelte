@@ -652,8 +652,17 @@
    */
   async function routeViaPtyDetection(command: string): Promise<boolean> {
     const ctx = getActiveContext();
-    const usePty = await ptyStore.resolveCommand(command, ctx.process?.sessionId ?? undefined);
-    if (usePty) {
+    const outcome = await ptyStore.resolveCommand(command, ctx.process?.sessionId ?? undefined);
+
+    // Resolution failed outright. Report it and stop: falling through to
+    // PowerShell would hang on the same broken bridge, and launching a PTY
+    // would render an empty terminal with no explanation at all.
+    if (outcome.failure) {
+      desktopStore.addSystemError(command, `Could not run "${command}": ${outcome.failure}`);
+      return true;
+    }
+
+    if (outcome.recommendPty) {
       const [executable, ...args] = parseCommandLine(command);
       createInlinePtyExecution(command, { command: executable, args });
       return true;

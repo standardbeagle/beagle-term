@@ -12,7 +12,10 @@ export const lightTheme: Theme = {
     'surface-selected': '#e4e6f1',
     'text-primary': '#1e1e1e',
     'text-muted': '#616161',
-    'text-subtle': '#8c8c8c',
+    // #8c8c8c scored 3.4:1 on white — a WCAG AA failure, same as the dark
+    // theme's old text-subtle. #6e6e6e clears 4.5:1 on surface-base and
+    // surface-raised while remaining clearly lighter than text-muted.
+    'text-subtle': '#6e6e6e',
     'text-on-accent': '#ffffff',
     'border': '#d4d4d4',
     'border-strong': '#bcbcbc',

@@ -130,16 +130,11 @@
       desktopStore.createPowerShellProcess(desktopId);
     }
 
-    // Check if this is a native command that needs PTY routing.
-    const activeProc = desktop?.foregroundProcessId
-      ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
-      : undefined;
-    const usePty = await ptyStore.resolveCommand(command, activeProc?.sessionId ?? undefined);
-    if (usePty) {
-      setTimeout(() => desktopStore.execute(command), 100);
-    } else {
-      setTimeout(() => desktopStore.execute(command), 100);
-    }
+    // PTY routing is decided by Terminal.svelte's routeViaPtyDetection, which owns
+    // the resolveCommand round-trip and reports resolution failures. Calling it here
+    // too only stalled execution for up to 10s on a slow bridge — both branches of
+    // the old `if (usePty)` dispatched the identical execute() call.
+    setTimeout(() => desktopStore.execute(command), 100);
     showConnectionPopup = false;
   }
 

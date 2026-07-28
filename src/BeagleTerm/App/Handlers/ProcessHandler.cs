@@ -147,10 +147,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
+            // Carry correlationId so the requesting component can match this failure to
+            // its own spawn. Without it the inline PTY that asked for this process has no
+            // way to tell the failure is its own, and sits blank waiting for a
+            // process:spawned that will never arrive.
             _sender.Send("process:error", new
             {
                 error = response.Error?.Message ?? "process.spawn failed",
-                sessionManagerId
+                sessionManagerId,
+                correlationId
             });
             return;
         }

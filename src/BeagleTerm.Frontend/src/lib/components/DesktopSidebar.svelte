@@ -305,10 +305,15 @@
   }
 </script>
 
-<div
+<!--
+  <nav> rather than <div>: the desktop switcher is the app's primary navigation,
+  and without a landmark its contents sit outside any region (axe-core "region").
+-->
+<nav
   class="sidebar"
   class:collapsed={collapsed}
   class:resizing={resizing}
+  aria-label="Desktops"
   style:width="{collapsed ? COLLAPSED_WIDTH : sidebarWidth}px"
 >
   <div class="sidebar-content">
@@ -321,7 +326,12 @@
         title={hasProfiles ? 'New desktop or connection' : 'New desktop (Ctrl+T)'}
       >{collapsed ? '+' : '+ New'}</button>
     </div>
-    <div class="sidebar-cards tab-bar">
+    <!--
+      role="tablist" is required: each DesktopCard is a role="tab", and a tab
+      without a tablist parent is an axe-core critical (aria-required-parent) —
+      assistive tech cannot announce "tab 2 of 4" without the owning list.
+    -->
+    <div class="sidebar-cards tab-bar" role="tablist" aria-label="Desktops" aria-orientation="vertical">
       {#each desktopStore.desktops as desktop, idx (desktop.id)}
         {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}
         {@const hasRemote = sessionManagerStore.hasRemoteProcesses(desktop.processes)}
@@ -382,7 +392,7 @@
       ondblclick={handleResizeDblClick}
     ></div>
   {/if}
-</div>
+</nav>
 
 {#if contextMenu}
   <ContextMenu

@@ -61,6 +61,8 @@
   let pty: PtyInstance | null = null;
   let processId: string | null = $state(null);
   let exited = $state(false);
+  /** Set when the backend could not spawn this process at all (see process:error). */
+  let spawnFailure = $state<string | null>(null);
   let focused = $state(false);
   let cellWidth = 0;
   let cellHeight = 0;
@@ -69,6 +71,8 @@
   let resizeObserver: ResizeObserver | null = null;
   let resizeTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let layoutRetryTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  /** Fallback kick for the first layout pass when rAF is suspended (hidden document). */
+  let layoutKickTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let resizeObserverDelayId: ReturnType<typeof setTimeout> | null = null;
   let effectRefitTimeoutId: ReturnType<typeof setTimeout> | null = null;
   let shrinkTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -331,7 +335,21 @@
       }
     }
 
-    requestAnimationFrame(waitForLayoutAndCreate);
+    // Kick off the first layout pass on the next frame when we can, but never
+    // *depend* on a frame arriving: requestAnimationFrame is suspended while the
+    // document is hidden (minimised window, background tab, an off-screen host
+    // window). Gating session spawn on rAF alone meant a PTY launched while the
+    // window was hidden never spawned at all — no process, no output, no error,
+    // just an empty terminal pane that stayed blank until the tab was shown.
+    // Whichever of the two fires first wins; startLayout is idempotent.
+    let layoutStarted = false;
+    function startLayout() {
+      if (layoutStarted || destroyed) return;
+      layoutStarted = true;
+      void waitForLayoutAndCreate();
+    }
+    requestAnimationFrame(startLayout);
+    layoutKickTimeoutId = setTimeout(startLayout, 100);
 
     function setupResizeObserver() {
       const delay = Math.max(0, ignoreResizeUntil - Date.now() + 100);
@@ -365,6 +383,19 @@
       }
     });
 
+    // Spawn failure. Without this the terminal waits forever for a process:spawned
+    // that never arrives, leaving an empty PTY pane with no exit code and no
+    // explanation — the same blank block for an unknown command, an unregistered
+    // session, and an unreachable bridge alike. Match on correlationId so only the
+    // component that requested this spawn reacts to it.
+    const unsubProcessError = on<{ error: string; correlationId?: string }>('process:error', (payload) => {
+      if (ourSessionCreated || !spawnCorrelationId) return;
+      if (payload.correlationId !== spawnCorrelationId) return;
+      spawnFailure = payload.error;
+      pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
+      handleExit(-1);
+    });
+
     pty.terminal.onData((data: string) => {
       if (exited) return;
       if (processId) {
@@ -382,11 +413,13 @@
       destroyed = true;
       if (resizeTimeoutId !== null) clearTimeout(resizeTimeoutId);
       if (layoutRetryTimeoutId !== null) clearTimeout(layoutRetryTimeoutId);
+      if (layoutKickTimeoutId !== null) clearTimeout(layoutKickTimeoutId);
       if (resizeObserverDelayId !== null) clearTimeout(resizeObserverDelayId);
       if (effectRefitTimeoutId !== null) clearTimeout(effectRefitTimeoutId);
       if (shrinkTimeoutId !== null) clearTimeout(shrinkTimeoutId);
       unsubProcessSpawned();
       unsubProcessExited();
+      unsubProcessError();
       unsubProcessOutput?.();
       resizeObserver?.disconnect();
       if (processId && !exited) {
@@ -409,9 +442,21 @@
   onclick={handleContainerClick}
 >
   <div class="pty-container" bind:this={containerRef}></div>
+  {#if spawnFailure}
+    <div class="spawn-failure" role="alert">{spawnFailure}</div>
+  {/if}
 </div>
 
 <style>
+  .spawn-failure {
+    padding: 6px 10px;
+    color: var(--intent-error);
+    background-color: var(--intent-error-bg);
+    border-top: 1px solid var(--border-color);
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
+
   .inline-pty {
     position: relative;
     height: 500px;
