@@ -64,22 +64,37 @@ pick_newest_dir() {
     echo "$best"
 }
 
-# Refuse to deploy a server binary older than the last commit that could have changed
-# it. Silently shipping stale code to the fixtures is worse than not running: the suite
-# goes green (or red) against code that is not the code under test.
+# Refuse to deploy a server binary older than the SOURCES it was built from. Silently
+# shipping stale code to the fixtures is worse than not running: the suite goes green
+# (or red) against code that is not the code under test.
+#
+# Compare against source mtimes, NOT the last commit timestamp — you build, then commit,
+# so a perfectly current artifact is always a little OLDER than the commit that contains
+# it, and a commit-based gate rejects every honest build. These are the same four projects
+# BeagleTerm.csproj lists as SessionServerPublishInput, so this mirrors the incrementality
+# MSBuild already applies; keep the two lists in step.
 # Escape hatch for deliberate old-binary testing: BEAGLE_ALLOW_STALE_FIXTURE=1
 assert_fresh() {
     local label="$1" dir="$2" marker="$3"
     [ -n "$dir" ] || return 0
-    local src_commit artifact_mtime
-    src_commit=$(cd "$REPO_ROOT" && git log -1 --format=%ct -- \
-        src/BeagleTerm.SessionServer src/BeagleTerm.Core 2>/dev/null || echo 0)
+    local newest_src artifact_mtime newest_src_file
+    newest_src_file=$(find \
+        "$REPO_ROOT/src/BeagleTerm.SessionServer" \
+        "$REPO_ROOT/src/BeagleTerm.Capabilities" \
+        "$REPO_ROOT/src/BeagleTerm.Core" \
+        "$REPO_ROOT/src/BeagleTerm.Services" \
+        \( -name bin -o -name obj \) -prune -o \
+        \( -name '*.cs' -o -name '*.csproj' \) -print 2>/dev/null \
+        | xargs -r stat -c '%Y %n' 2>/dev/null | sort -rn | head -1)
+    newest_src=${newest_src_file%% *}
+    : "${newest_src:=0}"
     artifact_mtime=$(stat -c %Y "$dir/$marker" 2>/dev/null || stat -f %m "$dir/$marker" 2>/dev/null || echo 0)
-    if [ "$src_commit" -gt 0 ] && [ "$artifact_mtime" -lt "$src_commit" ]; then
+    if [ "$newest_src" -gt 0 ] && [ "$artifact_mtime" -lt "$newest_src" ]; then
         echo "    ERROR: $label build is STALE." >&2
         echo "           $dir/$marker" >&2
         echo "           built:       $(date -d "@$artifact_mtime" 2>/dev/null || date -r "$artifact_mtime" 2>/dev/null)" >&2
-        echo "           last commit: $(date -d "@$src_commit" 2>/dev/null || date -r "$src_commit" 2>/dev/null)" >&2
+        echo "           newest source: ${newest_src_file#* }" >&2
+        echo "                          $(date -d "@$newest_src" 2>/dev/null || date -r "$newest_src" 2>/dev/null)" >&2
         echo "           Rebuild before running E2E, or the suite tests code you did not write." >&2
         echo "           Set BEAGLE_ALLOW_STALE_FIXTURE=1 to override deliberately." >&2
         if [ "${BEAGLE_ALLOW_STALE_FIXTURE:-0}" != "1" ]; then
