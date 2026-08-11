@@ -93,9 +93,139 @@ public sealed class ServerDeploymentSqlitePackagingTests
         Assert.Contains(LinuxNativeAsset, script);
     }
 
+    // ── FD/SC selection + local-hash resolution are the single judge for every caller ──
+    // (ConnectionDoctor and the WSL/SSH connections all route through these two helpers,
+    //  so the doctor can no longer disagree with what the connection will actually do.)
+
+    [Fact]
+    public void SelectEmbeddedServer_PrefersFd_WhenRuntimeCompatibleAndFdLayoutPresent()
+    {
+        var rid = NewRid();
+        var fdDir = CreateEmbeddedLayout(rid, frameworkDependent: true, [1, 2, 3], hashFileContent: null);
+        var scDir = CreateEmbeddedLayout(rid, frameworkDependent: false, [4, 5, 6], hashFileContent: null);
+        try
+        {
+            var (dir, useFd) = ServerDeployment.SelectEmbeddedServer(rid, "10.0.100+build.7");
+
+            Assert.True(useFd);
+            Assert.Equal(fdDir, dir);
+            Assert.NotEqual(scDir, dir);
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    [Fact]
+    public void SelectEmbeddedServer_FallsBackToSelfContained_WhenRuntimeIncompatible()
+    {
+        var rid = NewRid();
+        CreateEmbeddedLayout(rid, frameworkDependent: true, [1, 2, 3], hashFileContent: null);
+        var scDir = CreateEmbeddedLayout(rid, frameworkDependent: false, [4, 5, 6], hashFileContent: null);
+        try
+        {
+            // FD layout exists, but the remote runtime cannot run it — SC is the only valid choice.
+            var (dir, useFd) = ServerDeployment.SelectEmbeddedServer(rid, "9.0.9");
+
+            Assert.False(useFd);
+            Assert.Equal(scDir, dir);
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    [Fact]
+    public void SelectEmbeddedServer_FallsBackToSelfContained_WhenNoFdLayoutShipped()
+    {
+        var rid = NewRid();
+        var scDir = CreateEmbeddedLayout(rid, frameworkDependent: false, [4, 5, 6], hashFileContent: null);
+        try
+        {
+            var (dir, useFd) = ServerDeployment.SelectEmbeddedServer(rid, "10.0.0");
+
+            Assert.False(useFd);
+            Assert.Equal(scDir, dir);
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    [Fact]
+    public void SelectEmbeddedServer_ReportsNoDir_WhenNothingEmbedded()
+    {
+        var (dir, useFd) = ServerDeployment.SelectEmbeddedServer(NewRid(), "10.0.0");
+
+        Assert.Null(dir);
+        Assert.False(useFd);
+    }
+
+    /// <summary>
+    /// Regression guard for the doctor/connection hash split: build.sh's .hash file wins over a
+    /// runtime recompute. The doctor used to always recompute, so a stale .hash made it predict
+    /// "up to date" while the connection redeployed (or vice versa).
+    /// </summary>
+    [Fact]
+    public void ResolveLocalVersionHash_PrefersBuiltHashFile_OverComputedDllHash()
+    {
+        var rid = NewRid();
+        byte[] dllBytes = [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65];
+        var staleHash = "0000000000000000000000000000000000000000000000000000000000000000";
+        CreateEmbeddedLayout(rid, frameworkDependent: true, dllBytes, hashFileContent: staleHash);
+        try
+        {
+            var resolved = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: true);
+
+            Assert.Equal(staleHash, resolved);
+            Assert.NotEqual(Convert.ToHexStringLower(SHA256.HashData(dllBytes)), resolved);
+        }
+        finally { CleanupRid(rid); }
+    }
+
+    [Fact]
+    public void ResolveLocalVersionHash_ComputesFromDll_WhenNoHashFileShipped()
+    {
+        var rid = NewRid();
+        byte[] dllBytes = [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x33];
+        CreateEmbeddedLayout(rid, frameworkDependent: false, dllBytes, hashFileContent: null);
+        try
+        {
+            var resolved = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: false);
+
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(dllBytes)), resolved);
+        }
+        finally { CleanupRid(rid); }
+    }
+
     // ── helpers ──
 
     private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+
+    private static string NewRid() => $"testrid-{Guid.NewGuid():N}";
+
+    private static string SessionServerRoot => Path.Combine(AppContext.BaseDirectory, "session-server");
+
+    /// <summary>
+    /// Materialises a real embedded layout the production lookups will find:
+    /// <c>{AppDir}/session-server/{rid}[-fd]/</c> with the apphost marker + DLL, and optionally
+    /// build.sh's <c>{rid}[-fd].hash</c> sidecar.
+    /// </summary>
+    private static string CreateEmbeddedLayout(
+        string rid, bool frameworkDependent, byte[] dllBytes, string? hashFileContent)
+    {
+        var name = frameworkDependent ? $"{rid}-fd" : rid;
+        var dir = Path.Combine(SessionServerRoot, name);
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "BeagleTerm.SessionServer"), [0x7F, 0x45, 0x4C, 0x46]);
+        File.WriteAllBytes(Path.Combine(dir, "BeagleTerm.SessionServer.dll"), dllBytes);
+        if (hashFileContent is not null)
+            File.WriteAllText(Path.Combine(SessionServerRoot, $"{name}.hash"), hashFileContent + "\n");
+        return dir;
+    }
+
+    private static void CleanupRid(string rid)
+    {
+        foreach (var name in new[] { rid, $"{rid}-fd" })
+        {
+            try { Directory.Delete(Path.Combine(SessionServerRoot, name), recursive: true); } catch { }
+            try { File.Delete(Path.Combine(SessionServerRoot, $"{name}.hash")); } catch { }
+        }
+    }
 
     private static string? FindEmbeddedLinuxLayout(bool frameworkDependent)
     {
