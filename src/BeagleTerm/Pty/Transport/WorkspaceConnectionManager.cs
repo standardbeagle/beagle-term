@@ -299,14 +299,16 @@ public sealed class WorkspaceBootstrapFailedEventArgs : EventArgs
 /// Singleton manager for workspace connections. Returns a shared connection per host,
 /// creating and bootstrapping on first access. Automatically reconnects on transient
 /// SSH drops with exponential backoff.
+///
+/// The registries, connect-lock discipline, backoff schedule, attempt ceiling, and reconnect
+/// event ordering live in <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. Everything
+/// below is the SSH transport's genuine surplus over WSL — tracing, the bootstrap-failure
+/// diagnostics event, interactive auth, the publish-under-the-connect-lock race guard, and the
+/// manual reconnect controls — reached through that base's hooks.
 /// </summary>
-public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposable
+public sealed class WorkspaceConnectionManager
+    : RemoteConnectionManagerBase<WorkspaceConnection, WorkspaceTransportConfig>
 {
-    private const int MaxBackoffMs = 30_000;
-    // Bound reconnect so a dead host eventually surfaces ReconnectFailed instead of retrying
-    // forever. Generous for a VPN-first product: ~31s ramp + 25×30s ≈ 13min before giving up.
-    private const int MaxReconnectAttempts = 30;
-
     /// <summary>
     /// Hard deadline for the initial bootstrap of a new workspace connection.
     /// Raised to 120s so per-stage timeouts (probe 10s, deploy 30s, daemon-start 35s,
@@ -317,35 +319,28 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
     /// <see cref="ConnectionTimeoutException"/> and emits a Failed(Timeout) state transition.
     /// Configurable for tests; also honours the <c>BEAGLE_CONNECT_TIMEOUT_SECONDS</c>
     /// env var so E2E runners can shorten the deadline without recompiling.
+    ///
+    /// Deliberately shorter than <see cref="WslConnectionManager.ConnectTimeout"/> (180s):
+    /// an SSH host is already booted, a stopped WSL2 distro is not.
     /// </summary>
-    public TimeSpan ConnectTimeout { get; set; } = ReadConnectTimeoutEnv(TimeSpan.FromSeconds(120));
+    public override TimeSpan ConnectTimeout { get; set; }
+        = ReadConnectTimeoutEnv(TimeSpan.FromSeconds(120));
 
-    internal static TimeSpan ReadConnectTimeoutEnv(TimeSpan fallback)
-    {
-        var raw = Environment.GetEnvironmentVariable("BEAGLE_CONNECT_TIMEOUT_SECONDS");
-        if (!string.IsNullOrEmpty(raw)
-            && double.TryParse(raw, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var seconds)
-            && seconds > 0 && seconds < 600)
-        {
-            return TimeSpan.FromSeconds(seconds);
-        }
-        return fallback;
-    }
+    protected override string LogPrefix => nameof(WorkspaceConnectionManager);
+
+    protected override string ReconnectFailedMessage => "Reconnect failed";
 
     private static readonly Lazy<WorkspaceConnectionManager> Instance = new(
         () => new WorkspaceConnectionManager(), LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private readonly ConcurrentDictionary<string, WorkspaceConnection> _connections = new();
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _connectLocks = new();
-    private readonly ConcurrentDictionary<string, Task> _reconnectTasks = new();
+    // SSH-only: the reconnect loop is manually cancellable/restartable (CancelReconnect,
+    // TriggerReconnect, Disconnect), which needs a per-key CTS registry. WSL has no such
+    // controls and therefore no such registry.
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
-    // CTS registry for in-progress initial bootstrap attempts so workspace:cancel
-    // can cut an RunWithDeadlineAsync mid-connect. Key cleared on exit of GetOrCreateAsync.
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _inProgressCts = new();
+
+    // SSH-only: TriggerReconnect can be invoked for a key whose connection is already gone,
+    // so the last-known-good config has to be remembered.
     private readonly ConcurrentDictionary<string, WorkspaceTransportConfig> _lastConfigs = new();
-    private readonly CancellationTokenSource _disposeCts = new();
-    private int _disposed;
 
     /// <summary>
     /// Gets the singleton instance.
@@ -354,6 +349,7 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
 
     /// <summary>
     /// Set this to provide passwords for SSH connections requiring interactive auth.
+    /// SSH-only: WSL has no interactive auth step.
     /// </summary>
     public Func<string, Task<string>>? PasswordProvider { get; set; }
 
@@ -369,7 +365,7 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
 
     /// <summary>
     /// Fired when the initial bootstrap of a new connection fails (not reconnect attempts).
-    /// Subscribers can run diagnostics in the background.
+    /// Subscribers can run diagnostics in the background. SSH-only.
     /// </summary>
     public event EventHandler<WorkspaceBootstrapFailedEventArgs>? BootstrapFailed;
 
@@ -378,204 +374,111 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
     /// </summary>
     public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged;
 
-    // ISessionBridgeManager implementation
-    event EventHandler<SessionBridgeReconnectedEventArgs>? ISessionBridgeManager.BridgeReconnected
+    // --- Base hooks: identity + construction --------------------------------
+
+    protected override string BuildKey(WorkspaceTransportConfig config)
     {
-        add => _bridgeReconnected += value;
-        remove => _bridgeReconnected -= value;
+        var user = config.Username ?? Environment.UserName;
+        return $"{user}@{config.Hostname}:{config.Port}";
     }
-    private event EventHandler<SessionBridgeReconnectedEventArgs>? _bridgeReconnected;
 
-    event EventHandler<SessionBridgeReconnectFailedEventArgs>? ISessionBridgeManager.BridgeReconnectFailed
+    protected override WorkspaceConnection CreateConnection(string key, WorkspaceTransportConfig config)
     {
-        add => _bridgeReconnectFailed += value;
-        remove => _bridgeReconnectFailed -= value;
-    }
-    private event EventHandler<SessionBridgeReconnectFailedEventArgs>? _bridgeReconnectFailed;
-
-    /// <summary>
-    /// Gets or creates a workspace connection for the given config.
-    /// Connections are shared per host:port key. Thread-safe.
-    /// </summary>
-    public async Task<WorkspaceConnection> GetOrCreateAsync(WorkspaceTransportConfig config,
-        CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
-    {
-        if (Volatile.Read(ref _disposed) == 1)
-            throw new ObjectDisposedException(nameof(WorkspaceConnectionManager));
-
-        var key = BuildKey(config);
-
-        // Fast path: already connected
-        if (_connections.TryGetValue(key, out var existing) &&
-            existing.State == WorkspaceConnectionState.Connected)
-        {
-            return existing;
-        }
-
-        // Slow path: need to connect (one at a time per host)
-        var connectLock = _connectLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await connectLock.WaitAsync(ct);
-
-        try
-        {
-            // Double-check after acquiring lock
-            if (_connections.TryGetValue(key, out existing) &&
-                existing.State == WorkspaceConnectionState.Connected)
+        var connection = new WorkspaceConnection(config);
+        connection.PasswordProvider = PasswordProvider is null
+            ? null
+            : async host =>
             {
-                return existing;
-            }
-
-            // Remove stale connection if any
-            if (existing is not null)
-            {
-                _connections.TryRemove(key, out _);
-                existing.Dispose();
-            }
-
-            var connection = new WorkspaceConnection(config);
-            connection.PasswordProvider = PasswordProvider is null
-                ? null
-                : async host =>
+                if (BeagleTrace.IsEnabled(BeagleTrace.Category.Auth))
                 {
-                    if (BeagleTrace.IsEnabled(BeagleTrace.Category.Auth))
+                    BeagleTrace.Emit(BeagleTrace.Category.Auth, "auth_prompt", new
                     {
-                        BeagleTrace.Emit(BeagleTrace.Category.Auth, "auth_prompt", new
-                        {
-                            connectionKey = key,
-                            host,
-                        });
-                    }
-                    return await PasswordProvider(host).ConfigureAwait(false);
-                };
-            connection.Disconnected += OnConnectionDisconnected;
+                        connectionKey = key,
+                        host,
+                    });
+                }
+                return await PasswordProvider(host).ConfigureAwait(false);
+            };
+        connection.Disconnected += OnConnectionDisconnected;
 
-            if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
+        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
+        {
+            BeagleTrace.Emit(BeagleTrace.Category.Transport, "bridge_create", new
             {
-                BeagleTrace.Emit(BeagleTrace.Category.Transport, "bridge_create", new
-                {
-                    connectionKey = key,
-                    hostname = config.Hostname,
-                    port = config.Port,
-                });
-            }
-
-            // Register an in-progress CTS so workspace:cancel can interrupt mid-bootstrap.
-            using var inProgressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            _inProgressCts[key] = inProgressCts;
-
-            // Wrap caller's progress to also fire ConnectionStateChanged so the
-            // frontend overlay shows per-stage messages during initial bootstrap.
-            var connectProgress = new SyncProgress<ConnectionProgress>(report =>
-            {
-                progress?.Report(report);
-                ConnectionStateChanged?.Invoke(this,
-                    new ConnectionStateChangedEventArgs(
-                        key, ConnectionStateKind.Connecting,
-                        stage: report.Stage,
-                        stageMessage: report.Message));
+                connectionKey = key,
+                hostname = config.Hostname,
+                port = config.Port,
             });
-
-            // Times each named bootstrap stage (ssh:auth, bridge:connect, bootstrap:deploy, …).
-            // Wrapping here covers every workspace connect path, since SmHandler and
-            // WorkspaceMessageHandler both funnel their progress reporters through this method.
-            var timedProgress = PerfStageTimer.Wrap(connectProgress, key);
-
-            try
-            {
-                await ConnectionTimeout.RunWithDeadlineAsync(
-                    connectionKey: key,
-                    deadline: ConnectTimeout,
-                    bootstrap: c => connection.ConnectAsync(c, timedProgress),
-                    onState: e =>
-                    {
-                        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
-                        {
-                            BeagleTrace.Emit(BeagleTrace.Category.Transport, "connection_state", new
-                            {
-                                connectionKey = e.ConnectionKey,
-                                state = e.State.ToString(),
-                                attempt = e.Attempt,
-                                error = e.Error,
-                                failureReason = e.FailureReason?.ToString(),
-                            });
-                        }
-                        ConnectionStateChanged?.Invoke(this, e);
-                    },
-                    ct: inProgressCts.Token).ConfigureAwait(false);
-
-                _connections[key] = connection;
-                _lastConfigs[key] = config;
-                return connection;
-            }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
-            {
-                // Fire BootstrapFailed so subscribers (e.g. WorkspaceMessageHandler)
-                // can run diagnostics in the background. Skip when the caller cancelled
-                // (user-initiated cancel — no point diagnosing an intentional abort).
-                BootstrapFailed?.Invoke(this, new WorkspaceBootstrapFailedEventArgs(key, config, ex));
-                throw;
-            }
-            finally
-            {
-                // Closes the final stage and records connect.total, for successes and
-                // failures alike — a slow failure is as interesting as a slow success.
-                PerfStageTimer.DisposeIfTimer(timedProgress);
-                _inProgressCts.TryRemove(key, out _);
-            }
         }
-        finally
+
+        return connection;
+    }
+
+    protected override Task BootstrapAsync(WorkspaceConnection connection, CancellationToken ct,
+        IProgress<ConnectionProgress>? progress)
+        => connection.ConnectAsync(ct, progress);
+
+    protected override bool IsConnected(WorkspaceConnection connection)
+        => connection.State == WorkspaceConnectionState.Connected;
+
+    protected override WorkspaceTransportConfig GetConfig(WorkspaceConnection connection)
+        => connection.Config;
+
+    protected override void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e)
+        => ConnectionStateChanged?.Invoke(this, e);
+
+    // --- Base hooks: initial bootstrap extras -------------------------------
+
+    /// <summary>
+    /// Wraps the caller's progress so the frontend overlay also sees per-stage messages during
+    /// the initial bootstrap. Covers every workspace connect path, since SmHandler and
+    /// WorkspaceMessageHandler both funnel their progress reporters through GetOrCreateAsync.
+    /// </summary>
+    protected override IProgress<ConnectionProgress>? WrapConnectProgress(
+        string key, IProgress<ConnectionProgress>? progress)
+        => new SyncProgress<ConnectionProgress>(report =>
         {
-            connectLock.Release();
-        }
-    }
+            progress?.Report(report);
+            ConnectionStateChanged?.Invoke(this,
+                new ConnectionStateChangedEventArgs(
+                    key, ConnectionStateKind.Connecting,
+                    stage: report.Stage,
+                    stageMessage: report.Message));
+        });
 
-    /// <summary>
-    /// Cancels an in-progress initial bootstrap for the given connection key.
-    /// Fires Failed(Cancelled) via RunWithDeadlineAsync's onCanceled path.
-    /// Returns true if a bootstrap was in flight and was cancelled.
-    /// </summary>
-    public bool CancelConnect(string connectionKey)
+    protected override void OnBootstrapStateChanged(ConnectionStateChangedEventArgs e)
     {
-        if (string.IsNullOrEmpty(connectionKey)) return false;
-
-        if (_inProgressCts.TryGetValue(connectionKey, out var cts))
+        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
         {
-            try { cts.Cancel(); }
-            catch (ObjectDisposedException) { /* raced with bootstrap exit */ }
-            return true;
+            BeagleTrace.Emit(BeagleTrace.Category.Transport, "connection_state", new
+            {
+                connectionKey = e.ConnectionKey,
+                state = e.State.ToString(),
+                attempt = e.Attempt,
+                error = e.Error,
+                failureReason = e.FailureReason?.ToString(),
+            });
         }
-
-        return false;
+        ConnectionStateChanged?.Invoke(this, e);
     }
 
-    /// <summary>
-    /// ISessionBridgeManager implementation — delegates to GetOrCreateAsync.
-    /// </summary>
-    async Task<ISessionBridge> ISessionBridgeManager.GetOrCreateBridgeAsync(TransportConfig config,
-        CancellationToken ct, IProgress<ConnectionProgress>? progress)
-    {
-        if (config is not WorkspaceTransportConfig wsConfig)
-            throw new ArgumentException($"Expected WorkspaceTransportConfig, got {config.GetType().Name}");
-        return await GetOrCreateAsync(wsConfig, ct, progress);
-    }
+    protected override void OnConnectionEstablished(string key, WorkspaceTransportConfig config,
+        WorkspaceConnection connection)
+        => _lastConfigs[key] = config;
 
-    /// <summary>
-    /// ISessionBridgeManager implementation — delegates to Remove.
-    /// </summary>
-    void ISessionBridgeManager.RemoveBridge(TransportConfig config)
-    {
-        if (config is WorkspaceTransportConfig wsConfig)
-            Remove(wsConfig);
-    }
+    protected override void OnBootstrapFailed(string key, WorkspaceTransportConfig config, Exception ex)
+        => BootstrapFailed?.Invoke(this, new WorkspaceBootstrapFailedEventArgs(key, config, ex));
+
+    // --- Public API ---------------------------------------------------------
 
     /// <summary>
     /// Tries to get an existing connected connection by key, without creating a new one.
     /// Returns true if a connected connection exists for the key.
     /// </summary>
-    public bool TryGetConnection(string connectionKey, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkspaceConnection? connection)
+    public bool TryGetConnection(string connectionKey,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out WorkspaceConnection? connection)
     {
-        if (_connections.TryGetValue(connectionKey, out var existing) &&
-            existing.State == WorkspaceConnectionState.Connected)
+        if (Connections.TryGetValue(connectionKey, out var existing) && IsConnected(existing))
         {
             connection = existing;
             return true;
@@ -588,11 +491,10 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
     /// <summary>
     /// Removes and disposes the connection for the given config, if one exists.
     /// </summary>
-    public void Remove(WorkspaceTransportConfig config)
+    public override void Remove(WorkspaceTransportConfig config)
     {
         var key = BuildKey(config);
-
-        if (_connections.TryRemove(key, out var connection))
+        RemoveConnection(key, beforeDispose: () =>
         {
             if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
             {
@@ -602,9 +504,7 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
                     reason = "remove",
                 });
             }
-            connection.Disconnected -= OnConnectionDisconnected;
-            connection.Dispose();
-        }
+        });
     }
 
     /// <summary>
@@ -614,13 +514,12 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
     /// </summary>
     public void Disconnect(string connectionKey)
     {
-        if (Volatile.Read(ref _disposed) == 1) return;
+        if (IsDisposed) return;
 
         // Cancel any in-progress reconnect first
         CancelReconnect(connectionKey);
 
-        // Remove and dispose the connection
-        if (_connections.TryRemove(connectionKey, out var connection))
+        RemoveConnection(connectionKey, beforeDispose: () =>
         {
             if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
             {
@@ -630,9 +529,7 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
                     reason = "disconnect",
                 });
             }
-            connection.Disconnected -= OnConnectionDisconnected;
-            connection.Dispose();
-        }
+        });
 
         // Remove cached config so reconnect cannot be triggered for this key
         _lastConfigs.TryRemove(connectionKey, out _);
@@ -652,7 +549,7 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
             new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected));
 
         Console.Error.WriteLine(
-            $"[WorkspaceConnectionManager] Intentionally disconnected {connectionKey}");
+            $"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
 
     /// <summary>
@@ -674,278 +571,200 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
     /// </summary>
     public bool TriggerReconnect(string connectionKey)
     {
-        if (Volatile.Read(ref _disposed) == 1) return false;
+        if (IsDisposed) return false;
 
-        // Cancel any existing reconnect loop first
+        // Cancel any existing reconnect loop first. The old task is not awaited — it drains
+        // in the background after cancellation.
         CancelReconnect(connectionKey);
-
-        // Wait for the old reconnect task to drain
-        if (_reconnectTasks.TryRemove(connectionKey, out var oldTask))
-        {
-            // Don't await — just let it finish in background after cancel
-        }
+        ReconnectTasks.TryRemove(connectionKey, out _);
 
         if (!_lastConfigs.TryGetValue(connectionKey, out var config))
             return false;
 
         // Remove stale connection if present
-        if (_connections.TryRemove(connectionKey, out var stale))
+        if (Connections.TryRemove(connectionKey, out var stale))
         {
             stale.Disconnected -= OnConnectionDisconnected;
             stale.Dispose();
         }
 
         // Start fresh reconnect with a new CTS
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
-        _reconnectCts[connectionKey] = cts;
-        _reconnectTasks[connectionKey] = ReconnectAsync(connectionKey, config, cts);
+        ReconnectTasks[connectionKey] =
+            ReconnectAsync(connectionKey, config, CreateReconnectCts(connectionKey));
         return true;
     }
 
-    private void OnConnectionDisconnected(object? sender, TransportDisconnectedEventArgs e)
+    // --- Base hooks: disconnect → reconnect ---------------------------------
+
+    protected override void OnConnectionDropped(string? key, WorkspaceConnection connection)
     {
-        if (sender is not WorkspaceConnection connection) return;
-
-        // Find and remove the disconnected connection by reference
-        string? disconnectedKey = null;
-        foreach (var (key, existing) in _connections)
-        {
-            if (ReferenceEquals(existing, connection))
-            {
-                _connections.TryRemove(key, out _);
-                connection.Disconnected -= OnConnectionDisconnected;
-                disconnectedKey = key;
-                break;
-            }
-        }
-
-        // Dispose the dead connection. ReconnectAsync always builds a brand-new WorkspaceConnection
-        // (it never reuses this instance), so once it's out of _connections nothing else can release
-        // it. On a watchdog-declared death (no EOF), skipping Dispose leaks the SshClient, the read
-        // loop, and every pending request TCS — and callers with long-lived tokens hang forever
-        // because FailAllPending only runs from the read-loop's finally, which won't run here.
+        // Dispose the dead connection. TryReconnectAttemptAsync always builds a brand-new
+        // WorkspaceConnection (it never reuses this instance), so once it's out of the registry
+        // nothing else can release it. On a watchdog-declared death (no EOF), skipping Dispose
+        // leaks the SshClient, the read loop, and every pending request TCS — and callers with
+        // long-lived tokens hang forever because FailAllPending only runs from the read-loop's
+        // finally, which won't run here.
         connection.Dispose();
-
-        // Start background reconnect if not disposed and we found the key
-        if (disconnectedKey is null || Volatile.Read(ref _disposed) == 1) return;
-
-        ConnectionStateChanged?.Invoke(this,
-            new ConnectionStateChangedEventArgs(disconnectedKey, ConnectionStateKind.Disconnected));
-
-        var config = connection.Config;
-        _ = _reconnectTasks.GetOrAdd(disconnectedKey, key =>
-        {
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
-            _reconnectCts[key] = cts;
-            return ReconnectAsync(key, config, cts);
-        });
     }
 
-    private async Task ReconnectAsync(string key, WorkspaceTransportConfig config,
-        CancellationTokenSource cts)
-    {
-        var ct = cts.Token;
-        Exception lastException = new IOException("Reconnect failed");
+    protected override void OnBeforeReconnect(string key, WorkspaceConnection connection)
+        => ConnectionStateChanged?.Invoke(this,
+            new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Disconnected));
 
+    protected override CancellationTokenSource CreateReconnectCts(string key)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(DisposeToken);
+        _reconnectCts[key] = cts;
+        return cts;
+    }
+
+    protected override void OnReconnectAttemptStarting(string key, int attempt)
+    {
+        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
+        {
+            BeagleTrace.Emit(BeagleTrace.Category.Transport, "connection_state", new
+            {
+                connectionKey = key,
+                state = nameof(ConnectionStateKind.Reconnecting),
+                attempt,
+            });
+        }
+    }
+
+    protected override async Task<WorkspaceConnection?> TryReconnectAttemptAsync(
+        string key, WorkspaceTransportConfig config, int attempt, CancellationToken ct)
+    {
+        // If someone called GetOrCreateAsync during reconnect, a new connection may already
+        // be in place. Adopt it instead of reconnecting.
+        if (Connections.TryGetValue(key, out var current) && IsConnected(current))
+        {
+            Console.Error.WriteLine(
+                $"[{LogPrefix}] Connection for {key} " +
+                "already re-established externally, skipping reconnect");
+            return current;
+        }
+
+        WorkspaceConnection? newConnection = null;
+        var published = false;
         try
         {
-            for (var attempt = 1; attempt <= MaxReconnectAttempts; attempt++)
+            newConnection = new WorkspaceConnection(config);
+            newConnection.PasswordProvider = PasswordProvider;
+            newConnection.Disconnected += OnConnectionDisconnected;
+
+            // Forward per-stage progress reports to the frontend so the reconnect overlay shows
+            // which phase (ssh:auth, bootstrap:probe, bootstrap:upload, bootstrap:deploy,
+            // bridge:connect, bridge:verify) is in progress, including per-chunk upload messages.
+            var reconnectAttempt = attempt;
+            var reconnectProgress = new SyncProgress<ConnectionProgress>(report =>
             {
-                if (ct.IsCancellationRequested) break;
-
-                if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
-                {
-                    BeagleTrace.Emit(BeagleTrace.Category.Transport, "connection_state", new
-                    {
-                        connectionKey = key,
-                        state = nameof(ConnectionStateKind.Reconnecting),
-                        attempt,
-                    });
-                }
-
                 ConnectionStateChanged?.Invoke(this,
                     new ConnectionStateChangedEventArgs(
                         key, ConnectionStateKind.Reconnecting,
-                        attempt: attempt, maxAttempts: MaxReconnectAttempts));
+                        attempt: reconnectAttempt, maxAttempts: MaxReconnectAttempts,
+                        stage: report.Stage,
+                        stageMessage: report.Message));
+            });
 
-                // Exponential backoff: 1s, 2s, 4s, 8s, 16s, 30s, 30s, ...
-                var delayMs = attempt <= 5
-                    ? 1000 * (1 << (attempt - 1))
-                    : MaxBackoffMs;
-                Console.Error.WriteLine(
-                    $"[WorkspaceConnectionManager] Reconnect attempt {attempt} " +
-                    $"for {key} in {delayMs}ms");
-
-                try
+            await ConnectionTimeout.RunWithDeadlineAsync(
+                connectionKey: key,
+                deadline: ConnectTimeout,
+                bootstrap: c => newConnection.ConnectAsync(c, reconnectProgress),
+                onState: e =>
                 {
-                    await Task.Delay(delayMs, ct);
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
+                    var forwarded = MapReconnectAttemptState(e, key, attempt);
+                    if (forwarded is null) return;
+                    ConnectionStateChanged?.Invoke(this, forwarded);
+                },
+                ct: ct).ConfigureAwait(false);
 
-                if (ct.IsCancellationRequested) break;
+            // Publish under the per-key connect lock so we don't clobber a connection
+            // that GetOrCreateAsync established concurrently (it holds this same lock for
+            // its whole bootstrap and writes the registry at the end). Without this,
+            // an unconditional overwrite here orphans that live connection. If GetOrCreate
+            // won the race, keep its connection and drop ours (the finally disposes it).
+            var connectLock = GetConnectLock(key);
+            await connectLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (Connections.TryGetValue(key, out var concurrent) && IsConnected(concurrent))
+                    return concurrent;
 
-                WorkspaceConnection? newConnection = null;
-                var connected = false;
-                try
-                {
-                    // If someone called GetOrCreateAsync during reconnect, a new
-                    // connection may already be in place. Skip reconnect in that case.
-                    if (_connections.TryGetValue(key, out var current) &&
-                        current.State == WorkspaceConnectionState.Connected)
-                    {
-                        Console.Error.WriteLine(
-                            $"[WorkspaceConnectionManager] Connection for {key} " +
-                            "already re-established externally, skipping reconnect");
-                        ConnectionStateChanged?.Invoke(this,
-                            new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Connected));
-                        Reconnected?.Invoke(this,
-                            new WorkspaceReconnectedEventArgs(key, current));
-                        _bridgeReconnected?.Invoke(this,
-                            new SessionBridgeReconnectedEventArgs(key, current));
-                        return;
-                    }
-
-                    newConnection = new WorkspaceConnection(config);
-                    newConnection.PasswordProvider = PasswordProvider;
-                    newConnection.Disconnected += OnConnectionDisconnected;
-
-                    // Forward per-stage progress reports to the frontend so the
-                    // reconnect overlay shows which phase (ssh:auth, bootstrap:probe,
-                    // bootstrap:upload, bootstrap:deploy, bridge:connect, bridge:verify)
-                    // is in progress, including per-chunk upload messages.
-                    var reconnectAttempt = attempt;
-                    var reconnectProgress = new SyncProgress<ConnectionProgress>(report =>
-                    {
-                        ConnectionStateChanged?.Invoke(this,
-                            new ConnectionStateChangedEventArgs(
-                                key, ConnectionStateKind.Reconnecting,
-                                attempt: reconnectAttempt, maxAttempts: MaxReconnectAttempts,
-                                stage: report.Stage,
-                                stageMessage: report.Message));
-                    });
-
-                    await ConnectionTimeout.RunWithDeadlineAsync(
-                        connectionKey: key,
-                        deadline: ConnectTimeout,
-                        bootstrap: c => newConnection.ConnectAsync(c, reconnectProgress),
-                        onState: e =>
-                        {
-                            var forwarded = MapReconnectAttemptState(e, key, attempt);
-                            if (forwarded is null) return;
-                            ConnectionStateChanged?.Invoke(this, forwarded);
-                        },
-                        ct: ct).ConfigureAwait(false);
-
-                    // Publish under the per-key connect lock so we don't clobber a connection
-                    // that GetOrCreateAsync established concurrently (it holds this same lock for
-                    // its whole bootstrap and writes _connections[key] at the end). Without this,
-                    // an unconditional overwrite here orphans that live connection. If GetOrCreate
-                    // won the race, keep its connection and drop ours (the finally disposes it).
-                    var connectLock = _connectLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-                    await connectLock.WaitAsync(ct).ConfigureAwait(false);
-                    WorkspaceConnection published;
-                    try
-                    {
-                        if (_connections.TryGetValue(key, out var concurrent) &&
-                            concurrent.State == WorkspaceConnectionState.Connected)
-                        {
-                            published = concurrent;
-                        }
-                        else
-                        {
-                            _connections[key] = newConnection;
-                            _lastConfigs[key] = config;
-                            connected = true;
-                            published = newConnection;
-                        }
-                    }
-                    finally
-                    {
-                        connectLock.Release();
-                    }
-
-                    Console.Error.WriteLine(
-                        $"[WorkspaceConnectionManager] Reconnected to {key} on attempt {attempt}");
-
-                    ConnectionStateChanged?.Invoke(this,
-                        new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Connected));
-                    Reconnected?.Invoke(this,
-                        new WorkspaceReconnectedEventArgs(key, published));
-                    _bridgeReconnected?.Invoke(this,
-                        new SessionBridgeReconnectedEventArgs(key, published));
-                    return;
-                }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                {
-                    // Per-attempt deadline fired via RunWithDeadlineAsync internal CTS —
-                    // this branch should not be reached (RunWithDeadlineAsync converts to
-                    // ConnectionTimeoutException), but guard just in case.
-                    lastException = new ConnectionTimeoutException(key, ConnectTimeout);
-                    Console.Error.WriteLine(
-                        $"[WorkspaceConnectionManager] Reconnect attempt {attempt} " +
-                        $"timed out for {key}, continuing");
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (ConnectionTimeoutException ex)
-                {
-                    lastException = ex;
-                    Console.Error.WriteLine(
-                        $"[WorkspaceConnectionManager] Reconnect attempt {attempt} " +
-                        $"timed out for {key} after {ConnectTimeout.TotalSeconds:F1}s, continuing");
-                }
-                catch (Exception ex)
-                {
-                    lastException = ex;
-                    Console.Error.WriteLine(
-                        $"[WorkspaceConnectionManager] Reconnect attempt {attempt} " +
-                        $"failed for {key}: {ex.Message}");
-                }
-                finally
-                {
-                    // A failed/cancelled attempt must not leak its half-built connection (SSH
-                    // socket, spawned processes, event subscription). Dispose unless it was the
-                    // one published above; a full retry ramp otherwise leaks one per attempt.
-                    if (newConnection is not null && !connected)
-                    {
-                        newConnection.Disconnected -= OnConnectionDisconnected;
-                        newConnection.Dispose();
-                    }
-                }
+                Connections[key] = newConnection;
+                _lastConfigs[key] = config;
+                published = true;
+                return newConnection;
             }
-
-            // Reached on cancellation OR after exhausting MaxReconnectAttempts — fire Failed.
-            Console.Error.WriteLine(
-                $"[WorkspaceConnectionManager] Reconnect ended for {key} " +
-                $"(cancelled={ct.IsCancellationRequested}) — giving up");
-
-            ConnectionStateChanged?.Invoke(this,
-                new ConnectionStateChangedEventArgs(
-                    key, ConnectionStateKind.Failed,
-                    error: lastException.Message));
-            ReconnectFailed?.Invoke(this,
-                new WorkspaceReconnectFailedEventArgs(key, lastException));
-            _bridgeReconnectFailed?.Invoke(this,
-                new SessionBridgeReconnectFailedEventArgs(key, lastException));
+            finally
+            {
+                connectLock.Release();
+            }
         }
         finally
         {
-            // Only tear down OUR OWN bookkeeping. A concurrent TriggerReconnect may have already
-            // cancelled us and installed a fresh cts/task for this key; removing "whatever is in
-            // the dict" would strip the new loop's entries and dispose its live CTS, making it
-            // burn every attempt instantly and report failure on a reachable host.
-            if (_reconnectCts.TryGetValue(key, out var currentCts) && ReferenceEquals(currentCts, cts))
+            // A failed/cancelled/lost-the-race attempt must not leak its half-built connection
+            // (SSH socket, spawned processes, event subscription). A full retry ramp otherwise
+            // leaks one per attempt.
+            if (newConnection is not null && !published)
             {
-                _reconnectCts.TryRemove(key, out _);
-                _reconnectTasks.TryRemove(key, out _);
+                newConnection.Disconnected -= OnConnectionDisconnected;
+                newConnection.Dispose();
             }
-            cts.Dispose();
         }
+    }
+
+    /// <summary>
+    /// SSH records more than "it failed": a per-attempt deadline is reported as a timeout with
+    /// the deadline in the message. WSL's leaner default just logs the message.
+    /// </summary>
+    protected override Exception? ClassifyAttemptFailure(string key, int attempt, Exception ex)
+    {
+        switch (ex)
+        {
+            case ConnectionTimeoutException:
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Reconnect attempt {attempt} " +
+                    $"timed out for {key} after {ConnectTimeout.TotalSeconds:F1}s, continuing");
+                return ex;
+
+            case OperationCanceledException:
+                // Per-attempt deadline fired via RunWithDeadlineAsync's internal CTS — this
+                // branch should not be reached (RunWithDeadlineAsync converts it to
+                // ConnectionTimeoutException), but guard just in case. Caller cancellation is
+                // already handled by the base loop's ct.IsCancellationRequested filter.
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Reconnect attempt {attempt} " +
+                    $"timed out for {key}, continuing");
+                return new ConnectionTimeoutException(key, ConnectTimeout);
+
+            default:
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Reconnect attempt {attempt} " +
+                    $"failed for {key}: {ex.Message}");
+                return ex;
+        }
+    }
+
+    protected override void OnReconnected(string key, WorkspaceConnection connection)
+        => Reconnected?.Invoke(this, new WorkspaceReconnectedEventArgs(key, connection));
+
+    protected override void OnReconnectFailed(string key, Exception lastException)
+        => ReconnectFailed?.Invoke(this, new WorkspaceReconnectFailedEventArgs(key, lastException));
+
+    /// <summary>
+    /// Only tear down OUR OWN bookkeeping. A concurrent TriggerReconnect may have already
+    /// cancelled us and installed a fresh cts/task for this key; removing "whatever is in the
+    /// dict" would strip the new loop's entries and dispose its live CTS, making it burn every
+    /// attempt instantly and report failure on a reachable host.
+    /// </summary>
+    protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
+    {
+        if (_reconnectCts.TryGetValue(key, out var currentCts) && ReferenceEquals(currentCts, cts))
+        {
+            _reconnectCts.TryRemove(key, out _);
+            ReconnectTasks.TryRemove(key, out _);
+        }
+        cts.Dispose();
     }
 
     /// <summary>
@@ -972,43 +791,18 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
             : e;
     }
 
-    private static string BuildKey(WorkspaceTransportConfig config)
+    protected override void OnDisposing()
     {
-        var user = config.Username ?? Environment.UserName;
-        return $"{user}@{config.Hostname}:{config.Port}";
-    }
-
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
-
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
         {
             BeagleTrace.Emit(BeagleTrace.Category.Transport, "manager_dispose", new
             {
-                connectionCount = _connections.Count,
+                connectionCount = Connections.Count,
             });
         }
-
-        _disposeCts.Cancel();
 
         foreach (var (_, cts) in _reconnectCts)
             cts.Dispose();
         _reconnectCts.Clear();
-
-        foreach (var (_, connection) in _connections)
-        {
-            connection.Disconnected -= OnConnectionDisconnected;
-            connection.Dispose();
-        }
-        _connections.Clear();
-
-        foreach (var (_, semaphore) in _connectLocks)
-        {
-            semaphore.Dispose();
-        }
-        _connectLocks.Clear();
-
-        _disposeCts.Dispose();
     }
 }

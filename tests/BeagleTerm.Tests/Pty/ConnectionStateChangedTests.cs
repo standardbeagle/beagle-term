@@ -386,11 +386,39 @@ public class ReconnectBackoffTests
     [InlineData(100, 30000)]
     public void BackoffDelay_CapsAt30Seconds(int attempt, int expectedDelayMs)
     {
-        // Mirrors the formula in ReconnectAsync:
-        // attempt <= 5 → 1000 * 2^(attempt-1), else 30000
-        var delayMs = attempt <= 5
-            ? 1000 * (1 << (attempt - 1))
-            : 30_000;
-        Assert.Equal(expectedDelayMs, delayMs);
+        // Calls the real shared formula rather than mirroring it, so the test cannot
+        // silently agree with a stale copy.
+        Assert.Equal(expectedDelayMs, WorkspaceConnectionManager.BackoffDelayMs(attempt));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(100)]
+    public void BackoffDelay_IsTheSameFunctionForBothTransports(int attempt)
+    {
+        // Both names resolve to the single definition on RemoteConnectionManagerBase.
+        Assert.Equal(
+            WorkspaceConnectionManager.BackoffDelayMs(attempt),
+            WslConnectionManager.BackoffDelayMs(attempt));
+    }
+
+    [Theory]
+    [InlineData(typeof(WorkspaceConnectionManager))]
+    [InlineData(typeof(WslConnectionManager))]
+    public void BackoffConstants_AreNotRedeclaredPerTransport(Type managerType)
+    {
+        // Criterion: backoff/lock logic defined exactly once. A manager that re-declares
+        // MaxBackoffMs / MaxReconnectAttempts has started to drift from the base.
+        foreach (var name in new[] { "MaxBackoffMs", "MaxReconnectAttempts" })
+        {
+            Assert.Null(managerType.GetField(name,
+                BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static
+                | BindingFlags.DeclaredOnly));
+        }
+
+        Assert.Equal(typeof(RemoteConnectionManagerBase<,>),
+            managerType.BaseType!.GetGenericTypeDefinition());
     }
 }
