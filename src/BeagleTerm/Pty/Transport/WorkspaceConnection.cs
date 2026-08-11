@@ -106,10 +106,12 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
 
     /// <summary>
     /// Pure decision: the live bridge is presumed dead once <c>health</c> probes fail this many
-    /// times in a row. Side-effect-free for unit testing (mirrors
-    /// <see cref="WslConnection.ShouldFailDaemonDead"/>). The watchdog loop on
+    /// times in a row. Side-effect-free for unit testing. The watchdog loop on
     /// <see cref="RemoteConnectionBase"/> routes its decision through here via
-    /// <see cref="IsPresumedDead"/>.
+    /// <see cref="IsPresumedDead"/>; WslConnection does not override that hook, so its
+    /// live bridge uses the base's identical default threshold.
+    /// (Not to be confused with <see cref="WslConnection.ShouldFailDaemonDead"/>, which is
+    /// a different decision — the grace-period-bounded daemon <em>startup</em> readiness poll.)
     /// </summary>
     internal static bool ShouldFailBridgeDead(int consecutiveFailedProbes) =>
         consecutiveFailedProbes >= HealthWatchdogDeadThreshold;
