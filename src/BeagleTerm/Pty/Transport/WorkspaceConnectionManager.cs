@@ -833,16 +833,8 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
                         bootstrap: c => newConnection.ConnectAsync(c, reconnectProgress),
                         onState: e =>
                         {
-                            // Suppress Connected — fired below alongside Reconnected/bridge events.
-                            // Remap Failed to Reconnecting so the frontend sees a per-attempt failure
-                            // rather than a terminal Failed state.
-                            if (e.State == ConnectionStateKind.Connected) return;
-                            var forwarded = e.State == ConnectionStateKind.Failed
-                                ? new ConnectionStateChangedEventArgs(
-                                    key, ConnectionStateKind.Reconnecting,
-                                    attempt: attempt, maxAttempts: MaxReconnectAttempts,
-                                    error: e.Error, failureReason: e.FailureReason)
-                                : e;
+                            var forwarded = MapReconnectAttemptState(e, key, attempt);
+                            if (forwarded is null) return;
                             ConnectionStateChanged?.Invoke(this, forwarded);
                         },
                         ct: ct).ConfigureAwait(false);
@@ -954,6 +946,30 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
             }
             cts.Dispose();
         }
+    }
+
+    /// <summary>
+    /// SSH-only per-attempt state remap for the reconnect loop. Deliberately NOT shared with
+    /// <see cref="WslConnectionManager"/>: only the SSH path runs its reconnect attempts through
+    /// <see cref="ConnectionTimeout.RunWithDeadlineAsync{T}"/>, so only it has a per-attempt
+    /// Connected/Failed stream that has to be reshaped before reaching the frontend.
+    ///
+    /// Returns null when the event must be swallowed (Connected — the loop fires that itself,
+    /// alongside Reconnected/BridgeReconnected), a Reconnecting rewrite when the attempt failed
+    /// (so the UI shows "attempt N of 30 failed" rather than a terminal Failed), and the original
+    /// event otherwise.
+    /// </summary>
+    internal static ConnectionStateChangedEventArgs? MapReconnectAttemptState(
+        ConnectionStateChangedEventArgs e, string key, int attempt)
+    {
+        if (e.State == ConnectionStateKind.Connected) return null;
+
+        return e.State == ConnectionStateKind.Failed
+            ? new ConnectionStateChangedEventArgs(
+                key, ConnectionStateKind.Reconnecting,
+                attempt: attempt, maxAttempts: MaxReconnectAttempts,
+                error: e.Error, failureReason: e.FailureReason)
+            : e;
     }
 
     private static string BuildKey(WorkspaceTransportConfig config)

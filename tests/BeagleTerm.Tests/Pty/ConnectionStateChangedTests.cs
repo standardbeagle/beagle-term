@@ -1,3 +1,4 @@
+using System.Reflection;
 using Xunit;
 using BeagleTerm.Pty.Transport;
 
@@ -205,6 +206,169 @@ public class WorkspaceConnectionManagerDisconnectTests
         Assert.Equal(ConnectionStateKind.Disconnected, events[0].State);
 
         manager.Dispose();
+    }
+}
+
+/// <summary>
+/// Characterization ("pinning") tests for the SSH/WSL connection managers, written before
+/// <c>RemoteConnectionManagerBase</c> was extracted so the extraction can be proven
+/// behaviour-preserving.
+///
+/// The point of this class is the ASYMMETRY: the two managers are not feature-equivalent and
+/// must not be levelled to a common denominator. SSH keeps a strictly richer reconnect path
+/// (BootstrapFailed, per-attempt Failed→Reconnecting remap, its own reconnect CTS registry,
+/// PasswordProvider, CancelReconnect/TriggerReconnect/Disconnect); WSL is deliberately leaner.
+/// Every assertion below fails if either side drifts toward the other.
+/// </summary>
+public class RemoteConnectionManagerAsymmetryTests
+{
+    // --- SSH-only: BootstrapFailed ------------------------------------------
+
+    [Fact]
+    public async Task Ssh_FiresBootstrapFailed_WhenInitialConnectFails()
+    {
+        using var manager = new WorkspaceConnectionManager
+        {
+            // Backstop: the connect below is expected to be refused near-instantly
+            // (nothing listens on port 1), but never let this test outlive its deadline.
+            ConnectTimeout = TimeSpan.FromMilliseconds(750)
+        };
+
+        var bootstrapFailures = new List<WorkspaceBootstrapFailedEventArgs>();
+        var states = new List<ConnectionStateChangedEventArgs>();
+        manager.BootstrapFailed += (_, e) => bootstrapFailures.Add(e);
+        manager.ConnectionStateChanged += (_, e) => states.Add(e);
+
+        var config = new WorkspaceTransportConfig
+        {
+            Hostname = "127.0.0.1",
+            Port = 1,
+            Username = "nobody"
+        };
+
+        await Assert.ThrowsAnyAsync<Exception>(() => manager.GetOrCreateAsync(config));
+
+        var failure = Assert.Single(bootstrapFailures);
+        Assert.Equal("nobody@127.0.0.1:1", failure.Key);
+        Assert.Same(config, failure.Config);
+        Assert.NotNull(failure.Exception);
+
+        Assert.Contains(states, s => s.State == ConnectionStateKind.Connecting);
+        Assert.Contains(states, s => s.State == ConnectionStateKind.Failed);
+    }
+
+    [Fact]
+    public void Wsl_HasNoBootstrapFailedEvent()
+    {
+        // WSL is the leaner manager. If someone "helpfully" bulk-adds the SSH extras to it,
+        // this fails and the asymmetry decision gets re-litigated deliberately.
+        Assert.Null(typeof(WslConnectionManager).GetEvent("BootstrapFailed"));
+        Assert.NotNull(typeof(WorkspaceConnectionManager).GetEvent("BootstrapFailed"));
+    }
+
+    // --- SSH-only: per-attempt Failed → Reconnecting remap -------------------
+
+    [Fact]
+    public void Ssh_ReconnectAttempt_SuppressesConnected()
+    {
+        var mapped = WorkspaceConnectionManager.MapReconnectAttemptState(
+            new ConnectionStateChangedEventArgs("u@h:22", ConnectionStateKind.Connected),
+            "u@h:22", attempt: 3);
+
+        // The loop fires Connected itself, alongside Reconnected/BridgeReconnected.
+        Assert.Null(mapped);
+    }
+
+    [Fact]
+    public void Ssh_ReconnectAttempt_RemapsFailedToReconnectingWithAttemptInfo()
+    {
+        var mapped = WorkspaceConnectionManager.MapReconnectAttemptState(
+            new ConnectionStateChangedEventArgs(
+                "u@h:22", ConnectionStateKind.Failed,
+                error: "boom", failureReason: ConnectionFailureReason.HostUnreachable),
+            "u@h:22", attempt: 7);
+
+        Assert.NotNull(mapped);
+        Assert.Equal(ConnectionStateKind.Reconnecting, mapped!.State);
+        Assert.Equal(7, mapped.Attempt);
+        Assert.Equal(30, mapped.MaxAttempts); // MaxReconnectAttempts
+        Assert.Equal("boom", mapped.Error);
+        Assert.Equal(ConnectionFailureReason.HostUnreachable, mapped.FailureReason);
+    }
+
+    [Fact]
+    public void Ssh_ReconnectAttempt_PassesOtherStatesThrough()
+    {
+        var original = new ConnectionStateChangedEventArgs(
+            "u@h:22", ConnectionStateKind.Connecting, stage: "bootstrap:probe");
+
+        var mapped = WorkspaceConnectionManager.MapReconnectAttemptState(original, "u@h:22", 1);
+
+        Assert.Same(original, mapped);
+    }
+
+    // --- Per-transport connect deadlines stay different ---------------------
+
+    [SkippableFact]
+    public void ConnectTimeoutDefaults_DifferPerTransport()
+    {
+        Skip.If(!string.IsNullOrEmpty(
+                Environment.GetEnvironmentVariable("BEAGLE_CONNECT_TIMEOUT_SECONDS")),
+            "BEAGLE_CONNECT_TIMEOUT_SECONDS overrides both defaults");
+
+        using var ssh = new WorkspaceConnectionManager();
+
+        // SSH 120s vs WSL 180s — deliberately NOT unified: a cold WSL2 distro pays a
+        // full boot before its first stage can even start.
+        Assert.Equal(TimeSpan.FromSeconds(120), ssh.ConnectTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(180), WslConnectionManager.Default.ConnectTimeout);
+    }
+
+    // --- Public API surface must survive the extraction ----------------------
+
+    [Theory]
+    [InlineData("GetOrCreateAsync")]
+    [InlineData("TriggerReconnect")]
+    [InlineData("CancelReconnect")]
+    [InlineData("Disconnect")]
+    [InlineData("CancelConnect")]
+    [InlineData("TryGetConnection")]
+    [InlineData("Remove")]
+    [InlineData("Dispose")]
+    public void Ssh_PublicApiSurface_Unchanged(string methodName)
+    {
+        Assert.NotNull(typeof(WorkspaceConnectionManager).GetMethod(
+            methodName, BindingFlags.Public | BindingFlags.Instance));
+    }
+
+    [Fact]
+    public void Ssh_ExposesSingletonAndPasswordProvider()
+    {
+        Assert.NotNull(typeof(WorkspaceConnectionManager).GetProperty(
+            "Default", BindingFlags.Public | BindingFlags.Static));
+        Assert.NotNull(typeof(WorkspaceConnectionManager).GetProperty(
+            "PasswordProvider", BindingFlags.Public | BindingFlags.Instance));
+        // PasswordProvider is SSH-only; WSL has no interactive auth.
+        Assert.Null(typeof(WslConnectionManager).GetProperty(
+            "PasswordProvider", BindingFlags.Public | BindingFlags.Instance));
+    }
+
+    [Theory]
+    [InlineData("GetOrCreateBridgeAsync")]
+    [InlineData("RemoveBridge")]
+    [InlineData("CancelConnect")]
+    [InlineData("Dispose")]
+    public void Wsl_PublicApiSurface_Unchanged(string methodName)
+    {
+        Assert.NotNull(typeof(WslConnectionManager).GetMethod(
+            methodName, BindingFlags.Public | BindingFlags.Instance));
+    }
+
+    [Fact]
+    public void BothManagers_AreSessionBridgeManagers()
+    {
+        Assert.True(typeof(ISessionBridgeManager).IsAssignableFrom(typeof(WorkspaceConnectionManager)));
+        Assert.True(typeof(ISessionBridgeManager).IsAssignableFrom(typeof(WslConnectionManager)));
     }
 }
 
