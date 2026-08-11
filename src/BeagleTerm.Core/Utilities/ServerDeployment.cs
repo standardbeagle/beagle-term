@@ -70,6 +70,38 @@ public static class ServerDeployment
     }
 
     /// <summary>
+    /// Single judge of the FD-vs-SC deployment path (see .claude/rules/deployment-topology.md).
+    /// Prefers the smaller framework-dependent layout when the remote runtime can run it
+    /// (<see cref="IsDotNetCompatible"/>) <em>and</em> that layout was actually shipped;
+    /// otherwise falls back to the self-contained layout.
+    /// </summary>
+    /// <param name="rid">Target runtime identifier (e.g. "linux-x64").</param>
+    /// <param name="dotnetVersionOutput">Raw <c>dotnet --version</c> output from the remote host
+    /// ("MISSING" when absent).</param>
+    /// <returns>The chosen embedded directory (null when nothing is embedded for
+    /// <paramref name="rid"/>) and whether it is the framework-dependent variant.</returns>
+    public static (string? Dir, bool UseFd) SelectEmbeddedServer(string rid, string dotnetVersionOutput)
+    {
+        var fdDir = IsDotNetCompatible(dotnetVersionOutput)
+            ? FindEmbeddedServerDir(rid, frameworkDependent: true)
+            : null;
+
+        return fdDir is not null
+            ? (fdDir, true)
+            : (FindEmbeddedServerDir(rid), false);
+    }
+
+    /// <summary>
+    /// Single judge of the local version hash a remote <c>.version</c>/<c>.version-fd</c> file is
+    /// compared against: build.sh's pre-built <c>.hash</c> sidecar wins, with a runtime recompute
+    /// only as a dev-mode fallback. Both the connect path and the doctor must use this, otherwise
+    /// a stale <c>.hash</c> makes them disagree about whether a redeploy is needed.
+    /// </summary>
+    public static string? ResolveLocalVersionHash(string rid, bool frameworkDependent)
+        => ReadEmbeddedVersionHash(rid, frameworkDependent)
+           ?? ComputeHashFallback(rid, frameworkDependent);
+
+    /// <summary>
     /// Dev mode fallback: creates a .tar.gz of a directory when no pre-built tar exists.
     /// </summary>
     public static async Task CreateTarGzAsync(string sourceDir, string outputPath, CancellationToken ct)
