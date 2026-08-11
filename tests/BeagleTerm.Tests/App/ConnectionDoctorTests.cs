@@ -242,6 +242,72 @@ public class ConnectionDoctorTests
         Assert.False(Utilities.ServerDeployment.IsDotNetCompatible(""));
     }
 
+    // ---- Daemon status: one snippet, one interpretation, verbatim strings ----
+    // The doctor's value IS these strings + fix action ids. They are asserted literally so a
+    // future de-duplication cannot quietly reword them.
+
+    [Fact]
+    public void DaemonStatusScript_ResolvesSocketAndChecksOwningPid()
+    {
+        // The socket/PID staleness check exists exactly once and both transports run it.
+        Assert.Contains("XDG_RUNTIME_DIR", ConnectionDoctor.DaemonStatusScript);
+        Assert.Contains("/tmp/beagle-term-$(id -un)", ConnectionDoctor.DaemonStatusScript);
+        Assert.Contains("SOCK=\"$_BD/session-server.sock\"", ConnectionDoctor.DaemonStatusScript);
+        Assert.Contains("kill -0 \"$_PID\"", ConnectionDoctor.DaemonStatusScript);
+    }
+
+    [Fact]
+    public void CleanSocketScript_RemovesSocketAndPidFile()
+    {
+        Assert.Contains("rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\"",
+            ConnectionDoctor.CleanSocketScript);
+        // The cleanup fix does not need $SOCK — it removes by explicit path.
+        Assert.DoesNotContain("SOCK=", ConnectionDoctor.CleanSocketScript);
+    }
+
+    [Fact]
+    public void InterpretDaemonStatus_Running_ReportsPid()
+    {
+        var r = ConnectionDoctor.InterpretDaemonStatus("RUNNING:4242");
+        Assert.Equal("daemon", r.Stage);
+        Assert.Equal(DiagnosticStatus.Ok, r.Status);
+        Assert.Equal("Daemon running (PID 4242)", r.Message);
+        Assert.Null(r.Fix);
+        Assert.Null(r.FixAction);
+    }
+
+    [Fact]
+    public void InterpretDaemonStatus_Stale_OffersCleanSocket()
+    {
+        var r = ConnectionDoctor.InterpretDaemonStatus("STALE");
+        Assert.Equal("daemon", r.Stage);
+        Assert.Equal(DiagnosticStatus.Warning, r.Status);
+        Assert.Equal("Stale socket found (daemon crashed); socket needs cleanup", r.Message);
+        Assert.Equal("Clean stale socket and restart daemon", r.Fix);
+        Assert.Equal("clean-socket", r.FixAction);
+    }
+
+    [Fact]
+    public void InterpretDaemonStatus_Stopped_OffersRestartDaemon()
+    {
+        var r = ConnectionDoctor.InterpretDaemonStatus("STOPPED");
+        Assert.Equal("daemon", r.Stage);
+        Assert.Equal(DiagnosticStatus.Warning, r.Status);
+        Assert.Equal("Daemon not running", r.Message);
+        Assert.Equal("Start daemon (will happen automatically on next connect)", r.Fix);
+        Assert.Equal("restart-daemon", r.FixAction);
+    }
+
+    [Fact]
+    public void InterpretDaemonStatus_UnknownOutput_TreatedAsStopped()
+    {
+        // Anything that is not RUNNING:/STALE falls through to "not running" — including
+        // an empty line from a shell that produced no output.
+        var r = ConnectionDoctor.InterpretDaemonStatus("");
+        Assert.Equal("Daemon not running", r.Message);
+        Assert.Equal("restart-daemon", r.FixAction);
+    }
+
     // ---- Recording transport (shared with WorkspaceMessageHandlerTests pattern) ----
 
     private sealed class RecordingTransport : IMessageTransport
