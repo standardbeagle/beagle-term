@@ -243,14 +243,16 @@ function createPtyStore() {
     );
 
     // Fail-fast pending command-type resolutions when the backend link drops. Otherwise each
-    // await hangs the full 10s timeout during a blip before defaulting to PTY, freezing command
-    // entry. Resolving now uses the same PTY fallback but without the stall.
+    // await hangs the full 10s timeout during a blip before failing, freezing command entry.
+    // Resolving now reports the same failure outcome as the timeout, but without the stall.
     unsubscribes.push(
       onConnectionChange((change) => {
         if (change.status !== 'disconnected') return;
+        const reason = 'The backend connection was lost before the command type was resolved.';
         pendingResolves.forEach((pending) => {
           clearTimeout(pending.timeoutId);
-          pending.resolve(true); // last-resort PTY fallback (matches the timeout contract)
+          console.error(`[pty] resolveCommand: ${reason}`);
+          pending.resolve({ recommendPty: false, failure: reason }); // same contract as the timeout path
         });
         pendingResolves.clear();
         pendingAnalyzes.forEach((pending) => {
