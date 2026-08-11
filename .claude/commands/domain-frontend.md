@@ -13,7 +13,8 @@ You are working on BeagleTerm's Svelte 5 frontend. Before making changes, review
 ## Key Files
 
 - `src/lib/stores/messages.ts` — MessageBridge singleton (send/on, not reactive)
-- `src/lib/stores/desktop.svelte.ts` — desktops, processes, execution history (~1624 lines, GOD OBJECT)
+- `src/lib/stores/desktop.svelte.ts` — desktops, processes, execution history (~862 lines;
+  still the largest store — extract to a peer sub-store rather than growing it)
 - `src/lib/stores/pty.svelte.ts` — PTY sessions, xterm, rich/raw mode
 - `src/lib/stores/ai-chat.svelte.ts` — Claude/Copilot session lifecycle
 - `src/lib/stores/session-manager.svelte.ts` — session manager connections

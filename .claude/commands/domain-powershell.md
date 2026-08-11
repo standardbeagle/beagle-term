@@ -25,7 +25,8 @@ Three-tier execution pipeline:
 ### Session Server (BeagleTerm.SessionServer)
 - `SessionManagerInstance.cs` — per-session PowerShellHost wrapper, CWD, env overlay
 - `PsRpcHandler.cs` — ps.execute, ps.cancel, ps.getCompletions, ps.resolveCommand
-- `SessionServer.cs` — RPC dispatch, client management (~2173 lines, GOD OBJECT)
+- `SessionServer.cs` — RPC dispatch, client management (~1250 lines; still large — extract
+  handlers rather than growing it, see `.claude/rules/god-objects.md`)
 
 ### Service Layer (BeagleTerm.Services)
 - `BeagleServices.cs` — registers all converters and service registrations

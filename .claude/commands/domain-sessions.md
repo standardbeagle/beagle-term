@@ -1,100 +1,79 @@
 # Session Management Domain Guide
 
-You are working on BeagleTerm's session management layer. Before making changes, review this checklist.
+Verified against source 2026-08-11.
 
-## Architecture Overview
+## Model
 
-BeagleTerm follows a **tmux-like architecture**: all session state lives on the session server, not the GUI.
+Tmux-like: session state lives on the session server, not the GUI. The GUI is a thin
+attach/detach client that owns no critical state. Before adding state, ask **"must this
+survive a GUI restart?"** — if yes it belongs on the server.
 
-- **Session server is source of truth**: PTY sessions, AI chat, desktop layout, execution history
-- **GUI is a thin attach/detach client**: renders server state, owns no critical state
-- **Per-connection persistence**: state survives GUI restarts and reconnects
-- **Ask**: "Does this state need to survive a GUI restart?" If yes, it belongs on the session server
+Server-owned today: PTY sessions, AI chat, desktop layout, execution history, file/git ops.
+The migration is complete; there is no "blocked on LocalSessionBridge" work left.
 
-## Key Files
+## Key files
 
-### GUI Side
-- `src/BeagleTerm/PowerShell/SessionContextManager.cs` — routes ops through bridges by sessionId
-- `src/BeagleTerm/PowerShell/RemoteSessionContext.cs` — ISessionContext adapter for bridge
-- `src/BeagleTerm/PowerShell/SessionManager.cs` — GUI session lifecycle (deprecated path)
-- `src/BeagleTerm/App/Handlers/TerminalExecutionHandler.cs` — execute, cancel, createSession
-- `src/BeagleTerm/App/Handlers/WorkspaceMessageHandler.cs` — workspace attach/detach
-- `src/BeagleTerm/App/Handlers/SmHandler.cs` — session manager operations
+**GUI** — `PowerShell/SessionContextManager.cs` (routes by sessionId) ·
+`PowerShell/RemoteSessionContext.cs` (ISessionContext over the bridge) ·
+`App/Handlers/TerminalExecutionHandler.cs` · `WorkspaceMessageHandler.cs` · `SmHandler.cs`
 
-### Server Side
-- `src/BeagleTerm.SessionServer/SessionServer.cs` — RPC daemon, client/session management
-- `src/BeagleTerm.SessionServer/SessionManagerInstance.cs` — per-session PS host, CWD, env
-- `src/BeagleTerm.SessionServer/PsRpcHandler.cs` — ps.* RPC method dispatch
-- `src/BeagleTerm.SessionServer/AiRpcHandler.cs` — AI session RPC methods
-- `src/BeagleTerm.SessionServer/FileRpcHandler.cs` — file operation RPC methods
-- `src/BeagleTerm.SessionServer/SmRpcHandler.cs` — session manager lifecycle RPC
+**Server** — `SessionServer.cs` (RPC daemon, ~1250 lines) · `SessionManagerInstance.cs`
+(per-session PS host, CWD, env) · `PsRpcHandler.cs` · `SmRpcHandler.cs` · `AiRpcHandler.cs` ·
+`FileRpcHandler.cs` · `AiSessionManager.cs` · `CopilotRpcHandler.cs` · `AcpRpcHandler.cs`
 
-### Connection Management
-- `src/BeagleTerm/Pty/Transport/LocalSessionBridgeManager.cs` — local bridge singleton
-- `src/BeagleTerm/Pty/Transport/WorkspaceConnectionManager.cs` — SSH with auto-reconnect
-- `src/BeagleTerm/Pty/Transport/WslConnectionManager.cs` — WSL with 3-attempt reconnect
+**Connections** — `LocalSessionBridgeManager.cs` · `WorkspaceConnectionManager.cs` (SSH) ·
+`WslConnectionManager.cs`. Both remote managers share `RemoteConnectionManagerBase`:
+exponential backoff 1s→30s cap, 30 attempts. See `/domain-transport`.
 
-## Pre-Change Checklist
+## Invariants
 
-- [ ] Read the target file(s) before modifying
-- [ ] All operations go through ISessionBridge/ISessionContext — never bypass the bridge
-- [ ] Never check IsRemote/IsLocal to branch behavior — transport abstraction handles it
-- [ ] New features that access filesystem/processes: add RPC method to SessionServer FIRST
-- [ ] Use correlation IDs for all session creation flows
-- [ ] Session IDs are filtering keys on shared bridges — always check sessionId match
-- [ ] Don't add to SessionServer.cs directly (2173 lines) — extract to handler classes
-- [ ] Remote /commands use remote resources (e.g., /claude on WSL runs Claude on WSL host)
+- Everything goes through `ISessionBridge`/`ISessionContext` — never bypass for "local-only".
+- Never branch on `IsRemote`/`IsLocal`; the transport abstraction handles it.
+- Filesystem/process features: add the SessionServer RPC **first**, then the thin proxy.
+- Correlation IDs on every session-creation flow — a null sessionId matches *everything*
+  (`.claude/rules/correlation-ids.md`).
+- Remote `/commands` use remote resources: `/claude` on a WSL workspace runs on that WSL host.
+- Concurrent runspace access is serialized via `Channel<Func<Task>>`.
+- Don't grow `SessionServer.cs` — extract handler classes (`.claude/rules/god-objects.md`).
 
-## Session Lifecycle
+## Lifecycle
 
 ```
-Create:
-  Frontend: send("createSession", { desktopId, correlationId })
-  -> TerminalExecutionHandler.HandleCreateSession()
-  -> SessionContextManager.RegisterLocalBridgeSession(sessionId)
-  -> bridge.SendRequestAsync("session.create", { sessionId })
-  -> SessionServer creates SessionManagerInstance (PowerShellHost + CWD + env)
-  -> Frontend receives "sessionCreated" with matching correlationId
-
-Execute:
-  Frontend: send("execute", { command, sessionId })
-  -> RemoteSessionContext.ExecuteAsync(command)
-  -> bridge: ps.execute -> PsRpcHandler -> SessionManagerInstance -> PowerShellHost
-  -> Streamed results: ps.output, ps.object, ps.error, ps.complete
-
-Detach/Reattach:
-  GUI disconnect -> session survives on server
-  GUI reconnect -> bridge re-established, sessions discoverable via session.list
+Create:   createSession {desktopId, correlationId} → TerminalExecutionHandler
+          → SessionContextManager.RegisterLocalBridgeSession → bridge session.create
+          → SessionManagerInstance (PowerShellHost + CWD + env)
+          → sessionCreated {correlationId}
+Execute:  execute {command, sessionId} → RemoteSessionContext.ExecuteAsync
+          → ps.execute → PsRpcHandler → SessionManagerInstance → PowerShellHost
+          → streamed ps.output / ps.object / ps.error / ps.complete
+Detach:   GUI disconnect → session survives; reconnect rediscovers via session.list
 ```
 
-## Environment Isolation
+Note `process:*` and `pty:*` are **separate id-spaces** with separate RPCs
+(`sm.reconcile` vs `session.list`) — don't cross them.
 
-Each SessionManagerInstance has an env overlay dictionary:
-- Base vars from PowerShell runspace (process-level, shared)
-- Overlay tracks per-session changes (two sessions in same process have independent env)
-- CWD tracked authoritatively per-session (updated after every command)
-- Shell config detected once at session creation (login shell, PATH, locale)
+## Environment isolation — PARTIAL, know the gap
 
-## Implementation Status
+Each `SessionManagerInstance` holds an `_envOverlay` (`:25`). CWD is tracked authoritatively
+per-session; shell config is detected once at creation.
 
-- **Done**: PTY sessions, file ops, git ops, AI sessions via bridge
-- **In progress**: LocalSessionBridge unifying local/remote paths
-- **Blocked**: Desktop layout persistence, execution history (waiting on LocalSessionBridge)
+- **API path (`ps.setEnvVar`) is isolated.** `PowerShellExecutionEngine.SetEnvironmentVariable`
+  deliberately does *not* call `Environment.SetEnvironmentVariable` (see the NOTEs at `:289`,
+  `:317`) — writes land in the per-session overlay.
+- **Raw `$env:FOO="a"` typed at the terminal is NOT isolated.** Runspaces in one daemon share
+  the process env block, so it leaks to other sessions and into every subsequently spawned
+  PTY. Open epic `01KY91YV3PV` (out-of-process PS host per session) is the fix.
 
-## Testing Requirements
+So do not claim "sessions have independent env" without qualifying which path. Any test
+proving isolation must drive the write through `ExecuteAsync`, not `ps.setEnvVar` — the API
+path passes while the real vector still leaks.
 
-- Multi-desktop tests required for all session features (test-multi-desktop rule)
-- Test session isolation: output from Desktop A must not appear in Desktop B
-- Test reconnection: session state survives bridge disconnect/reconnect
-- Test correlationId filtering: concurrent creates don't cross-contaminate
-- Backend must be restarted between large E2E test runs (70+ tests exhaust runspaces)
-- Build SessionServer.dll before E2E: `dotnet build src/BeagleTerm.SessionServer -o src/BeagleTerm/bin/Debug/net10.0/`
+## Testing
 
-## Common Pitfalls
-
-- Bypassing bridge for "local-only" operations — breaks when session runs remotely
-- Not filtering notifications by sessionId on shared bridges
-- Forgetting correlationId — null === null matches all concurrent creates
-- Adding state to GUI that should survive restarts — put it on session server
-- Concurrent runspace access — serialized via Channel<Func<Task>>
-- PowerShell runspaces share process-level env — use overlay dictionary
+- Multi-desktop tests for every session feature (`.claude/rules/test-multi-desktop.md`):
+  Desktop A's output must never appear in B.
+- Reconnect: state survives bridge disconnect/reconnect.
+- correlationId filtering: concurrent creates don't cross-contaminate.
+- **The fast gate excludes `.SessionServer.`** — a SessionServer isolation test "passing" the
+  gate may never have run. Run its filter explicitly and confirm a nonzero count.
+- Restart the backend between large E2E runs (runspace exhaustion).

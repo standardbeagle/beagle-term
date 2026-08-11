@@ -1,3 +1,120 @@
+# BeagleTerm
+
+Photino.NET desktop terminal. Svelte 5 frontend (`src/BeagleTerm.Frontend`), .NET backend
+(`src/BeagleTerm`), PowerShell SDK, and a session server (`src/BeagleTerm.SessionServer`)
+that runs locally or on a WSL/SSH host.
+
+## Commands
+
+```bash
+# Backend dev server (E2E target)
+PSHOME=$(dirname $(which pwsh)) dotnet run --project src/BeagleTerm/BeagleTerm.csproj \
+  -p:SkipFrontend=true -- --dev-server --port 5280
+
+# Frontend
+cd src/BeagleTerm.Frontend && pnpm dev      # :5273, proxies /ws -> :5280
+pnpm build && pnpm check                    # build; svelte-check
+
+# Fast unit gate — ~45s, ~2056 tests. The ONLY gate you should run per-change.
+dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj --no-build \
+  --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git."
+
+# E2E (from WSL; needs Docker SSH fixtures)
+bash tests/playwright/fixtures/ssh/setup.sh && cd tests/playwright && pnpm test
+```
+
+**The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
+`.Acp.`). A criterion "proven" by a filter that excludes its own tests is false assurance —
+run the specific filter too and confirm a nonzero count.
+
+## Architecture
+
+**Session server is the source of truth** (tmux model). It owns PTY sessions, AI chat,
+desktop layout, and execution history; they survive GUI death and reconnects. The GUI is a
+thin attach/detach client that owns no critical state. Remote `/commands` use remote
+resources — `/claude` on a WSL workspace runs the CLI on that WSL host.
+
+Migrated and server-owned today: PTY sessions, AI chat (`AiSessionManager`, `AiRpcHandler`,
+`CopilotRpcHandler`, `AcpRpcHandler`), desktop layout (`Services/Layout/LayoutService.cs` +
+`App/Handlers/LayoutHandler.cs`), execution history (`SmRpcHandler.sm.getHistory`).
+
+**Capability plane.** Features that read files or run processes belong here, not in the GUI.
+Recipe: DTO in `BeagleTerm.Capabilities` → handler in `SessionServer/Capabilities/` (owns run
+*and* parse) → thin proxy in `BeagleTerm/Capabilities/` → renderer. **Zero transport edits.**
+Handlers/proxies never name `LocalSessionBridge`/`WslConnection`/`WorkspaceConnection`, and
+feature code never branches on `IsRemote`/`IsLocal`. Enforced by
+`CapabilityBoundaryInvariantTests` in the fast gate.
+
+**Transports.** `WorkspaceConnection` (SSH, Tmds.Ssh) and `WslConnection` share
+`RemoteConnectionBase` (bridge/watchdog/verify) and `RemoteConnectionManagerBase`
+(reconnect/backoff/locks). SSH deliberately keeps a richer reconnect path than WSL via
+overridable hooks — base defaults encode the lean WSL behavior, so a missed hook degrades
+toward WSL rather than silently granting it SSH's events. Don't unify the asymmetries:
+verify budgets (SSH 5s / WSL 15s) and connect timeouts (SSH 120s / WSL 180s) differ on
+purpose.
+
+**Deploy topology.** FD (`linux-x64-fd`, needs .NET 10+) vs SC (`linux-x64`, self-contained).
+`ServerDeployment.IsDotNetCompatible` is the **sole** judge — never re-decide it elsewhere.
+`ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
+points for directory selection and the local hash.
+
+**WebSocket sends.** `WebSocketTransport` serializes per-client through a **bounded outbound
+`Channel<string>` drained by one writer task** — the only caller of `SendAsync`. `Send()`
+enqueues without blocking. This supersedes an earlier `SemaphoreSlim` approach; do not
+reintroduce it. The CLR allows one outstanding `SendAsync` per socket, and racing it
+silently drops messages (classically `ps.complete`).
+
+**PowerShell.** `PSHOME` must be set to `AppContext.BaseDirectory` before any SDK call. No
+`PublishSingleFile` (`PSSnapInReader` needs `Assembly.Location`).
+
+## Security requirements
+
+These are load-bearing, not style. The daemon runs with the connecting user's uid and is
+reachable over SSH-forwarded sockets, so an authenticated client is the threat model.
+
+1. **Contain paths at capability boundaries.** `GitRpcHandler.ResolveContainedChild` +
+   `EnsureHandleRemainsContained` is the reference implementation: per-segment reparse-point
+   checks *plus* a post-open `GetFinalPathNameByHandle` check to close the TOCTOU. Copy that
+   shape for any new file-touching capability.
+   **Known gap:** `FileRpcHandler.ResolveRemotePath` (`:151`) rejects only `..` segments and
+   then returns any *rooted* path verbatim (`:160`) with no reparse check — so the guard
+   stops nothing. Do not cite it as containment.
+2. **Validate bounds before allocating.** `file.serve` caps at 50 MB (`MaxFileServeBytes`).
+   **Known gap:** `file.read` (`:46`) is an uncapped `ReadAllTextAsync`, and
+   `ServerClient.ReadLineAsync` has no max line length — a newline-less frame grows until OOM.
+3. **Never leak internals in errors.** Public RPC errors are allowlisted; bridge errors are
+   sanitized at the GUI boundary. Return an allowlisted message, log the detail.
+4. **Never touch user/system SSH files.** Test fixtures write only to
+   `tests/playwright/.ssh-test-state/`; the app is pointed there via
+   `BEAGLETERM_SSH_KNOWN_HOSTS` (`SshPtyTransport.ApplyIsolatedKnownHosts`).
+5. **Never commit `packages.lock.json` RID churn.** A Windows restore/build strips the
+   `net10.0/linux-x64` sections from `BeagleTerm.Capabilities`, `.Core`, and `.Services`.
+   Committing that breaks remote SC deploy while every Windows build stays green.
+   `git checkout` those three after any solution-wide restore.
+
+Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
+snapshots, runs the Git/process-runner security suites).
+
+## Rules
+
+Non-obvious invariants live in `.claude/rules/`. Read the one that matches before editing:
+`tmux-architecture`, `session-bridge-first`, `capability` boundary (see above),
+`deployment-topology`, `event-subscriptions` (bare `+=` on singletons is CI-blocked),
+`flush-sync` (`$state` mutated in a WebSocket `on()` needs `flushSync`), `correlation-ids`
+(never match on a null sessionId), `single-source-of-truth`, `no-dom-state`,
+`uniform-pty-behavior`, `message-naming` (`domain:action`), `e2e-test-requirements`,
+`test-multi-desktop`, `port-configuration`, `god-objects`, `cleanup-on-destroy`,
+`svelte-component-patterns`.
+
+## Gotchas
+
+- Running app/daemon lock Debug DLLs (MSB3021/27) → `pwsh scripts/free-beagle-build-locks.ps1`.
+- Restarting the dev server does **not** reload the session server. Stop the daemon:
+  `dotnet src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll --stop-local`
+  (that flag is a SessionServer mode; running it on BeagleTerm.exe launches the GUI instead).
+- `ExecuteAsync_AddsToHistory` always fails locally (reads real PS history).
+- Frontend bundle >500KB Vite warning is pre-existing.
+
 <!-- agnt:begin (managed by `agnt run` — do not edit inside this block) -->
 agnt MCP server = browser superpowers for AI coding agents. Tools below live on the `agnt` MCP server. Call as MCP tools directly. NOT shell. NOT `agnt <tool>` CLI.
 

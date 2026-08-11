@@ -18,7 +18,7 @@ Widget 渲 PowerShell 物為互動 Svelte 組件。加之涉後端型、PowerShe
 
 ### 二、後端：錄於 PowerShellHost
 
-於 `src/BeagleTerm/PowerShell/PowerShellHost.cs`：
+於 `src/BeagleTerm.Core/PowerShell/PowerShellHost.cs`：
 
 - 加 `InjectXxxFunctions()` — 錄生此型之 PS cmdlet/函。
 - 加 `TryConvertXxxObject()` — 轉 PSObject 為定型物。

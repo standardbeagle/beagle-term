@@ -1,64 +1,79 @@
 # Transport Layer Domain Guide
 
-You are working on BeagleTerm's transport layer. Before making changes, review this checklist.
+Verified against source 2026-08-11.
 
-## Architecture Overview
+## Three planes
 
-Three transport planes:
-1. **Frontend <-> Backend**: `IMessageTransport` (PhotinoTransport for desktop, WebSocketTransport for dev)
-2. **Backend <-> Session Server**: `ISessionBridge` (JSON-RPC 2.0 over streams)
-3. **Remote Bootstrap**: WslConnection / WorkspaceConnection (deploy + daemon management)
+1. **Frontend ↔ Backend** — `IMessageTransport`: `PhotinoTransport` (desktop), `WebSocketTransport` (dev)
+2. **Backend ↔ Session Server** — `ISessionBridge`, JSON-RPC 2.0 over streams
+3. **Remote bootstrap** — `WslConnection` / `WorkspaceConnection`: deploy + daemon management
 
-## Key Files
+## Key files
 
-- `src/BeagleTerm/App/IMessageTransport.cs` — frontend transport interface
-- `src/BeagleTerm/App/WebSocketTransport.cs` — dev mode (per-client SemaphoreSlim for send serialization)
-- `src/BeagleTerm/App/PhotinoTransport.cs` — desktop mode (UI thread marshaling via Invoke)
-- `src/BeagleTerm/Pty/Transport/ISessionBridge.cs` — bridge interface
-- `src/BeagleTerm/Pty/Transport/SessionBridge.cs` — JSON-RPC protocol handler
-- `src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs` — local server process wrapper
-- `src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs` — SSH bootstrap + bridge
-- `src/BeagleTerm/Pty/Transport/WslConnection.cs` — WSL bootstrap + bridge
-- `src/BeagleTerm/Pty/Transport/TransportConfig.cs` — config parsing + SSH config resolution
-- `src/BeagleTerm.Core/Terminal/JsonRpcProtocol.cs` — serialization/parsing
-- `src/BeagleTerm.SessionServer/StdioBridge.cs` — --attach mode stdio relay
+- `App/IMessageTransport.cs`, `App/WebSocketTransport.cs`, `App/PhotinoTransport.cs`
+- `Pty/Transport/ISessionBridge.cs`, `SessionBridge.cs` (JSON-RPC), `LocalSessionBridge.cs`
+- `Pty/Transport/RemoteConnectionBase.cs` — shared bridge lifecycle for SSH + WSL
+- `Pty/Transport/RemoteConnectionManagerBase.cs` — shared reconnect/backoff/lock bookkeeping
+- `Pty/Transport/WorkspaceConnection.cs` (SSH), `WslConnection.cs` — transport-specific overrides only
+- `Pty/Transport/ConnectionDoctor.cs` — per-stage diagnostics; its message strings are the product
+- `Pty/Transport/TransportConfig.cs`, `BeagleTerm.Core/Terminal/JsonRpcProtocol.cs`
+- `BeagleTerm.SessionServer/StdioBridge.cs` — `--attach` stdio relay
 
-## Pre-Change Checklist
+## Invariants
 
-- [ ] Read the target file(s) before modifying
-- [ ] All operations go through ISessionBridge — never direct File/Process calls (session-bridge-first rule)
-- [ ] WebSocket sends MUST be serialized per-client via SemaphoreSlim (one outstanding SendAsync allowed)
-- [ ] Photino sends MUST marshal to UI thread via `_window.Invoke()`
-- [ ] SessionBridge notification handler exceptions are logged, never rethrown (don't break read loop)
-- [ ] All pending requests are failed with IOException on disconnect (FailAllPending pattern)
-- [ ] Use correlation IDs for any new session creation flows
-- [ ] Connection managers use per-host SemaphoreSlim for serialized connection creation
-- [ ] WorkspaceConnectionManager reconnects with exponential backoff (1s, 2s, 4s, 8s, 16s, 30s cap)
-- [ ] WslConnectionManager reconnects with fixed delays (500ms, 1000ms, 2000ms, 3 attempts max)
-- [ ] LocalSessionBridge does NOT auto-reconnect — failure is fatal
+- All operations go through `ISessionBridge` — no direct `File.*`/`Process.Start` in handlers.
+- **WebSocket sends: bounded `Channel<string>` + ONE writer task**, the only `SendAsync` caller.
+  Not a `SemaphoreSlim` — that approach was superseded and must not come back. Racing
+  `SendAsync` silently drops messages.
+- Photino sends marshal to the UI thread via `_window.Invoke()`.
+- Notification-handler exceptions are logged, never rethrown (rethrow kills the read loop).
+- All pending requests fail with `IOException` on disconnect (`FailAllPending`).
+- Filter notifications by sessionId on shared bridges, or sessions leak into each other.
+- New session-creation flows use correlation IDs (see `.claude/rules/correlation-ids.md`).
+- `LocalSessionBridge` does NOT auto-reconnect — failure is fatal.
 
-## Concurrency Patterns
+## Reconnect (shared, defined once)
 
-- `ConcurrentDictionary` for pending requests, connection caches, session registries
-- `SemaphoreSlim(1,1)` for send serialization and connection creation locks
-- `Volatile.Read` for lock-free fast paths on bridge references
-- `Interlocked` operations for disposal flags and request ID counters
-- `TaskCompletionSource` with `RunContinuationsAsynchronously` for request/response correlation
-- Cancellation registration on TCS for request timeout
+Both managers inherit exponential backoff from `RemoteConnectionManagerBase`:
+**1s, 2s, 4s, 8s, 16s, 30s cap; `MaxReconnectAttempts` = 30.** There is no fixed-delay or
+3-attempt path — if you read that somewhere, it is stale.
 
-## Testing Requirements
+**Do not unify these deliberate asymmetries.** Base hook defaults encode the lean WSL
+behavior; SSH overrides to keep its richer path (BeagleTrace emits, `BootstrapFailed`,
+`PasswordProvider`, publish-under-connect-lock race guard, per-attempt Failed→Reconnecting
+remap, `_reconnectCts`). A missed hook must degrade toward WSL, never silently grant WSL
+SSH's events.
 
-- Test both success and disconnect scenarios for SendRequestAsync
-- Test reconnection behavior (WorkspaceConnectionManager exponential backoff)
-- Test notification filtering by sessionId (prevents cross-session contamination)
-- Test stale socket cleanup in WSL/SSH probe scripts
-- Multi-desktop tests required for any session-related transport changes
-- Backend must be restarted between large E2E test runs (runspace exhaustion)
+| | SSH | WSL |
+|---|---|---|
+| Bridge verify timeout | 5s | 15s |
+| Connect timeout (`BEAGLE_CONNECT_TIMEOUT_SECONDS`) | 120s | 180s |
+| Connect-lock scope | held only to publish | held across the whole reconnect |
 
-## Common Pitfalls
+## Concurrency
 
-- Forgetting send serialization causes silently dropped messages (especially ps.complete)
-- Not filtering notifications by sessionId on shared bridges causes cross-session leaks
-- Calling SendAsync while another is outstanding throws on WebSocket
-- Reading from SSH RemoteProcess requires delegate-based SessionBridge constructor (not StreamReader)
-- Port 5280 can get stale HttpListener ACL on Windows — check port-configuration rule
+`ConcurrentDictionary` for pending requests/caches · `SemaphoreSlim(1,1)` for connection-creation
+locks · `Volatile.Read` for lock-free bridge reads · `Interlocked` for disposal flags and the
+`_disconnectRaised` latch · `TaskCompletionSource` with `RunContinuationsAsynchronously`.
+
+The disconnect latch is armed **per-bridge, immediately before `StartReading()`** — not at
+`ConnectAsync` entry. `RemoteConnectionBase.WireBridge()` owns that ordering; keep it there so
+neither subclass can drift.
+
+## Testing
+
+- Success **and** disconnect paths for `SendRequestAsync`.
+- Reconnect: both transports, plus SSH's `BootstrapFailed` and per-attempt remap.
+- Notification filtering by sessionId; stale-socket cleanup in the probe scripts.
+- Multi-desktop tests for any session-related change (`.claude/rules/test-multi-desktop.md`).
+- `ConnectionTimeoutTests` lives under `.Integration.` and is **excluded from the fast gate** —
+  run `--filter "FullyQualifiedName~ConnectionTimeoutTests"` explicitly.
+- Restart the backend between large E2E runs (runspace exhaustion).
+
+## Pitfalls
+
+- Port 5280 can hold a stale HttpListener ACL on Windows — see `.claude/rules/port-configuration.md`.
+- Reading from an SSH `RemoteProcess` needs the delegate-based `SessionBridge` ctor, not `StreamReader`.
+- Bare `+=` on a singleton publisher is CI-blocked (`.claude/rules/event-subscriptions.md`). Per-connection
+  publishers subscribed by the singleton manager are the *safe* direction and are allowlisted —
+  do not "migrate" those to the tracker, which would leak one entry per reconnect.

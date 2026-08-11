@@ -17,10 +17,11 @@ paths:
 - 新特性涉檔或執程。先立 RPC 於 SessionServer。後經橋召。
 - GUI `MessageRouter` 唯分發訊於 handler。handler 用 `ISessionContext`。經橋而透。
 
-## 遷狀
+## 遷狀（2026-08-11 覈）
 
-- 成：讀寫檔、視檔供、git 操作、傳輸、PTY 會話、AI 會話。
-- 未：桌布局存、執行史。
+- 成：讀寫檔、視檔供、git 操作、傳輸、PTY 會話、AI 會話、**桌布局**（`Services/Layout/LayoutService.cs`
+  ＋ `App/Handlers/LayoutHandler.cs`；`DesktopHandler` 已刪）、**執行史**（`SmRpcHandler.sm.getHistory`）。
+- 未：無。此遷已竟。
 
 ## 何以
 
