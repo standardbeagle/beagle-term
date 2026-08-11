@@ -173,12 +173,14 @@ internal sealed class ConnectionDoctor
         }
 
         // 3. .NET runtime
-        bool hasDotnet;
+        // "MISSING" is what the probe itself echoes when dotnet is absent, so a failed check
+        // falls through to the same (self-contained) selection as a host without dotnet.
+        var dotnetVersion = "MISSING";
         try
         {
-            var dotnetVersion = (await RunSshAsync(client,
+            dotnetVersion = (await RunSshAsync(client,
                 "dotnet --version 2>/dev/null || echo MISSING", ct)).Trim();
-            hasDotnet = Utilities.ServerDeployment.IsDotNetCompatible(dotnetVersion);
+            var hasDotnet = Utilities.ServerDeployment.IsDotNetCompatible(dotnetVersion);
             if (hasDotnet)
             {
                 Report(new DiagnosticResult("dotnet", DiagnosticStatus.Ok,
@@ -201,7 +203,7 @@ internal sealed class ConnectionDoctor
         }
         catch (Exception ex)
         {
-            hasDotnet = false;
+            dotnetVersion = "MISSING";
             Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
                 $"Could not check .NET runtime: {ex.Message}"));
         }
@@ -209,12 +211,8 @@ internal sealed class ConnectionDoctor
         // 4. Server deployed
         try
         {
-            var fdDir = hasDotnet
-                ? Utilities.ServerDeployment.FindEmbeddedServerDir(remoteRid!, frameworkDependent: true)
-                : null;
-            var useFd = fdDir is not null;
-            var embeddedDir = fdDir
-                ?? Utilities.ServerDeployment.FindEmbeddedServerDir(remoteRid!);
+            var (embeddedDir, useFd) =
+                Utilities.ServerDeployment.SelectEmbeddedServer(remoteRid!, dotnetVersion);
 
             var home = (await RunSshAsync(client, "echo $HOME", ct)).Trim();
             var remoteDir = $"{home}/{RemoteServerDir}";
@@ -228,7 +226,9 @@ internal sealed class ConnectionDoctor
                 var embeddedDll = Path.Combine(embeddedDir, "BeagleTerm.SessionServer.dll");
                 if (File.Exists(embeddedDll))
                 {
-                    var localHash = ServerVersionHash.Compute(embeddedDll);
+                    // Same resolver the connect path uses (.hash sidecar, then recompute) — the
+                    // doctor must predict what the connection will do, not second-guess it.
+                    var localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(remoteRid!, useFd);
                     if (remoteHash == localHash)
                     {
                         Report(new DiagnosticResult("deploy", DiagnosticStatus.Ok,
@@ -412,12 +412,8 @@ internal sealed class ConnectionDoctor
 
             var dotnetVersion = (await RunWslCmdAsync(config.Distro,
                 "dotnet --version 2>/dev/null || echo MISSING", ct)).Trim();
-            var hasDotnet = Utilities.ServerDeployment.IsDotNetCompatible(dotnetVersion);
-            var useFd = hasDotnet &&
-                Utilities.ServerDeployment.FindEmbeddedServerDir(targetRid, frameworkDependent: true) != null;
-            var embeddedDir = useFd
-                ? Utilities.ServerDeployment.FindEmbeddedServerDir(targetRid, frameworkDependent: true)
-                : Utilities.ServerDeployment.FindEmbeddedServerDir(targetRid);
+            var (embeddedDir, useFd) =
+                Utilities.ServerDeployment.SelectEmbeddedServer(targetRid, dotnetVersion);
 
             var versionFile = $"~/{RemoteServerDir}/" + (useFd ? ".version-fd" : ".version");
             var remoteHash = (await RunWslCmdAsync(config.Distro,
@@ -428,7 +424,8 @@ internal sealed class ConnectionDoctor
                 var embeddedDll = Path.Combine(embeddedDir, "BeagleTerm.SessionServer.dll");
                 if (File.Exists(embeddedDll))
                 {
-                    var localHash = ServerVersionHash.Compute(embeddedDll);
+                    // Same resolver the connect path uses (.hash sidecar, then recompute).
+                    var localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(targetRid, useFd);
                     if (remoteHash == localHash)
                     {
                         Report(new DiagnosticResult("deploy", DiagnosticStatus.Ok,

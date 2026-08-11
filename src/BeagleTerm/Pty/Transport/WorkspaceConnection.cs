@@ -421,14 +421,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         _dotnetPath = probe.DotnetPath;
 
         // Prefer a smaller framework-dependent build when .NET >= 10 is on the remote PATH.
-        var fdDir = Utilities.ServerDeployment.IsDotNetCompatible(probe.DotnetVersion)
-            ? Utilities.ServerDeployment.FindEmbeddedServerDir(_remoteRid, frameworkDependent: true)
-            : null;
-        _useFd = fdDir is not null;
-        var useFd = _useFd;
-        var embeddedDir = useFd
-            ? fdDir
-            : Utilities.ServerDeployment.FindEmbeddedServerDir(_remoteRid);
+        var (embeddedDir, useFd) =
+            Utilities.ServerDeployment.SelectEmbeddedServer(_remoteRid, probe.DotnetVersion);
+        _useFd = useFd;
 
         var remoteDir = $"{probe.Home}/{RemoteServerDir}";
         var versionFile = $"{remoteDir}/" + (useFd ? ".version-fd" : ".version");
@@ -437,8 +432,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         string? localHash = null;
         if (embeddedDir is not null)
         {
-            localHash = Utilities.ServerDeployment.ReadEmbeddedVersionHash(_remoteRid, useFd)
-                ?? Utilities.ServerDeployment.ComputeHashFallback(_remoteRid, useFd);
+            localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(_remoteRid, useFd);
         }
 
         // Check if deploy is needed

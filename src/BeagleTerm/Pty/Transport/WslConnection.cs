@@ -332,13 +332,8 @@ internal sealed class WslConnection : RemoteConnectionBase
         };
 
         // Decide build type: framework-dependent if dotnet >= 10 and FD binaries exist
-        var fdDir = Utilities.ServerDeployment.IsDotNetCompatible(probe.DotnetVersion)
-            ? Utilities.ServerDeployment.FindEmbeddedServerDir(targetRid, frameworkDependent: true)
-            : null;
-        var useFd = fdDir is not null;
-        var embeddedDir = useFd
-            ? fdDir
-            : Utilities.ServerDeployment.FindEmbeddedServerDir(targetRid);
+        var (embeddedDir, useFd) =
+            Utilities.ServerDeployment.SelectEmbeddedServer(targetRid, probe.DotnetVersion);
 
         _useFdInvocation = useFd;
         _dotnetPath = probe.DotnetPath;
@@ -350,8 +345,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         string? localHash = null;
         if (embeddedDir is not null)
         {
-            localHash = Utilities.ServerDeployment.ReadEmbeddedVersionHash(targetRid, useFd)
-                ?? Utilities.ServerDeployment.ComputeHashFallback(targetRid, useFd);
+            localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(targetRid, useFd);
         }
 
         // Check if deploy is needed
