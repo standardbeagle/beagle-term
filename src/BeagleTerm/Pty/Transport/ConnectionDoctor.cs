@@ -38,6 +38,65 @@ internal sealed class ConnectionDoctor
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// Resolves the per-user daemon runtime dir ($_BD). Same resolution the connect path uses in
+    /// <see cref="WorkspaceConnection"/>/<see cref="WslConnection"/>; those additionally clean up
+    /// what they find, whereas the doctor only reports, so the scripts diverge after this prefix.
+    /// </summary>
+    private const string RuntimeDirPrefix =
+        "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
+        "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; ";
+
+    /// <summary>Runtime dir plus the daemon socket path ($SOCK).</summary>
+    private const string SocketPathPrefix =
+        RuntimeDirPrefix + "SOCK=\"$_BD/session-server.sock\"; ";
+
+    /// <summary>
+    /// Single socket/PID staleness probe. Emits <c>RUNNING:&lt;pid&gt;</c>, <c>STALE</c>
+    /// (socket present but no live owning PID) or <c>STOPPED</c>. Shared by the SSH and WSL
+    /// daemon stages so there is exactly one copy of the check.
+    /// </summary>
+    internal const string DaemonStatusScript =
+        SocketPathPrefix +
+        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "if [ -S \"$SOCK\" ]; then " +
+        "  if [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then " +
+        "    echo \"RUNNING:$_PID\"; " +
+        "  else echo STALE; fi; " +
+        "else echo STOPPED; fi";
+
+    /// <summary>Removes the daemon socket + PID file. Shared by the SSH and WSL clean-socket fixes.</summary>
+    internal const string CleanSocketScript =
+        RuntimeDirPrefix +
+        "rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\"";
+
+    /// <summary>
+    /// Maps <see cref="DaemonStatusScript"/> output to the "daemon" diagnostic.
+    /// The Stage/Message/Fix/FixAction strings are the doctor's product — keep them verbatim.
+    /// </summary>
+    internal static DiagnosticResult InterpretDaemonStatus(string daemonCheck)
+    {
+        if (daemonCheck.StartsWith("RUNNING:"))
+        {
+            var pid = daemonCheck["RUNNING:".Length..];
+            return new DiagnosticResult("daemon", DiagnosticStatus.Ok,
+                $"Daemon running (PID {pid})");
+        }
+
+        if (daemonCheck == "STALE")
+        {
+            return new DiagnosticResult("daemon", DiagnosticStatus.Warning,
+                "Stale socket found (daemon crashed); socket needs cleanup",
+                "Clean stale socket and restart daemon",
+                "clean-socket");
+        }
+
+        return new DiagnosticResult("daemon", DiagnosticStatus.Warning,
+            "Daemon not running",
+            "Start daemon (will happen automatically on next connect)",
+            "restart-daemon");
+    }
+
+    /// <summary>
     /// Run all diagnostic checks for a workspace (SSH) connection.
     /// Results are reported incrementally via <paramref name="progress"/>.
     /// Returns the complete list when done.
@@ -222,37 +281,8 @@ internal sealed class ConnectionDoctor
         // 5. Daemon status
         try
         {
-            var daemonCheck = (await RunSshAsync(client,
-                "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-                "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-                "SOCK=\"$_BD/session-server.sock\"; " +
-                "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-                "if [ -S \"$SOCK\" ]; then " +
-                "  if [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then " +
-                "    echo \"RUNNING:$_PID\"; " +
-                "  else echo STALE; fi; " +
-                "else echo STOPPED; fi", ct)).Trim();
-
-            if (daemonCheck.StartsWith("RUNNING:"))
-            {
-                var pid = daemonCheck["RUNNING:".Length..];
-                Report(new DiagnosticResult("daemon", DiagnosticStatus.Ok,
-                    $"Daemon running (PID {pid})"));
-            }
-            else if (daemonCheck == "STALE")
-            {
-                Report(new DiagnosticResult("daemon", DiagnosticStatus.Warning,
-                    "Stale socket found (daemon crashed); socket needs cleanup",
-                    "Clean stale socket and restart daemon",
-                    "clean-socket"));
-            }
-            else
-            {
-                Report(new DiagnosticResult("daemon", DiagnosticStatus.Warning,
-                    "Daemon not running",
-                    "Start daemon (will happen automatically on next connect)",
-                    "restart-daemon"));
-            }
+            var daemonCheck = (await RunSshAsync(client, DaemonStatusScript, ct)).Trim();
+            Report(InterpretDaemonStatus(daemonCheck));
         }
         catch (Exception ex)
         {
@@ -449,37 +479,8 @@ internal sealed class ConnectionDoctor
         // 4. Daemon status
         try
         {
-            var daemonCheck = (await RunWslCmdAsync(config.Distro,
-                "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-                "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-                "SOCK=\"$_BD/session-server.sock\"; " +
-                "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-                "if [ -S \"$SOCK\" ]; then " +
-                "  if [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then " +
-                "    echo \"RUNNING:$_PID\"; " +
-                "  else echo STALE; fi; " +
-                "else echo STOPPED; fi", ct)).Trim();
-
-            if (daemonCheck.StartsWith("RUNNING:"))
-            {
-                var pid = daemonCheck["RUNNING:".Length..];
-                Report(new DiagnosticResult("daemon", DiagnosticStatus.Ok,
-                    $"Daemon running (PID {pid})"));
-            }
-            else if (daemonCheck == "STALE")
-            {
-                Report(new DiagnosticResult("daemon", DiagnosticStatus.Warning,
-                    "Stale socket found (daemon crashed); socket needs cleanup",
-                    "Clean stale socket and restart daemon",
-                    "clean-socket"));
-            }
-            else
-            {
-                Report(new DiagnosticResult("daemon", DiagnosticStatus.Warning,
-                    "Daemon not running",
-                    "Start daemon (will happen automatically on next connect)",
-                    "restart-daemon"));
-            }
+            var daemonCheck = (await RunWslCmdAsync(config.Distro, DaemonStatusScript, ct)).Trim();
+            Report(InterpretDaemonStatus(daemonCheck));
         }
         catch (Exception ex)
         {
@@ -619,10 +620,7 @@ internal sealed class ConnectionDoctor
             client = new SshClient(settings);
             await client.ConnectAsync(ct);
 
-            await RunSshAsync(client,
-                "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-                "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-                "rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\"", ct);
+            await RunSshAsync(client, CleanSocketScript, ct);
 
             return new DiagnosticResult("fix", DiagnosticStatus.Ok,
                 "Stale socket cleaned. Reconnect to start a fresh daemon.");
@@ -681,10 +679,7 @@ internal sealed class ConnectionDoctor
     {
         try
         {
-            await RunWslCmdAsync(config.Distro,
-                "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-                "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-                "rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\"", ct);
+            await RunWslCmdAsync(config.Distro, CleanSocketScript, ct);
 
             return new DiagnosticResult("fix", DiagnosticStatus.Ok,
                 "Stale socket cleaned. Reconnect to start a fresh daemon.");
