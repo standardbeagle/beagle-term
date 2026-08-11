@@ -7,6 +7,7 @@
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { createPtyInstance, calculateDimensions } from '$lib/utils/pty-setup';
   import { createTerminalOutputBatcher } from '$lib/utils/terminal-output-batcher';
+  import { perfInputSent, perfOutputReceived } from '$lib/perf/perf';
 
   // Import xterm.js CSS
   import '@xterm/xterm/css/xterm.css';
@@ -227,6 +228,9 @@
       handleSessionReady();
 
       unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
+        // Scored at arrival, before the batcher: "fe.pty.echo" is wire latency and
+        // "fe.pty.batchDelay" is the coalescing cost, so the two stay separable.
+        perfOutputReceived(payload.processId);
         outputBatcher.enqueue(data);
       });
 
@@ -251,6 +255,7 @@
 
     terminal.onData((data: string) => {
       if (processId) {
+        perfInputSent(processId);
         processStore.sendInput(processId, data, sessionManagerId);
       }
     });

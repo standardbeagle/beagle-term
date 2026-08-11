@@ -27,6 +27,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { processStore } from '$lib/stores/process.svelte';
   import { on } from '$lib/stores/messages';
+  import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
 
@@ -289,9 +290,16 @@
 
     function writeOutputData(data: Uint8Array) {
       if (!pty) return;
+      // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
+      // tail of), "paint" is xterm's write callback — the first moment the character is
+      // actually on screen. The gap between them is frontend render cost.
+      const arrivedAt = perfEnabled() ? performance.now() : 0;
+      const sid = processId ?? '';
+      perfOutputReceived(sid);
       pendingWrites++;
       pty.terminal.write(data, () => {
         pendingWrites--;
+        if (perfEnabled()) perfEchoPainted(sid, arrivedAt);
         const buf = pty!.terminal.buffer.active;
         const pos = buf.baseY + buf.cursorY;
         if (pos > maxCursorY) maxCursorY = pos;
@@ -399,6 +407,9 @@
     pty.terminal.onData((data: string) => {
       if (exited) return;
       if (processId) {
+        // Stamp before the send so "fe.pty.echo" covers the whole round trip the user
+        // feels: serialize → socket → backend → transport → shell → echo back → paint.
+        perfInputSent(processId);
         processStore.sendInput(processId, data, sessionManagerId);
       }
     });

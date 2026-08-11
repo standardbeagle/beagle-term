@@ -31,7 +31,10 @@ public static class BeagleTrace
         Bridge    = 1 << 2,
         Auth      = 1 << 3,
         Transport = 1 << 4,
-        All       = Routing | Pty | Bridge | Auth | Transport,
+        // Gates PerfTrace, which records latency spans to an in-memory ring rather than
+        // this class's JSONL file — see PerfTrace for why the file path is unusable there.
+        Perf      = 1 << 5,
+        All       = Routing | Pty | Bridge | Auth | Transport | Perf,
     }
 
     private const string EnvVar = "BEAGLE_TRACE";
@@ -87,12 +90,13 @@ public static class BeagleTrace
 
         // Build once; list is tiny (<=5). Do NOT include Category.All or Category.None —
         // the wire format is the set of atomic categories that are on.
-        var list = new List<string>(5);
+        var list = new List<string>(6);
         if ((mask & Category.Routing)   != 0) list.Add("routing");
         if ((mask & Category.Pty)       != 0) list.Add("pty");
         if ((mask & Category.Bridge)    != 0) list.Add("bridge");
         if ((mask & Category.Auth)      != 0) list.Add("auth");
         if ((mask & Category.Transport) != 0) list.Add("transport");
+        if ((mask & Category.Perf)      != 0) list.Add("perf");
         return list;
     }
 

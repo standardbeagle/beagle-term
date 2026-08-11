@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.App;
+using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Pty.Transport;
@@ -117,7 +118,24 @@ internal sealed class SessionBridge : ISessionBridge
             using var registration = effectiveCt.Register(() => tcs.TrySetCanceled(effectiveCt));
 
             var line = JsonRpcProtocol.SerializeRequest(id, method, @params);
+
+            // Split the round-trip into write and wait so a slow transport is distinguishable
+            // from a slow peer: "rpc.write" is our own serialize + write-lock + socket cost,
+            // "rpc.wait" is time spent waiting on the daemon. Same op names for every
+            // transport, so local/WSL/SSH numbers are directly comparable.
+            var startTicks = PerfTrace.Now();
             await WriteLineSerializedAsync(line, effectiveCt);
+            if (PerfTrace.IsEnabled)
+            {
+                PerfTrace.RecordSince("rpc.write", startTicks, method);
+                var waitStart = PerfTrace.Now();
+                try { return await tcs.Task; }
+                finally
+                {
+                    PerfTrace.RecordSince("rpc.wait", waitStart, method);
+                    PerfTrace.RecordSince("rpc.total", startTicks, method);
+                }
+            }
 
             return await tcs.Task;
         }
@@ -146,9 +164,15 @@ internal sealed class SessionBridge : ISessionBridge
 
     private async Task WriteLineSerializedAsync(string line, CancellationToken ct)
     {
+        // Every request, notification, PTY keystroke and health probe on this bridge funnels
+        // through _writeLock. Time spent queued behind another writer is indistinguishable
+        // from network latency at the caller, so it is measured on its own.
+        var lockStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
         await _writeLock.WaitAsync(ct);
+        if (PerfTrace.IsEnabled) PerfTrace.RecordSince("rpc.writelock", lockStart, _hostDisplay);
         try
         {
+            using var _perf = PerfTrace.Span("rpc.socketwrite", _hostDisplay);
             await _writeLine(line, ct);
         }
         finally
@@ -197,16 +221,22 @@ internal sealed class SessionBridge : ISessionBridge
                 // Any line proves the daemon is alive — stamp activity for the health watchdog.
                 LastActivityUtc = DateTime.UtcNow;
 
-                // Try as response first (has "id" + "result"/"error")
+                // Try as response first (has "id" + "result"/"error"). Note every
+                // notification pays this failed parse before the request parse below —
+                // "bridge.parse" measures the combined cost on the PTY echo path.
+                var parseStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
                 var response = JsonRpcProtocol.TryParseResponse(line);
                 if (response is not null)
                 {
+                    if (PerfTrace.IsEnabled) PerfTrace.RecordSince("bridge.parse", parseStart, "response");
                     DispatchResponse(response);
                     continue;
                 }
 
                 // Try as notification/request (has "method")
                 var request = JsonRpcProtocol.TryParseRequest(line);
+                if (PerfTrace.IsEnabled)
+                    PerfTrace.RecordSince("bridge.parse", parseStart, request?.Method ?? "unparseable");
                 if (request is not null)
                 {
                     if (request.Method is "output" or "ps.output")
@@ -221,6 +251,10 @@ internal sealed class SessionBridge : ISessionBridge
                     }
                     try
                     {
+                        // Notification fan-out runs inline on the read loop, so a slow
+                        // subscriber stalls every subsequent frame from this bridge —
+                        // including the next chunk of PTY echo. Measured per method.
+                        using var _perf = PerfTrace.Span("bridge.notify", request.Method);
                         NotificationReceived?.Invoke(this,
                             new WorkspaceNotificationEventArgs(request.Method, request.Params));
                     }

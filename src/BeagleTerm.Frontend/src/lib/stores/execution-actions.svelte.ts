@@ -4,6 +4,12 @@
  */
 import { flushSync } from 'svelte';
 import { send, on } from '$lib/stores/messages';
+import {
+  perfCommandSubmitted,
+  perfCommandStarted,
+  perfCommandFirstOutput,
+  perfCommandComplete,
+} from '$lib/perf/perf';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import type { OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
@@ -73,6 +79,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       throw new Error(`Process ${foregroundProcessId} has no sessionManagerId — cannot execute`);
     }
 
+    perfCommandSubmitted();
     send('sm:exec', {
       sessionManagerId: proc.sessionManagerId,
       command: trimmed,
@@ -362,6 +369,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     unsubs.push(
       on<TerminalStartedPayload>('terminal:started', (payload) => {
         const { executionId, command, sessionId } = payload;
+        perfCommandStarted(executionId);
         const match = ctx.findProcessBySessionId(sessionId);
         if (!match) return;
 
@@ -411,6 +419,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<TerminalOutputPayload>('terminal:output', (payload) => {
+        perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
         bufferOutput(processId, payload.executionId, [
@@ -421,6 +430,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<TerminalObjectsPayload>('terminal:objects', (payload) => {
+        perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
         const items: TerminalOutput[] = payload.objects.map((obj) => ({ type: 'object' as const, data: obj }));
@@ -440,6 +450,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<TerminalCompletePayload>('terminal:complete', (payload) => {
+        perfCommandComplete(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
 
@@ -495,6 +506,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     unsubs.push(
       on<SmExecStartedPayload>('sm:exec:started', (payload) => {
         const { sessionId, executionId, clientExecutionId } = payload;
+        perfCommandStarted(executionId);
 
         // Prefer direct lookup via the client-assigned pending id for precise routing.
         // Fall back to sessionManagerId lookup for older backends that don't echo clientExecutionId.
@@ -554,6 +566,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     // sm:* handlers — route session-manager execution output to the same pipeline
     unsubs.push(
       on<SmOutputPayload>('sm:output', (payload) => {
+        perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
         bufferOutput(processId, payload.executionId, [
@@ -564,6 +577,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<SmObjectPayload>('sm:object', (payload) => {
+        perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
         bufferOutput(processId, payload.executionId, [
@@ -584,6 +598,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<SmCompletePayload>('sm:complete', (payload) => {
+        perfCommandComplete(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
 

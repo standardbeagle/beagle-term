@@ -206,6 +206,8 @@ public sealed class MessageRouter : IDisposable
 
             new ConfigHandler(_dispatcher.Sender),
 
+            new PerfMessageHandler(_dispatcher.Sender),
+
             _portForwardHandler = new PortForwardMessageHandler(
                 _dispatcher.Sender, _sessionTransportRegistry, WorkspaceConnectionManager.Default,
                 new SessionStoreForwardPolicyStore(_services.SessionStore)),

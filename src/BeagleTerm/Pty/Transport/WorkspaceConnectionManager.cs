@@ -475,12 +475,17 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
                         stageMessage: report.Message));
             });
 
+            // Times each named bootstrap stage (ssh:auth, bridge:connect, bootstrap:deploy, …).
+            // Wrapping here covers every workspace connect path, since SmHandler and
+            // WorkspaceMessageHandler both funnel their progress reporters through this method.
+            var timedProgress = PerfStageTimer.Wrap(connectProgress, key);
+
             try
             {
                 await ConnectionTimeout.RunWithDeadlineAsync(
                     connectionKey: key,
                     deadline: ConnectTimeout,
-                    bootstrap: c => connection.ConnectAsync(c, connectProgress),
+                    bootstrap: c => connection.ConnectAsync(c, timedProgress),
                     onState: e =>
                     {
                         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Transport))
@@ -512,6 +517,9 @@ public sealed class WorkspaceConnectionManager : ISessionBridgeManager, IDisposa
             }
             finally
             {
+                // Closes the final stage and records connect.total, for successes and
+                // failures alike — a slow failure is as interesting as a slow success.
+                PerfStageTimer.DisposeIfTimer(timedProgress);
                 _inProgressCts.TryRemove(key, out _);
             }
         }

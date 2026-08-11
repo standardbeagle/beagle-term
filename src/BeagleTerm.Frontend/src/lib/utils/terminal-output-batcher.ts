@@ -1,3 +1,5 @@
+import { perfEnabled, perfMark } from '$lib/perf/perf';
+
 export interface TerminalOutputBatcher {
   enqueue(data: Uint8Array): void;
   flush(): void;
@@ -13,10 +15,16 @@ export function createTerminalOutputBatcher(
   let byteLength = 0;
   let frameId: number | null = null;
   let disposed = false;
+  // Arrival time of the first chunk in the current batch. Coalescing to a frame trades
+  // latency for throughput, and that trade is invisible at the call site — "pty.batch.delay"
+  // makes it measurable. NOTE: in a backgrounded tab rAF never fires, so this delay grows
+  // unbounded until something calls flush().
+  let batchStartedAt = 0;
 
   function writeQueued(): void {
     frameId = null;
     if (disposed || byteLength === 0) return;
+    if (perfEnabled()) perfMark('fe.pty.batchDelay', performance.now() - batchStartedAt);
 
     const output = new Uint8Array(byteLength);
     let offset = 0;
@@ -32,6 +40,7 @@ export function createTerminalOutputBatcher(
   return {
     enqueue(data) {
       if (disposed || data.byteLength === 0) return;
+      if (chunks.length === 0 && perfEnabled()) batchStartedAt = performance.now();
       chunks.push(data);
       byteLength += data.byteLength;
       frameId ??= requestFrame(writeQueued);

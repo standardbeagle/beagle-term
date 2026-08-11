@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.App.Handlers;
+using BeagleTerm.Services.Diagnostics;
 
 namespace BeagleTerm.App;
 
@@ -57,6 +58,17 @@ internal sealed class MessageDispatcher : IDisposable
     /// </summary>
     public void HandleMessage(string message)
     {
+        // Runs on the transport read thread, so everything here is head-of-line for every
+        // later message — including the next keystroke.
+        //
+        // Two spans, because they have very different causes:
+        //   msg.parse    — JSON parse + payload clone only.
+        //   msg.dispatch — parse PLUS however far HandleMessageAsync gets synchronously.
+        //     Despite being invoked fire-and-forget, an async method runs on the CALLING
+        //     thread until its first genuine await, so a handler that does synchronous work
+        //     (or whose awaits all complete synchronously) blocks this loop for its full
+        //     duration. A large gap between these two spans is that blocking.
+        var dispatchStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
         string? requestId = null;
         try
         {
@@ -80,6 +92,9 @@ internal sealed class MessageDispatcher : IDisposable
                 ? payloadElement.Clone()
                 : default;
 
+            // Parse is done; everything after this is the synchronous prefix of the handler.
+            if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.parse", dispatchStart, type);
+
             // Fire-and-forget: handlers run concurrently so a slow one (e.g. a 120s
             // workspace:connect that awaits the bridge) doesn't block unrelated input.
             // Per-stream ordering (PTY input/resize) is enforced downstream by the
@@ -90,10 +105,18 @@ internal sealed class MessageDispatcher : IDisposable
         {
             SendError($"Invalid JSON: {ex.Message}", "invalid_json", requestId);
         }
+        finally
+        {
+            if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.dispatch", dispatchStart);
+        }
     }
 
     private async Task HandleMessageAsync(string type, JsonElement payload, string? requestId)
     {
+        // Backend-side service time for this message, keyed by type. This is the single
+        // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
+        // execute, workspace:connect) on every transport.
+        using var _perf = PerfTrace.Span("msg.in", type);
         try
         {
             // Log execution-related messages for diagnostics. Exclude pty:input: it fires

@@ -91,12 +91,16 @@ internal sealed class WslConnectionManager : ISessionBridgeManager, IDisposable
             using var inProgressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             _inProgressCts[key] = inProgressCts;
 
+            // Times each named bootstrap stage (wsl:start, wsl:probe, wsl:deploy, wsl:bridge)
+            // using the same op names as the SSH path, so the two are directly comparable.
+            var timedProgress = PerfStageTimer.Wrap(progress, key);
+
             try
             {
                 await ConnectionTimeout.RunWithDeadlineAsync(
                     connectionKey: key,
                     deadline: ConnectTimeout,
-                    bootstrap: c => connection.ConnectAsync(c, progress),
+                    bootstrap: c => connection.ConnectAsync(c, timedProgress),
                     onState: e => ConnectionStateChanged?.Invoke(this, e),
                     ct: inProgressCts.Token).ConfigureAwait(false);
 
@@ -105,6 +109,7 @@ internal sealed class WslConnectionManager : ISessionBridgeManager, IDisposable
             }
             finally
             {
+                PerfStageTimer.DisposeIfTimer(timedProgress);
                 _inProgressCts.TryRemove(key, out _);
             }
         }

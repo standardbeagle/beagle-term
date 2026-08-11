@@ -1,5 +1,6 @@
 import type { Message } from '$lib/types';
 import type { DatabaseRequestMap, DatabaseResponseMap } from '$lib/types/database';
+import { installPerfGlobal, perfEnabled, perfMark, setPerfEnabled } from '$lib/perf/perf';
 
 type MessageHandler = (payload: unknown) => void;
 
@@ -22,6 +23,7 @@ const KNOWN_TRACE_CATEGORIES = new Set([
   'bridge',
   'auth',
   'transport',
+  'perf',
 ]);
 
 function loadLocalStorageTraceOverride(): string[] {
@@ -47,6 +49,9 @@ function updateTraceCategories(backendCategories: string[]): void {
   for (const cat of loadLocalStorageTraceOverride()) {
     enabledTraceCategories.add(cat);
   }
+  // Perf recording follows the same gate as the other categories, so a harness only has
+  // to set BEAGLE_TRACE=perf on the backend to arm both halves of the measurement.
+  setPerfEnabled(enabledTraceCategories.has('perf'));
 }
 
 /**
@@ -283,6 +288,9 @@ class MessageBridge {
 
       const handlers = this.handlers.get(message.type);
       if (handlers) {
+        // Handler fan-out is synchronous on the socket callback, so a slow subscriber
+        // delays every later frame — including PTY echo. Mirrors backend "msg.in".
+        const t0 = perfEnabled() ? performance.now() : 0;
         handlers.forEach((handler) => {
           try {
             handler(message.payload);
@@ -290,6 +298,7 @@ class MessageBridge {
             console.error(`Error in handler for ${message.type}:`, err);
           }
         });
+        if (perfEnabled()) perfMark('fe.msg.in', performance.now() - t0, message.type);
       }
     } catch (err) {
       console.error('Failed to parse message:', err, data);
@@ -315,6 +324,9 @@ class MessageBridge {
    * Send a message to the C# backend
    */
   send<T>(type: string, payload: T) {
+    // Serialize + transport-handoff cost. On the typing path this runs per keystroke,
+    // so it is a direct component of input latency. Mirrors backend "msg.out".
+    const t0 = perfEnabled() ? performance.now() : 0;
     const message: Message<T> = { type, payload };
     const json = JSON.stringify(message);
 
@@ -345,11 +357,18 @@ class MessageBridge {
       // Queue so the message survives to the next connect instead of being lost.
       this.enqueuePending(json, type);
     }
+
+    if (perfEnabled()) perfMark('fe.msg.out', performance.now() - t0, type);
   }
 }
 
 // Singleton instance
 export const messageBridge = new MessageBridge();
+
+// Expose window.__beaglePerf as soon as the bridge exists, regardless of whether perf is
+// currently armed — a harness needs the handle available to call setEnabled/reset before
+// it starts driving, not only after the backend handshake lands.
+installPerfGlobal();
 
 // Convenience functions
 export function send<K extends keyof DatabaseRequestMap>(type: K, payload: DatabaseRequestMap[K]): void;

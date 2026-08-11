@@ -102,6 +102,7 @@ public sealed class BeagleTraceTests : IDisposable
         Assert.True(BeagleTrace.IsEnabled(BeagleTrace.Category.Bridge));
         Assert.True(BeagleTrace.IsEnabled(BeagleTrace.Category.Auth));
         Assert.True(BeagleTrace.IsEnabled(BeagleTrace.Category.Transport));
+        Assert.True(BeagleTrace.IsEnabled(BeagleTrace.Category.Perf));
     }
 
     [Fact]

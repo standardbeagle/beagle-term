@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.App;
+using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Pty.Transport;
@@ -74,9 +75,26 @@ internal sealed class LocalSessionBridge : ISessionBridge
     /// </summary>
     public static async Task<LocalSessionBridge?> TryCreateAsync(CancellationToken ct = default)
     {
+        // Same op names as the WSL/SSH stage timer, so local startup sits on one axis with
+        // the remote transports rather than needing its own report.
+        var totalStart = PerfTrace.Now();
+        try
+        {
+            return await TryCreateCoreAsync(ct);
+        }
+        finally
+        {
+            PerfTrace.RecordSince("connect.total", totalStart, "local");
+        }
+    }
+
+    private static async Task<LocalSessionBridge?> TryCreateCoreAsync(CancellationToken ct)
+    {
         // tmux-like reconnect: if a local daemon from a previous GUI run is still alive,
         // attach to it (preserving its session state) instead of spawning a fresh server.
+        var probeStart = PerfTrace.Now();
         var existing = await TryConnectExistingAsync(ct);
+        PerfTrace.RecordSince("connect.stage", probeStart, "local:probe");
         if (existing is not null)
             return existing;
 
@@ -88,13 +106,17 @@ internal sealed class LocalSessionBridge : ISessionBridge
         try
         {
             spawnMutex = new Mutex(initiallyOwned: false, SpawnMutexName);
+            var mutexStart = PerfTrace.Now();
             try { holdsMutex = spawnMutex.WaitOne(TimeSpan.FromSeconds(20)); }
             catch (AbandonedMutexException) { holdsMutex = true; } // prior owner died mid-spawn; we own it now
+            PerfTrace.RecordSince("connect.stage", mutexStart, "local:spawnlock");
 
             if (holdsMutex)
             {
                 // Re-probe under the lock: another GUI may have spawned the daemon while we waited.
+                var raceStart = PerfTrace.Now();
                 var raced = await TryConnectExistingAsync(ct);
+                PerfTrace.RecordSince("connect.stage", raceStart, "local:reprobe");
                 if (raced is not null)
                     return raced;
             }
@@ -126,13 +148,18 @@ internal sealed class LocalSessionBridge : ISessionBridge
 
         try
         {
+            var spawnStart = PerfTrace.Now();
             process = StartServerProcess(serverPath);
             var socketPath = await ReadSocketPathFromStdoutAsync(process, ct);
+            // Cold .NET start of the daemon lives here — usually the dominant local stage.
+            PerfTrace.RecordSince("connect.stage", spawnStart, "local:spawn");
 
             DiagnosticLog.Log($"[LocalSessionBridge] Server started on socket {socketPath} (pid {process.Id})");
 
             NetworkStream stream;
+            var udsStart = PerfTrace.Now();
             (socket, stream) = await ConnectUdsAsync(socketPath, ct);
+            PerfTrace.RecordSince("connect.stage", udsStart, "local:socket");
 
             var reader = new StreamReader(stream, bufferSize: 65536);
             var writer = new StreamWriter(stream) { AutoFlush = true };
@@ -145,7 +172,10 @@ internal sealed class LocalSessionBridge : ISessionBridge
             bridge.StartReading();
 
             var localBridge = new LocalSessionBridge(process, socket, bridge);
+            // First RPC against a cold runspace — the known slow spot on un-pre-warmed hosts.
+            var verifyStart = PerfTrace.Now();
             await localBridge.VerifyHealthAsync(ct);
+            PerfTrace.RecordSince("connect.stage", verifyStart, "local:verify");
 
             return localBridge;
         }

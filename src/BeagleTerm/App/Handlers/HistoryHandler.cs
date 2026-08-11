@@ -20,9 +20,17 @@ internal sealed class HistoryHandler : IMessageHandler
         _sessionStore = sessionStore;
     }
 
+    /// <remarks>
+    /// <c>getHistory</c> is offloaded to the pool for the same reason as the environment
+    /// handlers: <c>context.GetHistory()</c> is a blocking bridge RPC behind a synchronous
+    /// interface, and a handler returning <c>Task.CompletedTask</c> never yields — so
+    /// running it inline held the transport read thread for the whole round trip (measured
+    /// p95 41ms locally, and it scales with link latency on WSL/SSH). The recent-history
+    /// handlers touch only the local store and stay inline.
+    /// </remarks>
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("getHistory", p => { HandleGetHistory(p); return Task.CompletedTask; });
+        register("getHistory", p => Task.Run(() => HandleGetHistory(p)));
         register("history:recent:list", _ => { HandleHistoryRecentList(); return Task.CompletedTask; });
         register("history:recent:add", p => { HandleHistoryRecentAdd(p); return Task.CompletedTask; });
     }

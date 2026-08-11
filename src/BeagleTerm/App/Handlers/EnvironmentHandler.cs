@@ -16,12 +16,34 @@ internal sealed class EnvironmentHandler : IMessageHandler
         _jsonOptions = jsonOptions;
     }
 
+    /// <remarks>
+    /// These handlers are dispatched with <c>Task.Run</c> rather than executed inline.
+    ///
+    /// Every one of them ends in a blocking bridge RPC — <c>ISessionContext</c> exposes
+    /// synchronous methods whose bridge implementation is sync-over-async
+    /// (<c>...Async().GetAwaiter().GetResult()</c>). An async method runs on its CALLER's
+    /// thread until the first genuine await, and returning <c>Task.CompletedTask</c> means
+    /// there never is one — so running these inline blocked the transport READ thread for
+    /// the full duration of the round trip. Profiling measured <c>getEnvironment</c>
+    /// holding that thread for 1.18s against a local session, during which no other
+    /// frontend message — including keystrokes — could even be read.
+    ///
+    /// Offloading to the pool returns to the read loop immediately. The blocking call still
+    /// happens, just not where it stalls every other message. The real fix is an async
+    /// <c>ISessionContext</c>; this removes the head-of-line blocking without that refactor.
+    /// Exception behaviour is unchanged: a throw surfaces through the returned Task into
+    /// the dispatcher's existing catch.
+    /// </remarks>
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("getEnvironment", p => { var sid = p.TryGetProperty("sessionId", out var e) ? e.GetString() : null; SendEnvironment(sid); return Task.CompletedTask; });
-        register("env:list", p => { HandleEnvList(p); return Task.CompletedTask; });
-        register("env:set", p => { HandleEnvSet(p); return Task.CompletedTask; });
-        register("env:delete", p => { HandleEnvDelete(p); return Task.CompletedTask; });
+        register("getEnvironment", p =>
+        {
+            var sid = p.TryGetProperty("sessionId", out var e) ? e.GetString() : null;
+            return Task.Run(() => SendEnvironment(sid));
+        });
+        register("env:list", p => Task.Run(() => HandleEnvList(p)));
+        register("env:set", p => Task.Run(() => HandleEnvSet(p)));
+        register("env:delete", p => Task.Run(() => HandleEnvDelete(p)));
     }
 
     internal void SendEnvironment(string? sessionId = null)

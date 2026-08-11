@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using BeagleTerm.Services.Diagnostics;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -19,6 +20,9 @@ internal sealed class MessageSender
 
     public void Send(string type, object payload)
     {
+        // Serialize + enqueue cost for outbound frames. On the echo path this fires once per
+        // PTY output chunk, so it is a direct component of perceived typing latency.
+        using var _perf = PerfTrace.Span("msg.out", type);
         var message = new { type, payload };
         var json = JsonSerializer.Serialize(message, _jsonOptions);
         _transport.Send(json);

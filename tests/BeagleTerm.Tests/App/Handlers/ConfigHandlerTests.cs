@@ -94,7 +94,9 @@ public sealed class ConfigHandlerTests : IDisposable
         var list = new List<string>();
         foreach (var item in categories.EnumerateArray()) list.Add(item.GetString()!);
         // Order is deterministic per BeagleTrace.EnabledCategoryNames.
-        Assert.Equal(new[] { "routing", "pty", "bridge", "auth", "transport" }, list);
+        // "perf" gates PerfTrace (latency profiling); the frontend mirrors it to arm
+        // window.__beaglePerf off the same handshake, so it must appear here too.
+        Assert.Equal(new[] { "routing", "pty", "bridge", "auth", "transport", "perf" }, list);
         // "all" and "none" are NOT surfaced on the wire.
         Assert.DoesNotContain("all", list);
         Assert.DoesNotContain("none", list);
