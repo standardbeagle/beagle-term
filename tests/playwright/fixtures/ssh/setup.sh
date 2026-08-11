@@ -42,6 +42,53 @@ docker_cmd() {
     fi
 }
 
+# ── Artifact selection ───────────────────────────────────────────────────
+# Pick the NEWEST candidate, not the first one that exists. The old first-hit-wins
+# order put `publish/` ahead of the build output, so a months-old publish/ silently
+# won over a server built minutes ago — the containers ran stale code and any E2E
+# failure got misattributed to whatever the GUI changed that day.
+#
+# Args: <marker-file-relative-to-candidate> <candidate-dir>...
+# Echoes the winning directory (empty if none contain the marker).
+pick_newest_dir() {
+    local marker="$1"; shift
+    local best="" best_mtime=0
+    for candidate in "$@"; do
+        [ -f "$candidate/$marker" ] || continue
+        local mtime
+        mtime=$(stat -c %Y "$candidate/$marker" 2>/dev/null || stat -f %m "$candidate/$marker" 2>/dev/null || echo 0)
+        if [ "$mtime" -gt "$best_mtime" ]; then
+            best="$candidate"; best_mtime="$mtime"
+        fi
+    done
+    echo "$best"
+}
+
+# Refuse to deploy a server binary older than the last commit that could have changed
+# it. Silently shipping stale code to the fixtures is worse than not running: the suite
+# goes green (or red) against code that is not the code under test.
+# Escape hatch for deliberate old-binary testing: BEAGLE_ALLOW_STALE_FIXTURE=1
+assert_fresh() {
+    local label="$1" dir="$2" marker="$3"
+    [ -n "$dir" ] || return 0
+    local src_commit artifact_mtime
+    src_commit=$(cd "$REPO_ROOT" && git log -1 --format=%ct -- \
+        src/BeagleTerm.SessionServer src/BeagleTerm.Core 2>/dev/null || echo 0)
+    artifact_mtime=$(stat -c %Y "$dir/$marker" 2>/dev/null || stat -f %m "$dir/$marker" 2>/dev/null || echo 0)
+    if [ "$src_commit" -gt 0 ] && [ "$artifact_mtime" -lt "$src_commit" ]; then
+        echo "    ERROR: $label build is STALE." >&2
+        echo "           $dir/$marker" >&2
+        echo "           built:       $(date -d "@$artifact_mtime" 2>/dev/null || date -r "$artifact_mtime" 2>/dev/null)" >&2
+        echo "           last commit: $(date -d "@$src_commit" 2>/dev/null || date -r "$src_commit" 2>/dev/null)" >&2
+        echo "           Rebuild before running E2E, or the suite tests code you did not write." >&2
+        echo "           Set BEAGLE_ALLOW_STALE_FIXTURE=1 to override deliberately." >&2
+        if [ "${BEAGLE_ALLOW_STALE_FIXTURE:-0}" != "1" ]; then
+            exit 1
+        fi
+        echo "    (BEAGLE_ALLOW_STALE_FIXTURE=1 set — continuing with the stale build.)" >&2
+    fi
+}
+
 # ── Generate test keys if missing ────────────────────────────────────────
 echo "==> Checking test SSH keys..."
 cd "$SCRIPT_DIR"
@@ -106,16 +153,14 @@ for entry in "${CONTAINERS[@]}"; do
 done
 
 # ── Deploy workspace server to all containers except ssh-noserver ────────
-SERVER_DIR=""
-for candidate in \
+SERVER_DIR="$(pick_newest_dir "BeagleTerm.SessionServer.dll" \
     "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64-fd" \
     "$REPO_ROOT/publish/session-server/linux-x64-fd" \
-    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64-fd"; do
-    if [ -f "$candidate/BeagleTerm.SessionServer.dll" ]; then
-        SERVER_DIR="$candidate"
-        break
-    fi
-done
+    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64-fd")"
+if [ -n "$SERVER_DIR" ]; then
+    echo "==> FD server: $SERVER_DIR"
+    assert_fresh "FD (framework-dependent)" "$SERVER_DIR" "BeagleTerm.SessionServer.dll"
+fi
 
 # Containers that get the workspace server
 WORKSPACE_CONTAINERS=(
@@ -158,16 +203,14 @@ else
 fi
 
 # ── Deploy SC (self-contained) binary to no-dotnet container ─────────────
-SC_SERVER_DIR=""
-for candidate in \
+SC_SERVER_DIR="$(pick_newest_dir "BeagleTerm.SessionServer" \
     "$REPO_ROOT/build/BeagleTerm.SessionServer/linux-x64" \
     "$REPO_ROOT/publish/session-server/linux-x64" \
-    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64"; do
-    if [ -f "$candidate/BeagleTerm.SessionServer" ]; then
-        SC_SERVER_DIR="$candidate"
-        break
-    fi
-done
+    "$REPO_ROOT/src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64")"
+if [ -n "$SC_SERVER_DIR" ]; then
+    echo "==> SC server: $SC_SERVER_DIR"
+    assert_fresh "SC (self-contained)" "$SC_SERVER_DIR" "BeagleTerm.SessionServer"
+fi
 
 if [ -n "$SC_SERVER_DIR" ]; then
     echo "==> Deploying workspace server (self-contained) to beagleterm-ssh-nodotnet..."
