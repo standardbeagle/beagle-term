@@ -133,13 +133,29 @@ export const chatCloseBtn = (page: Page): Locator =>
   page.locator(`${active}.claude-layer .ai-chat .close-btn`);
 
 /**
- * ACP / Copilot chat overlay locators. Both render through the shared AiChat
- * component (`.ai-chat`); distinguish by the header title text when needed.
+ * ACP / Copilot chat overlay locators.
+ *
+ * Scoped to their own overlay layer. An unscoped `.ai-chat` matches whichever chat is open —
+ * Claude, Copilot or ACP — so an ACP assertion could pass against a Claude panel, and a
+ * strict-mode violation was one open panel away.
  */
-export const acpChat = (page: Page): Locator => page.locator(`${active}.ai-chat`);
+export const acpChat = (page: Page): Locator =>
+  page.locator(`${active}.acp-layer .ai-chat`);
 
 export const acpChatCloseBtn = (page: Page): Locator =>
-  page.locator(`${active}.ai-chat .close-btn`);
+  page.locator(`${active}.acp-layer .ai-chat .close-btn`);
+
+export const acpChatHeader = (page: Page): Locator =>
+  page.locator(`${active}.acp-layer .chat-header`);
+
+export const acpChatMessages = (page: Page): Locator =>
+  page.locator(`${active}.acp-layer .messages`);
+
+export const acpChatInput = (page: Page): Locator =>
+  page.locator(`${active}.acp-layer .input-area textarea`);
+
+export const copilotChat = (page: Page): Locator =>
+  page.locator(`${active}.copilot-layer .ai-chat`);
 
 /**
  * Connection picker locators (empty desktop state).

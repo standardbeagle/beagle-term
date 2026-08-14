@@ -310,6 +310,7 @@
   <div class="overlay-layer acp-layer" class:hidden={overlay.acp.backgrounded}>
     <AcpChat
       session={overlay.acp}
+      command={overlay.acp.init?.command as string | undefined}
       initialPrompt={overlay.acp.init?.initialPrompt}
       sessionManagerId={overlay.acp.init?.sessionManagerId as string | undefined}
       onClose={() => overlay.acp.close()}

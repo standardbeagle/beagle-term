@@ -163,7 +163,7 @@ alias "backend" {
 // Never touches user/system SSH files.
 alias "backend-e2e" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280" "-SshTestState" "-IsolatedRuntime" "-ClaudeMock"
+    args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280" "-SshTestState" "-IsolatedRuntime" "-ClaudeMock" "-AcpMock"
     max-time "24h"
     stall "24h"
 }

@@ -37,7 +37,16 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string>? PermissionRequested;          // sessionId, requestJson
     public event Action<string>? SessionExited;                        // sessionId
 
-    /// <summary>Resolve the agent executable + args from an explicit override, env var, or default.</summary>
+    /// <summary>
+    /// Resolve the agent executable + args from an explicit override, env var, or default.
+    /// <para>
+    /// A bare command name (<c>/acp opencode</c>) picks up its ACP activation arguments from
+    /// <see cref="AcpAgentRegistry"/>, because a CLI that is not asked for ACP mode starts its
+    /// normal interactive interface and never speaks the protocol. Arguments supplied by the
+    /// caller are authoritative: if any are present the spec is used verbatim, so an explicit
+    /// invocation can always override or bypass the registry.
+    /// </para>
+    /// </summary>
     public static (string command, string[] args) ResolveAgentCommand(string? overrideSpec)
     {
         var spec = !string.IsNullOrWhiteSpace(overrideSpec)
@@ -49,7 +58,16 @@ public sealed class AcpService : IAsyncDisposable
         var parts = spec.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length == 0)
             throw new InvalidOperationException("Empty ACP agent command");
-        return (parts[0], parts[1..]);
+
+        var command = parts[0];
+        var args = parts[1..];
+
+        // Only fill in activation args when the caller gave none — never append to an explicit
+        // invocation, which would turn `/acp opencode acp` into `opencode acp acp`.
+        if (args.Length == 0)
+            args = AcpAgentRegistry.GetActivationArgs(command);
+
+        return (command, args);
     }
 
     /// <summary>

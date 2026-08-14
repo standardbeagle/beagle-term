@@ -32,6 +32,13 @@ if (-not $env:BEAGLE_CLAUDE_PATH) {
     $env:BEAGLE_CLAUDE_PATH = "node $mock"
 }
 
+# Same contract for /acp: the specs gate on BEAGLE_ACP_COMMAND to know a deterministic agent
+# is on the other end of the pipe. Must match what `backend-e2e` was started with.
+if (-not $env:BEAGLE_ACP_COMMAND) {
+    $acpMock = [IO.Path]::GetFullPath((Join-Path $repo 'tests\BeagleTerm.Tests\Fixtures\mock-acp.js'))
+    $env:BEAGLE_ACP_COMMAND = "node $acpMock"
+}
+
 Set-Location (Join-Path $repo 'tests\playwright')
 
 $pnpm = (Get-Command pnpm -ErrorAction SilentlyContinue)?.Source

@@ -26,7 +26,12 @@ param(
     # /claude E2E tests are deterministic and need neither an API key nor network access.
     # The session server reads BEAGLE_CLAUDE_PATH at spawn time (SessionServer/AiCliOverride.cs)
     # and the local daemon inherits this process's environment.
-    [switch]$ClaudeMock
+    [switch]$ClaudeMock,
+
+    # Point BEAGLE_ACP_COMMAND at the mock ACP agent so the /acp E2E tests have a
+    # deterministic agent on the other end of the pipe. AcpService.ResolveAgentCommand reads
+    # it as the default agent; `/acp <cli>` still overrides it per session.
+    [switch]$AcpMock
 )
 
 $env:PSHOME = (Get-Command pwsh).Source | Split-Path
@@ -58,6 +63,19 @@ if ($ClaudeMock) {
     }
     $env:BEAGLE_CLAUDE_PATH = "node $mock"
     Write-Host "Claude mock: $env:BEAGLE_CLAUDE_PATH" -ForegroundColor Gray
+}
+
+if ($AcpMock) {
+    # NOT $acpMock: PowerShell variable names are case-insensitive, so that name is the
+    # [switch]$AcpMock parameter itself. Assigning a path to it raises a MetadataError, the
+    # switch keeps its own value, and the command silently becomes "node True".
+    $acpMockPath = Join-Path $PSScriptRoot '..\tests\BeagleTerm.Tests\Fixtures\mock-acp.js'
+    $acpMockPath = [IO.Path]::GetFullPath($acpMockPath)
+    if (-not (Test-Path $acpMockPath)) {
+        Write-Host "ACP mock missing: $acpMockPath" -ForegroundColor Yellow
+    }
+    $env:BEAGLE_ACP_COMMAND = "node $acpMockPath"
+    Write-Host "ACP mock: $env:BEAGLE_ACP_COMMAND" -ForegroundColor Gray
 }
 
 Write-Host "Restoring packages..." -ForegroundColor Gray

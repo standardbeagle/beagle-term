@@ -127,7 +127,13 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     } else if (event.type === 'pilot') {
       overlay.copilot.open({ initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId });
     } else if (event.type === 'acp') {
-      overlay.acp.open({ initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId });
+      // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
+      // silently ran the default agent no matter which one the user named.
+      overlay.acp.open({
+        command: event.command,
+        initialPrompt: event.initialPrompt,
+        sessionManagerId: event.sessionManagerId
+      });
     }
   }
 

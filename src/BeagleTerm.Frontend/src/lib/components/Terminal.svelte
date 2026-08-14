@@ -79,15 +79,19 @@
       };
     }
 
-    // /acp command - Agent Client Protocol agent (configurable via BEAGLE_ACP_COMMAND)
+    // /acp command - Agent Client Protocol agent.
+    // Everything after /acp is the CLI to attach the ACP pipe to: `/acp opencode` runs
+    // opencode. The backend supplies that CLI's ACP activation flags from AcpAgentRegistry
+    // (opencode -> `acp`, gemini -> `--experimental-acp`) and honours any the user types
+    // verbatim. Bare `/acp` falls back to BEAGLE_ACP_COMMAND, then the default agent.
     if (trimmed === '/acp' || trimmed.match(/^\/acp\s/)) {
-      const initialPrompt = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
+      const agentSpec = trimmed.startsWith('/acp ') ? trimmed.slice(5).trim() : '';
+      const parts = agentSpec ? parseCommandLine(agentSpec) : [];
       return {
         type: 'acp',
-        command: undefined,
-        args: [],
-        initialPrompt: initialPrompt || undefined,
-        label: 'ACP Agent'
+        command: agentSpec || undefined,
+        args: parts.slice(1),
+        label: parts[0] ? `ACP: ${parts[0]}` : 'ACP Agent'
       };
     }
 

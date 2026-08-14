@@ -8,6 +8,12 @@
 
   interface Props {
     session: AiChatSession;
+    /**
+     * CLI to attach the ACP pipe to, as typed after `/acp` (e.g. `opencode`). Undefined
+     * falls back to BEAGLE_ACP_COMMAND and then the default agent. The backend adds the
+     * CLI's ACP activation flags — see AcpAgentRegistry.
+     */
+    command?: string;
     initialPrompt?: string;
     sessionManagerId?: string;
     onClose?: () => void;
@@ -15,15 +21,21 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, initialPrompt, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, command, initialPrompt, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
 
-  const providerConfig: AiChatProviderConfig = {
-    title: 'Agent (ACP)',
+  const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
+
+  // Name the agent in the header. Which CLI is on the other end of the pipe is the one thing
+  // a user cannot otherwise tell — every ACP agent renders through this same panel.
+  const providerConfig: AiChatProviderConfig = $derived({
+    title: agentLabel ? `${agentLabel} (ACP)` : 'Agent (ACP)',
     icon: '\u{1F50C}',
-    assistantLabel: 'Agent',
+    assistantLabel: agentLabel || 'Agent',
     accentColor: 'accent-green',
-    emptyStateText: 'Ask the ACP agent (configure via BEAGLE_ACP_COMMAND).',
-  };
+    emptyStateText: agentLabel
+      ? `Ask ${agentLabel}.`
+      : 'Ask the ACP agent (configure via BEAGLE_ACP_COMMAND).',
+  });
 
   let reasoningContent = $state('');
   let showReasoning = $state(false);
@@ -176,7 +188,7 @@
     });
 
     if (!sess.sessionId) {
-      send('acp:create', { initialPrompt, correlationId: sess.correlationId, sessionManagerId });
+      send('acp:create', { command, initialPrompt, correlationId: sess.correlationId, sessionManagerId });
     }
 
     return () => {

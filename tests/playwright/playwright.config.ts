@@ -23,6 +23,11 @@ const claudeMockEnvironment = {
   BEAGLE_CLAUDE_PATH:
     process.env.BEAGLE_CLAUDE_PATH ||
     `node ${path.resolve(__dirname, 'fixtures', 'mock-claude.js')}`,
+  // Same contract for the ACP agent: AcpService.ResolveAgentCommand reads this as the default
+  // agent, and the /acp specs read it to confirm a deterministic agent is wired.
+  BEAGLE_ACP_COMMAND:
+    process.env.BEAGLE_ACP_COMMAND ||
+    `node ${path.resolve(__dirname, '..', 'BeagleTerm.Tests', 'Fixtures', 'mock-acp.js')}`,
 };
 const isolatedRuntimeEnvironment = {
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
@@ -34,6 +39,7 @@ const isolatedRuntimeEnvironment = {
 // Also visible to the worker processes that run the specs (each worker loads this config),
 // so the Claude specs can gate on it without every developer exporting it by hand.
 process.env.BEAGLE_CLAUDE_PATH = claudeMockEnvironment.BEAGLE_CLAUDE_PATH;
+process.env.BEAGLE_ACP_COMMAND = claudeMockEnvironment.BEAGLE_ACP_COMMAND;
 
 export default defineConfig({
   testDir: './tests',
