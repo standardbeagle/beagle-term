@@ -1,4 +1,4 @@
-// PTY session types, payloads, terminal mode, and command analysis
+// PTY session types, payloads, and terminal mode
 
 // PTY session state (mirrors backend SessionState enum)
 export type PtySessionState = 'running' | 'detached' | 'exited' | 'unreachable';
@@ -168,47 +168,14 @@ export interface PtyRichOutputPayload {
   data: string;
 }
 
-// Command analysis types
-export type InteractionReason =
-  | 'None'
-  | 'KnownTuiApplication'
-  | 'KnownInteractiveCmdlet'
-  | 'MayPromptForConfirmation'
-  | 'MissingMandatoryParameter'
-  | 'PipelineContainsInteractive';
-
-export interface CommandAnalysis {
-  requiresInteraction: boolean;
-  recommendPty: boolean;
-  reason: InteractionReason;
-  commandName?: string;
-  missingParameters?: string[];
-  canBypassWithConfirm: boolean;
-}
-
-export interface PtyAnalyzeCommandPayload {
-  command: string;
-  requestId?: string;
-}
-
-export interface PtyAnalyzeCommandResultPayload {
-  requestId: string;
-  command: string;
-  requiresInteraction: boolean;
-  recommendPty: boolean;
-  reason: InteractionReason;
-  commandName?: string;
-  missingParameters?: string[];
-  canBypassWithConfirm: boolean;
-  error?: string;
-}
-
 // PTY command type resolution (backend -> frontend)
 export interface PtyResolveCommandResultPayload {
   requestId: string;
   command: string;
   recommendPty: boolean;
   error?: string;
+  /** Expansion of an alias/wrapper function — see PtyResolveOutcome.resolvedCommand. */
+  resolvedCommand?: string | null;
 }
 
 // PTY auth types (for SSH password/passphrase prompting)

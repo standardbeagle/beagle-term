@@ -7,12 +7,32 @@
 // clears the stray local SessionServer daemons that otherwise lock Debug DLLs
 // (the recurring MSB3021/MSB3027 build-lock failures).
 //
-// Usage:
+// PREFER THESE OVER RAW COMMANDS. Every tman invocation sweeps orphans, so routing
+// builds/tests/servers through it is what stops daemon and dotnet-watch residue from
+// accumulating across a long session. Running `dotnet test` / `pnpm dev` directly
+// skips that sweep — a day of raw runs leaves generations of watch hosts holding
+// port 5280 and locking Debug DLLs.
+//
+// Everyday:
+//   tman gate                  # THE per-change gate: fast unit tier (~45s)
 //   tman build                 # supervised solution build
-//   tman test                  # fast, reliably-green unit tier
-//   tman run --alias testf -- "FullyQualifiedName~FileTree"   # focused filter
-//   tman e2e                   # Playwright vs already-running dev servers
-//   tman run --name backend --replace --alias backend         # dev server singleton
+//   tman check                 # svelte-check on the frontend
+//   tman dev                   # backend + frontend singletons (see note below)
+//   tman ls                    # what is running
+//   tman clean                 # reap orphans, prune old records
+//
+// E2E (needs the dev servers up):
+//   tman fixtures              # start/refresh Docker SSH + PTY fixtures
+//   tman dev-e2e               # backend wired to the SSH fixture host aliases
+//   tman e2e                   # full Playwright suite
+//   tman e2e1 -- tests/pty.spec.ts      # one spec
+//
+// Focused / occasional:
+//   tman testf -- "FullyQualifiedName~FileTree"
+//   tman lint                  # event-subscription lint (CI-blocking)
+//   tman security              # current-source security verification
+//   tman unlock                # free Debug DLL locks (running app/daemon)
+//   tman stop-daemon           # stop the persistent local SessionServer
 
 defaults {
     // Builds + the fast test tier run several minutes; the scaffold's 10m/60s
@@ -33,8 +53,21 @@ alias "build" {
     max-time "12m"
 }
 
-// Fast, reliably-green unit tier: excludes Live infra tests (need SSH/WSL/Copilot)
-// and the documented always-failing ExecuteAsync_AddsToHistory (reads real PS history).
+// THE per-change gate (AGENTS.md): ~45s, ~2056 tests. Excludes Live/SSH/Integration
+// infra tiers and whole namespaces (.Integration., .SessionServer., .Copilot., .Acp.,
+// .PowerShell.Git.) plus the documented always-failing ExecuteAsync_AddsToHistory.
+//
+// WARNING: because it excludes entire namespaces, a criterion "proven" by this filter
+// alone is false assurance for anything living in them — run `tman testf` with a
+// filter that targets those tests too, and confirm a nonzero count.
+alias "gate" {
+    command "dotnet"
+    args "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
+        "Category!=Live&Category!=SshIntegration&Category!=Integration&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+    max-time "15m"
+}
+
+// Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
 alias "test" {
     command "dotnet"
     args "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
@@ -42,25 +75,79 @@ alias "test" {
 }
 
 // Focused run — append the filter expression after `--`:
-//   tman run --alias testf -- "FullyQualifiedName~FileTree&Category!=Live"
+//   tman testf -- "FullyQualifiedName~FileTree&Category!=Live"
 alias "testf" {
     command "dotnet"
     args "test" "tests/BeagleTerm.Tests/" "--filter"
     max-time "15m"
 }
 
-// Playwright E2E against the ALREADY-RUNNING dev servers. BEAGLE_SKIP_SESSION_SERVER_BUILD
-// bypasses the pre-existing global-setup NU1403 (backend is already built from current source);
-// BASE_URL pins IPv4 so localhost doesn't resolve to ::1.
+// Frontend unit tests (vitest) and type/template check (svelte-check).
+//
+// pnpm is invoked through pwsh, not as `command "pnpm"`: on Windows the bare name
+// resolves to the extensionless shell script, which CreateProcess rejects with
+// "not a valid application for this OS platform". pwsh applies PATHEXT and finds
+// pnpm.cmd. Same reason for the frontend dev-server alias below.
+// `exec` is required: `check` is a package.json script so `pnpm --dir X check` runs it, but
+// vitest is a binary — without exec, pnpm reads "vitest" as a script name and fails with
+// ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL.
+alias "vitest" {
+    command "pwsh"
+    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend exec vitest run"
+    max-time "10m"
+}
+
+alias "check" {
+    command "pwsh"
+    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend check"
+    max-time "10m"
+}
+
+// ---- E2E ----
+
+// Docker SSH auth-matrix + PTY fixtures. Docker lives in the WSL distro on Windows.
+// Redeploys the workspace server to every container; budget several minutes.
+alias "fixtures" {
+    command "wsl.exe"
+    args "-d" "Ubuntu-24.04" "--" "bash" "-lc" \
+        "cd /mnt/c/Users/dev/work/beagle-term && bash tests/playwright/fixtures/ssh/setup.sh && bash tests/playwright/fixtures/docker/setup.sh"
+    max-time "20m"
+    stall "10m"
+}
+
+// Playwright E2E against the ALREADY-RUNNING dev servers.
+// BEAGLE_SKIP_SESSION_SERVER_BUILD bypasses the pre-existing global-setup NU1403
+// (backend is already built from current source); BASE_URL pins IPv4 so localhost
+// does not resolve to ::1. The WSL tier finds its binaries via the repo-output
+// fallback in checkWslSessionServer() — no build-root pinning needed.
 alias "e2e" {
     command "pwsh"
-    args "-NoProfile" "-Command" "$env:BEAGLE_SKIP_SESSION_SERVER_BUILD='true'; $env:BASE_URL='http://127.0.0.1:5273'; pnpm --dir tests/playwright test"
+    args "-NoProfile" "-File" "scripts/run-e2e.ps1"
     stall "10m"
     max-time "30m"
 }
 
-// ---- long-lived dev servers (run as named singletons; never time out) ----
-// Ports overlap agnt's managed pair — run these via tman only when agnt isn't managing them.
+// One spec / filtered run — append args after `--`, forwarded to `playwright test`:
+//   tman e2e1 -- tests/pty.spec.ts
+//   tman e2e1 -- --grep "keeps its cwd"
+alias "e2e1" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/run-e2e.ps1"
+    stall "10m"
+    max-time "30m"
+}
+
+// ---- long-lived dev servers (named singletons; never time out) ----
+// Ports overlap agnt's managed pair — run these via tman only when agnt isn't managing
+// them. Always start with --name/--replace so a second start replaces the holder
+// instead of racing it for port 5280:
+//   tman run --name backend --replace --alias backend
+//
+// DETACH the runner. `tman run` IS the supervisor, so if it is launched as a child of
+// a shell that later exits (an agent's background job, a terminal you close), the
+// runner dies and takes the supervised server with it. From an agent, launch it
+// detached rather than backgrounded:
+//   Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend' -WindowStyle Hidden
 
 alias "backend" {
     command "pwsh"
@@ -69,9 +156,91 @@ alias "backend" {
     stall "24h"
 }
 
-alias "frontend" {
-    command "pnpm"
-    args "--dir" "src/BeagleTerm.Frontend" "dev" "--host" "127.0.0.1" "--port" "5273"
+// Backend for E2E: SSH fixture host aliases resolve, and the local daemon gets its own
+// socket namespace. Without the namespace every BeagleTerm on the machine shares one
+// discovery file, so an INSTALLED app's daemon can serve the tests instead of the dev
+// tree — which presents as a different test failing on each run.
+// Never touches user/system SSH files.
+alias "backend-e2e" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280" "-SshTestState" "-IsolatedRuntime" "-ClaudeMock"
     max-time "24h"
     stall "24h"
+}
+
+alias "frontend" {
+    command "pwsh"
+    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend dev --host 127.0.0.1 --port 5273"
+    max-time "24h"
+    stall "24h"
+}
+
+// ---- release / install ----
+
+// Windows desktop app (Photino) -> publish/win-x64.
+// Builds the frontend into wwwroot and embeds the linux-x64 + linux-x64-fd session
+// servers (the csproj's PublishSessionServer target) so WSL/SSH remoting works from
+// the installed app. NEVER add PublishSingleFile: PSSnapInReader needs
+// Assembly.Location, and the PowerShell SDK breaks in a bundled app.
+//
+// For a full multi-RID release (linux/osx too, plus prebuilt .tar.gz + .hash for the
+// session servers) use scripts/build.sh instead — this alias is the Windows-only path.
+//
+// The script also cleans the output and embeds the freshly built linux session servers
+// (+ tar.gz/.hash). A bare `dotnet publish` does neither: it leaves the previous build's
+// files in place and copies the session servers only into bin/, so the app ships whatever
+// stale server binaries happened to be sitting in publish/.
+alias "publish-win" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/publish-windows.ps1"
+    max-time "30m"
+    stall "10m"
+}
+
+// Install the published app to %USERPROFILE%\.local\opt\beagle-term with a launcher
+// and Start Menu entry. Run `tman publish-win` first.
+alias "install-win" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/install-windows.ps1"
+    max-time "10m"
+}
+
+// Check a package is shippable (app, frontend, PS SDK, local daemon, remote payloads +
+// hashes, not single-file). publish-win runs this automatically; use it directly to audit
+// an already-built or installed directory:
+//   tman verify-package -- -Path $env:USERPROFILE\.local\opt\beagle-term
+alias "verify-package" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/verify-package.ps1" "-Path" "publish/win-x64"
+    max-time "5m"
+}
+
+// ---- maintenance ----
+
+// A running app/daemon holds Debug DLLs and fails the build with MSB3021/MSB3027.
+// `tman clean` reaps tman-managed orphans; this clears processes started outside tman.
+alias "unlock" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/free-beagle-build-locks.ps1"
+    max-time "3m"
+}
+
+// The persistent local SessionServer survives GUI restarts by design (tmux model), so
+// restarting the dev server does NOT reload it. Stop it explicitly when its code changed.
+alias "stop-daemon" {
+    command "dotnet"
+    args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--stop-local"
+    max-time "2m"
+}
+
+alias "lint" {
+    command "pwsh"
+    args "-NoProfile" "-File" "tools/lint/check-event-subscriptions.ps1"
+    max-time "5m"
+}
+
+alias "security" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/verify-current-source-security.ps1"
+    max-time "20m"
 }

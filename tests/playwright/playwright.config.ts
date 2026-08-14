@@ -16,12 +16,24 @@ const isolatedSshEnvironment = {
   ),
   BEAGLETERM_SSH_KNOWN_HOSTS: path.join(sshStateDir, 'known_hosts'),
 };
+// Substitute a deterministic mock for the real Claude CLI. The session server reads this at
+// spawn time (SessionServer/AiCliOverride.cs); the specs read it to confirm the substitution
+// is in place before asserting on chat behaviour.
+const claudeMockEnvironment = {
+  BEAGLE_CLAUDE_PATH:
+    process.env.BEAGLE_CLAUDE_PATH ||
+    `node ${path.resolve(__dirname, 'fixtures', 'mock-claude.js')}`,
+};
 const isolatedRuntimeEnvironment = {
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
   // value prevents the test app from reconnecting to a developer's persistent
   // local SessionServer while still exercising the real daemon discovery path.
   UID: `playwright-${process.pid}`,
 };
+
+// Also visible to the worker processes that run the specs (each worker loads this config),
+// so the Claude specs can gate on it without every developer exporting it by hand.
+process.env.BEAGLE_CLAUDE_PATH = claudeMockEnvironment.BEAGLE_CLAUDE_PATH;
 
 export default defineConfig({
   testDir: './tests',
@@ -58,6 +70,7 @@ export default defineConfig({
           ...process.env,
           ...isolatedSshEnvironment,
           ...isolatedRuntimeEnvironment,
+          ...claudeMockEnvironment,
           NUGET_PACKAGES: buildLayout.packages,
           DOTNET_CLI_USE_MSBUILD_SERVER: '0',
         },

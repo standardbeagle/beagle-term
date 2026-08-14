@@ -160,4 +160,195 @@ public class CommandAliasResolverTests
         var result = CommandAliasResolver.TryResolveWithoutRunspace(command);
         Assert.Null(result);
     }
+
+    // ── PTY routing follows aliases to what they actually run ────────────────────────
+    //
+    // Routing on the typed token alone gave `claude` (an Application) a PTY but denied one to
+    // a user alias for it — e.g. `cdsp` = `claude --dangerously-skip-permissions`. The CLI then
+    // ran with no TTY and either failed or demanded a non-interactive flag like `--print`.
+    // A user's own alias must land in the same terminal the aliased command would.
+
+    private static System.Management.Automation.Runspaces.Runspace CreateRunspace()
+    {
+        var rs = System.Management.Automation.Runspaces.RunspaceFactory.CreateRunspace();
+        rs.Open();
+        return rs;
+    }
+
+    private static void Run(System.Management.Automation.Runspaces.Runspace rs, string script)
+    {
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = rs;
+        ps.AddScript(script);
+        ps.Invoke();
+    }
+
+    /// <summary>A native executable that exists on every platform the tests run on.</summary>
+    private static string NativeExe => OperatingSystem.IsWindows() ? "cmd.exe" : "sh";
+
+    [Fact]
+    public void ShouldUsePty_AliasToNativeExecutable_RoutesToPty()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"Set-Alias -Name bt-alias-test -Value {NativeExe}");
+
+        Assert.True(CommandAliasResolver.ShouldUsePty("bt-alias-test", rs),
+            "an alias for a native executable must get a PTY, exactly as the executable does");
+    }
+
+    [Fact]
+    public void ShouldUsePty_WrapperFunctionPinningFlags_RoutesToPty()
+    {
+        using var rs = CreateRunspace();
+        // The `cdsp` shape: a one-line wrapper that pins flags onto a native CLI.
+        Run(rs, $"function bt-fn-test {{ {NativeExe} /c echo hi }}");
+
+        Assert.True(CommandAliasResolver.ShouldUsePty("bt-fn-test", rs),
+            "a wrapper function around a native CLI must get a PTY");
+    }
+
+    [Fact]
+    public void ShouldUsePty_AliasChain_FollowsToTheEnd()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"Set-Alias -Name bt-alias-inner -Value {NativeExe}");
+        Run(rs, "Set-Alias -Name bt-alias-outer -Value bt-alias-inner");
+
+        Assert.True(CommandAliasResolver.ShouldUsePty("bt-alias-outer", rs));
+    }
+
+    [Fact]
+    public void ShouldUsePty_AliasToCmdlet_StaysInPowerShell()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, "Set-Alias -Name bt-alias-cmdlet -Value Get-ChildItem");
+
+        Assert.False(CommandAliasResolver.ShouldUsePty("bt-alias-cmdlet", rs),
+            "following an alias must not drag genuine cmdlets out of the PS SDK path");
+    }
+
+    [Fact]
+    public void ShouldUsePty_RealPowerShellFunction_StaysInPowerShell()
+    {
+        using var rs = CreateRunspace();
+        // Multi-statement body — real PowerShell, not a thin CLI wrapper.
+        Run(rs, "function bt-fn-real { $x = Get-Date; Write-Output $x }");
+
+        Assert.False(CommandAliasResolver.ShouldUsePty("bt-fn-real", rs),
+            "a multi-statement function is PowerShell and must not be re-routed to a PTY");
+    }
+
+    [Fact]
+    public void ShouldUsePty_SelfRecursiveFunction_DoesNotHang()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, "function bt-fn-loop { bt-fn-loop }");
+
+        // The assertion that matters is that this returns at all — an unbounded walk would
+        // spin here rather than fail.
+        Assert.False(CommandAliasResolver.ShouldUsePty("bt-fn-loop", rs));
+    }
+
+    // ── The expansion an alias/function exports ──────────────────────────────────────
+    //
+    // A PTY execs a binary directly — there is no shell to expand an alias — so routing is
+    // only half the job. The resolver has to hand back the command line that actually runs,
+    // or the spawn fails with "could not start terminal process <alias name>".
+
+    [Fact]
+    public void ResolveForPty_WrapperFunction_ExportsTheRealCommandLine()
+    {
+        using var rs = CreateRunspace();
+        // The `cdsp` shape: pin flags onto a CLI.
+        Run(rs, $"function bt-cdsp {{ {NativeExe} --dangerously-skip-permissions }}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-cdsp", rs);
+
+        Assert.True(decision.UsePty);
+        Assert.NotNull(decision.ExpandedCommand);
+        Assert.Contains("--dangerously-skip-permissions", decision.ExpandedCommand);
+        Assert.DoesNotContain("bt-cdsp", decision.ExpandedCommand);
+    }
+
+    [Fact]
+    public void ResolveForPty_WrapperFunction_PinnedFlagsPrecedeUserArgs()
+    {
+        using var rs = CreateRunspace();
+        Run(rs, $"function bt-wrap {{ {NativeExe} --pinned }}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-wrap --typed", rs);
+
+        Assert.NotNull(decision.ExpandedCommand);
+        var pinnedAt = decision.ExpandedCommand!.IndexOf("--pinned", StringComparison.Ordinal);
+        var typedAt = decision.ExpandedCommand!.IndexOf("--typed", StringComparison.Ordinal);
+        Assert.True(pinnedAt >= 0 && typedAt > pinnedAt,
+            $"wrapper flags must precede the user's own, as a shell would produce: {decision.ExpandedCommand}");
+    }
+
+    [Fact]
+    public void ResolveForPty_WrapperForwardingArgs_DoesNotLeakTheForwardingToken()
+    {
+        using var rs = CreateRunspace();
+        // `@args` forwards the caller's arguments. Passing it through literally would spawn a
+        // process with "@args" as an argument.
+        Run(rs, $"function bt-fwd {{ {NativeExe} --pinned @args }}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-fwd --typed", rs);
+
+        Assert.NotNull(decision.ExpandedCommand);
+        Assert.DoesNotContain("@args", decision.ExpandedCommand);
+        Assert.Contains("--pinned", decision.ExpandedCommand);
+        Assert.Contains("--typed", decision.ExpandedCommand);
+    }
+
+    [Fact]
+    public void ResolveForPty_PlainExecutable_ExportsNoExpansion()
+    {
+        using var rs = CreateRunspace();
+
+        var decision = CommandAliasResolver.ResolveForPty(NativeExe, rs);
+
+        Assert.True(decision.UsePty);
+        Assert.Null(decision.ExpandedCommand); // already concrete — nothing to rewrite
+    }
+
+    [Fact]
+    public void ResolveForPty_ComputedArguments_RefusesToExpand()
+    {
+        using var rs = CreateRunspace();
+        // A run-time value cannot be reproduced by a literal spawn, so this must not be
+        // rewritten into something that silently drops it.
+        Run(rs, $"function bt-computed {{ {NativeExe} $env:USERNAME }}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-computed", rs);
+
+        Assert.Null(decision.ExpandedCommand);
+    }
+
+    [Fact]
+    public void ResolveForPty_FunctionWithParamBlock_RefusesToExpand()
+    {
+        using var rs = CreateRunspace();
+        // A parameterised wrapper transforms its input; expanding it would drop that.
+        Run(rs, $"function bt-param {{ param($x) {NativeExe} $x }}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-param 1", rs);
+
+        Assert.Null(decision.ExpandedCommand);
+    }
+
+    [Fact]
+    public void ResolveForPty_MultiLineWrapper_IsParsedNotSplit()
+    {
+        using var rs = CreateRunspace();
+        // Comments and line breaks around a single invocation. A whitespace/newline split
+        // reads this as several statements and gives up; the parser sees one command.
+        Run(rs, $"function bt-multiline {{\n  # launch it\n  {NativeExe} --flag\n}}");
+
+        var decision = CommandAliasResolver.ResolveForPty("bt-multiline", rs);
+
+        Assert.True(decision.UsePty);
+        Assert.NotNull(decision.ExpandedCommand);
+        Assert.Contains("--flag", decision.ExpandedCommand);
+    }
 }

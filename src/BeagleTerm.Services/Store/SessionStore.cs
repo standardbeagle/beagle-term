@@ -347,6 +347,82 @@ public sealed class SessionStore : IDisposable
         }
     }
 
+    // -- Desktop PTY attachments ----------------------------------------------
+
+    /// <summary>
+    /// Records that <paramref name="attachment"/>'s PTY session is displayed on a
+    /// desktop, so restore can reattach it instead of dropping the tile. Keyed by
+    /// session id: re-recording the same session is an idempotent update.
+    /// </summary>
+    public void UpsertDesktopPtySession(DesktopPtySession attachment)
+    {
+        const string sql = """
+            INSERT INTO desktop_pty_sessions
+                (session_id, desktop_id, owner_process_id, command, source_kind, source_uri, created_at)
+            VALUES
+                (@sessionId, @desktopId, @ownerProcessId, @command, @sourceKind, @sourceUri, @createdAt)
+            ON CONFLICT(session_id) DO UPDATE SET
+                desktop_id = excluded.desktop_id,
+                owner_process_id = excluded.owner_process_id,
+                command = excluded.command,
+                source_kind = excluded.source_kind,
+                source_uri = excluded.source_uri
+            """;
+
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@sessionId", attachment.SessionId);
+            cmd.Parameters.AddWithValue("@desktopId", attachment.DesktopId);
+            cmd.Parameters.AddWithValue("@ownerProcessId", (object?)attachment.OwnerProcessId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@command", attachment.Command);
+            cmd.Parameters.AddWithValue("@sourceKind", (object?)attachment.SourceKind ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sourceUri", (object?)attachment.SourceUri ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@createdAt", attachment.CreatedAt.ToString("o"));
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<DesktopPtySession> GetDesktopPtySessions(string desktopId)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText =
+                "SELECT * FROM desktop_pty_sessions WHERE desktop_id = @desktopId ORDER BY created_at";
+            cmd.Parameters.AddWithValue("@desktopId", desktopId);
+
+            var results = new List<DesktopPtySession>();
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+                results.Add(ReadDesktopPtySession(reader));
+            return results;
+        }
+    }
+
+    public bool DeleteDesktopPtySession(string sessionId)
+    {
+        lock (_connectionLock)
+        {
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM desktop_pty_sessions WHERE session_id = @sessionId";
+            cmd.Parameters.AddWithValue("@sessionId", sessionId);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    private static DesktopPtySession ReadDesktopPtySession(SqliteDataReader reader) => new()
+    {
+        SessionId = reader.GetString(reader.GetOrdinal("session_id")),
+        DesktopId = reader.GetString(reader.GetOrdinal("desktop_id")),
+        OwnerProcessId = GetNullableString(reader, "owner_process_id"),
+        Command = reader.GetString(reader.GetOrdinal("command")),
+        SourceKind = GetNullableString(reader, "source_kind"),
+        SourceUri = GetNullableString(reader, "source_uri"),
+        CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at"))),
+    };
+
     // -- Connection History ---------------------------------------------------
 
     public void AddHistoryEntry(ConnectionHistoryEntry entry)
@@ -866,6 +942,24 @@ public sealed class SessionStore : IDisposable
 
         (4, """
             ALTER TABLE desktops ADD COLUMN layout_json TEXT;
+            """),
+
+        // Inline PTY sessions are spawned inside an execution block, not as desktop
+        // processes, so desktop_processes never recorded them and a reload dropped the
+        // tile even though the session server still owned the session. This table is
+        // the desktop → live-PTY-session linkage restore needs to reattach them.
+        (5, """
+            CREATE TABLE desktop_pty_sessions (
+                session_id TEXT PRIMARY KEY,
+                desktop_id TEXT NOT NULL REFERENCES desktops(id) ON DELETE CASCADE,
+                owner_process_id TEXT,
+                command TEXT NOT NULL,
+                source_kind TEXT,
+                source_uri TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX idx_desktop_pty_sessions_desktop ON desktop_pty_sessions(desktop_id);
             """),
     ];
 }

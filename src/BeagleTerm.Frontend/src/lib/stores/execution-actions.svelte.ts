@@ -239,6 +239,21 @@ export function createExecutionActions(ctx: DesktopContext) {
   ): string | null {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!foregroundProcessId) return null;
+    return createPtyExecutionForProcess(foregroundProcessId, command, ptyInfo);
+  }
+
+  /**
+   * Same as {@link createPtyExecution} but targets an explicit process rather than
+   * the active desktop's foreground one. Restore reattaches PTYs on every desktop,
+   * including the ones that are not currently on screen.
+   */
+  function createPtyExecutionForProcess(
+    processId: string,
+    command: string,
+    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string }
+  ): string | null {
+    const foregroundProcessId = processId;
+    if (!ctx.getProcessState(foregroundProcessId)) return null;
 
     const now = new Date();
     const executionId = `pty-${crypto.randomUUID()}`;
@@ -262,6 +277,11 @@ export function createExecutionActions(ctx: DesktopContext) {
     ctx.updateProcessState(foregroundProcessId, (state) => {
       appendExecution(state, execution);
     });
+
+    // Bind the execution to its owning process. Without this the PTY block is
+    // unattributable — desktopStore.recordInlinePtySession() cannot tell which
+    // desktop owns the terminal, so the session is never recorded for restore.
+    ctx.setExecutionProcess(executionId, foregroundProcessId);
 
     return executionId;
   }
@@ -483,19 +503,37 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<TerminalClearPayload>('terminal:clear', (payload) => {
+        // flushSync: emptying executions from a WebSocket on() handler without it leaves the
+        // signal updated but the DOM stale until some unrelated event (a click, a keystroke,
+        // the NEXT command) happens to flush it — so `cls` looked like it did nothing, then
+        // appeared to work retroactively. See .claude/rules/flush-sync.md.
         const sessionId = payload?.sessionId;
         if (!sessionId) {
           const foregroundProcessId = ctx.getForegroundProcessId();
           if (foregroundProcessId) {
-            ctx.updateProcessState(foregroundProcessId, (state) => { state.executions = []; });
+            flushSync(() => {
+              ctx.updateProcessState(foregroundProcessId, (state) => { state.executions = []; });
+            });
           }
           return;
         }
 
         const match = ctx.findProcessBySessionId(sessionId);
-        if (!match) return;
+        if (!match) {
+          // The id-space mismatch trap: a clear addressed to a session we cannot map must
+          // still clear the terminal the user is looking at, not silently do nothing.
+          const foregroundProcessId = ctx.getForegroundProcessId();
+          if (foregroundProcessId) {
+            flushSync(() => {
+              ctx.updateProcessState(foregroundProcessId, (state) => { state.executions = []; });
+            });
+          }
+          return;
+        }
 
-        ctx.updateProcessState(match.processId, (state) => { state.executions = []; });
+        flushSync(() => {
+          ctx.updateProcessState(match.processId, (state) => { state.executions = []; });
+        });
       })
     );
 
@@ -665,6 +703,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     updateExecutionRenderState,
     getExecutionRenderState,
     createPtyExecution,
+    createPtyExecutionForProcess,
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents

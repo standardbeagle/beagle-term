@@ -149,6 +149,84 @@ describe('processStore', () => {
       expect(outputData).toEqual(['hello world']);
     });
 
+    // A consumer cannot subscribe until process:spawned tells it the processId, so anything
+    // the process writes before that round trip completes arrives with no listener attached.
+    // Dropping it cost Claude its stream-json `system/init` line and hung the chat on
+    // "Starting..." forever.
+    it('replays output that arrived before the consumer subscribed', () => {
+      processStore.spawnProcess('sm-1', 'claude', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      // Process greets immediately — before anyone calls onOutput.
+      emit('process:output', { processId: 'proc-1', data: b64('{"type":"system"}\n') });
+
+      const outputData: string[] = [];
+      processStore.onOutput('proc-1', (data) => outputData.push(fromBytes(data)));
+
+      expect(outputData).toEqual(['{"type":"system"}\n']);
+    });
+
+    it('replays buffered chunks in arrival order, then streams live output', () => {
+      processStore.spawnProcess('sm-1', 'claude', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      emit('process:output', { processId: 'proc-1', data: b64('first ') });
+      emit('process:output', { processId: 'proc-1', data: b64('second ') });
+
+      const outputData: string[] = [];
+      processStore.onOutput('proc-1', (data) => outputData.push(fromBytes(data)));
+
+      emit('process:output', { processId: 'proc-1', data: b64('third') });
+
+      expect(outputData.join('')).toBe('first second third');
+    });
+
+    it('does not replay buffered output to a second, later subscriber', () => {
+      processStore.spawnProcess('sm-1', 'claude', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      emit('process:output', { processId: 'proc-1', data: b64('greeting') });
+
+      const first: string[] = [];
+      processStore.onOutput('proc-1', (data) => first.push(fromBytes(data)));
+
+      const second: string[] = [];
+      processStore.onOutput('proc-1', (data) => second.push(fromBytes(data)));
+
+      expect(first).toEqual(['greeting']);
+      expect(second).toEqual([]);
+    });
+
+    it('does not buffer output for unknown processes', () => {
+      emit('process:output', { processId: 'ghost', data: b64('stray') });
+
+      const outputData: string[] = [];
+      processStore.onOutput('ghost', (data) => outputData.push(fromBytes(data)));
+
+      expect(outputData).toEqual([]);
+    });
+
+    it('caps the pre-subscription buffer, dropping oldest chunks first', () => {
+      processStore.spawnProcess('sm-1', 'claude', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+
+      // 256KB cap; emit ~384KB in 64KB chunks so the earliest are evicted.
+      const chunk = 'x'.repeat(64 * 1024);
+      for (let i = 0; i < 6; i++) {
+        emit('process:output', { processId: 'proc-1', data: b64(chunk) });
+      }
+
+      let replayed = 0;
+      processStore.onOutput('proc-1', (data) => { replayed += data.length; });
+
+      expect(replayed).toBeLessThanOrEqual(256 * 1024);
+      expect(replayed).toBeGreaterThan(0);
+    });
+
     it('ignores output for unknown processes', () => {
       const outputData: string[] = [];
       processStore.onOutput('unknown', (data) => outputData.push(fromBytes(data)));

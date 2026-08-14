@@ -42,6 +42,9 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:setForeground", p => { HandleSetForeground(p); return Task.CompletedTask; });
         register("desktop:updateProcess", p => { HandleUpdateProcess(p); return Task.CompletedTask; });
 
+        register("desktop:recordPtySession", p => { HandleRecordPtySession(p); return Task.CompletedTask; });
+        register("desktop:forgetPtySession", p => { HandleForgetPtySession(p); return Task.CompletedTask; });
+
         // Compatibility: bulk snapshot push from the legacy frontend persist path.
         register("desktop:layout-changed", p => { HandleLayoutChanged(p); return Task.CompletedTask; });
     }
@@ -116,6 +119,27 @@ internal sealed class LayoutHandler : IMessageHandler
         var processId = Str(p, "processId");
         if (processId is null) return;
         _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"));
+    }
+
+    private void HandleRecordPtySession(JsonElement p)
+    {
+        var desktopId = Str(p, "desktopId");
+        var sessionId = Str(p, "sessionId");
+        if (desktopId is null || sessionId is null) return;
+
+        _layout.RecordPtySession(
+            desktopId,
+            sessionId,
+            Str(p, "command") ?? "",
+            Str(p, "ownerProcessId"),
+            Str(p, "sourceKind"),
+            Str(p, "sourceUri"));
+    }
+
+    private void HandleForgetPtySession(JsonElement p)
+    {
+        var sessionId = Str(p, "sessionId");
+        if (sessionId is not null) _layout.ForgetPtySession(sessionId);
     }
 
     // -- Compatibility bulk push ----------------------------------------------

@@ -58,6 +58,26 @@ public sealed record DesktopProcess
 }
 
 /// <summary>
+/// Links a live PTY session to the desktop that displays it.
+///
+/// A PTY started from the command line renders inline inside an execution block
+/// rather than as a desktop process, so <see cref="DesktopProcess"/> never recorded
+/// it. Without this link a reload had no way to know which desktop owned a surviving
+/// server-side session, and dropped the tile instead of reattaching.
+/// </summary>
+public sealed record DesktopPtySession
+{
+    public required string SessionId { get; init; }
+    public required string DesktopId { get; init; }
+    /// <summary>The desktop process whose execution stream hosts this PTY, when known.</summary>
+    public string? OwnerProcessId { get; init; }
+    public required string Command { get; init; }
+    public string? SourceKind { get; init; }
+    public string? SourceUri { get; init; }
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>
 /// A persisted PTY session record for restore-on-restart.
 /// </summary>
 public sealed record PtySessionRecord

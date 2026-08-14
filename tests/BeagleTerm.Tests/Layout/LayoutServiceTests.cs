@@ -328,4 +328,84 @@ public class LayoutServiceTests : IDisposable
         Assert.Equal("d-new", layout.ActiveDesktopId);
         Assert.Equal("px", layout.Desktops[0].ForegroundProcessId);
     }
+
+    // -- Inline PTY reattach records ------------------------------------------
+
+    [Fact]
+    public void RecordPtySession_SurvivesRestart_SoRestoreCanReattach()
+    {
+        var svc = new LayoutService(_store);
+        var desktopId = svc.GetLayout().Desktops[0].Id;
+
+        svc.RecordPtySession(desktopId, "proc-77", "top", "owner-1", "wsl", "wsl://Ubuntu-24.04");
+
+        // Simulate a GUI restart: a fresh service over the same store.
+        var reloaded = new LayoutService(_store).GetLayout()
+            .Desktops.Single(d => d.Id == desktopId);
+
+        var attachment = Assert.Single(reloaded.PtySessions!);
+        Assert.Equal("proc-77", attachment.SessionId);
+        Assert.Equal("top", attachment.Command);
+        Assert.Equal("owner-1", attachment.OwnerProcessId);
+        Assert.Equal("wsl", attachment.SourceKind);
+        Assert.Equal("wsl://Ubuntu-24.04", attachment.SourceUri);
+    }
+
+    [Fact]
+    public void ForgetPtySession_RemovesIt_SoADeadPtyIsNotResurrected()
+    {
+        var svc = new LayoutService(_store);
+        var desktopId = svc.GetLayout().Desktops[0].Id;
+        svc.RecordPtySession(desktopId, "proc-77", "top", null, "ssh", "workspace://host");
+
+        svc.ForgetPtySession("proc-77");
+
+        Assert.Empty(new LayoutService(_store).GetLayout()
+            .Desktops.Single(d => d.Id == desktopId).PtySessions!);
+    }
+
+    [Fact]
+    public void RecordPtySession_IsIdempotentPerSession()
+    {
+        var svc = new LayoutService(_store);
+        var desktopId = svc.GetLayout().Desktops[0].Id;
+
+        svc.RecordPtySession(desktopId, "proc-77", "top", "owner-1", "wsl", "wsl://Ubuntu");
+        svc.RecordPtySession(desktopId, "proc-77", "htop", "owner-2", "wsl", "wsl://Ubuntu");
+
+        var attachment = Assert.Single(svc.GetLayout()
+            .Desktops.Single(d => d.Id == desktopId).PtySessions!);
+        Assert.Equal("htop", attachment.Command);
+        Assert.Equal("owner-2", attachment.OwnerProcessId);
+    }
+
+    [Fact]
+    public void RecordPtySession_KeepsDesktopsIndependent()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("Second");
+
+        svc.RecordPtySession(first, "proc-a", "top", null, "wsl", "wsl://Ubuntu");
+        svc.RecordPtySession(second, "proc-b", "htop", null, "ssh", "workspace://host");
+
+        var layout = svc.GetLayout();
+        Assert.Equal("proc-a", Assert.Single(layout.Desktops.Single(d => d.Id == first).PtySessions!).SessionId);
+        Assert.Equal("proc-b", Assert.Single(layout.Desktops.Single(d => d.Id == second).PtySessions!).SessionId);
+    }
+
+    [Fact]
+    public void ClosingADesktop_DropsItsPtyRecords()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var doomed = svc.CreateDesktop("Doomed");
+        svc.RecordPtySession(doomed, "proc-x", "top", null, "wsl", "wsl://Ubuntu");
+
+        svc.CloseDesktop(doomed);
+
+        var layout = new LayoutService(_store).GetLayout();
+        Assert.DoesNotContain(layout.Desktops, d => d.Id == doomed);
+        Assert.All(layout.Desktops, d => Assert.Empty(d.PtySessions!));
+    }
 }

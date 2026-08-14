@@ -40,6 +40,36 @@ function createProcessStore() {
   const pendingSpawns = new Map<string, PendingSpawn>();
   const outputListeners = new Map<string, Set<OutputCallback>>();
 
+  // Output a process emits before its consumer subscribes.
+  //
+  // A consumer can only call onOutput() once it knows the processId, which it learns from
+  // process:spawned — a full round trip after the process is already running and writing.
+  // Anything written in that window used to be dropped, because process:output with no
+  // listener simply returned. A CLI that announces itself immediately (Claude's stream-json
+  // `system/init` line, which is what flips the chat from "Starting..." to connected) lost
+  // exactly the message the consumer was waiting for, and the panel hung forever.
+  const earlyOutput = new Map<string, Uint8Array[]>();
+
+  /**
+   * Cap on buffered pre-subscription bytes per process. Generous next to a greeting banner,
+   * small enough that a chatty process nobody ever attaches to cannot grow without bound.
+   * On overflow the OLDEST chunks are dropped: a truncated tail is recoverable, but losing
+   * the handshake at the head defeats the buffer's purpose.
+   */
+  const MAX_EARLY_OUTPUT_BYTES = 256 * 1024;
+
+  function bufferEarlyOutput(processId: string, bytes: Uint8Array): void {
+    const chunks = earlyOutput.get(processId) ?? [];
+    chunks.push(bytes);
+
+    let total = chunks.reduce((sum, c) => sum + c.length, 0);
+    while (total > MAX_EARLY_OUTPUT_BYTES && chunks.length > 1) {
+      total -= chunks.shift()!.length;
+    }
+
+    earlyOutput.set(processId, chunks);
+  }
+
   function getProcess(id: string): ProcessModel | undefined {
     return processes.get(id);
   }
@@ -72,6 +102,48 @@ function createProcessStore() {
     });
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId });
     return correlationId;
+  }
+
+  /**
+   * Registers a process this page did not spawn.
+   *
+   * The session server owns processes across GUI restarts, so after a reload the
+   * surviving PTYs exist on the server but not in this map. Every operation here
+   * (foreground, input, resize, kill) short-circuits on an unknown id and — just as
+   * bad — falls back to the DEFAULT session manager for routing, which sends a remote
+   * terminal's traffic to the wrong host. Adopting the process first gives it both an
+   * entry and its real sessionManagerId.
+   */
+  function adoptProcess(
+    processId: string,
+    sessionManagerId: string,
+    command: string,
+    cols = 80,
+    rows = 24
+  ): void {
+    if (processes.has(processId)) return;
+
+    const model: ProcessModel = {
+      id: processId,
+      sessionManagerId,
+      pid: null,
+      kind: 'pty',
+      command,
+      name: command,
+      state: 'running',
+      exitCode: null,
+      cols,
+      rows,
+      history: [],
+      startedAt: new Date().toISOString(),
+      exitedAt: null
+    };
+
+    flushSync(() => {
+      const next = new Map(processes);
+      next.set(processId, model);
+      processes = next;
+    });
   }
 
   function backgroundProcess(processId: string): void {
@@ -166,6 +238,15 @@ function createProcessStore() {
       outputListeners.set(processId, new Set());
     }
     outputListeners.get(processId)!.add(callback);
+
+    // Replay whatever the process said before anyone was listening, in order, then discard
+    // it — later subscribers join the live stream, exactly as they did before.
+    const buffered = earlyOutput.get(processId);
+    if (buffered) {
+      earlyOutput.delete(processId);
+      for (const chunk of buffered) callback(chunk);
+    }
+
     return () => { outputListeners.get(processId)?.delete(callback); };
   }
 
@@ -228,12 +309,15 @@ function createProcessStore() {
         const proc = processes.get(payload.processId);
         if (!proc) return;
 
+        // Session server sends output as base64-encoded bytes; decode before
+        // passing to xterm so the terminal receives raw bytes, not base64 text.
+        const bytes = Uint8Array.from(atob(payload.data), (c) => c.charCodeAt(0));
+
         const listeners = outputListeners.get(payload.processId);
         if (listeners && listeners.size > 0) {
-          // Session server sends output as base64-encoded bytes; decode before
-          // passing to xterm so the terminal receives raw bytes, not base64 text.
-          const bytes = Uint8Array.from(atob(payload.data), (c) => c.charCodeAt(0));
           listeners.forEach((cb) => cb(bytes));
+        } else {
+          bufferEarlyOutput(payload.processId, bytes);
         }
       })
     );
@@ -279,6 +363,7 @@ function createProcessStore() {
     foregroundProcessId = null;
     pendingSpawns.clear();
     outputListeners.clear();
+    earlyOutput.clear();
   }
 
   return {
@@ -291,6 +376,7 @@ function createProcessStore() {
     getProcess,
     getProcessesForSessionManager,
     spawnProcess,
+    adoptProcess,
     backgroundProcess,
     foregroundProcess,
     killProcess,

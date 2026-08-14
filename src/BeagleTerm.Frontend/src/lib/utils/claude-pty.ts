@@ -17,6 +17,80 @@ export function shouldUseProcessProtocol(sessionManagerId: string | undefined): 
 }
 
 /**
+ * CLI flags that put the Claude CLI into the bidirectional stream-json protocol this
+ * module parses and speaks. They are not optional decoration: spawned without them the
+ * CLI starts its interactive TUI, never emits the `system/init` line that marks the chat
+ * connected, and the panel sits on "Starting..." forever.
+ *
+ * With `--input-format stream-json` the CLI ignores the `--print` value and reads prompts
+ * from stdin as JSON, so `--print -` is the placeholder that keeps it non-interactive.
+ */
+export const CLAUDE_STREAM_JSON_ARGS = [
+  '--input-format', 'stream-json',
+  '--output-format', 'stream-json',
+  '--verbose',
+  '--print', '-',
+] as const;
+
+/**
+ * Builds the full argument list for spawning the Claude CLI: the stream-json protocol
+ * flags first, then any user-supplied flags (`--model`, permission modes, ...).
+ */
+export function buildClaudeSpawnArgs(userArgs: readonly string[] = []): string[] {
+  return [...CLAUDE_STREAM_JSON_ARGS, ...userArgs];
+}
+
+/**
+ * Line terminator for input written to the CLI.
+ *
+ * The session server runs the CLI under a PTY, and a PTY's line discipline completes a line
+ * on carriage return — that is what a terminal sends for Enter. A bare "\n" leaves the line
+ * sitting unterminated in the driver forever: the message is never delivered, the CLI never
+ * answers, and the chat stays stuck on "Waiting for response...". (The pre-PTY implementation
+ * wrote to a pipe, where "\n" was correct — this is what the transport change invalidated.)
+ *
+ * CRLF is deliberate: if the driver maps CR to NL the CLI sees one blank line after the
+ * payload, and if it does not the payload line still terminates. Both CLIs ignore blank lines.
+ */
+export const CLAUDE_INPUT_EOL = '\r\n';
+
+/**
+ * Wraps outgoing chat text in the stream-json user envelope the CLI expects on stdin.
+ * Plain text is silently ignored by the CLI in this mode, so every send must go through here.
+ */
+export function buildClaudeUserMessage(content: string): string {
+  return JSON.stringify({
+    type: 'user',
+    message: { role: 'user', content },
+  }) + CLAUDE_INPUT_EOL;
+}
+
+/**
+ * Terminal control sequences, which the CLI's own output is interleaved with because the
+ * session server runs it under a PTY rather than a pipe.
+ *
+ *   ESC ] ... (BEL | ESC \)   OSC — window-title sets, e.g. `ESC]0;C:\...\node.exe BEL`
+ *   ESC [ ... final-byte      CSI — cursor/erase, e.g. `ESC[?25l ESC[2J ESC[m ESC[H`
+ *   ESC (single other byte)   two-character escapes
+ *
+ * ConPTY prepends a screen-init burst to the first write, so the `system/init` line arrives
+ * as `ESC[?25l ESC[2J ESC[m ESC[H{"type":"system"...}`. JSON.parse rejects that outright, and
+ * because unparseable lines are skipped as "probably partial", the chat silently never
+ * connected and sat on "Starting..." forever. A raw ESC byte can never be part of a JSON
+ * value (JSON escapes control characters as \u001b), so stripping these is lossless.
+ */
+const ANSI_CONTROL_SEQUENCES =
+  // eslint-disable-next-line no-control-regex
+  /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[@-Z\\-_]/g;
+
+/**
+ * Removes terminal control sequences from PTY output, leaving the payload text.
+ */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_CONTROL_SEQUENCES, '');
+}
+
+/**
  * Parses raw output data into individual JSON message objects.
  * Claude CLI with `--output-format stream-json` emits one JSON object per line.
  * Partial or non-JSON lines are silently skipped (they arrive when a line is split
@@ -26,7 +100,7 @@ export function shouldUseProcessProtocol(sessionManagerId: string | undefined): 
  */
 export function parseClaudeOutputLines(data: string): unknown[] {
   const results: unknown[] = [];
-  const lines = data.split('\n');
+  const lines = stripAnsi(data).split('\n');
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;

@@ -388,13 +388,13 @@ public class TransferMessageHandlerTests
         public string GetCurrentDirectory() => Directory.GetCurrentDirectory();
         public IReadOnlyList<HistoryEntry> GetHistory() => throw new NotSupportedException();
         public bool ShouldUsePty(string command) => throw new NotSupportedException();
+        public (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null) => throw new NotSupportedException();
         public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
         public EnvironmentInfo GetEnvironmentInfo() => throw new NotSupportedException();
         public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
         public Dictionary<string, string> GetEnvironmentVariables() => throw new NotSupportedException();
         public bool SetEnvironmentVariable(string name, string value) => throw new NotSupportedException();
         public bool DeleteEnvironmentVariable(string name) => throw new NotSupportedException();
-        public CommandAnalysis AnalyzeCommand(string command) => throw new NotSupportedException();
         public string? TranspileBash(string command) => throw new NotSupportedException();
         public void ClearScreen() => throw new NotSupportedException();
         public void Dispose() { }

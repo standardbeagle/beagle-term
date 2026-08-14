@@ -1,3 +1,5 @@
+using SmaLang = System.Management.Automation.Language;
+
 namespace BeagleTerm.PowerShell;
 
 /// <summary>
@@ -228,6 +230,112 @@ public static class CommandAliasResolver
     /// Determines whether a command should run in PTY mode or PS SDK.
     /// Uses Get-Command in the runspace as the source of truth.
     /// </summary>
+    /// <summary>
+    /// PTY routing decision plus, when the typed command was an alias or a thin wrapper
+    /// function, the command line it actually expands to.
+    ///
+    /// The expansion matters because a PTY spawns an executable directly — there is no shell
+    /// to expand aliases. Routing `cdsp` to a PTY but still spawning the token "cdsp" just
+    /// trades one failure for another ("could not start terminal process"); the terminal has
+    /// to launch what the alias resolves to.
+    /// </summary>
+    public readonly record struct PtyRoutingDecision(bool UsePty, string? ExpandedCommand);
+
+    /// <summary>
+    /// Routing decision for <paramref name="command"/>, resolving aliases and thin wrapper
+    /// functions to the command they ultimately invoke.
+    /// </summary>
+    public static PtyRoutingDecision ResolveForPty(
+        string command, System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        if (!ShouldUsePty(command, runspace))
+            return new PtyRoutingDecision(false, null);
+
+        return new PtyRoutingDecision(true, ExpandCommand(command, runspace));
+    }
+
+    /// <summary>
+    /// Expands a single simple invocation whose head is an alias/wrapper function into the
+    /// underlying command line, preserving both the flags the wrapper pins on and the
+    /// arguments the user typed. Returns null when there is nothing to expand (already a
+    /// concrete command, a pipeline, or anything else not safely rewritable).
+    /// </summary>
+    private static string? ExpandCommand(
+        string command, System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        var trimmed = command.Trim();
+        if (trimmed.Length == 0) return null;
+        // Pipelines and multi-statement input are not ours to rewrite.
+        if (trimmed.IndexOfAny(['|', '\n', '\r', ';']) >= 0) return null;
+
+        var spaceIdx = trimmed.IndexOfAny([' ', '\t']);
+        var token = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed;
+        var userArgs = spaceIdx > 0 ? trimmed[spaceIdx..].Trim() : "";
+
+        if (IsPowerShellSyntax(token) || PowerShellKeywords.Contains(token)) return null;
+
+        var info = LookupCommand(token, runspace);
+        if (info is null) return null;
+
+        // Already concrete — nothing to rewrite.
+        if (info.CommandType is System.Management.Automation.CommandTypes.Application
+            or System.Management.Automation.CommandTypes.ExternalScript)
+        {
+            return null;
+        }
+
+        var pinnedArgs = "";
+        for (var depth = 0; depth < 8 && info is not null; depth++)
+        {
+            switch (info)
+            {
+                case System.Management.Automation.AliasInfo alias:
+                    // Set-Alias cannot carry arguments, so only the head changes.
+                    info = alias.ResolvedCommand ?? LookupCommand(alias.Definition, runspace);
+                    continue;
+
+                case System.Management.Automation.FunctionInfo fn:
+                {
+                    var (head, wrapperArgs) = ParseWrapperBody(fn.Definition);
+                    if (head is null ||
+                        string.Equals(head, fn.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return null;
+                    }
+
+                    // Flags the wrapper pins on come BEFORE the user's own arguments — the
+                    // order the shell would have produced. Nested wrappers accumulate
+                    // outermost-first for the same reason.
+                    if (wrapperArgs.Length > 0)
+                    {
+                        pinnedArgs = pinnedArgs.Length == 0
+                            ? wrapperArgs
+                            : $"{wrapperArgs} {pinnedArgs}";
+                    }
+
+                    info = LookupCommand(head, runspace);
+                    continue;
+                }
+
+                default:
+                    goto done;
+            }
+        }
+
+    done:
+        if (info is null ||
+            (info.CommandType is not System.Management.Automation.CommandTypes.Application
+             and not System.Management.Automation.CommandTypes.ExternalScript))
+        {
+            return null;
+        }
+
+        var parts = new List<string> { info.Name };
+        if (pinnedArgs.Length > 0) parts.Add(pinnedArgs);
+        if (userArgs.Length > 0) parts.Add(userArgs);
+        return string.Join(' ', parts);
+    }
+
     public static bool ShouldUsePty(string command, System.Management.Automation.Runspaces.Runspace runspace)
     {
         var segments = command.Split(['|', '\n', '\r']);
@@ -267,6 +375,15 @@ public static class CommandAliasResolver
             if (cmdInfo == null)
                 continue;
 
+            // Follow aliases/functions to what they ACTUALLY run before deciding.
+            //
+            // Classifying the typed token alone sent every user alias down the PS SDK path:
+            // `claude` is an Application and got a PTY, but an alias for it
+            // (`cdsp` = `claude --dangerously-skip-permissions`) resolved to Alias/Function
+            // and did not — so the CLI ran with no TTY, and a TUI that needs one either
+            // failed outright or demanded a non-interactive flag (`--print`).
+            cmdInfo = ResolveToUnderlyingCommand(cmdInfo, ps.Runspace);
+
             // Application or ExternalScript → PTY (unless it's a shell -c one-shot)
             if (cmdInfo.CommandType == System.Management.Automation.CommandTypes.Application ||
                 cmdInfo.CommandType == System.Management.Automation.CommandTypes.ExternalScript)
@@ -276,9 +393,149 @@ public static class CommandAliasResolver
                 return true;
             }
 
-            // Cmdlet, Function, Alias, Script, Filter, Configuration → PS SDK
+            // Cmdlet, Function, Script, Filter, Configuration → PS SDK
         }
 
         return false;
     }
+
+    /// <summary>
+    /// Walks an alias (or a single-command wrapper function) to the command it ultimately
+    /// invokes, so PTY routing is decided by what actually runs rather than by what the user
+    /// happened to type. Returns <paramref name="info"/> unchanged when it is already a
+    /// concrete command or cannot be resolved further.
+    /// </summary>
+    private static System.Management.Automation.CommandInfo ResolveToUnderlyingCommand(
+        System.Management.Automation.CommandInfo info,
+        System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        // Depth-limited: alias chains can loop (a→b→a), and a wrapper function that calls
+        // itself must not spin here.
+        for (var depth = 0; depth < 8; depth++)
+        {
+            switch (info)
+            {
+                case System.Management.Automation.AliasInfo alias:
+                    if (alias.ResolvedCommand is { } target)
+                    {
+                        info = target;
+                        continue;
+                    }
+                    // Unresolved alias (target not loaded yet): fall back to its definition text.
+                    if (LookupCommand(alias.Definition, runspace) is { } byName)
+                    {
+                        info = byName;
+                        continue;
+                    }
+                    return info;
+
+                case System.Management.Automation.FunctionInfo fn:
+                    // A wrapper function — `function cdsp { claude --dangerously-skip-permissions }`
+                    // — is the other common way users pin flags onto a CLI. Only follow the FIRST
+                    // command in the body, and only when the body is a single simple invocation:
+                    // anything richer is real PowerShell and belongs in the SDK path.
+                    var firstToken = FirstCommandToken(fn.Definition);
+                    if (firstToken is null) return info;
+                    if (string.Equals(firstToken, fn.Name, StringComparison.OrdinalIgnoreCase))
+                        return info; // self-recursive wrapper
+                    if (LookupCommand(firstToken, runspace) is { } inner)
+                    {
+                        info = inner;
+                        continue;
+                    }
+                    return info;
+
+                default:
+                    return info;
+            }
+        }
+
+        return info;
+    }
+
+    private static System.Management.Automation.CommandInfo? LookupCommand(
+        string? name, System.Management.Automation.Runspaces.Runspace runspace)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+
+        using var ps = System.Management.Automation.PowerShell.Create();
+        ps.Runspace = runspace;
+        ps.AddCommand("Get-Command")
+          .AddParameter("Name", name)
+          .AddParameter("ErrorAction", "SilentlyContinue");
+
+        var result = ps.Invoke();
+        return result.Count > 0
+            ? result[0].BaseObject as System.Management.Automation.CommandInfo
+            : null;
+    }
+
+    /// <summary>
+    /// What a wrapper function actually invokes: the command name it calls and the arguments
+    /// it pins on. Returns nulls when the body is not a thin wrapper.
+    /// </summary>
+    /// <remarks>
+    /// Parsed with the PowerShell parser rather than split on whitespace. The body is real
+    /// PowerShell — quoting, line continuations, call operators, comments, param blocks — and
+    /// a string heuristic mis-reads all of it. The AST also makes the "is this actually a thin
+    /// wrapper?" question answerable instead of guessed: exactly one command, no parameters,
+    /// no computed arguments.
+    ///
+    /// Deliberately conservative. Getting this wrong in the permissive direction sends genuine
+    /// PowerShell to a PTY and costs the user their rich object output, so anything that is not
+    /// obviously a single concrete invocation is left alone.
+    /// </remarks>
+    private static (string? Head, string PinnedArgs) ParseWrapperBody(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return (null, "");
+
+        var ast = SmaLang.Parser.ParseInput(body, out _, out var errors);
+        if (errors is { Length: > 0 }) return (null, "");
+
+        // A param block means the wrapper transforms its input; expanding it would drop that.
+        if (ast.Find(a => a is SmaLang.ParamBlockAst, searchNestedScriptBlocks: true) is not null)
+            return (null, "");
+
+        var commands = ast
+            .FindAll(a => a is SmaLang.CommandAst, searchNestedScriptBlocks: true)
+            .Cast<SmaLang.CommandAst>()
+            .ToList();
+
+        // Not exactly one invocation — a pipeline or multi-step function is real PowerShell.
+        if (commands.Count != 1) return (null, "");
+
+        var command = commands[0];
+        var head = command.GetCommandName();
+        if (string.IsNullOrEmpty(head)) return (null, "");
+        if (IsPowerShellSyntax(head) || PowerShellKeywords.Contains(head)) return (null, "");
+
+        var pinned = new List<string>();
+        foreach (var element in command.CommandElements.Skip(1))
+        {
+            var text = element.Extent.Text;
+
+            // `@args` / `$args` forward the caller's arguments. Those are appended separately
+            // from what the user actually typed, so passing the token through literally would
+            // spawn a process with "@args" as an argument.
+            if (text is "@args" or "$args") continue;
+
+            // Any other variable or subexpression is computed at run time and cannot be
+            // reproduced by a literal spawn.
+            if (element is not SmaLang.StringConstantExpressionAst
+                and not SmaLang.CommandParameterAst)
+            {
+                return (null, "");
+            }
+
+            pinned.Add(text);
+        }
+
+        return (head, string.Join(' ', pinned));
+    }
+
+    /// <summary>
+    /// First invoked command name in a thin wrapper function body, or null when the body is
+    /// genuine PowerShell that must not be re-routed to a PTY.
+    /// </summary>
+    private static string? FirstCommandToken(string? body) => ParseWrapperBody(body).Head;
 }

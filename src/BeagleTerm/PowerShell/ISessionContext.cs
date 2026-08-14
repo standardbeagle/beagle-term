@@ -58,6 +58,21 @@ public interface ISessionContext : IDisposable
     bool ShouldUsePty(string command);
 
     /// <summary>
+    /// PTY routing decision plus, when the typed command was an alias or thin wrapper
+    /// function, the command line it expands to.
+    ///
+    /// A PTY spawns an executable directly — there is no shell to expand aliases — so a
+    /// caller routing an alias to a PTY must launch <c>ResolvedCommand</c> rather than the
+    /// token the user typed, or the spawn fails with "could not start terminal process".
+    ///
+    /// <paramref name="sessionManagerId"/> selects the runspace the decision is made in. It
+    /// must be the one the command will EXECUTE in: routing is a Get-Command lookup, and a
+    /// different runspace holds none of the user's profile aliases or functions, so every one
+    /// of them resolves as "unknown".
+    /// </summary>
+    (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null);
+
+    /// <summary>
     /// Resolve the editor to use for /edit commands.
     /// Returns the editor executable name and any additional arguments.
     /// </summary>
@@ -87,12 +102,6 @@ public interface ISessionContext : IDisposable
     /// Delete an environment variable from the session.
     /// </summary>
     bool DeleteEnvironmentVariable(string name);
-
-    /// <summary>
-    /// Analyze a command to determine if it might require interactive input.
-    /// Returns detailed analysis including whether PTY mode is recommended.
-    /// </summary>
-    CommandAnalysis AnalyzeCommand(string command);
 
     /// <summary>
     /// Attempt to transpile a bash command to PowerShell.

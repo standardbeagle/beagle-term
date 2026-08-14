@@ -25,12 +25,54 @@ dotnet restore "$SESSION_SERVER"
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
     echo "==> Publishing $rid -> $outdir"
+    # Clean first: `dotnet publish` does not clear its output directory, so a previous
+    # build's files survive and get shipped. That is how six-month-old session servers
+    # ended up inside a fresh package.
+    rm -rf "$outdir"
     dotnet publish "$PROJECT" \
         -c "$CONFIGURATION" \
         -r "$rid" \
         -o "$outdir" \
         -p:SkipFrontend=true \
         --no-restore
+
+    # LOCAL session server, alongside the app binary.
+    #
+    # LocalSessionBridge.FindServerBinary() probes AppContext.BaseDirectory for
+    # BeagleTerm.SessionServer.{dll,exe}. Its other probe is a dev-tree path that does not
+    # exist in an install, and the "fall back to in-process" branch does NOT produce a
+    # working bridge — it surfaces "Local SessionServer bridge is not available" and every
+    # local session fails. Until this was added, every published app (all RIDs) shipped
+    # without a local daemon and could only open remote sessions.
+    #
+    # The embedded session-server/<rid>{,-fd} directories below are a different thing: those
+    # are payloads pushed to WSL/SSH hosts, not the local daemon.
+    echo "==> Publishing local session server for $rid"
+    local_srv_stage="$(mktemp -d)"
+    dotnet publish "$SESSION_SERVER" \
+        -c "$CONFIGURATION" \
+        -r "$rid" \
+        -p:SkipSessionServer=true \
+        -p:SkipFrontend=true \
+        -o "$local_srv_stage" \
+        --no-restore \
+        --nologo -v:q
+
+    # Copy only what the app does not already carry. App and server are built from the same
+    # source in the same run, so their shared Core/Services assemblies are identical, but
+    # overwriting them risks the very assembly-resolution confusion the dev-tree probe exists
+    # to avoid. The server's own files always win.
+    (
+        cd "$local_srv_stage"
+        find . -type f ! -name '*.pdb' -print0 | while IFS= read -r -d '' f; do
+            rel="${f#./}"
+            case "$rel" in
+                BeagleTerm.SessionServer.*) cp -f "$f" "$outdir/$rel" ;;
+                *) [ -e "$outdir/$rel" ] || { mkdir -p "$outdir/$(dirname "$rel")"; cp -f "$f" "$outdir/$rel"; } ;;
+            esac
+        done
+    )
+    rm -rf "$local_srv_stage"
 done
 
 # Publish session server for each supported RID and embed in main publish dirs.
@@ -132,6 +174,62 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         done
     done
 done
+
+# ---- package verification -------------------------------------------------------
+# The failures worth guarding are the SILENT ones: a package that builds, installs, and
+# launches a window, then fails at the first user action. Each check below corresponds to
+# a way that has actually happened.
+echo ""
+echo "==> Verifying packages"
+verify_failed=0
+for rid in "${RIDS[@]}"; do
+    outdir="$PUBLISH_DIR/$rid"
+
+    case "$rid" in
+        win-*) app_bin="BeagleTerm.exe" ;;
+        *)     app_bin="BeagleTerm" ;;
+    esac
+
+    # app binary · frontend (an app with no wwwroot opens an empty window) · PowerShell SDK ·
+    # local session server (without it every local session fails)
+    for required in "$app_bin" "wwwroot/index.html" "System.Management.Automation.dll" \
+                    "BeagleTerm.SessionServer.dll"; do
+        if [ ! -e "$outdir/$required" ]; then
+            echo "  ERROR: $rid is missing $required" >&2
+            verify_failed=1
+        fi
+    done
+
+    # Remote-deploy payloads + the hash stale-binary detection compares. A missing .hash
+    # silently defeats redeploy-on-change: the remote keeps running an old server forever.
+    for variant in linux-x64 linux-x64-fd; do
+        if [ ! -f "$outdir/session-server/$variant/BeagleTerm.SessionServer.dll" ]; then
+            echo "  ERROR: $rid is missing embedded session-server/$variant" >&2
+            verify_failed=1
+        fi
+        if [ ! -f "$outdir/session-server/$variant.hash" ]; then
+            echo "  ERROR: $rid is missing session-server/$variant.hash" >&2
+            verify_failed=1
+        fi
+    done
+
+    # PublishSingleFile would break the PowerShell SDK (PSSnapInReader needs
+    # Assembly.Location). A bundled package shows up as an app dir with almost no DLLs.
+    dll_count=$(find "$outdir" -maxdepth 1 -name '*.dll' | wc -l)
+    if [ "$dll_count" -lt 20 ]; then
+        echo "  ERROR: $rid has only $dll_count top-level DLLs — looks single-file/bundled," >&2
+        echo "         which breaks the PowerShell SDK. Do not enable PublishSingleFile." >&2
+        verify_failed=1
+    fi
+
+    [ "$verify_failed" -eq 0 ] && echo "  $rid: ok"
+done
+
+if [ "$verify_failed" -ne 0 ]; then
+    echo "" >&2
+    echo "Package verification FAILED — refusing to ship a broken build." >&2
+    exit 1
+fi
 
 echo ""
 echo "Build complete. Artifacts:"

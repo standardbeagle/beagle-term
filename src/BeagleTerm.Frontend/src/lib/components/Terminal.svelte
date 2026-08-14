@@ -652,7 +652,14 @@
    */
   async function routeViaPtyDetection(command: string): Promise<boolean> {
     const ctx = getActiveContext();
-    const outcome = await ptyStore.resolveCommand(command, ctx.process?.sessionId ?? undefined);
+    // Pass the session manager id: routing is a Get-Command lookup, and it must run in the
+    // runspace the command will actually execute in, or the user's own aliases and functions
+    // are invisible to it.
+    const outcome = await ptyStore.resolveCommand(
+      command,
+      ctx.process?.sessionId ?? undefined,
+      ctx.sessionManagerId
+    );
 
     // Resolution failed outright. Report it and stop: falling through to
     // PowerShell would hang on the same broken bridge, and launching a PTY
@@ -663,7 +670,11 @@
     }
 
     if (outcome.recommendPty) {
-      const [executable, ...args] = parseCommandLine(command);
+      // Spawn what the command RESOLVES to. An alias or wrapper function only exists inside
+      // the PowerShell runspace; a PTY execs the binary directly with no shell to expand it,
+      // so spawning the typed token would fail with "could not start terminal process".
+      // The label keeps the user's own text — they typed `cdsp`, not the expansion.
+      const [executable, ...args] = parseCommandLine(outcome.resolvedCommand ?? command);
       createInlinePtyExecution(command, { command: executable, args });
       return true;
     }
@@ -846,13 +857,19 @@
     ptyRefreshToken++;
   }
 
-  function handlePtySessionCreated(_executionId: string, _sessionId: string) {
-    // Register the correlation so the store doesn't create a DesktopProcess
-    // (InlinePtyTerminal handles session lifecycle independently)
+  function handlePtySessionCreated(executionId: string, sessionId: string) {
+    // InlinePtyTerminal owns the session lifecycle, so the store deliberately does
+    // NOT create a DesktopProcess here. Record the desktop→session link anyway:
+    // the session server outlives this page, so a reload must be able to find and
+    // reattach this terminal instead of dropping it.
+    desktopStore.recordInlinePtySession(executionId, sessionId);
   }
 
-  function handlePtySessionExited(executionId: string, exitCode: number | null) {
+  function handlePtySessionExited(executionId: string, exitCode: number | null, sessionId?: string) {
     desktopStore.completePtyExecution(executionId, exitCode);
+    // The session is gone, so drop its restore record — otherwise the next reload
+    // resurrects a tile for a dead process.
+    if (sessionId) desktopStore.forgetInlinePtySession(sessionId);
     if (fullscreenExecutionId === executionId) {
       fullscreenExecutionId = null;
     }

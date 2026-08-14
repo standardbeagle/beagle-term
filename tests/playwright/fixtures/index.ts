@@ -112,8 +112,15 @@ export const editorContainer = (page: Page): Locator =>
 
 /**
  * Claude chat overlay locators.
+ *
+ * Scoped to `.claude-layer` (OverlayStack) because the panel body is the shared
+ * `.ai-chat` component, which Copilot and ACP also render. There is no `.claude-chat`
+ * element — that class died with the AiChat extraction, and because every /claude spec
+ * turned a failed assertion into test.skip(), the dead selector read as "Claude is not
+ * configured" instead of as a broken locator. It hid the whole feature for months.
  */
-export const claudeChat = (page: Page): Locator => page.locator(`${active}.claude-chat`);
+export const claudeChat = (page: Page): Locator =>
+  page.locator(`${active}.claude-layer .ai-chat`);
 
 export const chatHeader = (page: Page): Locator => page.locator(`${active}.chat-header`);
 
@@ -123,7 +130,7 @@ export const chatInputArea = (page: Page): Locator =>
   page.locator(`${active}.input-area`);
 
 export const chatCloseBtn = (page: Page): Locator =>
-  page.locator(`${active}.claude-chat .close-btn`);
+  page.locator(`${active}.claude-layer .ai-chat .close-btn`);
 
 /**
  * ACP / Copilot chat overlay locators. Both render through the shared AiChat
@@ -433,9 +440,21 @@ export async function checkDockerFixture(
 export async function checkWslSessionServer(): Promise<boolean> {
   if (process.platform !== "win32") return false;
   const { existsSync } = await import("fs");
-  return existsSync(
-    resolve(getPlaywrightBuildLayout().selfContainedOutput, "BeagleTerm.SessionServer")
-  );
+
+  // The isolated build root is only populated when global-setup builds the session
+  // server. With BEAGLE_SKIP_SESSION_SERVER_BUILD=true (the normal way to run against
+  // an already-running dev backend) that root stays empty, and every WSL test used to
+  // report "skipped" even though the repo had the binaries — a silent loss of the whole
+  // WSL tier that reads exactly like a clean run. Fall back to the repo output, which
+  // is what the running backend actually deploys from.
+  const candidates = [
+    resolve(getPlaywrightBuildLayout().selfContainedOutput, "BeagleTerm.SessionServer"),
+    resolve(
+      __dirname,
+      "../../../src/BeagleTerm/bin/Debug/net10.0/session-server/linux-x64/BeagleTerm.SessionServer"
+    ),
+  ];
+  return candidates.some((p) => existsSync(p));
 }
 
 /**
@@ -503,11 +522,16 @@ export async function resetAppState(page: Page): Promise<void> {
     await expect(page.locator(`${active}.file-editor`)).toBeHidden({ timeout: 5_000 });
   }
 
-  // Close Claude chat
-  const claudeClose = page.locator(`${active}.claude-chat .close-btn`);
-  if (await claudeClose.isVisible().catch(() => false)) {
-    await claudeClose.click();
-    await expect(page.locator(`${active}.claude-chat`)).toBeHidden({ timeout: 5_000 });
+  // Close any AI chat overlay (Claude, Copilot, ACP — all render the shared `.ai-chat`).
+  // These used the same dead `.claude-chat` selector as the locators above, so reset never
+  // actually dismissed the panel: it stayed open over the terminal and the NEXT test failed
+  // on an invisible command input, far from the cause.
+  for (const layer of ['claude-layer', 'copilot-layer', 'acp-layer']) {
+    const closeBtn = page.locator(`${active}.${layer} .ai-chat .close-btn`);
+    if (await closeBtn.isVisible().catch(() => false)) {
+      await closeBtn.click();
+      await expect(page.locator(`${active}.${layer} .ai-chat`)).toBeHidden({ timeout: 5_000 });
+    }
   }
 
   // Close status panels
@@ -549,6 +573,26 @@ export async function resetAppState(page: Page): Promise<void> {
  * Only available on Windows with WSL installed and at least one distro.
  * Also verifies that PowerShell Core is installed in the default WSL distro.
  */
+/**
+ * Whether a `claude` CLI exists inside the default WSL distro.
+ *
+ * The Claude mock is injected through BEAGLE_CLAUDE_PATH, which the SESSION SERVER reads —
+ * and for a WSL workspace that server runs inside the distro, not on Windows. The Windows-side
+ * variable does not cross the boundary (no WSLENV plumbing, and the mock path is a Windows
+ * path besides), so the WSL specs exercise the real CLI or nothing. This is a genuine fixture
+ * check, the only thing a skip may be based on — never a failed assertion.
+ */
+export async function checkWslClaudeCli(): Promise<boolean> {
+  if (process.platform !== "win32") return false;
+  try {
+    const { execSync } = await import("child_process");
+    execSync("wsl which claude", { stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkWslFixture(): Promise<boolean> {
   // WSL is Windows-only
   if (process.platform !== "win32") {
@@ -656,6 +700,51 @@ export async function readXtermContent(page: Page): Promise<string> {
       rows.push(buffer.getLine(i)?.translateToString(true) ?? '');
     }
     return rows.join('\n').trimEnd();
+  });
+}
+
+/**
+ * Count xterm cells carrying a non-default foreground colour.
+ *
+ * "The terminal is monochrome" is a claim about cell ATTRIBUTES, not text — the escape
+ * codes are consumed by the parser, so `readXtermContent` looks identical whether colour
+ * arrived or not. Reading the rendered attributes is the only way to tell, and it catches
+ * both halves of the real failure: escape sequences stripped in transit, and the child
+ * program deciding not to emit them because its stdout was not a TTY.
+ */
+export async function countColoredXtermCells(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const xterm = document.querySelector('.desktop-content:not(.hidden) .xterm') as
+      | (HTMLElement & {
+          __beagleXterm?: {
+            buffer: {
+              active: {
+                length: number;
+                getLine(index: number): {
+                  length: number;
+                  getCell(x: number): { isFgDefault(): boolean; getChars(): string } | undefined;
+                } | undefined;
+              };
+            };
+          };
+        })
+      | null;
+
+    const terminal = xterm?.__beagleXterm;
+    if (!terminal) return -1;
+
+    const buffer = terminal.buffer.active;
+    let colored = 0;
+    for (let y = 0; y < buffer.length; y++) {
+      const line = buffer.getLine(y);
+      if (!line) continue;
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x);
+        if (!cell) continue;
+        if (cell.getChars().trim().length > 0 && !cell.isFgDefault()) colored++;
+      }
+    }
+    return colored;
   });
 }
 

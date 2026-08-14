@@ -48,5 +48,13 @@ internal static class LayoutWire
             isForeground = p.IsForeground,
             sortOrder = p.SortOrder,
         }).ToArray(),
+        ptySessions = (d.PtySessions ?? []).Select(a => new
+        {
+            sessionId = a.SessionId,
+            ownerProcessId = a.OwnerProcessId,
+            command = a.Command,
+            sourceKind = a.SourceKind,
+            sourceUri = a.SourceUri,
+        }).ToArray(),
     };
 }

@@ -11,7 +11,12 @@
     classifyClaudeMessage,
   } from '$lib/utils/claude-messages';
   import type { ClaudeStreamMessage } from '$lib/utils/claude-messages';
-  import { parseClaudeOutputLines } from '$lib/utils/claude-pty';
+  import {
+    parseClaudeOutputLines,
+    buildClaudeSpawnArgs,
+    buildClaudeUserMessage,
+    CLAUDE_INPUT_EOL,
+  } from '$lib/utils/claude-pty';
   import AiChat from '$lib/components/AiChat.svelte';
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
@@ -51,13 +56,13 @@
   }
 
   function sendPermissionResponse(allowed: boolean) {
-    if (sendResponse(buildPermissionResponse(allowed) + '\n')) {
+    if (sendResponse(buildPermissionResponse(allowed) + CLAUDE_INPUT_EOL)) {
       session.pendingPermission = null;
     }
   }
 
   function sendQuestionResponse(response: string) {
-    if (sendResponse(buildQuestionResponse(response) + '\n')) {
+    if (sendResponse(buildQuestionResponse(response) + CLAUDE_INPUT_EOL)) {
       session.pendingQuestion = null;
     }
   }
@@ -79,6 +84,10 @@
               content: initialPrompt,
               timestamp: new Date()
             }];
+            // Echoing the prompt into the transcript is not sending it. Without this write
+            // `/claude <prompt>` renders the user's message and then waits on "Thinking..."
+            // forever, because the CLI was never given the prompt.
+            sendResponse(buildClaudeUserMessage(initialPrompt));
           }
         }
         break;
@@ -186,12 +195,15 @@
       throw new Error('ClaudeChat requires sessionManagerId');
     }
 
+    // The stream-json flags belong to this component's protocol, not to the user's
+    // request: this file is the parser that requires them. Callers pass only their own
+    // flags (--model, permission modes) in `args`.
     const spawnCorrelationId = processStore.spawnProcess(
       sessionManagerId,
       'claude',
       80,
       24,
-      args
+      buildClaudeSpawnArgs(args)
     );
 
     let unsubProcessOutput: (() => void) | null = null;
@@ -224,9 +236,31 @@
       });
     });
 
+    // Spawn failure. Without this the chat waits forever for a process:spawned that never
+    // arrives and sits on the 'Starting...' status with no explanation — identical whether
+    // claude is missing from the remote PATH, the cwd does not exist, or the bridge is down.
+    // Match on correlationId so only the chat that requested this spawn reacts.
+    const unsubError = on<{ error: string; correlationId?: string }>('process:error', (payload) => {
+      if (processId) return;
+      if (payload.correlationId !== spawnCorrelationId) return;
+      // flushSync: failure surfaced from a WS handler — paint now.
+      flushSync(() => {
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        sess.updateStatus('Failed to start', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(),
+          role: 'system',
+          content: `Could not start Claude: ${payload.error}`,
+          timestamp: new Date()
+        }];
+      });
+    });
+
     return () => {
       unsubSpawned();
       unsubExited();
+      unsubError();
       unsubProcessOutput?.();
 
       if (processId) {
@@ -236,7 +270,8 @@
   }
 
   function handleSendMessage(_sess: AiChatSession, content: string) {
-    sendResponse(content);
+    // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
+    sendResponse(buildClaudeUserMessage(content));
   }
 </script>
 

@@ -3,9 +3,129 @@ import {
   shouldUseProcessProtocol,
   parseClaudeOutputLines,
   resolveInputTarget,
+  buildClaudeSpawnArgs,
+  buildClaudeUserMessage,
+  CLAUDE_STREAM_JSON_ARGS,
+  stripAnsi,
 } from './claude-pty';
 
 describe('claude-pty', () => {
+  // These two guard the contract that the process:spawn migration silently broke: spawned
+  // without the stream-json flags the real CLI opens its TUI and never emits the init line,
+  // so the chat sits on "Starting..." forever; sent plain text it ignores the message.
+  describe('buildClaudeSpawnArgs', () => {
+    it('requests bidirectional stream-json so the CLI never opens its interactive TUI', () => {
+      const args = buildClaudeSpawnArgs();
+      expect(args).toEqual([
+        '--input-format', 'stream-json',
+        '--output-format', 'stream-json',
+        '--verbose',
+        '--print', '-',
+      ]);
+    });
+
+    it('appends user flags after the protocol flags', () => {
+      expect(buildClaudeSpawnArgs(['--model', 'opus'])).toEqual([
+        ...CLAUDE_STREAM_JSON_ARGS,
+        '--model',
+        'opus',
+      ]);
+    });
+
+    it('never drops the protocol flags, whatever the caller passes', () => {
+      const args = buildClaudeSpawnArgs(['--permission-mode', 'acceptEdits']);
+      expect(args).toContain('--input-format');
+      expect(args).toContain('--output-format');
+      expect(args.filter((a) => a === 'stream-json')).toHaveLength(2);
+    });
+
+    it('does not mutate the caller\'s array', () => {
+      const userArgs = ['--model', 'opus'];
+      buildClaudeSpawnArgs(userArgs);
+      expect(userArgs).toEqual(['--model', 'opus']);
+    });
+  });
+
+  describe('PTY control sequences', () => {
+    // Captured from a real run: ConPTY prepends a screen-init burst to the first write and
+    // appends an OSC window-title set. JSON.parse rejects both, and the "skip partial lines"
+    // branch then swallowed the failure — the chat hung on "Starting..." with no error.
+    it('parses the init line despite the ConPTY screen-init prefix', () => {
+      const line =
+        '\u001b[?25l\u001b[2J\u001b[m\u001b[H' +
+        '{"type":"system","subtype":"init","model":"mock-claude-test"}\r\n';
+
+      expect(parseClaudeOutputLines(line)).toEqual([
+        { type: 'system', subtype: 'init', model: 'mock-claude-test' },
+      ]);
+    });
+
+    it('parses a line followed by an OSC window-title sequence', () => {
+      const line =
+        '{"type":"result","subtype":"success"}\r\n' +
+        '\u001b]0;C:\\Program Files\\nodejs\\node.exe\u0007';
+
+      expect(parseClaudeOutputLines(line)).toEqual([
+        { type: 'result', subtype: 'success' },
+      ]);
+    });
+
+    it('handles an OSC sequence terminated by ST instead of BEL', () => {
+      const line = '\u001b]0;title\u001b\\{"type":"system"}\n';
+      expect(parseClaudeOutputLines(line)).toEqual([{ type: 'system' }]);
+    });
+
+    it('keeps escaped control characters inside JSON string values intact', () => {
+      // \u001b inside a JSON string is the six-character escape, not a raw ESC byte,
+      // so the stripper must not touch it.
+      const line = '{"type":"assistant","text":"\\u001b[31mred\\u001b[0m"}\n';
+      const [parsed] = parseClaudeOutputLines(line) as Array<{ text: string }>;
+      expect(parsed.text).toBe('\u001b[31mred\u001b[0m');
+    });
+
+    it('strips sequences without disturbing surrounding payload text', () => {
+      expect(stripAnsi('\u001b[2Jhello\u001b[0m world')).toBe('hello world');
+      expect(stripAnsi('no escapes here')).toBe('no escapes here');
+    });
+
+    it('still parses clean pipe output that carries no control sequences', () => {
+      expect(parseClaudeOutputLines('{"type":"system"}\n{"type":"result"}\n')).toEqual([
+        { type: 'system' },
+        { type: 'result' },
+      ]);
+    });
+  });
+
+  describe('buildClaudeUserMessage', () => {
+    // The CLI runs under a PTY, whose line discipline completes a line on carriage return.
+    // A bare "\n" left the message unterminated in the driver: it was never delivered, no
+    // reply came, and the chat sat on "Waiting for response..." indefinitely.
+    it('terminates the line with CR so a PTY line discipline delivers it', () => {
+      expect(buildClaudeUserMessage('hi').endsWith('\r\n')).toBe(true);
+    });
+
+    it('wraps content in the stream-json user envelope with a trailing newline', () => {
+      const line = buildClaudeUserMessage('What is 2+2?');
+      expect(line.endsWith('\n')).toBe(true);
+      expect(JSON.parse(line)).toEqual({
+        type: 'user',
+        message: { role: 'user', content: 'What is 2+2?' },
+      });
+    });
+
+    it('produces exactly one line for multi-line content', () => {
+      // A raw newline in the payload would split the frame and corrupt the protocol.
+      const line = buildClaudeUserMessage('line one\nline two');
+      expect(line.trimEnd().split('\n')).toHaveLength(1);
+      expect(JSON.parse(line).message.content).toBe('line one\nline two');
+    });
+
+    it('round-trips through the output parser', () => {
+      const [parsed] = parseClaudeOutputLines(buildClaudeUserMessage('hi'));
+      expect(parsed).toEqual({ type: 'user', message: { role: 'user', content: 'hi' } });
+    });
+  });
+
   describe('shouldUseProcessProtocol', () => {
     it('returns true when sessionManagerId is provided', () => {
       expect(shouldUseProcessProtocol('sm-123')).toBe(true);

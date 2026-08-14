@@ -6,26 +6,68 @@ that runs locally or on a WSL/SSH host.
 
 ## Commands
 
+**Run these through `tman` (`.tman.kdl`), not raw.** Every tman invocation sweeps
+orphans, which is what stops stray SessionServer daemons and `dotnet watch` hosts from
+accumulating — the cause of the recurring MSB3021/MSB3027 build-lock failures and of
+port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
+
 ```bash
-# Backend dev server (E2E target)
-PSHOME=$(dirname $(which pwsh)) dotnet run --project src/BeagleTerm/BeagleTerm.csproj \
-  -p:SkipFrontend=true -- --dev-server --port 5280
+tman gate                  # THE per-change gate: ~45s, ~2056 tests
+tman build                 # supervised solution build
+tman check                 # svelte-check          tman vitest   # frontend unit tests
+tman ls                    # what is running       tman clean    # reap orphans
 
-# Frontend
-cd src/BeagleTerm.Frontend && pnpm dev      # :5273, proxies /ws -> :5280
-pnpm build && pnpm check                    # build; svelte-check
+# Dev servers — always named singletons, so a restart replaces rather than races :5280
+tman run --name backend  --replace --alias backend    # :5280
+tman run --name frontend --replace --alias frontend   # :5273 (binds IPv4 on purpose)
 
-# Fast unit gate — ~45s, ~2056 tests. The ONLY gate you should run per-change.
-dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj --no-build \
-  --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git."
+# E2E (needs the dev servers up)
+tman fixtures                              # Docker SSH auth-matrix + PTY fixtures
+tman run --name backend --replace --alias backend-e2e   # backend + SSH fixture aliases
+tman e2e                                   # full suite
+tman e2e1 -- tests/pty.spec.ts             # one spec (args forwarded to playwright)
 
-# E2E (from WSL; needs Docker SSH fixtures)
-bash tests/playwright/fixtures/ssh/setup.sh && cd tests/playwright && pnpm test
+tman testf -- "FullyQualifiedName~FileTree"    # focused unit filter
+tman unlock                                    # free Debug DLL locks
+tman stop-daemon                               # stop the persistent local SessionServer
+
+# Windows desktop app
+tman publish-win           # -> publish/win-x64 (clean, embed servers, verify)
+tman install-win           # -> %USERPROFILE%\.local\opt\beagle-term + Start Menu
+tman verify-package        # audit a package directory
 ```
+
+**A published app needs `BeagleTerm.SessionServer.dll` next to its binary.**
+`LocalSessionBridge.FindServerBinary()` probes `AppContext.BaseDirectory`; its other probe
+is a dev-tree path that does not exist in an install, and the "falling back to in-process"
+branch does NOT yield a working bridge — every local session fails with *"Local SessionServer
+bridge is not available"* while the window still opens. `scripts/build.sh` and
+`scripts/publish-windows.ps1` both publish the local server into each app dir, and
+`scripts/verify-package.ps1` fails the build if it is absent. The
+`session-server/<rid>{,-fd}` directories are a different thing — payloads pushed to
+WSL/SSH hosts, not the local daemon.
+
+**`dotnet publish` does not clean its output**, so a stale package ships silently. Both
+publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
+into a "fresh" build.
 
 **The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
 `.Acp.`). A criterion "proven" by a filter that excludes its own tests is false assurance —
 run the specific filter too and confirm a nonzero count.
+
+**SSH E2E needs `backend-e2e`, not `backend`.** It supplies two things a plain dev backend
+lacks. `-SshTestState` points at `tests/playwright/.ssh-test-state/` so `beagle-test-ssh*`
+resolves — `playwright.config.ts` injects those vars only for the backend *it* starts (CI
+webServer) — and never touches user/system SSH files. `-IsolatedRuntime` gives the local
+daemon its own socket namespace: `SocketPathBuilder` falls back to
+`{Temp}/beagle-term-{UID|UserName}`, so by default the dev backend, an **installed app**, and
+any other checkout all share one discovery file and therefore one daemon. Symptom when they
+collide: a different E2E test fails on each run, because the tests are sometimes driving a
+daemon spawned by the installed Release build instead of the dev tree.
+
+**The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
+then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
+`frontend` alias passes `--host 127.0.0.1`.
 
 ## Architecture
 
@@ -108,10 +150,10 @@ Non-obvious invariants live in `.claude/rules/`. Read the one that matches befor
 
 ## Gotchas
 
-- Running app/daemon lock Debug DLLs (MSB3021/27) → `pwsh scripts/free-beagle-build-locks.ps1`.
-- Restarting the dev server does **not** reload the session server. Stop the daemon:
-  `dotnet src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll --stop-local`
-  (that flag is a SessionServer mode; running it on BeagleTerm.exe launches the GUI instead).
+- Running app/daemon lock Debug DLLs (MSB3021/27) → `tman unlock`. Routing work through
+  tman in the first place prevents the accumulation that causes this.
+- Restarting the dev server does **not** reload the session server → `tman stop-daemon`
+  (`--stop-local` is a SessionServer mode; running it on BeagleTerm.exe launches the GUI).
 - `ExecuteAsync_AddsToHistory` always fails locally (reads real PS history).
 - Frontend bundle >500KB Vite warning is pre-existing.
 

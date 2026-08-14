@@ -48,7 +48,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:list", HandleProcessListAsync);
     }
 
-    private async Task<ISessionBridge?> GetLocalBridgeAsync()
+    private async Task<ISessionBridge?> GetLocalBridgeAsync(string? correlationId = null)
     {
         try
         {
@@ -59,7 +59,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.Send("process:error", new { error = $"Session bridge not available: {ex.Message}" });
+            _sender.Send("process:error", new
+            {
+                error = $"Session bridge not available: {ex.Message}",
+                correlationId
+            });
             return null;
         }
     }
@@ -70,7 +74,14 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// remote bridge manager. Falls back to the local bridge otherwise.
     /// Mirrors <see cref="SmHandler.GetBridgeForSessionAsync"/>.
     /// </summary>
-    private async Task<ISessionBridge?> GetBridgeForSessionAsync(string? sessionManagerId)
+    /// <param name="correlationId">
+    /// Correlation id of the request being served, echoed on any process:error emitted here.
+    /// A bridge that will not connect is the most common spawn failure on WSL/SSH, and the
+    /// components that wait for process:spawned filter process:error on correlationId — so an
+    /// unstamped failure is invisible to them and the caller hangs on its loading state forever.
+    /// </param>
+    private async Task<ISessionBridge?> GetBridgeForSessionAsync(
+        string? sessionManagerId, string? correlationId = null)
     {
         if (sessionManagerId != null &&
             _registry.TryGet(sessionManagerId, out var config) &&
@@ -89,21 +100,30 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _sender.Send("process:error",
-                        new { error = $"Remote session bridge not available: {ex.Message}" });
+                    _sender.Send("process:error", new
+                    {
+                        error = $"Remote session bridge not available: {ex.Message}",
+                        sessionManagerId,
+                        correlationId
+                    });
                     return null;
                 }
             }
         }
 
-        return await GetLocalBridgeAsync();
+        return await GetLocalBridgeAsync(correlationId);
     }
 
     private async Task HandleProcessSpawnAsync(JsonElement payload)
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        // Read correlationId before acquiring the bridge: a bridge failure emits process:error
+        // and the caller can only recognize it as its own if that error is stamped.
+        var correlationId = payload.TryGetProperty("correlationId", out var cidEl)
+            ? cidEl.GetString() : null;
+
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
         if (bridge is null) return;
         var command = payload.TryGetProperty("command", out var cmdEl)
             ? cmdEl.GetString() : null;
@@ -111,8 +131,6 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             ? colsEl.GetInt32() : 80;
         var rows = payload.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Number
             ? rowsEl.GetInt32() : 24;
-        var correlationId = payload.TryGetProperty("correlationId", out var cidEl)
-            ? cidEl.GetString() : null;
 
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Routing))
         {

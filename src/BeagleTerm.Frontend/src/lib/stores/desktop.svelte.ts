@@ -14,6 +14,7 @@ import { environmentStore } from '$lib/stores/environment.svelte';
 import { connectionKeyFromUri } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { processStore } from '$lib/stores/process.svelte';
 import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
@@ -363,6 +364,17 @@ function createDesktopStore() {
     // Converge the backend's persisted membership to what we render.
     for (const id of droppedProcessIds) send('desktop:removeProcess', { processId: id });
 
+    // Inline PTY sessions the backend recorded for each desktop, keyed by desktop id.
+    const recordedPtys = new Map<
+      string,
+      Array<{ sessionId: string; command: string; ownerProcessId?: string | null }>
+    >();
+    for (const d of uniqueDesktops) {
+      if (Array.isArray(d.ptySessions) && d.ptySessions.length > 0) {
+        recordedPtys.set(d.id, d.ptySessions);
+      }
+    }
+
     for (const desktop of desktops) {
       for (const p of desktop.processes) {
         ctx.initProcessState(p.id);
@@ -379,6 +391,9 @@ function createDesktopStore() {
               .find(([, sm]) => sm.connectionUri === smUri)?.[0]
           : undefined;
 
+        const recorded = recordedPtys.get(desktop.id);
+        const ownsUnattributed = p.id === desktop.foregroundProcessId;
+
         if (existingSmId) {
           ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: existingSmId }));
           if (isRemote) {
@@ -386,6 +401,7 @@ function createDesktopStore() {
           } else {
             send('createSession', { name: p.name || 'PowerShell', processId: p.id });
           }
+          if (recorded) reattachPtySessions(p.id, existingSmId, recorded, ownsUnattributed);
         } else {
           // For local restore, reuse the (persisted, stable) process id as the session
           // key so we reattach to the same daemon runspace this desktop had before the
@@ -399,6 +415,9 @@ function createDesktopStore() {
             } else {
               send('createSession', { name: p.name || 'PowerShell', processId: p.id });
             }
+            if (recorded) {
+              reattachPtySessions(p.id, result.sessionManagerId, recorded, ownsUnattributed);
+            }
           }).catch((err: Error) => {
             console.error('[desktop] createSessionManager failed on restore:', err.message);
             ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, connectionStatus: `Connection failed: ${err.message}` }));
@@ -406,6 +425,115 @@ function createDesktopStore() {
         }
       }
     }
+  }
+
+  // --- Inline PTY reattach across reloads ---
+
+  /**
+   * A PTY started from the command line renders inline inside an execution block, so
+   * it is not a desktop process and the layout never recorded it. Tell the backend
+   * which desktop owns the (server-side, tmux-model) session so a reload can reattach
+   * rather than dropping the terminal.
+   *
+   * `sessionId` here is a `process:*` id — the session-manager process id-space, not
+   * the `pty:*` one.
+   */
+  function recordInlinePtySession(executionId: string, sessionId: string) {
+    const processId = ctx.getExecutionProcess(executionId);
+    if (!processId) return;
+    const desktopId = ctx.findDesktopIdByProcessId(processId);
+    if (!desktopId) return;
+
+    const owner = desktops
+      .find((d) => d.id === desktopId)
+      ?.processes.find((p) => p.id === processId);
+
+    const execution = ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId);
+
+    send('desktop:recordPtySession', {
+      desktopId,
+      sessionId,
+      ownerProcessId: processId,
+      command: execution?.command ?? '',
+      sourceKind: owner?.source?.kind,
+      sourceUri: owner?.source?.uri
+    });
+  }
+
+  /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */
+  function forgetInlinePtySession(sessionId: string) {
+    send('desktop:forgetPtySession', { sessionId });
+  }
+
+  /**
+   * Reattaches the inline PTYs a desktop had before the reload.
+   *
+   * Liveness is confirmed against the session manager first: a recorded session whose
+   * process died while the GUI was away must be forgotten, not rendered as a terminal
+   * that never produces output. Uniform across local/WSL/SSH — `sm:listProcesses` goes
+   * through the bridge, so there is no per-transport branch here.
+   */
+  function reattachPtySessions(
+    ownerProcessId: string,
+    sessionManagerId: string,
+    recorded: Array<{ sessionId: string; command: string; ownerProcessId?: string | null }>,
+    isDesktopFallbackOwner: boolean
+  ) {
+    // Claim only this process's records. A record with no owner (written before the
+    // owner was known) falls to the desktop's foreground process, so two PowerShell
+    // processes on one desktop can't both resurrect the same terminal.
+    const mine = recorded.filter((r) =>
+      r.ownerProcessId ? r.ownerProcessId === ownerProcessId : isDesktopFallbackOwner
+    );
+    if (mine.length === 0) return;
+
+    let settled = false;
+    // A timeout means we could not VERIFY, which is not the same as "dead". Give up
+    // silently and keep the records: a slow reconnect must not delete the user's
+    // terminals from the layout permanently.
+    const timeoutId = setTimeout(() => finish(null), 15_000);
+
+    const unsub = on<{
+      sessionManagerId: string | null;
+      processes: Array<{ id: string; kind: string; state: string; name: string }> | null;
+    }>('sm:processes', (payload) => {
+      if (payload.sessionManagerId !== sessionManagerId) return;
+      finish(payload.processes ?? []);
+    });
+
+    function finish(processes: Array<{ id: string; state: string }> | null) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      unsub();
+      if (processes === null) return;
+
+      const alive = new Set(
+        processes.filter((p) => p.state !== 'exited' && p.state !== 'stopped').map((p) => p.id)
+      );
+
+      // flushSync: this runs inside the sm:processes WS handler, so the restored
+      // terminals must paint now rather than on the next user interaction.
+      flushSync(() => {
+        for (const rec of mine) {
+          if (!alive.has(rec.sessionId)) {
+            forgetInlinePtySession(rec.sessionId);
+            continue;
+          }
+          // Adopt before rendering: this page never spawned the process, so without
+          // an entry the terminal's foreground/input/resize calls no-op and route to
+          // the default session manager instead of this desktop's host.
+          processStore.adoptProcess(rec.sessionId, sessionManagerId, rec.command || '');
+          exec.createPtyExecutionForProcess(ownerProcessId, rec.command || '(reattached)', {
+            args: [],
+            attachSessionId: rec.sessionId,
+            sessionManagerId
+          });
+        }
+      });
+    }
+
+    send('sm:list-processes', { sessionManagerId });
   }
 
   function initializeDesktops(_options: { restore?: boolean } = {}): (() => void)[] {
@@ -932,6 +1060,8 @@ function createDesktopStore() {
     registerInlinePtyCorrelation: ctx.registerInlinePtyCorrelation,
     createPtyExecution: exec.createPtyExecution,
     completePtyExecution: exec.completePtyExecution,
+    recordInlinePtySession,
+    forgetInlinePtySession,
     isDesktopExecuting: core.isDesktopExecuting,
     hasDesktopError: core.hasDesktopError,
     getDesktopSourceKind: core.getDesktopSourceKind,

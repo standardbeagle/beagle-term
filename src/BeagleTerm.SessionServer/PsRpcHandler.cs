@@ -85,6 +85,44 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             : throw new ObjectDisposedException("Client disconnected during session manager initialization");
     }
 
+    /// <summary>
+    /// Session manager to answer a ROUTING question in. Routing is a Get-Command lookup, so it
+    /// is only correct in the runspace the command will execute in.
+    /// </summary>
+    /// <remarks>
+    /// Never creates a fresh session manager the way <see cref="GetOrCreateSessionManager"/>
+    /// does. A brand-new runspace has none of the user's profile aliases or functions loaded,
+    /// so it answers "unknown command" for precisely the things this lookup exists to
+    /// classify — and "unknown" routes to a PTY that then cannot exec an alias name. When the
+    /// requested id is not registered, prefer an existing session manager belonging to this
+    /// client (there is normally exactly one) over inventing an empty one.
+    /// </remarks>
+    private SessionManagerInstance GetSessionManagerForResolve(string sessionId, string clientId)
+    {
+        if (_sessionManagers.TryGetValue(sessionId, out var exact))
+            return exact;
+
+        if (_clientPsSessions.TryGetValue(clientId, out var owned))
+        {
+            string[] candidates;
+            lock (owned) { candidates = owned.ToArray(); }
+
+            foreach (var candidate in candidates)
+            {
+                if (_sessionManagers.TryGetValue(candidate, out var sm))
+                {
+                    ServerLog.Log($"ps.resolveCommand: session '{sessionId}' not registered; " +
+                        $"resolving in this client's session '{candidate}' instead");
+                    return sm;
+                }
+            }
+        }
+
+        // Nothing exists yet (resolution before the first connect). Creating one here is the
+        // only option, and it is correct for that case: there are no user aliases to miss.
+        return GetOrCreateSessionManager(sessionId, clientId);
+    }
+
     private async Task HandlePsExecute(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -304,6 +342,10 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     {
         var command = request.GetStringParam("command") ?? "";
         var recommendPty = false;
+        // Set only when the typed command was an alias/wrapper: the command line it expands to.
+        // A PTY spawns an executable directly with no shell to expand aliases, so the caller
+        // must launch this rather than the token the user typed.
+        string? resolvedCommand = null;
 
         if (!string.IsNullOrEmpty(command))
         {
@@ -315,13 +357,15 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             else
             {
                 var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-                var sm = GetOrCreateSessionManager(sessionId, client.Id);
-                recommendPty = CommandAliasResolver.ShouldUsePty(command, sm.GetRunspace());
+                var sm = GetSessionManagerForResolve(sessionId, client.Id);
+                var decision = CommandAliasResolver.ResolveForPty(command, sm.GetRunspace());
+                recommendPty = decision.UsePty;
+                resolvedCommand = decision.ExpandedCommand;
             }
         }
 
         if (!request.IsNotification)
-            await client.WriteResponseAsync(request.Id, new { recommendPty }, cancellationToken);
+            await client.WriteResponseAsync(request.Id, new { recommendPty, resolvedCommand }, cancellationToken);
     }
 
     private async Task HandlePsResolveEditor(ServerClient client, JsonRpcRequest request,
@@ -444,13 +488,30 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                         FileName = pythonPath,
                         Arguments = "--version",
                         RedirectStandardOutput = true,
+                        // Redirect stderr too. Unredirected, a child's stderr is inherited and
+                        // lands in the daemon's own stderr, which LocalSessionBridge drains into
+                        // the app log — that is how Windows' "Python was not found; run without
+                        // arguments to install from the Microsoft Store" ended up looking like a
+                        // BeagleTerm error on every session start.
+                        RedirectStandardError = true,
                         UseShellExecute = false,
                         CreateNoWindow = true
                     };
                     using var proc = System.Diagnostics.Process.Start(psi);
                     if (proc != null)
                     {
-                        pythonVersion = proc.StandardOutput.ReadToEnd().Trim().Replace("Python ", "");
+                        var stdout = proc.StandardOutput.ReadToEnd().Trim();
+                        proc.StandardError.ReadToEnd();
+                        proc.WaitForExit(5000);
+
+                        // Only trust a real answer. The Store alias stub exits non-zero and
+                        // prints nothing on stdout; without this the field became "" and the UI
+                        // showed an empty Python version.
+                        if (proc.HasExited && proc.ExitCode == 0 &&
+                            stdout.StartsWith("Python ", StringComparison.OrdinalIgnoreCase))
+                        {
+                            pythonVersion = stdout["Python ".Length..].Trim();
+                        }
                     }
                 }
             }
@@ -636,8 +697,25 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             foreach (var ext in extensions)
             {
                 var fullPath = Path.Combine(dir, name + ext);
-                if (File.Exists(fullPath))
-                    return fullPath;
+                if (!File.Exists(fullPath)) continue;
+
+                // Windows App Execution Aliases (%LOCALAPPDATA%\Microsoft\WindowsApps\*.exe) are
+                // zero-length reparse points that exist on PATH whether or not the app is
+                // installed. File.Exists says yes, running one prints a Store advert to stderr
+                // and exits non-zero — so treating it as "found" produces a spawn, log noise,
+                // and a bogus result. Skip them; a real interpreter later on PATH still wins.
+                if (isWindows)
+                {
+                    try
+                    {
+                        var info = new FileInfo(fullPath);
+                        if (info.Length == 0 && info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                            continue;
+                    }
+                    catch { /* unreadable candidate — fall through and let the caller try it */ }
+                }
+
+                return fullPath;
             }
         }
         return null;

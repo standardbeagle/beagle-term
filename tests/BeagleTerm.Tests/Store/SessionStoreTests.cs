@@ -43,14 +43,14 @@ public class SessionStoreTests : IDisposable
     [Fact]
     public void Constructor_SetsSchemaVersion()
     {
-        Assert.Equal(4, _store.GetSchemaVersion());
+        Assert.Equal(5, _store.GetSchemaVersion());
     }
 
     [Fact]
     public void Constructor_MigrationsAreIdempotent()
     {
         using var store2 = new SessionStore(_dbPath);
-        Assert.Equal(4, store2.GetSchemaVersion());
+        Assert.Equal(5, store2.GetSchemaVersion());
     }
 
     // -- Desktop layout blob (extended canvas, Phase 1) -----------------------
@@ -516,7 +516,7 @@ public class SessionStoreTests : IDisposable
         Assert.NotNull(reopened.GetDesktop("d1"));
         Assert.NotNull(reopened.GetDesktopProcess("proc1"));
         Assert.Single(reopened.GetRecentHistory());
-        Assert.Equal(4, reopened.GetSchemaVersion());
+        Assert.Equal(5, reopened.GetSchemaVersion());
     }
 
     // -- History Entry with ConnectionProfileId ------------------------------
@@ -789,7 +789,7 @@ public class SessionStoreTests : IDisposable
         // Reopen - migrations should be idempotent
         using (var store2 = new SessionStore(dbPath))
         {
-            Assert.Equal(4, store2.GetSchemaVersion());
+            Assert.Equal(5, store2.GetSchemaVersion());
             Assert.NotNull(store2.GetConnectionProfile("p-mig"));
             Assert.NotNull(store2.GetDesktop("d-mig"));
             Assert.NotNull(store2.GetDesktopProcess("proc-mig"));

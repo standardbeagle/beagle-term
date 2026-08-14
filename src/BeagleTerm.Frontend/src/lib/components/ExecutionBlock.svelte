@@ -22,7 +22,7 @@
     onPtyFocus?: () => void;
     onPtyBlur?: () => void;
     onPtySessionCreated?: (executionId: string, sessionId: string) => void;
-    onPtySessionExited?: (executionId: string, exitCode: number | null) => void;
+    onPtySessionExited?: (executionId: string, exitCode: number | null, sessionId?: string) => void;
   }
 
   let {
@@ -198,7 +198,7 @@
             {refreshToken}
             completed={!!execution.endTime}
             onSessionCreated={(sid) => onPtySessionCreated?.(execution.id, sid)}
-            onSessionExited={(_sid, code) => onPtySessionExited?.(execution.id, code)}
+            onSessionExited={(sid, code) => onPtySessionExited?.(execution.id, code, sid)}
             onFocus={onPtyFocus}
             onBlur={onPtyBlur}
           />

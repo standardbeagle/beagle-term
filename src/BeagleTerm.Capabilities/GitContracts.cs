@@ -29,5 +29,3 @@ public sealed record GitRebaseTodoRequest(string Cwd, IReadOnlyList<GitRebaseTod
 public sealed record GitRebaseTodoItem(string Action, string Hash, string Subject);
 
 public sealed record GitCommandResponse(bool Success, string? Output = null, string? Error = null);
-public sealed record GitItemsResponse<T>(IReadOnlyList<T> Items);
-public sealed record GitCommitDetailResponse(JsonElement? Commit, IReadOnlyList<JsonElement> FileStats);

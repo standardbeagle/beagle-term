@@ -51,7 +51,6 @@ internal sealed class PtyMessageHandler : IMessageHandler
         register("pty:list", _ => { HandlePtyList(); return Task.CompletedTask; });
         register("pty:closeAll", _ => { HandlePtyCloseAll(); return Task.CompletedTask; });
         register("pty:detach", p => { HandlePtyDetach(p); return Task.CompletedTask; });
-        register("pty:analyzeCommand", p => { HandlePtyAnalyzeCommand(p); return Task.CompletedTask; });
         register("pty:resolveCommand", p => { HandlePtyResolveCommand(p); return Task.CompletedTask; });
         register("pty:iframe:postMessage", HandlePtyIframePostMessageAsync);
         register("pty:iframe:release", p => { HandlePtyIframeRelease(p); return Task.CompletedTask; });
@@ -401,6 +400,11 @@ internal sealed class PtyMessageHandler : IMessageHandler
         var sessionId = payload.TryGetProperty("sessionId", out var sidElement)
             ? sidElement.GetString()
             : null;
+        // Which runspace to resolve in. Must be the one the command will execute in, or the
+        // user's own aliases and functions are invisible to routing.
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smElement)
+            ? smElement.GetString()
+            : null;
 
         try
         {
@@ -418,8 +422,13 @@ internal sealed class PtyMessageHandler : IMessageHandler
             {
                 try
                 {
-                    var usePty = context.ShouldUsePty(command);
-                    _sender.Send("pty:resolveCommand:result", new { requestId, command, recommendPty = usePty });
+                    // resolvedCommand is set only when the typed command was an alias/wrapper.
+                    // The PTY spawns an executable directly, so the frontend must launch the
+                    // expansion rather than the alias name — otherwise routing an alias to a
+                    // PTY only swaps "ran without a TTY" for "could not start terminal process".
+                    var (usePty, resolvedCommand) = context.ResolvePty(command, sessionManagerId);
+                    _sender.Send("pty:resolveCommand:result",
+                        new { requestId, command, recommendPty = usePty, resolvedCommand });
                 }
                 catch (Exception ex)
                 {
@@ -448,43 +457,6 @@ internal sealed class PtyMessageHandler : IMessageHandler
         }
     }
 
-    private void HandlePtyAnalyzeCommand(JsonElement payload)
-    {
-        var command = payload.GetProperty("command").GetString() ?? "";
-        var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
-            ? reqIdElement.GetString() ?? ""
-            : "";
-        var sessionId = payload.TryGetProperty("sessionId", out var sidElement)
-            ? sidElement.GetString()
-            : null;
-
-        try
-        {
-            var context = _sessionContextManager.GetContext(sessionId ?? "default");
-            var analysis = context.AnalyzeCommand(command);
-
-            _sender.Send("pty:analyzeCommand:result", new
-            {
-                requestId,
-                command,
-                requiresInteraction = analysis.RequiresInteraction,
-                recommendPty = analysis.RecommendPty,
-                reason = analysis.Reason.ToString(),
-                commandName = analysis.CommandName,
-                missingParameters = analysis.MissingParameters,
-                canBypassWithConfirm = analysis.CanBypassWithConfirm
-            });
-        }
-        catch (Exception ex)
-        {
-            _sender.Send("pty:analyzeCommand:result", new
-            {
-                requestId,
-                command,
-                error = ex.Message
-            });
-        }
-    }
 
     private async Task HandlePtyIframePostMessageAsync(JsonElement payload)
     {

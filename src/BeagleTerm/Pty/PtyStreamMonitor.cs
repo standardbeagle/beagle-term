@@ -298,18 +298,3 @@ public enum TerminalModeReason
     CursorPositioning,
     ProcessExited
 }
-
-/// <summary>
-/// Event args for mode change events
-/// </summary>
-public class TerminalModeChangedEventArgs : EventArgs
-{
-    public TerminalMode Mode { get; }
-    public TerminalModeReason Reason { get; }
-
-    public TerminalModeChangedEventArgs(TerminalMode mode, TerminalModeReason reason)
-    {
-        Mode = mode;
-        Reason = reason;
-    }
-}

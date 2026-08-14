@@ -5,9 +5,7 @@ import type {
   TerminalModeReason,
   PtyModeChangedPayload,
   PtyRichOutputPayload,
-  PtyAnalyzeCommandResultPayload,
   PtyResolveCommandResultPayload,
-  CommandAnalysis,
   IframeRequestPayload,
   IframeReleasePayload,
   WorkspaceConnectionStatus,
@@ -36,6 +34,13 @@ export interface WorkspaceConnection {
 export interface PtyResolveOutcome {
   recommendPty: boolean;
   failure?: string;
+  /**
+   * Set only when the typed command was an alias or thin wrapper function: the command line
+   * it expands to. A PTY spawns an executable directly — there is no shell to expand aliases
+   * — so callers must launch THIS rather than what the user typed, or the spawn fails with
+   * "could not start terminal process".
+   */
+  resolvedCommand?: string;
 }
 
 /**
@@ -65,16 +70,6 @@ function createPtyStore() {
   // Callbacks for mode changes and rich output
   const modeChangeCallbacks: Array<(sessionId: string, mode: TerminalMode, reason: TerminalModeReason) => void> = [];
   const richOutputCallbacks: Array<(sessionId: string, data: string) => void> = [];
-
-  // Track pending command analysis promises
-  const pendingAnalyzes = new Map<
-    string,
-    {
-      resolve: (result: CommandAnalysis) => void;
-      reject: (error: Error) => void;
-      timeoutId: ReturnType<typeof setTimeout>;
-    }
-  >();
 
   // Track pending command type resolution promises
   const pendingResolves = new Map<
@@ -133,30 +128,6 @@ function createPtyStore() {
       })
     );
 
-    // Subscribe to command analysis results
-    unsubscribes.push(
-      on<PtyAnalyzeCommandResultPayload>('pty:analyzeCommand:result', (payload) => {
-        const pending = pendingAnalyzes.get(payload.requestId);
-        if (pending) {
-          clearTimeout(pending.timeoutId);
-          pendingAnalyzes.delete(payload.requestId);
-
-          if (payload.error) {
-            pending.reject(new Error(payload.error));
-          } else {
-            pending.resolve({
-              requiresInteraction: payload.requiresInteraction,
-              recommendPty: payload.recommendPty,
-              reason: payload.reason,
-              commandName: payload.commandName,
-              missingParameters: payload.missingParameters,
-              canBypassWithConfirm: payload.canBypassWithConfirm
-            });
-          }
-        }
-      })
-    );
-
     // Subscribe to command type resolution results
     unsubscribes.push(
       on<PtyResolveCommandResultPayload>('pty:resolveCommand:result', (payload) => {
@@ -173,7 +144,10 @@ function createPtyStore() {
             );
             pending.resolve({ recommendPty: false, failure: payload.error });
           } else {
-            pending.resolve({ recommendPty: payload.recommendPty });
+            pending.resolve({
+              recommendPty: payload.recommendPty,
+              resolvedCommand: payload.resolvedCommand ?? undefined
+            });
           }
         }
       })
@@ -255,11 +229,6 @@ function createPtyStore() {
           pending.resolve({ recommendPty: false, failure: reason }); // same contract as the timeout path
         });
         pendingResolves.clear();
-        pendingAnalyzes.forEach((pending) => {
-          clearTimeout(pending.timeoutId);
-          pending.reject(new Error('Backend connection lost'));
-        });
-        pendingAnalyzes.clear();
       })
     );
   }
@@ -288,13 +257,6 @@ function createPtyStore() {
     richOutputBuffers.clear();
     iframeStates.clear();
     workspaceConnections.clear();
-
-    // Clear pending analyzes
-    pendingAnalyzes.forEach((pending) => {
-      clearTimeout(pending.timeoutId);
-      pending.reject(new Error('Store cleanup'));
-    });
-    pendingAnalyzes.clear();
 
     // Clear pending resolves
     pendingResolves.forEach((pending) => {
@@ -356,25 +318,6 @@ function createPtyStore() {
   }
 
   /**
-   * Analyze a command to determine if it needs PTY mode.
-   * Returns a promise with the analysis result.
-   */
-  function analyzeCommand(command: string): Promise<CommandAnalysis> {
-    return new Promise((resolve, reject) => {
-      const requestId = crypto.randomUUID();
-
-      const timeoutId = setTimeout(() => {
-        pendingAnalyzes.delete(requestId);
-        reject(new Error('Command analysis timed out'));
-      }, 5000);
-
-      pendingAnalyzes.set(requestId, { resolve, reject, timeoutId });
-
-      send('pty:analyzeCommand', { command, requestId });
-    });
-  }
-
-  /**
    * Get the iframe state for a session.
    */
   function getIframeState(sessionId: string): IframeRequestPayload | undefined {
@@ -404,7 +347,20 @@ function createPtyStore() {
    * blank terminal with no error for an unknown command, an unreachable bridge,
    * and a dead backend alike.
    */
-  function resolveCommand(command: string, sessionId?: string): Promise<PtyResolveOutcome> {
+  /**
+   * Ask the backend whether a command needs a PTY, and what it expands to.
+   *
+   * `sessionManagerId` matters: routing is decided by `Get-Command` inside a runspace, and
+   * the answer is only right if that is the SAME runspace the command will execute in. The
+   * session manager id is the key the server registry uses for execution; keying the lookup
+   * on anything else resolves against a freshly-created runspace that holds none of the
+   * user's profile aliases or functions, so every one of them answers "unknown".
+   */
+  function resolveCommand(
+    command: string,
+    sessionId?: string,
+    sessionManagerId?: string
+  ): Promise<PtyResolveOutcome> {
     return new Promise((resolve) => {
       const requestId = crypto.randomUUID();
 
@@ -430,7 +386,7 @@ function createPtyStore() {
         timeoutId
       });
 
-      send('pty:resolveCommand', { command, requestId, sessionId });
+      send('pty:resolveCommand', { command, requestId, sessionId, sessionManagerId });
     });
   }
 
@@ -489,7 +445,6 @@ function createPtyStore() {
     onRichOutput,
 
     // Methods - command analysis
-    analyzeCommand,
     resolveCommand,
 
     // Methods - iframe management

@@ -211,27 +211,44 @@ test.describe('/edit command', () => {
 });
 
 test.describe('/claude command', () => {
-  async function openClaudeOrSkip(p: Page, prompt = '/claude') {
+  // Gate on the mock being absent — a real environment fact, checked once, before any
+  // interaction. Do NOT convert a failed assertion into a skip: the previous version of
+  // this helper did, which made a Claude panel stuck forever on "Starting..." report as a
+  // passing run. Skips answer "was the fixture here?", never "did it work?".
+  const claudeMockConfigured = !!process.env.BEAGLE_CLAUDE_PATH;
+
+  test.beforeEach(() => {
+    test.skip(
+      !claudeMockConfigured,
+      'BEAGLE_CLAUDE_PATH is not set — start the backend with the mock-claude fixture'
+    );
+  });
+
+  async function openClaude(p: Page, prompt = '/claude') {
     await textarea(p).fill(prompt);
     await textarea(p).press('Enter');
-    const panelOpened = await claudeChat(p)
-      .waitFor({ state: 'visible', timeout: 8_000 })
-      .then(() => true).catch(() => false);
-    test.skip(!panelOpened, 'Claude panel did not open');
-    const chatReady = await expect(p.locator('.input-area textarea'))
-      .toBeEnabled({ timeout: 20_000 })
-      .then(() => true).catch(() => false);
-    test.skip(!chatReady, 'Claude not configured or chat session failed to initialize');
+
+    await expect(claudeChat(p), 'Claude panel did not open').toBeVisible({ timeout: 8_000 });
+
+    await expect(
+      chatHeader(p),
+      'Claude never left "Starting..." — the CLI emitted no system/init line'
+    ).not.toContainText('Starting...', { timeout: 20_000 });
+
+    await expect(
+      p.locator('.input-area textarea'),
+      'Claude chat input never became enabled'
+    ).toBeEnabled({ timeout: 10_000 });
   }
 
   test('opens Claude chat panel', async ({ localPage: page }) => {
-    await openClaudeOrSkip(page);
+    await openClaude(page);
     await expect(chatHeader(page)).toBeVisible();
     await expect(chatHeader(page)).toContainText('Claude');
   });
 
   test('chat interaction works', async ({ localPage: page }) => {
-    await openClaudeOrSkip(page, '/claude Say hello');
+    await openClaude(page, '/claude Say hello');
     await expect(chatMessages(page)).toBeVisible({ timeout: 20_000 });
 
     const chatTextarea = page.locator('.input-area textarea');
@@ -243,7 +260,7 @@ test.describe('/claude command', () => {
   });
 
   test('multi-turn conversation preserves context', async ({ localPage: page }) => {
-    await openClaudeOrSkip(page, '/claude');
+    await openClaude(page, '/claude');
 
     const chatTextarea = page.locator('.input-area textarea');
     await expect(chatTextarea).toBeEnabled({ timeout: 10_000 });
@@ -265,7 +282,7 @@ test.describe('/claude command', () => {
   });
 
   test('close and reopen Claude preserves header', async ({ localPage: page }) => {
-    await openClaudeOrSkip(page);
+    await openClaude(page);
     await expect(chatHeader(page)).toContainText('Claude');
 
     // Close
@@ -275,12 +292,12 @@ test.describe('/claude command', () => {
     await expect(textarea(page)).toBeEnabled();
 
     // Reopen
-    await openClaudeOrSkip(page);
+    await openClaude(page);
     await expect(chatHeader(page)).toContainText('Claude');
   });
 
   test('close Claude panel returns to terminal', async ({ localPage: page }) => {
-    await openClaudeOrSkip(page);
+    await openClaude(page);
     await chatCloseBtn(page).click();
     await expect(claudeChat(page)).not.toBeVisible({ timeout: 5000 });
     await expect(textarea(page)).toBeVisible();

@@ -45,6 +45,8 @@ public sealed class LayoutService
         public string? ForegroundProcessId { get; set; }
         public List<DesktopProcess> Processes { get; } = new();
         public DesktopLayout? Layout { get; set; }
+        /// <summary>Inline PTY sessions displayed on this desktop, keyed by session id.</summary>
+        public Dictionary<string, DesktopPtySession> PtySessions { get; } = new();
     }
 
     /// <summary>
@@ -222,6 +224,70 @@ public sealed class LayoutService
         }
     }
 
+    /// <summary>
+    /// Records that a desktop displays a live inline PTY session, so restore can
+    /// reattach it. Idempotent per session id — a re-record (e.g. after a reattach)
+    /// just refreshes the owner/source.
+    ///
+    /// Written straight through to the store rather than folded into
+    /// <see cref="PersistLocked"/>: the layout persist is a full rewrite of desktop
+    /// membership, and PTY attachments churn on their own (spawn/exit) cadence.
+    /// </summary>
+    public void RecordPtySession(
+        string desktopId, string sessionId, string command,
+        string? ownerProcessId, string? sourceKind, string? sourceUri)
+    {
+        lock (_lock)
+        {
+            var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+            if (d is null)
+            {
+                // The in-memory model goes stale whenever another WebSocket connection
+                // mutated the layout (the dev/Photino host shares one LayoutService
+                // across overlapping connections) — GetLayout reloads for exactly this
+                // reason. Without the reload a PTY on a desktop this instance had not
+                // seen yet was silently dropped and never restored.
+                Load();
+                d = _desktops.FirstOrDefault(x => x.Id == desktopId);
+                if (d is null) return;
+            }
+
+            var attachment = new DesktopPtySession
+            {
+                SessionId = sessionId,
+                DesktopId = desktopId,
+                OwnerProcessId = ownerProcessId,
+                Command = command,
+                SourceKind = sourceKind,
+                SourceUri = sourceUri,
+                CreatedAt = d.PtySessions.TryGetValue(sessionId, out var existing)
+                    ? existing.CreatedAt
+                    : DateTime.UtcNow,
+            };
+
+            d.PtySessions[sessionId] = attachment;
+            _store.UpsertDesktopPtySession(attachment);
+            RaiseLocked();
+        }
+    }
+
+    /// <summary>
+    /// Drops a PTY session's desktop linkage — it exited, was killed, or the
+    /// reattach found it gone. Safe to call for an unknown session id.
+    /// </summary>
+    public void ForgetPtySession(string sessionId)
+    {
+        lock (_lock)
+        {
+            var removed = false;
+            foreach (var d in _desktops)
+                if (d.PtySessions.Remove(sessionId)) removed = true;
+
+            _store.DeleteDesktopPtySession(sessionId);
+            if (removed) RaiseLocked();
+        }
+    }
+
     public void RemoveProcess(string processId)
     {
         lock (_lock)
@@ -366,6 +432,8 @@ public sealed class LayoutService
                 if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
                     entry.ForegroundProcessId = entry.Processes[0].Id;
                 entry.Layout = LayoutJson.Deserialize(_store.GetDesktopLayoutJson(d.Id));
+                foreach (var pty in _store.GetDesktopPtySessions(d.Id))
+                    entry.PtySessions[pty.SessionId] = pty;
                 _desktops.Add(entry);
 
                 if (d.IsActive) _activeDesktopId = d.Id;
@@ -419,10 +487,15 @@ public sealed class LayoutService
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j));
             }
+            var ptys = d.PtySessions.Values
+                .OrderBy(a => a.CreatedAt)
+                .Select(a => new PtyAttachmentSnapshot(
+                    a.SessionId, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri))
+                .ToList();
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
-                EnsureLayout(d)));
+                EnsureLayout(d), ptys));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }

@@ -352,6 +352,25 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // Clearing the screen is a VIEW action, not something to run in the session.
+        // TerminalExecutionHandler has an identical branch, but execution moved to this
+        // session-manager path, so that one is dead code and `cls` was being executed for
+        // real — Clear-Host then reached a PowerShell host with no console and threw
+        // "Exception setting CursorPosition: ... does not support user interaction",
+        // leaving the error on screen and clearing nothing.
+        var trimmed = command.Trim().ToLowerInvariant();
+        if (trimmed is "clear" or "cls" or "clear-host")
+        {
+            _sender.Send("terminal:clear", new { sessionId = sessionManagerId });
+            if (executionId is not null)
+            {
+                // Close out the pending execution the frontend optimistically created, or the
+                // input stays spinning forever waiting for a completion that never comes.
+                _sender.Send("sm:exec:complete", new { sessionId = sessionManagerId, executionId, exitCode = 0 });
+            }
+            return;
+        }
+
         // Trace execution start (before RPC dispatch). Zero-cost when routing disabled.
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Routing))
         {
@@ -560,7 +579,14 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.Result is { } result)
         {
-            _sender.Send("sm:processes", JsonSerializer.Deserialize<object>(result.GetRawText())!);
+            // Stamp the session manager onto the reply. sm.listProcesses returns only
+            // { processes }, so two managers listing concurrently produce replies the
+            // frontend cannot tell apart — restore reattaches against a specific
+            // manager and must not act on another one's process list.
+            var processes = result.TryGetProperty("processes", out var procsEl)
+                ? JsonSerializer.Deserialize<object>(procsEl.GetRawText())
+                : null;
+            _sender.Send("sm:processes", new { sessionManagerId, processes });
         }
     }
 

@@ -401,11 +401,14 @@ internal sealed class SessionManagerInstance : IDisposable
         var cwd = Cwd;
         var env = BuildProcessEnvironment(cols, rows);
 
+        // Test-only substitution of a known AI CLI (BEAGLE_CLAUDE_PATH). No-op in production.
+        (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
+
         var processId = Guid.NewGuid().ToString("N");
         var ptyConnection = await PtyProvider.SpawnAsync(new PtyOptions
         {
-            App = command,
-            CommandLine = args ?? Array.Empty<string>(),
+            App = resolvedCommand,
+            CommandLine = resolvedArgs,
             Cols = cols,
             Rows = rows,
             Cwd = cwd,
@@ -514,6 +517,37 @@ internal sealed class SessionManagerInstance : IDisposable
         env["COLORTERM"] = "truecolor";
         env["COLUMNS"] = cols.ToString();
         env["LINES"] = rows.ToString();
+
+        // ...and do not contradict them. The whole parent environment is copied in above, so a
+        // NO_COLOR exported globally (a common developer setting, and present on CI boxes)
+        // travelled into the PTY and overrode the colour support just advertised — every
+        // colour-aware CLI (anything using chalk/supports-color, e.g. claude) rendered
+        // monochrome inside a terminal claiming truecolor.
+        //
+        // Only an INHERITED suppression is overridden. A colour preference set explicitly for
+        // THIS session (via ps.setEnvVar → _envOverlay) is a deliberate choice and wins.
+        //
+        // Checked against the overlay, not GetEnvironmentVariables(): the latter is the host's
+        // full environment, which already contains whatever NO_COLOR the daemon inherited — so
+        // testing it treats the inherited value as a user preference and this never fires.
+        //
+        // FORCE_COLOR rather than unsetting NO_COLOR, because unsetting is not possible here:
+        // the PTY layer merges this dictionary OVER the parent environment rather than
+        // replacing it, so Remove() leaves the parent's NO_COLOR=1 intact, and assigning ""
+        // does not help either — an empty value is dropped when the Windows environment block
+        // is built, so the parent's value survives again. (TERM proves the dictionary IS
+        // applied: it is unset in the parent and does arrive.) FORCE_COLOR is ranked above
+        // NO_COLOR by chalk/supports-color, which is what the affected CLIs use, and setting
+        // it to 3 is a true statement — this PTY is the truecolor terminal it advertises.
+        // A user who wants monochrome here can set FORCE_COLOR=0 on the session.
+        bool colourPinnedForSession;
+        lock (_envLock)
+        {
+            colourPinnedForSession = _envOverlay.ContainsKey("NO_COLOR")
+                || _envOverlay.ContainsKey("FORCE_COLOR");
+        }
+        if (!colourPinnedForSession)
+            env["FORCE_COLOR"] = "3";
 
         if (!env.ContainsKey("HOME"))
             env["HOME"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

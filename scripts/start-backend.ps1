@@ -1,13 +1,64 @@
 # Start backend dev server from PowerShell
-# Usage: ./scripts/start-backend.ps1 [-Port 5280] [-NoWatch]
+# Usage: ./scripts/start-backend.ps1 [-Port 5280] [-NoWatch] [-SshTestState]
 
 param(
     [int]$Port = 5280,
-    [switch]$NoWatch
+    [switch]$NoWatch,
+    # Point the app at tests/playwright/.ssh-test-state so the `beagle-test-ssh*`
+    # host aliases resolve to the Docker fixtures. Required for SSH E2E against a
+    # hand-started backend: playwright.config.ts only injects these for the backend
+    # IT starts (CI webServer), so a dev-started one cannot see the fixtures.
+    # Off by default — enabling it would shadow the developer's own SSH config.
+    # Never writes to user/system SSH files (see AGENTS.md security requirement 4).
+    [switch]$SshTestState,
+
+    # Put the local SessionServer daemon in its own socket namespace.
+    #
+    # SocketPathBuilder falls back to {Temp}/beagle-term-{UID|UserName}, so by default every
+    # BeagleTerm on the machine — dev backend, an INSTALLED app, another checkout — shares one
+    # discovery file and therefore one daemon. During E2E that means the tests can silently be
+    # driving a daemon spawned by the installed Release build instead of the dev tree, which
+    # shows up as tests that fail differently on each run. playwright.config.ts does the same
+    # thing for the backend it starts in CI.
+    [switch]$IsolatedRuntime,
+
+    # Substitute tests/playwright/fixtures/mock-claude.js for the real Claude CLI, so the
+    # /claude E2E tests are deterministic and need neither an API key nor network access.
+    # The session server reads BEAGLE_CLAUDE_PATH at spawn time (SessionServer/AiCliOverride.cs)
+    # and the local daemon inherits this process's environment.
+    [switch]$ClaudeMock
 )
 
 $env:PSHOME = (Get-Command pwsh).Source | Split-Path
 Write-Host "PSHOME: $env:PSHOME" -ForegroundColor Gray
+
+if ($SshTestState) {
+    $stateDir = Join-Path $PSScriptRoot '..\tests\playwright\.ssh-test-state'
+    $stateDir = [IO.Path]::GetFullPath($stateDir)
+    if (-not (Test-Path $stateDir)) {
+        Write-Host "SSH test state missing: $stateDir" -ForegroundColor Yellow
+        Write-Host "Run 'tman fixtures' first." -ForegroundColor Yellow
+    }
+    $env:BEAGLETERM_SSH_CONFIG = Join-Path $stateDir 'config.windows'
+    $env:BEAGLETERM_SSH_KNOWN_HOSTS = Join-Path $stateDir 'known_hosts'
+    Write-Host "SSH fixtures: $env:BEAGLETERM_SSH_CONFIG" -ForegroundColor Gray
+}
+
+if ($IsolatedRuntime) {
+    # Stable (not per-pid) so a restart reattaches to the same daemon rather than orphaning it.
+    $env:UID = 'beagle-e2e'
+    Write-Host "Runtime namespace: beagle-e2e (isolated from installed/dev daemons)" -ForegroundColor Gray
+}
+
+if ($ClaudeMock) {
+    $mock = Join-Path $PSScriptRoot '..\tests\playwright\fixtures\mock-claude.js'
+    $mock = [IO.Path]::GetFullPath($mock)
+    if (-not (Test-Path $mock)) {
+        Write-Host "Claude mock missing: $mock" -ForegroundColor Yellow
+    }
+    $env:BEAGLE_CLAUDE_PATH = "node $mock"
+    Write-Host "Claude mock: $env:BEAGLE_CLAUDE_PATH" -ForegroundColor Gray
+}
 
 Write-Host "Restoring packages..." -ForegroundColor Gray
 dotnet restore src/BeagleTerm/BeagleTerm.csproj

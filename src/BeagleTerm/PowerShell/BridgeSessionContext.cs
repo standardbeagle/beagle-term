@@ -294,17 +294,23 @@ public sealed class BridgeSessionContext : ISessionContext
     public bool ShouldUsePty(string command)
     {
         // Bridge operations are async; block here to match the synchronous interface
-        return ShouldUsePtyInternalAsync(command).GetAwaiter().GetResult();
+        return ResolvePty(command).UsePty;
     }
 
-    private async Task<bool> ShouldUsePtyInternalAsync(string command)
+    public (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null)
+    {
+        return ResolvePtyInternalAsync(command, sessionManagerId).GetAwaiter().GetResult();
+    }
+
+    private async Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyInternalAsync(
+        string command, string? sessionManagerId)
     {
         // Fast path: avoid RPC round-trip for commands statically known to be PS-native.
         // This prevents cold-start timeouts (PS runspace init can take several seconds)
         // from incorrectly routing PS cmdlets like Write-Output to PTY mode.
         var fastResult = CommandAliasResolver.TryResolveWithoutRunspace(command);
         if (fastResult.HasValue)
-            return fastResult.Value;
+            return (fastResult.Value, null);
 
         // No silent PTY fallback here: a swallowed error/timeout masked the ls misroute bug.
         // Throw on failure so HandlePtyResolveCommand surfaces the error to the frontend and
@@ -312,7 +318,12 @@ public sealed class BridgeSessionContext : ISessionContext
         // above still answers known PS-native commands without any RPC.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var bridge = await GetBridgeAsync(cts.Token);
-        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = _sessionId, command }, cts.Token);
+        // The server keys its session-manager registry on this parameter, so it must carry the
+        // SESSION MANAGER id when we have one — that is the runspace the command executes in.
+        // Falling back to _sessionId (a PS session id) makes the server mint a second, empty
+        // runspace and answer every user alias/function as "unknown".
+        var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? _sessionId : sessionManagerId;
+        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command }, cts.Token);
 
         if (response.IsError)
             throw new InvalidOperationException(
@@ -321,29 +332,17 @@ public sealed class BridgeSessionContext : ISessionContext
         if (response.Result is { } resultEl
             && resultEl.TryGetProperty("recommendPty", out var recEl))
         {
-            return recEl.ValueKind == JsonValueKind.True;
+            var resolved = resultEl.TryGetProperty("resolvedCommand", out var resEl)
+                && resEl.ValueKind == JsonValueKind.String
+                    ? resEl.GetString()
+                    : null;
+            return (recEl.ValueKind == JsonValueKind.True, resolved);
         }
 
         throw new InvalidOperationException(
             "ps.resolveCommand response missing 'recommendPty' field");
     }
 
-    public CommandAnalysis AnalyzeCommand(string command)
-    {
-        // Remote sessions delegate command analysis to the session server via ShouldUsePty.
-        // The full CmdletAnalyzer requires a local runspace; for remote sessions we provide
-        // a simplified analysis based on the server's ps.resolveCommand RPC.
-        var usePty = ShouldUsePty(command);
-        var firstToken = command.Trim().Split(' ', 2)[0];
-
-        return new CommandAnalysis
-        {
-            RequiresInteraction = usePty,
-            RecommendPty = usePty,
-            Reason = usePty ? InteractionReason.KnownTuiApplication : InteractionReason.None,
-            CommandName = firstToken
-        };
-    }
 
     public string? TranspileBash(string command)
     {

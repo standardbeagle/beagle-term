@@ -17,6 +17,7 @@ import {
   xtermContainer,
   getDefaultWslDistro,
   checkWslFixture,
+  checkWslClaudeCli,
   focusXterm,
   cmEditor,
   cmContent,
@@ -64,21 +65,44 @@ test.describe('slash commands from WSL session', () => {
     await resetAppState(wslPage);
   });
 
+  // The Claude mock cannot reach a WSL-hosted session server (see checkWslClaudeCli), so
+  // these two need the real CLI installed in the distro. That absence is a fixture gap and
+  // may skip; anything after it is asserted.
+  let wslClaude = false;
+  test.beforeAll(async () => {
+    if (isWindows) wslClaude = await checkWslClaudeCli();
+  });
+
+  // These two assert rather than skip on failure. The previous shape wrapped every
+  // assertion in .catch(() => false) and fed it to test.skip(), so the exact production
+  // bug they exist to catch — the panel opening and then sitting on "Starting..." because
+  // the CLI was spawned without its stream-json flags — reported as a pass. test.skip
+  // belongs on missing fixtures (handled in beforeEach), never on a failed assertion.
+
   test('/claude opens and becomes interactive (WSL cwd regression)', async () => {
     test.setTimeout(90_000);
+    test.skip(!wslClaude, 'no claude CLI inside the WSL distro (mock cannot cross the boundary)');
 
     await textarea(wslPage).fill('/claude');
     await textarea(wslPage).press('Enter');
 
-    const panelOpened = await claudeChat(wslPage)
-      .waitFor({ state: 'visible', timeout: 10_000 })
-      .then(() => true).catch(() => false);
-    test.skip(!panelOpened, 'Claude panel did not open — Claude may not be configured');
+    await expect(
+      claudeChat(wslPage),
+      'Claude panel did not open from a WSL session'
+    ).toBeVisible({ timeout: 10_000 });
 
-    const chatReady = await expect(wslPage.locator('.input-area textarea'))
-      .toBeEnabled({ timeout: 60_000 })
-      .then(() => true).catch(() => false);
-    test.skip(!chatReady, 'Claude session did not become interactive in WSL (cwd or startup issue)');
+    // The status starts at "Starting..." and only leaves it when the CLI emits its
+    // system/init line. Assert on the status directly so a hang is reported as a hang
+    // rather than as a generically disabled textarea.
+    await expect(
+      chatHeader(wslPage),
+      'Claude never left "Starting..." — the CLI emitted no system/init line'
+    ).not.toContainText('Starting...', { timeout: 60_000 });
+
+    await expect(
+      wslPage.locator('.input-area textarea'),
+      'Claude chat input never became enabled in WSL'
+    ).toBeEnabled({ timeout: 10_000 });
 
     await chatCloseBtn(wslPage).click();
     await expect(claudeChat(wslPage)).not.toBeVisible({ timeout: 5000 });
@@ -86,28 +110,35 @@ test.describe('slash commands from WSL session', () => {
 
   test('/claude multi-turn from WSL session', async () => {
     test.setTimeout(90_000);
+    test.skip(!wslClaude, 'no claude CLI inside the WSL distro (mock cannot cross the boundary)');
 
     await textarea(wslPage).fill('/claude Hello from WSL');
     await textarea(wslPage).press('Enter');
 
-    const panelOpened = await claudeChat(wslPage)
-      .waitFor({ state: 'visible', timeout: 10_000 })
-      .then(() => true).catch(() => false);
-    test.skip(!panelOpened, 'Claude panel did not open');
+    await expect(
+      claudeChat(wslPage),
+      'Claude panel did not open from a WSL session'
+    ).toBeVisible({ timeout: 10_000 });
 
-    const chatReady = await expect(wslPage.locator('.input-area textarea'))
-      .toBeEnabled({ timeout: 60_000 })
-      .then(() => true).catch(() => false);
-    test.skip(!chatReady, 'Claude not interactive in WSL');
+    await expect(
+      wslPage.locator('.input-area textarea'),
+      'Claude chat input never became enabled in WSL'
+    ).toBeEnabled({ timeout: 60_000 });
 
-    // Wait for first response
-    await expect(chatMessages(wslPage)).toContainText(/Echo|Hello|WSL/i, { timeout: 30_000 });
+    // The initial prompt must actually reach the CLI, not just appear in the transcript.
+    await expect(
+      chatMessages(wslPage),
+      'no reply to the /claude initial prompt — it was rendered but never sent to the CLI'
+    ).toContainText(/Echo|Hello|WSL/i, { timeout: 30_000 });
 
     // Send follow-up
     const chatTextarea = wslPage.locator('.input-area textarea');
     await chatTextarea.fill('Follow up message');
     await chatTextarea.press('Enter');
-    await expect(chatMessages(wslPage)).toContainText(/Echo|Follow/i, { timeout: 30_000 });
+    await expect(
+      chatMessages(wslPage),
+      'no reply to the follow-up message'
+    ).toContainText(/Echo|Follow/i, { timeout: 30_000 });
 
     await chatCloseBtn(wslPage).click();
     await expect(claudeChat(wslPage)).not.toBeVisible({ timeout: 5000 });

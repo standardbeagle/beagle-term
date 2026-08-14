@@ -20,7 +20,25 @@ public sealed record DesktopSnapshot(
     // trees, dock, focus. Optional so existing 7-arg construction keeps compiling
     // and pre-migration consumers ignore it. Null only during the migration window;
     // LayoutService always populates it via EnsureLayout.
-    DesktopLayout? Layout = null);
+    DesktopLayout? Layout = null,
+    // Live PTY sessions this desktop displays inline (inside execution blocks
+    // rather than as desktop processes). Restore reattaches these; without them a
+    // reload dropped every inline terminal even though the session server still
+    // owned the session.
+    IReadOnlyList<PtyAttachmentSnapshot>? PtySessions = null);
+
+/// <summary>
+/// A server-owned PTY session an inline execution block is attached to.
+/// <c>SessionId</c> is a <c>process:*</c> id (the session-manager process
+/// id-space), NOT a <c>pty:*</c> session id — see
+/// <c>reference_bridge_reconcile_two_id_spaces</c>.
+/// </summary>
+public sealed record PtyAttachmentSnapshot(
+    string SessionId,
+    string? OwnerProcessId,
+    string Command,
+    string? SourceKind,
+    string? SourceUri);
 
 public sealed record ProcessSnapshot(
     string Id,

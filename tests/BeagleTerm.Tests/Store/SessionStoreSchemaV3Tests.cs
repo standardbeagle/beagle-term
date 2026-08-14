@@ -32,7 +32,7 @@ public class SessionStoreSchemaV3Tests
 
         // Opening runs ALL pending migrations (2 → 3 → 4 = head). The v3 outcome
         // we care about here is the ui_preferences table; head is now 4.
-        Assert.Equal(4, store.GetSchemaVersion());
+        Assert.Equal(5, store.GetSchemaVersion());
         Assert.True(TableExists(fixture.DbPath, "ui_preferences"));
 
         // v2 data survived.
@@ -51,12 +51,12 @@ public class SessionStoreSchemaV3Tests
         // Default fixture ctor migrates a brand-new temp DB straight to latest.
         using var fixture = new SessionStoreFixture();
 
-        Assert.Equal(4, fixture.Store!.GetSchemaVersion());
+        Assert.Equal(5, fixture.Store!.GetSchemaVersion());
         Assert.True(TableExists(fixture.DbPath, "ui_preferences"));
         Assert.Empty(fixture.Store.GetAllUiPreferences());
 
         // schema_version row count: one entry per migration = 4.
-        Assert.Equal(4, GetSchemaVersionRowCount(fixture.DbPath));
+        Assert.Equal(5, GetSchemaVersionRowCount(fixture.DbPath));
     }
 
     [Fact]
@@ -74,14 +74,14 @@ public class SessionStoreSchemaV3Tests
         fixture.ForceClose();
         using (var s2 = new SessionStore(fixture.DbPath))
         {
-            Assert.Equal(4, s2.GetSchemaVersion());
+            Assert.Equal(5, s2.GetSchemaVersion());
             Assert.Equal("v1", s2.GetUiPreference("persist.me"));
         }
         SqliteConnection.ClearAllPools();
 
         using (var s3 = new SessionStore(fixture.DbPath))
         {
-            Assert.Equal(4, s3.GetSchemaVersion());
+            Assert.Equal(5, s3.GetSchemaVersion());
             Assert.Equal("v1", s3.GetUiPreference("persist.me"));
         }
 
@@ -99,7 +99,7 @@ public class SessionStoreSchemaV3Tests
         Assert.False(TableExists(fixture.DbPath, "ui_preferences"));
 
         var store = fixture.OpenStore();
-        Assert.Equal(4, store.GetSchemaVersion());
+        Assert.Equal(5, store.GetSchemaVersion());
 
         fixture.SeedUiPref("seeded.key", "seeded-val");
         Assert.Equal("seeded-val", store.GetUiPreference("seeded.key"));

@@ -1,0 +1,130 @@
+# Publish the Windows desktop app to publish/win-x64.
+#
+#   tman publish-win     # this script
+#   tman install-win     # install the result
+#
+# Windows-only counterpart to scripts/build.sh (which does all four RIDs). It reproduces
+# build.sh's contract for the pieces a Windows install actually needs:
+#
+#   1. clean output      — `dotnet publish` does NOT clean, so a previous build's files
+#                          survive; that is how stale session servers get shipped
+#   2. app publish       — framework-dependent, frontend built into wwwroot
+#   3. embed servers     — copy the freshly built linux-x64{,-fd} session servers from the
+#                          build output into the publish dir. The csproj's
+#                          PublishSessionServer target writes them to bin/ only; build.sh
+#                          copies them into publish/ and this must too, or the installed
+#                          app deploys whatever stale binaries were lying around.
+#   4. tar.gz + .hash    — prebuilt so WSL/SSH bootstrap doesn't tar at runtime. The FD
+#                          tarball's .hash is what stale-binary detection compares, so
+#                          shipping without it silently defeats redeploy-on-change.
+#
+# Framework-dependent on purpose (matches build.sh): the target machine needs the .NET 10
+# runtime. Never add --self-contained — it flows into the nested SessionServer build, which
+# the csproj invokes with an empty RuntimeIdentifier, and fails with NETSDK1191.
+# Never add PublishSingleFile — PSSnapInReader needs Assembly.Location.
+
+param(
+    [string]$Configuration = 'Release',
+    [switch]$NoClean
+)
+
+$ErrorActionPreference = 'Stop'
+
+$repo = Split-Path $PSScriptRoot -Parent
+Set-Location $repo
+
+$rid        = 'win-x64'
+$publishDir = Join-Path $repo "publish\$rid"
+$project    = Join-Path $repo 'src\BeagleTerm\BeagleTerm.csproj'
+$buildOut   = Join-Path $repo "src\BeagleTerm\bin\$Configuration\net10.0\$rid"
+
+if (-not $NoClean -and (Test-Path $publishDir)) {
+    Write-Host "==> Cleaning $publishDir" -ForegroundColor Cyan
+    Remove-Item -Recurse -Force $publishDir
+}
+
+Write-Host "==> Publishing $rid ($Configuration)" -ForegroundColor Cyan
+dotnet publish $project -c $Configuration -r $rid -o $publishDir
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
+
+# --- embed the freshly built session servers -------------------------------------
+foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
+    $src = Join-Path $buildOut "session-server\$variant"
+    $dst = Join-Path $publishDir "session-server\$variant"
+
+    if (-not (Test-Path (Join-Path $src 'BeagleTerm.SessionServer.dll'))) {
+        throw "Session server not built at $src — refusing to ship an app that cannot deploy to WSL/SSH."
+    }
+
+    Write-Host "==> Embedding session-server/$variant" -ForegroundColor Cyan
+    if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
+
+    # Native SQLite guard — mirrors build.sh. Without it the db capability degrades to
+    # CapabilityUnavailable on the remote and nothing says why.
+    foreach ($required in @('libe_sqlite3.so', 'Microsoft.Data.Sqlite.dll')) {
+        if (-not (Test-Path (Join-Path $dst $required))) {
+            throw "$dst/$required missing — refusing to ship a session-server package without its native SQLite asset."
+        }
+    }
+
+    # tar.gz + .hash alongside the directory
+    $tar  = "$dst.tar.gz"
+    $hash = "$dst.hash"
+    Remove-Item $tar, $hash -Force -ErrorAction SilentlyContinue
+    # Windows' bundled bsdtar by absolute path. A bare `tar` can resolve to the MSYS/Git
+    # GNU tar earlier on PATH, which reads "C:\..." as a remote host spec and dies with
+    # "Cannot connect to C: resolve failed".
+    & "$env:SystemRoot\System32\tar.exe" -czf $tar -C $dst .
+    if ($LASTEXITCODE -ne 0) { throw "tar failed for $variant" }
+    (Get-FileHash (Join-Path $dst 'BeagleTerm.SessionServer.dll') -Algorithm SHA256).Hash.ToLowerInvariant() |
+        Set-Content -Path $hash -NoNewline -Encoding ASCII
+    Write-Host "    $([IO.Path]::GetFileName($tar)) + .hash" -ForegroundColor Gray
+}
+
+# --- local (win-x64) session server, alongside the app binary ---------------------
+# Without this the installed app opens a window and then fails EVERY local session with
+# "Local SessionServer bridge is not available": LocalSessionBridge.FindServerBinary()
+# probes AppContext.BaseDirectory for BeagleTerm.SessionServer.{dll,exe}, its dev-path
+# probe (../../../../BeagleTerm.SessionServer/bin) does not exist in an install, and the
+# "falling back to in-process" branch does not actually yield a working bridge.
+# scripts/build.sh only ever built Unix server RIDs, so shipped Windows builds had no
+# local daemon at all.
+#
+# Only files the app does not already carry are copied. The app and server are built from
+# the same source in the same run, so their shared Core/Services assemblies are identical
+# — but overwriting them is still pointless risk, and the dev-mode probe exists precisely
+# because mismatched copies of those assemblies confuse `dotnet exec`.
+$serverStage = Join-Path $repo "artifacts\publish-win-localserver"
+$serverProj  = Join-Path $repo 'src\BeagleTerm.SessionServer\BeagleTerm.SessionServer.csproj'
+
+Write-Host "==> Publishing local session server (win-x64)" -ForegroundColor Cyan
+if (Test-Path $serverStage) { Remove-Item -Recurse -Force $serverStage }
+dotnet publish $serverProj -c $Configuration -r $rid -p:SkipSessionServer=true -p:SkipFrontend=true -o $serverStage --nologo -v:q
+if ($LASTEXITCODE -ne 0) { throw "local session server publish failed ($LASTEXITCODE)" }
+
+$copied = 0
+foreach ($f in Get-ChildItem $serverStage -File -Recurse) {
+    $rel = $f.FullName.Substring($serverStage.Length).TrimStart('\')
+    if ($rel -like '*.pdb') { continue }
+    $target = Join-Path $publishDir $rel
+    $isServerOwn = $rel -like 'BeagleTerm.SessionServer.*'
+    if ($isServerOwn -or -not (Test-Path $target)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+        Copy-Item $f.FullName $target -Force
+        $copied++
+    }
+}
+Remove-Item -Recurse -Force $serverStage
+Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gray
+
+# --- package verification ----------------------------------------------------------
+# Delegated to scripts/verify-package.ps1 so the "is this shippable" rules live in one
+# place and can be run (and tested) against any package directory independently.
+Write-Host "==> Verifying package" -ForegroundColor Cyan
+& (Join-Path $PSScriptRoot 'verify-package.ps1') -Path $publishDir -Rid $rid
+if ($LASTEXITCODE -ne 0) { throw "Package verification failed — refusing to ship a broken build." }
+
+$size = '{0:N0} MB' -f ((Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+Write-Host "Published  $publishDir ($size)" -ForegroundColor Green
