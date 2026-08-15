@@ -53,9 +53,14 @@ internal sealed class AcpConnection : IDisposable
     /// </summary>
     public static AcpConnection Launch(string command, string[] args, string? cwd, Action<string>? logger = null)
     {
+        // Resolve against the user's shell PATH, not just the daemon's. A CLI installed by a
+        // script that appends to ~/.bashrc is invisible to this process otherwise — see
+        // AgentExecutableResolver. No-op when the command is already a path or already found.
+        var executable = AgentExecutableResolver.Resolve(command, logger);
+
         var startInfo = new ProcessStartInfo
         {
-            FileName = command,
+            FileName = executable,
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

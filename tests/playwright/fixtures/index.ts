@@ -609,6 +609,29 @@ export async function checkWslClaudeCli(): Promise<boolean> {
   }
 }
 
+/**
+ * Whether an ACP agent CLI is installed inside the default WSL distro.
+ *
+ * Probes an INTERACTIVE shell on purpose. Installers commonly append their bin directory to
+ * ~/.bashrc alone, which bash sources only for interactive shells — `wsl which opencode` and
+ * `bash -lc` both report "not found" for an install the user uses every day. Checking those
+ * would skip the exact case this exists to cover.
+ */
+export async function checkWslAcpAgent(agent: string): Promise<boolean> {
+  if (process.platform !== "win32") return false;
+  try {
+    const { execSync } = await import("child_process");
+    const out = execSync(`wsl bash -ic "command -v ${agent}"`, {
+      stdio: "pipe",
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    return out.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkWslFixture(): Promise<boolean> {
   // WSL is Windows-only
   if (process.platform !== "win32") {
