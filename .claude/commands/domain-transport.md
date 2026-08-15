@@ -1,6 +1,35 @@
 # Transport Layer Domain Guide
 
-Verified against source 2026-08-11.
+Verified against source 2026-08-11. URI-scheme section added 2026-08-15.
+
+## URI schemes select the transport — and `ssh://` is NOT `workspace://`
+
+| URI | TransportConfig | Bridge manager | What you get |
+|---|---|---|---|
+| `ssh://user@host`, `user@host`, bare alias | `SshTransportConfig` | **none** | raw PTY only (`SshPtyTransport`) |
+| `workspace://user@host` | `WorkspaceTransportConfig` | `_workspaceManager` | SSH **+ remote session server** |
+| `wsl://distro` | `WslTransportConfig` | `_wslManager` | WSL **+ remote session server** |
+| `docker://container` | `DockerTransportConfig` | none | raw PTY only |
+
+Both `ssh://` and `workspace://` parse fine — they are not "invalid vs valid", they are two
+different transports that look interchangeable.
+
+**The trap.** `SmHandler.HandleSmConnectAsync`'s transport switch ends with
+`_ => new LocalTransportConfig()`. `SshTransportConfig` has no bridge manager, so `sm:connect`
+with an `ssh://` URI **silently becomes a LOCAL session** — no error, no warning, everything
+runs on the developer's own machine while the UI looks connected.
+
+Anything requiring the session server — `/acp`, `/claude`, `process:spawn` PTYs, file
+capabilities, execution history — needs `workspace://`. A test written against `ssh://`
+passes while proving nothing about SSH.
+
+**Known design bug:** two spellings of "SSH to this host", one silently degraded. `ssh://`
+should alias the workspace transport or fail loudly; the silent local fallback should be
+unreachable from an explicitly remote URI.
+
+**Proving remoteness in a test:** execute a command and assert on where it ran
+(`$IsLinux`). The status bar is not evidence — it shows a `local` button regardless.
+`resetAppState()` discards a workspace session, so remote specs must avoid it.
 
 ## Three planes
 

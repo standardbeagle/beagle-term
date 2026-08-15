@@ -36,6 +36,8 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, string, string, string>? ToolExecutionCompleted; // sessionId, toolCallId, title, status
     public event Action<string, string>? PermissionRequested;          // sessionId, requestJson
     public event Action<string>? SessionExited;                        // sessionId
+    /// <summary>Agent settings reported at session/new, or changed later. (sessionId, options)</summary>
+    public event Action<string, IReadOnlyList<AcpConfigOption>>? ConfigOptionsReceived;
 
     /// <summary>
     /// Resolve the agent executable + args from an explicit override, env var, or default.
@@ -120,6 +122,13 @@ public sealed class AcpService : IAsyncDisposable
 
             if (session.AcpSessionId is null)
                 throw new InvalidOperationException("session/new returned no sessionId");
+
+            // The agent's configuration arrives HERE, in the session/new result — there is no
+            // config file for this app to read. opencode reports `model` (drawn from the
+            // user's own credentials), `mode` and `effort`, with the resolved value in
+            // currentValue. Dropping this response is why /acp had no model picker and always
+            // ran whatever default the agent chose.
+            session.ConfigOptions = ParseConfigOptions(newRes);
         }
         catch
         {
@@ -129,6 +138,10 @@ public sealed class AcpService : IAsyncDisposable
         }
 
         SessionCreated?.Invoke(sessionId);
+
+        // After created, so the GUI has bound its sessionId before the options land.
+        if (session.ConfigOptions.Count > 0)
+            ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
 
         if (sendInitialPrompt && !string.IsNullOrEmpty(initialPrompt))
             _ = SendMessageAsync(sessionId, initialPrompt!);
@@ -164,6 +177,25 @@ public sealed class AcpService : IAsyncDisposable
             s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId });
     }
 
+    /// <summary>
+    /// Changes one of the agent's negotiated settings (model, mode, effort ...).
+    /// The agent echoes the change back as a <c>config_option_update</c> notification, so no
+    /// local state is written here — the agent stays the source of truth.
+    /// </summary>
+    public async Task SetConfigOptionAsync(
+        string sessionId, string optionId, string value, CancellationToken ct = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+
+        await s.Connection.RequestAsync("session/set_config_option", new
+        {
+            sessionId = s.AcpSessionId,
+            optionId,
+            value
+        }, ct).ConfigureAwait(false);
+    }
+
     public void RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
     {
         if (!_sessions.TryGetValue(sessionId, out var s)) return;
@@ -185,6 +217,52 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>Whether a session with the given id exists (used by remote owner cleanup).</summary>
     public bool HasSession(string sessionId) => _sessions.ContainsKey(sessionId);
 
+    /// <summary>
+    /// Reads the <c>configOptions</c> array from a session/new result or a config_option_update
+    /// notification. Unknown shapes yield an empty list rather than throwing: a malformed or
+    /// absent block must not take down an otherwise working session — agents that report no
+    /// options at all are legitimate.
+    /// </summary>
+    private static IReadOnlyList<AcpConfigOption> ParseConfigOptions(JsonElement source)
+    {
+        if (!source.TryGetProperty("configOptions", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var result = new List<AcpConfigOption>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            if (!el.TryGetProperty("id", out var idEl) || idEl.GetString() is not { } id) continue;
+
+            var choices = new List<AcpConfigOptionChoice>();
+            if (el.TryGetProperty("options", out var optArr) && optArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var opt in optArr.EnumerateArray())
+                {
+                    if (opt.ValueKind != JsonValueKind.Object) continue;
+                    if (!opt.TryGetProperty("value", out var vEl) || vEl.GetString() is not { } v) continue;
+                    choices.Add(new AcpConfigOptionChoice
+                    {
+                        Value = v,
+                        Name = opt.TryGetProperty("name", out var nEl) ? nEl.GetString() : null
+                    });
+                }
+            }
+
+            result.Add(new AcpConfigOption
+            {
+                Id = id,
+                Name = el.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : null,
+                Category = el.TryGetProperty("category", out var catEl) ? catEl.GetString() : null,
+                Type = el.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null,
+                CurrentValue = el.TryGetProperty("currentValue", out var curEl) ? curEl.GetString() : null,
+                Options = choices
+            });
+        }
+
+        return result;
+    }
+
     private void HandleNotification(AcpSession session, string method, JsonElement? prm)
     {
         if (method != "session/update" || prm is not { } p)
@@ -198,6 +276,18 @@ public sealed class AcpService : IAsyncDisposable
             case "agent_message_chunk":
                 DeltaReceived?.Invoke(session.Id, ExtractText(update));
                 break;
+            case "config_option_update":
+            {
+                // The agent reports the change it actually applied — it stays authoritative,
+                // so re-read rather than assuming our requested value took effect.
+                var options = ParseConfigOptions(update);
+                if (options.Count > 0)
+                {
+                    session.ConfigOptions = options;
+                    ConfigOptionsReceived?.Invoke(session.Id, options);
+                }
+                break;
+            }
             case "agent_thought_chunk":
                 ReasoningDeltaReceived?.Invoke(session.Id, ExtractText(update));
                 break;
@@ -310,6 +400,8 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>
+        public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
 
         public AcpSession(string id, AcpConnection connection, string cwd)

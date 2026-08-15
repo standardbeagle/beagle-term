@@ -1,0 +1,116 @@
+using System.Text.Json;
+using BeagleTerm.Acp;
+using BeagleTerm.PowerShell;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.App;
+using BeagleTerm.Utilities;
+
+// Namespace matches the Core ACP types deliberately. A `BeagleTerm.App.Acp` namespace would
+// SHADOW `BeagleTerm.Acp` for every file under `BeagleTerm.App`, so `AcpService` there would
+// silently stop resolving — which is exactly what it did.
+namespace BeagleTerm.Acp;
+
+/// <summary>
+/// <see cref="IAcpChannel"/> for an agent running on a remote host, driven through the session
+/// bridge (<c>acp.*</c> RPC → <c>AcpRpcHandler</c> → a <see cref="LocalAcpChannel"/> there).
+/// <para>
+/// The agent deliberately runs ON the remote host rather than being driven pipe-by-pipe from
+/// the GUI. That keeps the tmux model (<c>.claude/rules/tmux-architecture.md</c>): the session
+/// outlives the GUI, survives a VPN drop, and its tool calls touch the remote filesystem —
+/// which is the point of asking for an agent on that machine. A pipe-level remoting of stdio
+/// would put the agent's lifetime back in the GUI and undo that.
+/// </para>
+/// <para>
+/// So the split is: the protocol lives in <see cref="AcpService"/> on whichever host runs the
+/// agent, and the channel is the thin thing that differs. Callers above see one interface.
+/// </para>
+/// </summary>
+internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
+{
+    /// <summary>Remote <c>acp.*</c> notification → frontend <c>acp:*</c> message type.</summary>
+    private static readonly IReadOnlyDictionary<string, string> NotificationMap =
+        new Dictionary<string, string>
+        {
+            ["acp.created"] = "acp:created",
+            ["acp.delta"] = "acp:delta",
+            ["acp.reasoning"] = "acp:reasoning",
+            ["acp.idle"] = "acp:idle",
+            ["acp.error"] = "acp:error",
+            ["acp.exited"] = "acp:exited",
+            ["acp.toolStart"] = "acp:toolStart",
+            ["acp.toolComplete"] = "acp:toolComplete",
+            ["acp.permissionRequest"] = "acp:permissionRequest",
+            ["acp.configOptions"] = "acp:configOptions",
+        };
+
+    private readonly BridgeSessionContext _context;
+    private readonly EventSubscriptionTracker _tracker = new();
+    private int _disposed;
+
+    public event Action<AcpChannelEvent>? Event;
+
+    public RemoteAcpChannel(BridgeSessionContext context)
+    {
+        _context = context;
+
+        EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
+        {
+            if (!NotificationMap.TryGetValue(e.Method, out var frontendType)) return;
+            if (e.Params is not { } p) return;
+
+            try
+            {
+                var payload = JsonSerializer.Deserialize<object>(p.GetRawText());
+                if (payload is not null)
+                    Event?.Invoke(new AcpChannelEvent(frontendType, payload));
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"RemoteAcpChannel: failed to forward {e.Method}: {ex.Message}");
+            }
+        };
+
+        _tracker.Track(
+            () => _context.SubscribeNotifications(handler),
+            () => _context.UnsubscribeNotifications(handler));
+    }
+
+    public async Task CreateSessionAsync(AcpCreateRequest request, CancellationToken ct = default)
+    {
+        // Resolve the cwd on the host that will run the agent — the GUI's cwd is meaningless
+        // there, and cwd selects which project config the agent loads.
+        var cwd = request.Cwd;
+        if (string.IsNullOrEmpty(cwd))
+        {
+            try { cwd = _context.GetCurrentDirectory(); } catch { /* non-critical */ }
+        }
+
+        await _context.CreateAcpSessionAsync(
+            request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct)
+            .ConfigureAwait(false);
+    }
+
+    public Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default)
+        => _context.SendAcpMessageAsync(sessionId, content, ct);
+
+    public Task CloseSessionAsync(string sessionId, CancellationToken ct = default)
+        => _context.CloseAcpSessionAsync(sessionId, ct);
+
+    public Task AbortAsync(string sessionId, CancellationToken ct = default)
+        => _context.AbortAcpSessionAsync(sessionId, ct);
+
+    public Task RespondPermissionAsync(
+        string sessionId, string requestId, string? optionId, bool cancelled,
+        CancellationToken ct = default)
+        => _context.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
+
+    public Task SetConfigOptionAsync(
+        string sessionId, string optionId, string value, CancellationToken ct = default)
+        => _context.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _tracker.Dispose();
+    }
+}

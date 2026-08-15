@@ -617,6 +617,11 @@ public sealed class BridgeSessionContext : ISessionContext
         string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default)
         => _aiContext.RespondAcpPermissionAsync(sessionId, requestId, optionId, cancelled, ct);
 
+    /// <summary>Changes a negotiated agent setting (model, mode, effort) on the remote host.</summary>
+    public Task SetAcpConfigOptionAsync(
+        string sessionId, string optionId, string value, CancellationToken ct = default)
+        => _aiContext.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
+
     // --- File transfer operations (delegated to BridgeFileContext) ---
 
     public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(

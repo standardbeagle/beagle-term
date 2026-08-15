@@ -40,6 +40,27 @@
   let reasoningContent = $state('');
   let showReasoning = $state(false);
 
+  /**
+   * Settings the agent reports about itself (opencode: model / mode / effort). Discovered at
+   * session/new and refreshed whenever the agent applies a change — the agent stays the source
+   * of truth, so the UI never assumes a requested value took effect.
+   */
+  interface AcpConfigChoice { value: string; name?: string }
+  interface AcpConfigOption {
+    id: string;
+    name?: string;
+    category?: string;
+    type?: string;
+    currentValue?: string;
+    options?: AcpConfigChoice[];
+  }
+  let configOptions = $state<AcpConfigOption[]>([]);
+
+  function setConfigOption(optionId: string, value: string) {
+    if (!session.sessionId) return;
+    send('acp:setConfigOption', { sessionId: session.sessionId, optionId, value });
+  }
+
   interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
   let pendingPermission = $state<{ requestId: string; title: string; options: AcpPermissionOption[] } | null>(null);
 
@@ -132,6 +153,17 @@
       });
     });
 
+    const unsubConfigOptions = on<{ sessionId: string; options: AcpConfigOption[] }>(
+      'acp:configOptions',
+      (payload) => {
+        if (payload.sessionId !== sess.sessionId) return;
+        // flushSync: the picker is built from $state mutated in a WS handler — paint now.
+        flushSync(() => {
+          configOptions = payload.options ?? [];
+        });
+      }
+    );
+
     const unsubError = on<{ sessionId: string; error: string }>('acp:error', (payload) => {
       if (sess.sessionId !== null && payload.sessionId !== sess.sessionId) return;
       // flushSync: appends an error message from a WS handler — paint now.
@@ -193,6 +225,7 @@
 
     return () => {
       unsubCreated();
+      unsubConfigOptions();
       unsubDelta();
       unsubReasoning();
       unsubIdle();
@@ -224,6 +257,28 @@
   {onInsertCommand}
 >
   {#snippet headerRightExtra()}
+    <!--
+      Agent settings come from the agent itself, in the session/new result — there is no
+      config file the app reads. Rendering them generically means whatever an agent exposes
+      (opencode: model / mode / effort) appears without this component knowing the names.
+    -->
+    {#each configOptions as opt (opt.id)}
+      {#if opt.options?.length}
+        <label class="acp-config" title={opt.name ?? opt.id}>
+          <span class="acp-config-label">{opt.name ?? opt.id}</span>
+          <select
+            value={opt.currentValue ?? ''}
+            disabled={!session.isConnected}
+            onchange={(e) => setConfigOption(opt.id, (e.currentTarget as HTMLSelectElement).value)}
+          >
+            {#each opt.options as choice (choice.value)}
+              <option value={choice.value}>{choice.name ?? choice.value}</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
+    {/each}
+
     {#if session.isProcessing}
       <button type="button" class="abort-btn" onclick={abortResponse} title="Stop response (Escape)">
         Stop
@@ -331,4 +386,30 @@
   }
   .acp-option-btn.cancel { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
   .acp-option-btn:hover { filter: brightness(1.1); }
+
+  .acp-config {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+  }
+
+  .acp-config-label {
+    opacity: 0.7;
+  }
+
+  .acp-config select {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 0.1rem 0.2rem;
+    font-size: 0.75rem;
+    max-width: 12rem;
+  }
+
+  .acp-config select:disabled {
+    opacity: 0.5;
+  }
 </style>

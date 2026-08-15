@@ -44,6 +44,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             SendToOwner(sid, "acp.exited", new { sessionId = sid });
             _sessionOwners.TryRemove(sid, out _);
         };
+        // The agent's own settings (model/mode/effort). Forwarded like any other event so a
+        // remote session gets the same model picker a local one does.
+        Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = (sid, options) =>
+            SendToOwner(sid, "acp.configOptions", new { sessionId = sid, options });
 
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
@@ -53,12 +57,46 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _tracker.Track(() => _acp.ToolExecutionCompleted += onToolComplete, () => _acp.ToolExecutionCompleted -= onToolComplete);
         _tracker.Track(() => _acp.PermissionRequested += onPermission, () => _acp.PermissionRequested -= onPermission);
         _tracker.Track(() => _acp.SessionExited += onExited, () => _acp.SessionExited -= onExited);
+        _tracker.Track(() => _acp.ConfigOptionsReceived += onConfigOptions,
+                       () => _acp.ConfigOptionsReceived -= onConfigOptions);
 
         Register("acp.create", HandleCreate);
         Register("acp.input", HandleInput);
         Register("acp.close", HandleClose);
         Register("acp.abort", HandleAbort);
         Register("acp.permissionResponse", HandlePermissionResponse);
+        Register("acp.setConfigOption", HandleSetConfigOption);
+    }
+
+    private async Task HandleSetConfigOption(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+
+        var sessionId = request.GetStringParam("sessionId");
+        var optionId = request.GetStringParam("optionId");
+        var value = request.GetStringParam("value");
+
+        if (string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(optionId) || value is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId', 'optionId' and/or 'value' parameter", ct);
+            return;
+        }
+
+        try
+        {
+            await _acp.SetConfigOptionAsync(sessionId, optionId, value, ct);
+            await client.WriteResponseAsync(request.Id, new { sessionId, optionId, value }, ct);
+        }
+        catch (KeyNotFoundException)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"ACP session '{sessionId}' not found", ct);
+        }
+        catch (Exception ex)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.setConfigOption", ex, ct);
+        }
     }
 
     private async Task HandleCreate(ServerClient client, JsonRpcRequest request, CancellationToken ct)

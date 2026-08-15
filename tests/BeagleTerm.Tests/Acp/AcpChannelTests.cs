@@ -1,0 +1,184 @@
+using System.Text.Json;
+using BeagleTerm.Acp;
+using Xunit;
+
+namespace BeagleTerm.Tests.Acp;
+
+/// <summary>
+/// Covers the channel seam and the agent-reported config model.
+///
+/// The seam exists because local-vs-remote used to be re-decided inside every ACP handler
+/// method, so the two paths could drift and had. These assert the properties that keep them
+/// from drifting again: one uniform event stream, and config that comes from the agent.
+/// </summary>
+public class AcpChannelTests
+{
+    // --- configOptions parsing ------------------------------------------------------------
+    // An ACP agent reports its settings in the session/new result; the client does not read
+    // the agent's config files. Dropping this block is why /acp had no model picker.
+
+    private static JsonElement Json(string raw) => JsonDocument.Parse(raw).RootElement;
+
+    /// <summary>Invokes the private parser through a real session/new-shaped payload.</summary>
+    private static IReadOnlyList<AcpConfigOption> Parse(string raw)
+    {
+        var method = typeof(AcpService).GetMethod(
+            "ParseConfigOptions",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        return (IReadOnlyList<AcpConfigOption>)method.Invoke(null, [Json(raw)])!;
+    }
+
+    [Fact]
+    public void ParseConfigOptions_ReadsOpencodeSessionNewShape()
+    {
+        // Trimmed from a real `opencode acp` session/new result.
+        var options = Parse("""
+        {
+          "sessionId": "ses_abc",
+          "configOptions": [
+            { "id": "model", "name": "Model", "category": "model", "type": "select",
+              "currentValue": "kimi-for-coding/k3",
+              "options": [
+                { "value": "zai-coding-plan/glm-4.7", "name": "Z.AI Coding Plan/GLM-4.7" },
+                { "value": "kimi-for-coding/k3", "name": "Kimi/K3" }
+              ] },
+            { "id": "effort", "category": "thought_level", "type": "select",
+              "currentValue": "low", "options": [ { "value": "low" }, { "value": "high" } ] }
+          ]
+        }
+        """);
+
+        Assert.Equal(2, options.Count);
+
+        var model = options[0];
+        Assert.Equal("model", model.Id);
+        Assert.Equal("Model", model.Name);
+        Assert.Equal("select", model.Type);
+        Assert.Equal("kimi-for-coding/k3", model.CurrentValue);
+        Assert.Equal(2, model.Options.Count);
+        Assert.Equal("Kimi/K3", model.Options[1].Name);
+
+        // name is optional on a choice — value alone is enough to select it.
+        Assert.Null(options[1].Options[0].Name);
+        Assert.Equal("low", options[1].Options[0].Value);
+    }
+
+    [Fact]
+    public void ParseConfigOptions_ReturnsEmptyWhenAgentReportsNone()
+    {
+        // Legitimate: not every ACP agent exposes settings. Must not throw.
+        Assert.Empty(Parse("""{ "sessionId": "ses_abc" }"""));
+    }
+
+    [Fact]
+    public void ParseConfigOptions_SkipsMalformedEntriesRatherThanFailingTheSession()
+    {
+        // A session that handshook successfully must not be torn down by one bad option.
+        var options = Parse("""
+        {
+          "configOptions": [
+            "not-an-object",
+            { "name": "missing id" },
+            { "id": "mode", "currentValue": "build",
+              "options": [ { "name": "no value" }, { "value": "build" } ] }
+          ]
+        }
+        """);
+
+        var mode = Assert.Single(options);
+        Assert.Equal("mode", mode.Id);
+        Assert.Equal("build", Assert.Single(mode.Options).Value);
+    }
+
+    [Fact]
+    public void ParseConfigOptions_ToleratesWrongTypeForOptionsArray()
+    {
+        var options = Parse("""{ "configOptions": { "id": "model" } }""");
+        Assert.Empty(options);
+    }
+
+    // --- channel contract -----------------------------------------------------------------
+
+    [Fact]
+    public void AcpChannelEvent_CarriesFrontendTypeAndPayload()
+    {
+        // Events travel as (type, payload) rather than one C# event per concept, so a channel
+        // forwards a new protocol event with no edit. acp:configOptions needed zero changes.
+        var e = new AcpChannelEvent("acp:configOptions", new { sessionId = "s1" });
+        Assert.Equal("acp:configOptions", e.Type);
+        Assert.NotNull(e.Payload);
+    }
+
+    [Fact]
+    public void AcpCreateRequest_RequiresOnlyASessionId()
+    {
+        // Command/cwd/prompt are all optional: the channel resolves cwd for the host that will
+        // actually run the agent, and a null command means "the configured default agent".
+        var request = new AcpCreateRequest { SessionId = "s1" };
+        Assert.Equal("s1", request.SessionId);
+        Assert.Null(request.Command);
+        Assert.Null(request.Cwd);
+        Assert.Null(request.InitialPrompt);
+    }
+
+    [Fact]
+    public void LocalAcpChannel_ImplementsTheChannelContract()
+    {
+        // Guards the seam itself: if an operation is added to IAcpChannel, the local channel
+        // must implement it rather than the handler growing another branch.
+        Assert.True(typeof(IAcpChannel).IsAssignableFrom(typeof(LocalAcpChannel)));
+
+        foreach (var name in new[]
+                 {
+                     nameof(IAcpChannel.CreateSessionAsync),
+                     nameof(IAcpChannel.SendMessageAsync),
+                     nameof(IAcpChannel.CloseSessionAsync),
+                     nameof(IAcpChannel.AbortAsync),
+                     nameof(IAcpChannel.RespondPermissionAsync),
+                     nameof(IAcpChannel.SetConfigOptionAsync),
+                 })
+        {
+            Assert.NotNull(typeof(LocalAcpChannel).GetMethod(name));
+        }
+    }
+
+    [Fact]
+    public async Task LocalAcpChannel_ForwardsServiceEventsAsChannelEvents()
+    {
+        await using var service = new AcpService();
+        using var channel = new LocalAcpChannel(service);
+
+        var seen = new List<AcpChannelEvent>();
+        channel.Event += seen.Add;
+
+        // Raise a service-level event through the public surface the service uses internally.
+        var evt = typeof(AcpService).GetField("ConfigOptionsReceived",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var handler = (Action<string, IReadOnlyList<AcpConfigOption>>?)evt!.GetValue(service);
+        handler?.Invoke("s1", [new AcpConfigOption { Id = "model", CurrentValue = "x" }]);
+
+        var e = Assert.Single(seen);
+        Assert.Equal("acp:configOptions", e.Type);
+    }
+
+    [Fact]
+    public async Task LocalAcpChannel_StopsForwardingAfterDispose()
+    {
+        // The channel outlives no session: a leaked subscription would double-forward every
+        // event after a reconnect (see .claude/rules/event-subscriptions.md).
+        var service = new AcpService();
+        var channel = new LocalAcpChannel(service);
+
+        var seen = new List<AcpChannelEvent>();
+        channel.Event += seen.Add;
+        channel.Dispose();
+
+        var evt = typeof(AcpService).GetField("ConfigOptionsReceived",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        var handler = (Action<string, IReadOnlyList<AcpConfigOption>>?)evt!.GetValue(service);
+        handler?.Invoke("s1", [new AcpConfigOption { Id = "model" }]);
+
+        Assert.Empty(seen);
+        await service.DisposeAsync();
+    }
+}

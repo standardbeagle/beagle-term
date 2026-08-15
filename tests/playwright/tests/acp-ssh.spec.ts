@@ -22,10 +22,12 @@ test.describe.configure({ mode: 'serial' });
 // installed, so what is verified here is that the channel reaches the remote host and reports
 // its outcome — rather than hanging, which is the failure mode that started all of this.
 test.describe('/acp over SSH', () => {
-  // `workspace://user@host`, not `ssh://host`. An unrecognised scheme does not fail loudly —
-  // the app falls back to a LOCAL session, and a test that then asserts "/acp opencode does
-  // not hang" passes against the local machine while proving nothing about SSH. Hence the
-  // explicit remote-session assertion in beforeEach below.
+  // `workspace://user@host`, not `ssh://host`. Both schemes PARSE — this is not valid vs
+  // invalid. They select different transports: `ssh://` yields SshTransportConfig, which has
+  // no bridge manager, so SmHandler's `_ => new LocalTransportConfig()` fallback silently
+  // hands back a LOCAL session. A test written against `ssh://` then passes while exercising
+  // localhost. Only `workspace://` (and `wsl://`) carry a remote session server, which is what
+  // /acp needs. Hence the explicit remote-session assertion in beforeEach below.
   // ed25519 host (:2226) rather than the plain fixture (:2232): both carry the mock agent,
   // and this is the one that connects reliably here. The auth method is irrelevant to what
   // this file tests — it covers the ACP channel over SSH, not the SSH handshake itself,

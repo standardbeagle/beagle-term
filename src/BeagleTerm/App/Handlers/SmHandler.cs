@@ -181,6 +181,27 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             _ => new LocalTransportConfig()
         };
 
+        // A URI that explicitly names a remote host must never end up local. Two ways it used
+        // to: the URI failed to parse and fell through to the LocalTransportConfig default
+        // above, or it parsed to a transport with no bridge manager (SshTransportConfig — the
+        // `ssh://` scheme is raw-PTY-only, unlike `workspace://`). Either way the user asked
+        // for another machine and silently got their own, with the UI still showing connected.
+        // Everything downstream then runs in the wrong place: /acp and /claude spawn agents
+        // locally, tool calls touch the local filesystem.
+        if (!string.IsNullOrEmpty(connectionUri)
+            && !connectionUri.StartsWith("local", StringComparison.OrdinalIgnoreCase)
+            && transportConfig is LocalTransportConfig or null)
+        {
+            var reason = _transportResolver.TryParse(connectionUri, out _)
+                ? $"'{connectionUri}' names a transport with no session server. " +
+                  "Use workspace:// (SSH + session server) or wsl:// — ssh:// and docker:// are raw PTY only."
+                : $"'{connectionUri}' is not a recognized connection URI.";
+
+            _sender.Send("sm:error", new { correlationId, error = reason });
+            DiagnosticLog.Log($"sm:connect refused: {reason}");
+            return;
+        }
+
         // Get the appropriate bridge for the connection.
         // Note: do NOT call WireIfNeeded here — we wire after the sm.connect response
         // so we can pass the sessionManagerId for DESIGN-1a correlation tuple injection.

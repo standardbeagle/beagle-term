@@ -212,4 +212,20 @@ internal sealed class BridgeAiContext
             cancelled
         }, ct);
     }
+
+    public async Task SetAcpConfigOptionAsync(
+        string sessionId, string optionId, string value, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.setConfigOption", new
+        {
+            sessionId,
+            optionId,
+            value
+        }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote acp.setConfigOption failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
 }
