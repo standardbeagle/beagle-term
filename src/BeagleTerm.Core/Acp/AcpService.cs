@@ -179,8 +179,19 @@ public sealed class AcpService : IAsyncDisposable
 
     /// <summary>
     /// Changes one of the agent's negotiated settings (model, mode, effort ...).
-    /// The agent echoes the change back as a <c>config_option_update</c> notification, so no
-    /// local state is written here — the agent stays the source of truth.
+    /// <para>
+    /// The option is identified by <c>configId</c> — NOT <c>optionId</c>, which is what the
+    /// option calls itself in the <c>session/new</c> result. Sending the wrong name fails with
+    /// a bare "Invalid params" that names no field, so this asymmetry is worth stating: the
+    /// key is <c>id</c> when the agent reports an option and <c>configId</c> when you set it.
+    /// </para>
+    /// <para>
+    /// The reply carries the full updated option set, so it is applied directly rather than
+    /// waiting for the <c>config_option_update</c> notification — the agent may or may not
+    /// also send one, and the UI should not sit on a stale value in the meantime. Either way
+    /// the agent remains the source of truth: what it reports back is what took effect, which
+    /// need not be what was asked for.
+    /// </para>
     /// </summary>
     public async Task SetConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
@@ -188,12 +199,19 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
-        await s.Connection.RequestAsync("session/set_config_option", new
+        var result = await s.Connection.RequestAsync("session/set_config_option", new
         {
             sessionId = s.AcpSessionId,
-            optionId,
+            configId = optionId,
             value
         }, ct).ConfigureAwait(false);
+
+        var updated = ParseConfigOptions(result);
+        if (updated.Count > 0)
+        {
+            s.ConfigOptions = updated;
+            ConfigOptionsReceived?.Invoke(sessionId, updated);
+        }
     }
 
     public void RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)

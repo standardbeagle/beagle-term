@@ -22,6 +22,21 @@ public sealed class AppHost : IDisposable
             .SetDevToolsEnabled(true)
             .Center();
 
+        // The window icon is separate from the exe icon: <ApplicationIcon> covers Explorer,
+        // the taskbar and Alt+Tab, but Photino draws its own title bar and needs the file.
+        // Guarded because a missing icon must never be fatal — a dev tree that has not run
+        // tools/icon/build-icon.mjs should still launch, just without the icon.
+        try
+        {
+            var iconPath = Path.Combine(AppContext.BaseDirectory, "beagle-term.ico");
+            if (File.Exists(iconPath))
+                _window.SetIconFile(iconPath);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"Could not set window icon: {ex.Message}");
+        }
+
         _transport = new PhotinoTransport(_window);
         _router = new MessageRouter(_transport, _sessionManager);
 

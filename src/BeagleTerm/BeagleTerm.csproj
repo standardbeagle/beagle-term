@@ -7,10 +7,20 @@
     <Nullable>enable</Nullable>
     <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
+    <!-- Embeds the icon in the exe: Explorer, the taskbar, Alt+Tab and the Start Menu
+         shortcut all read it from there. Rebuild with `node tools/icon/build-icon.mjs`
+         after editing assets/icon/*.svg — the .ico is generated, not hand-edited. -->
+    <ApplicationIcon>beagle-term.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Also copied beside the binary, not only embedded: Photino draws its own title bar and
+         loads the window icon from a FILE at runtime (see AppHost). -->
+    <None Include="beagle-term.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

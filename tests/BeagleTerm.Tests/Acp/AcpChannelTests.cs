@@ -97,6 +97,26 @@ public class AcpChannelTests
         Assert.Empty(options);
     }
 
+    [Fact]
+    public void ParseConfigOptions_ReadsTheSetConfigOptionReply()
+    {
+        // set_config_option replies with the full updated option set — the same `configOptions`
+        // shape as session/new — so the reply is applied directly instead of waiting for a
+        // notification that may never come. Captured from a real reply.
+        var options = Parse("""
+        {
+          "configOptions": [
+            { "id": "model", "name": "Model", "category": "model", "type": "select",
+              "currentValue": "zai-coding-plan/glm-5-turbo",
+              "options": [ { "value": "zai-coding-plan/glm-5-turbo", "name": "Z.AI/GLM-5-Turbo" } ] }
+          ]
+        }
+        """);
+
+        var model = Assert.Single(options);
+        Assert.Equal("zai-coding-plan/glm-5-turbo", model.CurrentValue);
+    }
+
     // --- channel contract -----------------------------------------------------------------
 
     [Fact]
