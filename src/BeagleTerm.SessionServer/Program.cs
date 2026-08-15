@@ -218,10 +218,24 @@ static async Task<int> RunLocalAsync(string[] args)
 
 static int RunStopLocal()
 {
-    var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopRunning();
-    Console.WriteLine(stopped
-        ? "Local session daemon stopped."
-        : "No running local session daemon.");
+    // Stops daemons in EVERY runtime namespace, not just this process's.
+    //
+    // The namespace is {TEMP}/beagle-term-{UID|UserName}, and an isolated E2E backend sets UID
+    // to separate itself. A namespace-local stop therefore printed "No running local session
+    // daemon" while a stale daemon was still live and still serving requests with pre-rebuild
+    // code — which reads as "nothing to clean up" at exactly the wrong moment. The stale daemon
+    // then presented as a code regression.
+    var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopAll();
+
+    if (stopped.Count == 0)
+    {
+        Console.WriteLine("No running local session daemon (checked all runtime namespaces).");
+        return 0;
+    }
+
+    foreach (var ns in stopped)
+        Console.WriteLine($"Local session daemon stopped: {ns}");
+
     return 0;
 }
 
