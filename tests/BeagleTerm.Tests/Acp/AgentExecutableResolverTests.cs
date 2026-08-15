@@ -126,4 +126,104 @@ public class AgentExecutableResolverTests : IDisposable
     {
         Assert.Null(AgentExecutableResolver.FindOnPath("nope", [Path.GetTempPath()]));
     }
+
+    // --- Windows executable suffixes -----------------------------------------------------
+    // A bare name is not a file name on Windows: `opencode` on disk is `opencode.exe`. The OS
+    // loader applies PATHEXT when resolving a bare command; searching directories ourselves
+    // means doing the same, or every Windows lookup silently misses.
+
+    [SkippableFact]
+    public void FindInDirectory_AppliesPathExtOnWindows()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "PATHEXT is Windows-only");
+
+        var dir = Directory.CreateTempSubdirectory("beagle-acp-pathext").FullName;
+        try
+        {
+            var exe = Path.Combine(dir, "beagle-fake-agent.exe");
+            File.WriteAllText(exe, "");
+
+            // Case-insensitive: the suffix comes from PATHEXT, which is conventionally
+            // uppercase, and Windows paths do not distinguish case anyway.
+            Assert.Equal(exe, AgentExecutableResolver.FindInDirectory("beagle-fake-agent", dir),
+                ignoreCase: true);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [SkippableFact]
+    public void FindInDirectory_PrefersExactNameOverSuffixedMatch()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "PATHEXT is Windows-only");
+
+        var dir = Directory.CreateTempSubdirectory("beagle-acp-exact").FullName;
+        try
+        {
+            var exact = Path.Combine(dir, "agent");
+            File.WriteAllText(exact, "");
+            File.WriteAllText(Path.Combine(dir, "agent.exe"), "");
+
+            // An exact filename match wins: the caller named a real file.
+            Assert.Equal(exact, AgentExecutableResolver.FindInDirectory("agent", dir));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void ExecutableSuffixes_AlwaysOffersTheEmptySuffixFirst()
+    {
+        Assert.Equal(string.Empty, AgentExecutableResolver.ExecutableSuffixes().First());
+    }
+
+    [SkippableFact]
+    public void ExecutableSuffixes_IncludesExeOnWindows()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "PATHEXT is Windows-only");
+        Assert.Contains(
+            AgentExecutableResolver.ExecutableSuffixes(),
+            s => s.Equals(".EXE", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [SkippableFact]
+    public void ExecutableSuffixes_YieldsOnlyTheEmptySuffixOnUnix()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix-only expectation");
+        Assert.Equal([string.Empty], AgentExecutableResolver.ExecutableSuffixes().ToArray());
+    }
+
+    [SkippableFact]
+    public void Resolve_FindsAgentPresentOnlyInTheUserPathOnWindows()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "User/Machine PATH scopes are Windows-only");
+
+        // Reproduces the real case: installed after the process started, so the directory is
+        // in the User PATH (registry) but not in the inherited process PATH.
+        var dir = Directory.CreateTempSubdirectory("beagle-acp-userpath").FullName;
+        var priorUserPath = Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User);
+        try
+        {
+            var exe = Path.Combine(dir, "beagle-fake-user-agent.exe");
+            File.WriteAllText(exe, "");
+
+            Assert.Equal("beagle-fake-user-agent",
+                AgentExecutableResolver.Resolve("beagle-fake-user-agent"));
+
+            Environment.SetEnvironmentVariable(
+                "PATH", $"{priorUserPath};{dir}", EnvironmentVariableTarget.User);
+
+            Assert.Equal(exe, AgentExecutableResolver.Resolve("beagle-fake-user-agent"),
+                ignoreCase: true);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", priorUserPath, EnvironmentVariableTarget.User);
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
 }

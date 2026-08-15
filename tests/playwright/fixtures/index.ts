@@ -632,6 +632,42 @@ export async function checkWslAcpAgent(agent: string): Promise<boolean> {
   }
 }
 
+/**
+ * Whether an ACP agent CLI is installed on the machine running the backend.
+ *
+ * Deliberately searches the User and Machine PATH on Windows, and the interactive-shell PATH
+ * on Unix, rather than this process's own PATH — because the whole point of the agents being
+ * hard to launch is that they live in directories the running process never inherited. A check
+ * against `process.env.PATH` would report "not installed" for a working install and skip the
+ * case under test.
+ */
+export function localAcpAgentInstalled(agent: string): boolean {
+  const { execSync } = require("node:child_process") as typeof import("node:child_process");
+  try {
+    if (process.platform === "win32") {
+      const ps =
+        `$dirs = @($env:PATH, [Environment]::GetEnvironmentVariable('PATH','User'), ` +
+        `[Environment]::GetEnvironmentVariable('PATH','Machine')) -join ';'; ` +
+        `$exts = @('') + ($env:PATHEXT -split ';'); ` +
+        `foreach ($d in ($dirs -split ';' | Where-Object { $_ })) { ` +
+        `  foreach ($e in $exts) { if (Test-Path (Join-Path $d ('${agent}' + $e))) { 'YES'; exit } } }`;
+      return execSync(`powershell -NoProfile -Command "${ps.replace(/"/g, '\\"')}"`, {
+        stdio: "pipe",
+        encoding: "utf8",
+        timeout: 30_000,
+      }).includes("YES");
+    }
+
+    return execSync(`bash -ic "command -v ${agent}"`, {
+      stdio: "pipe",
+      encoding: "utf8",
+      timeout: 30_000,
+    }).trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function checkWslFixture(): Promise<boolean> {
   // WSL is Windows-only
   if (process.platform !== "win32") {

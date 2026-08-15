@@ -120,6 +120,12 @@ RUN mkdir -p /var/run/sshd \
 COPY setup-filesystem.sh /tmp/setup-filesystem.sh
 RUN chmod +x /tmp/setup-filesystem.sh && /tmp/setup-filesystem.sh && rm /tmp/setup-filesystem.sh
 
+# Mock ACP agent, so the /acp remote path can be verified as a working SESSION rather than
+# only as a failure that reports itself. The agent has to exist on the REMOTE host: that is
+# where the session server runs it. Python because this image has no node.
+COPY mock-acp.py /usr/local/bin/mock-acp.py
+RUN chmod +x /usr/local/bin/mock-acp.py
+
 # Store auth mode for runtime inspection
 ENV SSH_AUTH_MODE=$AUTH_MODE
 

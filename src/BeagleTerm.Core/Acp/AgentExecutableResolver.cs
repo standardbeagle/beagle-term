@@ -22,6 +22,13 @@ namespace BeagleTerm.Acp;
 /// So `/acp opencode` failed to launch on a machine where the user runs opencode daily. This
 /// closes that gap by asking the user's shell what its PATH is, once, and searching it.
 /// </para>
+/// <para>
+/// Windows has the same disease with a different cause: a process inherits PATH at creation,
+/// so a directory added by an installer afterwards is present for the user and absent here
+/// until a restart. Measured on this machine, <c>%USERPROFILE%\.opencode\bin</c> is in the User
+/// PATH and missing from the process PATH. There the supplement is the live User and Machine
+/// PATH rather than a shell probe.
+/// </para>
 /// </summary>
 public static class AgentExecutableResolver
 {
@@ -53,25 +60,55 @@ public static class AgentExecutableResolver
         if (command.Contains('/') || command.Contains('\\'))
             return command;
 
-        // Windows resolution (PATHEXT, App Paths, shims) is handled by the OS loader and the
-        // daemon there is not started through a shell that would differ from the user's.
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
-            return command;
-
+        // Fast path: whatever this process already inherited. Unchanged wherever it worked.
         if (FindOnPath(command, SplitPath(Environment.GetEnvironmentVariable("PATH"))) is { } onPath)
             return onPath;
 
-        var shellEntries = GetShellPathEntries(logger);
-        if (shellEntries.Length == 0)
-            return command;
-
-        if (FindOnPath(command, shellEntries) is { } viaShell)
+        foreach (var dir in GetSupplementalPathEntries(logger))
         {
-            logger?.Invoke($"resolved '{command}' via the user's shell PATH: {viaShell}");
-            return viaShell;
+            if (FindInDirectory(command, dir) is not { } resolved) continue;
+            logger?.Invoke($"resolved '{command}' outside the inherited PATH: {resolved}");
+            return resolved;
         }
 
         return command;
+    }
+
+    /// <summary>
+    /// PATH entries the user has but this process did not inherit.
+    /// <para>
+    /// Windows: the User and Machine PATH read live from the environment. A process inherits
+    /// PATH at creation, so anything installed after the backend started — or after whatever
+    /// long-lived shell launched it — is missing from the inherited copy while being present
+    /// for the user. Measured on this machine: <c>%USERPROFILE%\.opencode\bin</c> is in the
+    /// User PATH and absent from the process PATH.
+    /// </para>
+    /// <para>
+    /// Unix: the user's shell PATH, which is the only place a ~/.bashrc export appears.
+    /// </para>
+    /// </summary>
+    private static string[] GetSupplementalPathEntries(Action<string>? logger)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Not cached: the registry read is cheap and picks up an install made while the
+            // app was running, which is exactly the case that motivates this.
+            return
+            [
+                .. SplitPath(SafeGetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)),
+                .. SplitPath(SafeGetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine)),
+            ];
+        }
+
+        return GetShellPathEntries(logger);
+    }
+
+    private static string? SafeGetEnvironmentVariable(string name, EnvironmentVariableTarget target)
+    {
+        // Reading User/Machine scope hits the registry, which can throw under a restricted
+        // token or a stripped-down service account. A failure here must not fail the spawn.
+        try { return Environment.GetEnvironmentVariable(name, target); }
+        catch { return null; }
     }
 
     /// <summary>Clears the cached shell PATH. Test seam.</summary>
@@ -100,15 +137,52 @@ public static class AgentExecutableResolver
     {
         foreach (var dir in directories)
         {
+            if (FindInDirectory(command, dir) is { } found)
+                return found;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Looks for <paramref name="command"/> in one directory, applying the platform's
+    /// executable-suffix rules. On Windows a bare name is not a file name: `opencode` has to
+    /// be tried as `opencode.exe`, `.cmd`, and the rest of PATHEXT, which is what the OS
+    /// loader does when resolving a bare command itself.
+    /// </summary>
+    internal static string? FindInDirectory(string command, string directory)
+    {
+        foreach (var suffix in ExecutableSuffixes())
+        {
             string candidate;
-            try { candidate = Path.Combine(dir, command); }
-            catch { continue; } // malformed PATH entry — skip rather than fail the whole spawn
+            try { candidate = Path.Combine(directory, command + suffix); }
+            catch { return null; } // malformed PATH entry — skip rather than fail the whole spawn
 
             if (File.Exists(candidate))
                 return candidate;
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Suffixes to try, most-specific-first. Always includes the empty suffix so an exact file
+    /// name still matches (and so Unix, which has no suffix convention, tries only that).
+    /// </summary>
+    internal static IEnumerable<string> ExecutableSuffixes()
+    {
+        yield return string.Empty;
+
+        if (!OperatingSystem.IsWindows())
+            yield break;
+
+        var pathExt = Environment.GetEnvironmentVariable("PATHEXT");
+        var extensions = string.IsNullOrWhiteSpace(pathExt)
+            ? [".COM", ".EXE", ".BAT", ".CMD"]   // documented default when PATHEXT is unset
+            : SplitPath(pathExt);
+
+        foreach (var ext in extensions)
+            yield return ext.StartsWith('.') ? ext : "." + ext;
     }
 
     /// <summary>
