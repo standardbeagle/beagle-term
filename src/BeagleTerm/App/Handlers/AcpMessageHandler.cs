@@ -55,14 +55,20 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 
         _localChannel = new Lazy<IAcpChannel>(() =>
         {
-            var channel = new LocalAcpChannel(_acpService, ResolveLocalCwd);
+            // No cwd provider: the cwd is resolved per REQUEST from the session the command
+            // was issued in (see HandleCreateAsync), not once from a global default.
+            var channel = new LocalAcpChannel(_acpService);
             _tracker.Track(() => channel.Event += ForwardEvent,
                            () => channel.Event -= ForwardEvent);
             return channel;
         });
     }
 
-    private string? ResolveLocalCwd()
+    /// <summary>
+    /// Last-resort cwd when the request names no session, or that session has no context.
+    /// Only reached after <see cref="SessionCwd"/> has tried the real session.
+    /// </summary>
+    private string? DefaultCwdFallback()
     {
         try
         {
@@ -126,6 +132,12 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             CorrelationId = correlationId,
             Command = payload.TryGetProperty("command", out var c) ? c.GetString() : null,
             InitialPrompt = payload.TryGetProperty("initialPrompt", out var p) ? p.GetString() : null,
+            // Resolved HERE, from the session the command was typed in — an agent must start
+            // where the user is, not in whatever directory the default session happens to
+            // hold. The cwd also selects which project config the agent loads.
+            Cwd = payload.TryGetProperty("cwd", out var cw) && cw.GetString() is { Length: > 0 } explicitCwd
+                ? explicitCwd
+                : SessionCwd.Resolve(_contextManager, sessionManagerId, DefaultCwdFallback),
         };
 
         var channel = ResolveChannel(sessionManagerId);

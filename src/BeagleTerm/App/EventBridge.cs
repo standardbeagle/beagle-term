@@ -54,7 +54,10 @@ internal sealed class EventBridge : IDisposable
         WireProcessWatcherEvents();
         WirePtySessionEvents();
         WireCopilotEvents();
-        WireAcpEvents();
+        // ACP events are NOT wired here. LocalAcpChannel owns that forwarding, so that one
+        // implementation serves both a local agent and one running inside the session server
+        // (see IAcpChannel). Wiring it here as well delivered every acp:delta twice, which
+        // rendered as each streamed chunk doubled: "WhichWhich one one would would...".
         WireBackgroundManagerEvents();
         WireConnectionEvents();
         WireJobManagerEvents();
@@ -258,67 +261,6 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send copilot:inputRequest: {ex.Message}"); }
         };
         _tracker.Track(() => cs.UserInputRequested += onInputReq, () => cs.UserInputRequested -= onInputReq);
-    }
-
-    private void WireAcpEvents()
-    {
-        var acp = _services.AcpService;
-
-        Action<string, string> onDelta = (sessionId, content) =>
-        {
-            try { _sender.Send("acp:delta", new { sessionId, content }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:delta: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.DeltaReceived += onDelta, () => acp.DeltaReceived -= onDelta);
-
-        Action<string, string> onReasoning = (sessionId, content) =>
-        {
-            try { _sender.Send("acp:reasoning", new { sessionId, content }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:reasoning: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.ReasoningDeltaReceived += onReasoning, () => acp.ReasoningDeltaReceived -= onReasoning);
-
-        Action<string> onIdle = sessionId =>
-        {
-            try { _sender.Send("acp:idle", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:idle: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.SessionIdle += onIdle, () => acp.SessionIdle -= onIdle);
-
-        Action<string, string> onError = (sessionId, error) =>
-        {
-            try { _sender.Send("acp:error", new { sessionId, error }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:error: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.ErrorOccurred += onError, () => acp.ErrorOccurred -= onError);
-
-        Action<string> onExited = sessionId =>
-        {
-            try { _sender.Send("acp:exited", new { sessionId }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:exited: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.SessionExited += onExited, () => acp.SessionExited -= onExited);
-
-        Action<string, string, string, string> onToolStart = (sessionId, toolCallId, title, argsJson) =>
-        {
-            try { _sender.Send("acp:toolStart", new { sessionId, toolCallId, toolName = title, args = argsJson }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:toolStart: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.ToolExecutionStarted += onToolStart, () => acp.ToolExecutionStarted -= onToolStart);
-
-        Action<string, string, string, string> onToolComplete = (sessionId, toolCallId, title, status) =>
-        {
-            try { _sender.Send("acp:toolComplete", new { sessionId, toolCallId, toolName = title, result = status }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:toolComplete: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.ToolExecutionCompleted += onToolComplete, () => acp.ToolExecutionCompleted -= onToolComplete);
-
-        Action<string, string> onPermission = (sessionId, requestJson) =>
-        {
-            try { _sender.Send("acp:permissionRequest", new { sessionId, request = requestJson }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send acp:permissionRequest: {ex.Message}"); }
-        };
-        _tracker.Track(() => acp.PermissionRequested += onPermission, () => acp.PermissionRequested -= onPermission);
     }
 
     private void WireBackgroundManagerEvents()

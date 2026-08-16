@@ -229,6 +229,28 @@ export function createProcessState(ctx: DesktopContext) {
         send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
       }
     } else if (proc.type === 'pty') {
+      // Kill the SERVER-side process explicitly.
+      //
+      // Three id spaces meet here and only one of them can kill anything:
+      //   proc.id                 client-generated UUID for the desktop tile
+      //   proc.sessionId          the legacy pty:* space — NEVER set for a PTY created
+      //                           through process:spawn, so the pty:close below is dead code
+      //                           for every PTY the app actually creates today
+      //   processStore's model id the id the SERVER assigned at spawn — the only one
+      //                           process:kill accepts
+      //
+      // Without this the kill removed the tile and disposed the session manager, and the
+      // shell kept running: the UI said gone, the OS disagreed. Orphans then accumulated
+      // until the daemon degraded.
+      //
+      // Looked up by sessionManagerId because a PTY's SessionManagerInstance is per-process
+      // (see createPtyProcess), so this resolves to exactly this PTY's server process.
+      if (proc.sessionManagerId) {
+        for (const serverProc of processStore.getProcessesForSessionManager(proc.sessionManagerId)) {
+          processStore.killProcess(serverProc.id);
+        }
+      }
+
       if (proc.sessionId) send('pty:close', { sessionId: proc.sessionId });
       // A PTY's SessionManagerInstance is per-process (stable-keyed on the process id),
       // so it must be disposed on kill or its daemon runspace leaks. Apply the same

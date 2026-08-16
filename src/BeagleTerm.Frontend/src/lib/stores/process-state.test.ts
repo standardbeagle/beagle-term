@@ -41,6 +41,7 @@ function setupSessionManager(id: string, connectionKind: string, connectionUri: 
 
 
 import { desktopStore } from './desktop.svelte';
+import { processStore } from './process.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 function foregroundProcess(): DesktopProcess | null {
@@ -303,5 +304,67 @@ describe('killProcess sm:disconnect sharing guard', () => {
     const proc = procsOf('d1').find((p) => p.type === 'pty');
     expect(proc).toBeDefined();
     expect(proc!.id).toBe(sessionKey);
+  });
+});
+
+describe('killProcess kills the server-side PTY', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-pty' }));
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    // processStore holds the SERVER-assigned process ids; without it listening there is
+    // nothing for killProcess to look up.
+    processStore.cleanup();
+    processStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }]
+    }));
+  });
+
+  /**
+   * Three id spaces meet in killProcess and only one can kill anything: the desktop tile's
+   * client UUID, the legacy pty:* sessionId (never set for process:spawn PTYs), and the id
+   * the SERVER assigned at spawn. Killing used to target the first two, so the tile vanished
+   * while the shell kept running — and the orphans accumulated until the daemon degraded.
+   */
+  it('sends process:kill with the SERVER process id, not the desktop tile id', () => {
+    setupSessionManager('sm-pty', 'local', null);
+    desktopStore.createPtyProcess('d1', 'bash', [], 'sm-pty');
+
+    const tile = desktopStore.desktops
+      .find((d) => d.id === 'd1')!
+      .processes.find((p) => p.type === 'pty')!;
+
+    // The server answers the spawn with an id of its own choosing.
+    const spawnCall = mockSend.mock.calls.find((c) => c[0] === 'process:spawn');
+    expect(spawnCall, 'no process:spawn was sent').toBeDefined();
+    handlers.get('process:spawned')?.forEach((h) => h({
+      correlationId: spawnCall![1].correlationId,
+      processId: 'server-assigned-id',
+      pid: 4321,
+      sessionManagerId: 'sm-pty'
+    }));
+
+    mockSend.mockClear();
+    desktopStore.killProcess('d1', tile.id);
+
+    const kill = mockSend.mock.calls.find((c) => c[0] === 'process:kill');
+    expect(kill, 'process:kill was never sent — the shell would keep running').toBeDefined();
+    expect(kill![1].processId).toBe('server-assigned-id');
+    expect(kill![1].processId).not.toBe(tile.id);
+  });
+
+  it('still removes the tile from the desktop', () => {
+    setupSessionManager('sm-pty', 'local', null);
+    desktopStore.createPtyProcess('d1', 'bash', [], 'sm-pty');
+    const tile = desktopStore.desktops.find((d) => d.id === 'd1')!.processes[0];
+
+    desktopStore.killProcess('d1', tile.id);
+
+    expect(desktopStore.desktops.find((d) => d.id === 'd1')!.processes).toHaveLength(0);
   });
 });

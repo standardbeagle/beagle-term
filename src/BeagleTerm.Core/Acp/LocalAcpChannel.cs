@@ -140,11 +140,14 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     private void OnError(string sessionId, string error)
         => Emit("acp:error", new { sessionId, correlationId = Correlation(sessionId), error });
 
+    // Field names are the frontend's, not the service's: AcpChat reads `toolName` and
+    // `result`. Renaming them here would silently blank the tool display — the payload still
+    // arrives, the property is just undefined, so nothing errors and nothing shows.
     private void OnToolStart(string sessionId, string toolCallId, string title, string argsJson)
-        => Emit("acp:toolStart", new { sessionId, toolCallId, title, args = argsJson });
+        => Emit("acp:toolStart", new { sessionId, toolCallId, toolName = title, args = argsJson });
 
     private void OnToolComplete(string sessionId, string toolCallId, string title, string status)
-        => Emit("acp:toolComplete", new { sessionId, toolCallId, title, status });
+        => Emit("acp:toolComplete", new { sessionId, toolCallId, toolName = title, result = status });
 
     private void OnPermission(string sessionId, string requestJson)
         => Emit("acp:permissionRequest", new { sessionId, request = requestJson });
