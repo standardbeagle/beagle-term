@@ -118,12 +118,18 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    `EnsureHandleRemainsContained` is the reference implementation: per-segment reparse-point
    checks *plus* a post-open `GetFinalPathNameByHandle` check to close the TOCTOU. Copy that
    shape for any new file-touching capability.
-   **Known gap:** `FileRpcHandler.ResolveRemotePath` (`:151`) rejects only `..` segments and
-   then returns any *rooted* path verbatim (`:160`) with no reparse check — so the guard
-   stops nothing. Do not cite it as containment.
-2. **Validate bounds before allocating.** `file.serve` caps at 50 MB (`MaxFileServeBytes`).
-   **Known gap:** `file.read` (`:46`) is an uncapped `ReadAllTextAsync`, and
-   `ServerClient.ReadLineAsync` has no max line length — a newline-less frame grows until OOM.
+   **`FileRpcHandler.ResolveRemotePath` is not containment and never can be** — the file tree
+   and viewer browse the whole host by design, so `file.*` is an arbitrary-filesystem capability
+   bounded by the daemon's uid. It rejects `..`, and it *does* contain a **relative** path to the
+   session cwd (normalize, then re-check against the root), but an absolute path is normalized
+   and allowed. Anything that needs real containment resolves through `ResolveContainedChild`.
+2. **Validate bounds before allocating.** Every `file.*` path caps at `FileRpcHandler.MaxFileBytes`
+   (50 MB) — read, write, and serve alike, so no one path is the cheap way in. `file.read` takes
+   an optional `maxBytes` that truncates *on the host* (it only narrows the cap, never widens it)
+   and reports the file's real byte length alongside a `truncated` flag; callers must not read a
+   file to infer its size — use `file.stat`. `ServerClient.ReadLineAsync` frames lines by hand and
+   bounds the accumulation at `MaxFrameChars`, because `StreamReader.ReadLineAsync` would let a
+   newline-less frame grow until the daemon OOMs and takes every live PTY session with it.
 3. **Never leak internals in errors.** Public RPC errors are allowlisted; bridge errors are
    sanitized at the GUI boundary. Return an allowlisted message, log the detail.
 4. **Never touch user/system SSH files.** Test fixtures write only to

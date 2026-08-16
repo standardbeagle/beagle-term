@@ -141,28 +141,74 @@ internal sealed class BridgeFileContext
         return [];
     }
 
+    /// <summary>
+    /// Asks the host to describe the path. Uses <c>file.stat</c>, not <c>file.read</c>: reading is
+    /// both the wrong answer and the wrong cost. <c>file.read</c> reports a missing file as empty
+    /// content with <c>isNew = true</c> rather than as an error, so probing through it declared
+    /// every nonexistent path to exist at zero bytes — the viewer then opened an empty pane
+    /// instead of saying "not found". It also pulled the whole file across the bridge, and
+    /// reported its length in UTF-16 characters where callers expect bytes.
+    /// </summary>
     public async Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
         string path, CancellationToken ct = default)
     {
-        var (content, _, error) = await ReadFileAsync(path, null, ct);
-        if (error != null)
-            return (false, 0L, error);
+        try
+        {
+            var bridge = await _getBridge(ct);
+            var response = await bridge.SendRequestAsync("file.stat", new { path }, ct);
 
-        return (true, (long)(content?.Length ?? 0), null);
+            if (response.IsError)
+                return (false, 0L, response.Error!.Message);
+
+            if (response.Result is { } result)
+            {
+                var exists = result.TryGetProperty("exists", out var eEl)
+                    && eEl.ValueKind == JsonValueKind.True;
+                var size = result.TryGetProperty("size", out var sEl)
+                    && sEl.TryGetInt64(out var bytes) ? bytes : 0L;
+                return (exists, size, null);
+            }
+
+            return (false, 0L, "Empty response from remote");
+        }
+        catch (Exception ex)
+        {
+            return (false, 0L, ex.Message);
+        }
     }
 
+    /// <summary>
+    /// Reads at most <paramref name="maxSize"/> bytes. The ceiling is enforced on the host, so a
+    /// preview of a large file does not first pull the whole thing across the bridge, and
+    /// <c>TotalSize</c> is the file's real byte length rather than the length of what was returned.
+    /// </summary>
     public async Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
         string path, long maxSize, CancellationToken ct = default)
     {
-        var (content, _, error) = await ReadFileAsync(path, null, ct);
-        if (error != null)
-            return (null, false, 0, error);
+        try
+        {
+            var bridge = await _getBridge(ct);
+            var response = await bridge.SendRequestAsync("file.read",
+                new { path, maxBytes = maxSize }, ct);
 
-        var totalSize = (long)(content?.Length ?? 0);
-        var truncated = totalSize > maxSize;
-        if (truncated && content != null)
-            content = content[..(int)maxSize];
+            if (response.IsError)
+                return (null, false, 0, response.Error!.Message);
 
-        return (content, truncated, totalSize, null);
+            if (response.Result is { } result)
+            {
+                var content = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
+                var truncated = result.TryGetProperty("truncated", out var tEl)
+                    && tEl.ValueKind == JsonValueKind.True;
+                var totalSize = result.TryGetProperty("size", out var sEl)
+                    && sEl.TryGetInt64(out var bytes) ? bytes : 0L;
+                return (content, truncated, totalSize, null);
+            }
+
+            return (null, false, 0, "Empty response from remote");
+        }
+        catch (Exception ex)
+        {
+            return (null, false, 0, ex.Message);
+        }
     }
 }

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Management.Automation.Runspaces;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -1233,6 +1234,22 @@ internal sealed class ServerClient : IAsyncDisposable
     private readonly StreamWriter _writer;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Ceiling on a single newline-delimited frame. Sized to clear the largest legitimate inbound
+    /// request — a <c>file.write</c> at <c>FileRpcHandler.MaxFileBytes</c> (50 MB of UTF-8), whose
+    /// JSON-escaped form is a little larger for ordinary text — while still bounding what an
+    /// authenticated client can make the daemon accumulate. Content that escapes pathologically
+    /// (a max-size file of control characters) is refused at this layer; that is the trade.
+    /// </summary>
+    internal const int MaxFrameChars = 128 * 1024 * 1024;
+
+    // Manual line framing state for ReadLineAsync. Single-consumer: the per-client read loop is
+    // the only caller, so no synchronization is needed.
+    private readonly Memory<char> _readBuffer = new char[8192];
+    private int _readPos;
+    private int _readLen;
+
     private int _authenticated; // 0 = no, 1 = yes (lock-free via Volatile)
     private int _disposed;
     private int _faulted; // 1 = transport is dead; stop writing and let the read loop unwind
@@ -1284,17 +1301,67 @@ internal sealed class ServerClient : IAsyncDisposable
     /// (including a fault-aborted socket) — all of which mean "stop serving this client". Parsing
     /// is done by the caller so a malformed line can be answered with a parse error rather than
     /// being mistaken for EOF and tearing down the connection.
+    ///
+    /// The accumulated frame is bounded by <see cref="MaxFrameChars"/>. <c>StreamReader.ReadLineAsync</c>
+    /// is not: a client that writes bytes and never a newline grows its buffer until the daemon
+    /// OOMs, taking every live PTY session with it. Overrunning the bound faults the client rather
+    /// than truncating, because a frame that long is not a request this server can answer.
+    ///
+    /// Only '\n' terminates, with a trailing '\r' stripped — exactly the framing
+    /// <see cref="WriteLineAsync"/> emits on both platforms. A lone CR is not a terminator here.
     /// </summary>
     public async Task<string?> ReadLineAsync(CancellationToken cancellationToken = default)
     {
         try
         {
-            return await _reader.ReadLineAsync(cancellationToken);
+            StringBuilder? pending = null;
+
+            while (true)
+            {
+                if (_readPos >= _readLen)
+                {
+                    _readLen = await _reader.ReadAsync(_readBuffer, cancellationToken);
+                    _readPos = 0;
+                    if (_readLen == 0)
+                    {
+                        // EOF. A trailing unterminated fragment is still a frame worth parsing,
+                        // matching StreamReader.ReadLine's behavior at end of stream.
+                        return pending is { Length: > 0 } ? TrimCr(pending.ToString()) : null;
+                    }
+                }
+
+                var available = _readBuffer.Span[_readPos.._readLen];
+                var newline = available.IndexOf('\n');
+
+                if (newline >= 0)
+                {
+                    var line = available[..newline];
+                    _readPos += newline + 1;
+                    if (pending is null) return TrimCr(new string(line));
+                    pending.Append(line);
+                    return TrimCr(pending.ToString());
+                }
+
+                pending ??= new StringBuilder();
+                if (pending.Length + available.Length > MaxFrameChars)
+                {
+                    Console.Error.WriteLine(
+                        $"Client {Id}: frame exceeded {MaxFrameChars} chars without a newline; dropping connection");
+                    MarkFaulted();
+                    return null;
+                }
+
+                pending.Append(available);
+                _readPos = _readLen;
+            }
         }
         catch (OperationCanceledException) { return null; }
         catch (IOException) { return null; }
         catch (ObjectDisposedException) { return null; } // socket aborted by MarkFaulted()
     }
+
+    private static string TrimCr(string line) =>
+        line.Length > 0 && line[^1] == '\r' ? line[..^1] : line;
 
     public async Task WriteResponseAsync(object? id, object? result,
         CancellationToken cancellationToken = default)
