@@ -46,9 +46,26 @@ internal static class SessionCwd
         try
         {
             if (contextManager.TryGetContext(scope.SessionId) is not BridgeSessionContext ctx)
+            {
+                // Says WHICH of the two failures happened. Callers turn a null into a hard error,
+                // and "no resolvable working directory" alone does not distinguish "the GUI never
+                // registered this session under this id" from "the session could not answer" —
+                // the first is a registration bug and the second is a live bridge problem.
+                DiagnosticLog.Log(
+                    $"SessionCwd: no session context registered for '{scope.SessionId}' — " +
+                    "the session was never registered under this id (see RegisterLocalBridgeSession).");
                 return null;
+            }
 
-            return await ResolveAsync(ctx, ct).ConfigureAwait(false);
+            var cwd = await ResolveAsync(ctx, ct).ConfigureAwait(false);
+            if (cwd is null)
+            {
+                DiagnosticLog.Log(
+                    $"SessionCwd: context for '{scope.SessionId}' (sm={ctx.SessionManagerId}) " +
+                    "resolved no absolute cwd — sm.get-env failed, or reported a cwd that is not " +
+                    "absolute in that host's dialect.");
+            }
+            return cwd;
         }
         catch (Exception ex)
         {

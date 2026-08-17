@@ -399,7 +399,12 @@ function createDesktopStore() {
           if (isRemote) {
             send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: existingSmId });
           } else {
-            send('createSession', { name: p.name || 'PowerShell', processId: p.id });
+            // sessionManagerId travels on the local branch too — see the same pairing in
+            // process-state.svelte.ts. It is what registers the session's context under the id
+            // the rest of the app names it by; without it a restored local session resolves to
+            // nothing, and anything asking where that session is (a SessionScope — /acp, git,
+            // a PTY's start directory) fails or lands somewhere else.
+            send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: existingSmId });
           }
           if (recorded) reattachPtySessions(p.id, existingSmId, recorded, ownsUnattributed);
         } else {
@@ -413,7 +418,7 @@ function createDesktopStore() {
             if (isRemote) {
               send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
             } else {
-              send('createSession', { name: p.name || 'PowerShell', processId: p.id });
+              send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: result.sessionManagerId });
             }
             if (recorded) {
               reattachPtySessions(p.id, result.sessionManagerId, recorded, ownsUnattributed);
