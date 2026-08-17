@@ -362,24 +362,12 @@ public sealed class BridgeSessionContext : ISessionContext
     }
 
     /// <summary>
-    /// Last cwd this context happened to observe. A SNAPSHOT, not the session's current directory.
-    ///
-    /// <para>
-    /// It is seeded by the environment fetch and refreshed only by <c>ps.complete</c> — which the
-    /// terminal's <c>sm:exec</c> path never emits — so for any session the user actually types in
-    /// it holds wherever they were when the value was last captured, and goes stale on the next
-    /// <c>cd</c>. It starts life as the literal <c>"~"</c>, which is not a path at all.
-    /// </para>
-    /// <para>
-    /// For an authoritative answer ask the session: <c>SessionCwd.ResolveAsync</c>, which reads
-    /// <c>sm.get-env</c> and resolves aliases in the host's own dialect. Callers that pass this
-    /// value to a process, a git invocation, or a PTY's start directory are relying on the
-    /// snapshot being fresh, and several currently do. Migrating them is outstanding work; this
-    /// summary exists so the assumption is visible at every call site rather than implied by the
-    /// method's name.
-    /// </para>
+    /// The location as currently cached, for the cache's own tests. Not a caller-facing accessor:
+    /// callers ask <see cref="GetSessionLocationAsync"/>, which fetches when the cache is
+    /// incomplete and whose result carries the host's path dialect, so <c>~</c> is expanded rather
+    /// than handed on. The synchronous accessor that used to sit here did neither.
     /// </summary>
-    public string GetCurrentDirectory() => _location.Cwd ?? string.Empty;
+    internal SessionLocation CachedLocation => _location;
 
     public IReadOnlyList<HistoryEntry> GetHistory()
     {
@@ -736,10 +724,11 @@ public sealed class BridgeSessionContext : ISessionContext
     /// runspace IS the state, and <c>sm.get-env</c> reports it.
     /// </para>
     /// <para>
-    /// Deliberately NOT <see cref="GetCurrentDirectory"/>: that returns this context's cached
-    /// <c>_cwd</c>, which belongs to a different session id-space (the env/PS session, not the
-    /// session manager the terminal executes in) and starts life as the placeholder <c>"~"</c>.
-    /// Reading it is how an agent ended up in the wrong directory.
+    /// This is the only way to ask. There used to be a synchronous <c>GetCurrentDirectory()</c>
+    /// beside it returning a raw cached string, and reading that is how an agent ended up in the
+    /// wrong directory: it could be empty before the session had reported anything, and it was
+    /// the cwd exactly as the session worded it, so the alias <c>"~"</c> reached
+    /// <c>Process.Start</c> as a literal path.
     /// </para>
     /// </summary>
     /// <param name="sessionManagerId">

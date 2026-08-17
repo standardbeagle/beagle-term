@@ -26,7 +26,12 @@ public sealed class ControlSocket : IAsyncDisposable
     public Func<IReadOnlyList<ControlSessionInfo>>? SessionListHandler { get; set; }
     public Func<IReadOnlyList<object>>? BgListHandler { get; set; }
     public Func<IReadOnlyList<object>>? JobListHandler { get; set; }
-    public Func<string?, ControlStatusResult>? StatusHandler { get; set; }
+    /// <summary>
+    /// Async because the status it reports includes the session's working directory, and only the
+    /// session can answer that — the GUI process is routinely a different machine than the session
+    /// it is attached to, so there is no synchronous local value to read.
+    /// </summary>
+    public Func<string?, Task<ControlStatusResult>>? StatusHandler { get; set; }
     public Func<string, string?, ObjectData?>? WidgetGetHandler { get; set; }
     public Action<string, JsonElement>? SendHandler { get; set; }
 
@@ -385,7 +390,9 @@ public sealed class ControlSocket : IAsyncDisposable
         if (!request.IsNotification)
         {
             var sessionId = request.GetStringParam("sessionId");
-            var status = StatusHandler?.Invoke(sessionId) ?? new ControlStatusResult();
+            var status = StatusHandler is { } handler
+                ? await handler.Invoke(sessionId).ConfigureAwait(false)
+                : new ControlStatusResult();
             await client.WriteResponseAsync(request.Id, status, cancellationToken);
         }
     }

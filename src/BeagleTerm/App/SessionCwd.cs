@@ -48,20 +48,7 @@ internal static class SessionCwd
             if (contextManager.TryGetContext(scope.SessionId) is not BridgeSessionContext ctx)
                 return null;
 
-            // Ask the SERVER, every time. The session's runspace is the state — `cd` runs in it
-            // like any other command and the server re-reads its location afterwards — so there
-            // is nothing to cache here and no client copy to trust.
-            //
-            // The response carries the session's platform, shell and home alongside its cwd, so
-            // AbsoluteCwd resolves any alias and tests absoluteness in THAT host's dialect. No
-            // literal "~" appears here and no `OperatingSystem.IsWindows()` either: both would be
-            // answering for the GUI's machine about a directory on someone else's.
-            // ctx.SessionManagerId, not scope.SessionId. The scope may name this session by either
-            // id — a caller holding a PS session id is just as entitled to ask — and only the
-            // session manager's id addresses sm.* state on the server. Reading it off the resolved
-            // context is what makes both callers correct without either knowing the difference.
-            var location = await ctx.GetSessionLocationAsync(ctx.SessionManagerId, ct).ConfigureAwait(false);
-            return location?.AbsoluteCwd;
+            return await ResolveAsync(ctx, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -71,4 +58,35 @@ internal static class SessionCwd
         }
     }
 
+    /// <summary>
+    /// Working directory for a context the caller already holds, or null when the session cannot
+    /// answer — which, as above, means fail rather than substitute a directory.
+    ///
+    /// <para>
+    /// This is the one place a cwd is read off a session, and it reads the whole location rather
+    /// than a cwd string on purpose. The response carries the session's platform, shell and home
+    /// alongside its cwd, so <see cref="SessionLocation.AbsoluteCwd"/> expands any alias and tests
+    /// absoluteness in THAT host's dialect. No literal <c>"~"</c> appears here and no
+    /// <c>OperatingSystem.IsWindows()</c> either: both would be answering for the GUI's machine
+    /// about a directory on someone else's. A caller that took the raw cwd instead could hand
+    /// <c>"~"</c> straight to <c>Process.Start</c>, which fails with "The directory name is
+    /// invalid".
+    /// </para>
+    /// <para>
+    /// <c>ctx.SessionManagerId</c>, not the id the caller happened to look the context up by. Two
+    /// id-spaces name one session and only the session manager's id addresses <c>sm.*</c> state on
+    /// the server; reading it off the resolved context is what makes both kinds of caller correct
+    /// without either knowing the difference.
+    /// </para>
+    /// </summary>
+    public static async Task<string?> ResolveAsync(
+        BridgeSessionContext context, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var location = await context
+            .GetSessionLocationAsync(context.SessionManagerId, ct)
+            .ConfigureAwait(false);
+        return location?.AbsoluteCwd;
+    }
 }

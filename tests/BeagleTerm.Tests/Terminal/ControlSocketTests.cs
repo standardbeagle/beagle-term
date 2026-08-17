@@ -41,13 +41,13 @@ public class ControlSocketTests : IAsyncLifetime
             new ControlSessionInfo { Id = "session-1", Name = "Default", Cwd = "/tmp" }
         ];
 
-        _socket.StatusHandler = (sessionId) => new ControlStatusResult
+        _socket.StatusHandler = (sessionId) => Task.FromResult(new ControlStatusResult
         {
             Cwd = "/home/test",
             IsRunning = false,
             SessionCount = 1,
             Pid = Environment.ProcessId
-        };
+        });
 
         _socket.BgListHandler = () => [];
         _socket.JobListHandler = () => [];

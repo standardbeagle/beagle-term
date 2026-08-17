@@ -303,7 +303,6 @@ public class ViewMessageHandlerTests
         public TabCompletionResult? GetCompletions(string input, int cursorPosition,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
-        public string GetCurrentDirectory() => Directory.GetCurrentDirectory();
         public IReadOnlyList<HistoryEntry> GetHistory() => throw new NotSupportedException();
         public bool ShouldUsePty(string command) => throw new NotSupportedException();
         public (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null) => throw new NotSupportedException();

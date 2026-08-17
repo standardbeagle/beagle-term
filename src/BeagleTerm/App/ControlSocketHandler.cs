@@ -83,12 +83,17 @@ internal sealed class ControlSocketHandler
                 .ToList();
         };
 
-        _services.ControlSocket.StatusHandler = (sessionId) =>
+        _services.ControlSocket.StatusHandler = async (sessionId) =>
         {
             var context = _services.SessionContextManager.GetContextForSession(sessionId);
             return new ControlStatusResult
             {
-                Cwd = context.GetCurrentDirectory(),
+                // Empty rather than a local guess when the session cannot answer. `bt status`
+                // reporting no directory is honest; reporting the GUI's own would be a path that
+                // does not exist on the host the session runs on.
+                Cwd = context is BridgeSessionContext bridge
+                    ? await SessionCwd.ResolveAsync(bridge).ConfigureAwait(false) ?? string.Empty
+                    : string.Empty,
                 IsRunning = false,
                 SessionCount = _services.SessionManager.ListSessions().Count,
                 Pid = Environment.ProcessId

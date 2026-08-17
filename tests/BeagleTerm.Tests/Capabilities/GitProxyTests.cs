@@ -119,7 +119,7 @@ public sealed class GitProxyTests
         var sender = new MessageSender(transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new GitMessageHandler(sender, _ =>
-            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(
+            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
                 (bridge, "/remote/repo")));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
@@ -149,7 +149,7 @@ public sealed class GitProxyTests
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions());
         var handler = new GitMessageHandler(sender, _ =>
-            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(
+            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
                 (bridge, "/repo")));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
@@ -179,7 +179,7 @@ public sealed class GitProxyTests
         var sender = new MessageSender(transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var handler = new GitMessageHandler(sender, _ =>
-            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(
+            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
                 (bridge, "/repo")));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
@@ -212,7 +212,7 @@ public sealed class GitProxyTests
         var transport = new RecordingTransport();
         var handler = new GitMessageHandler(
             new MessageSender(transport, new JsonSerializerOptions()),
-            _ => Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(
+            _ => Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
                 (bridge, "/trusted/repo")));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
@@ -231,7 +231,7 @@ public sealed class GitProxyTests
         var handler = new GitMessageHandler(sender, _ =>
         {
             resolverCalls++;
-            return Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(null);
+            return Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(null);
         });
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
@@ -248,13 +248,60 @@ public sealed class GitProxyTests
     }
 
     [Fact]
+    public async Task Handler_SessionThatCannotReportItsCwdFailsClosed()
+    {
+        // The cwd comes from the session now, and a session that cannot answer — a dead or
+        // still-connecting bridge — yields null. Running git anyway would run it in whatever
+        // directory happened to be lying around, and the wrong repository answers just as
+        // confidently as the right one.
+        var bridge = new FakeBridge();
+        var transport = new RecordingTransport();
+        var handler = new GitMessageHandler(
+            new MessageSender(transport, new JsonSerializerOptions()),
+            _ => Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
+                (bridge, null)));
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((name, route) => routes[name] = route);
+        using var payload = JsonDocument.Parse("""{"sessionId":"s1"}""");
+
+        await routes["git:statusRefresh"](payload.RootElement);
+
+        Assert.Empty(bridge.SentRequests);
+        Assert.Equal("Session working directory unavailable",
+            GetPayload(Assert.Single(transport.Messages)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Handler_PayloadCwdStandsInWhenTheSessionCannotReportOne()
+    {
+        // The payload's own cwd is not a fallback for a missing session directory — it is the
+        // caller naming a directory it already knows, and it takes precedence either way. Failing
+        // closed above must not take this case down with it.
+        using var rpcResult = JsonDocument.Parse("{}");
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, rpcResult.RootElement.Clone(), null));
+        var transport = new RecordingTransport();
+        var handler = new GitMessageHandler(
+            new MessageSender(transport, new JsonSerializerOptions()),
+            _ => Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
+                (bridge, null)));
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((name, route) => routes[name] = route);
+        using var payload = JsonDocument.Parse("""{"sessionId":"s1","cwd":"/named/by/caller"}""");
+
+        await routes["git:statusRefresh"](payload.RootElement);
+
+        Assert.Single(bridge.SentRequests);
+    }
+
+    [Fact]
     public async Task Handler_SameBridgeReorderedResponsesKeepOriginalCorrelations()
     {
         var bridge = new ReorderingBridge();
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions());
         var handler = new GitMessageHandler(sender, _ =>
-            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(
+            Task.FromResult<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
                 (bridge, "/repo")));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);
@@ -284,7 +331,7 @@ public sealed class GitProxyTests
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport, new JsonSerializerOptions());
         var handler = new GitMessageHandler(sender, _ =>
-            Task.FromException<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string Cwd)?>(
+            Task.FromException<(BeagleTerm.Pty.Transport.ISessionBridge Bridge, string? Cwd)?>(
                 new InvalidOperationException(sensitiveDetail)));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((name, route) => routes[name] = route);

@@ -130,7 +130,9 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
             _ => { },
             _ => { });
 
-        var cwd = ctx.GetCurrentDirectory();
+        // Read the cache, not a fresh sm.get-env: what is under test is that the completion
+        // notification carried the new directory, which is the whole invalidation contract.
+        var cwd = Assert.IsType<BridgeSessionContext>(ctx).CachedLocation.Cwd;
         Assert.Equal(expectedPath, cwd);
     }
 

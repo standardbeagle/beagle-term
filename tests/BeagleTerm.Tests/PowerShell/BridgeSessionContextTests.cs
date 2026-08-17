@@ -137,15 +137,15 @@ public class BridgeSessionContextTests : IDisposable
 
 
     [Fact]
-    public void GetCurrentDirectory_IsEmptyUntilTheSessionReportsOne()
+    public void CachedLocation_HasNoCwdUntilTheSessionReportsOne()
     {
-        // Was "~". That default is what made this accessor dangerous: it feeds process working
-        // directories (git invocations, a PTY's start directory), and "~" is shell notation, not a
-        // path — it reached Process.Start and failed with "The directory name is invalid".
-        // Unknown now reads as unknown, and the value is push-updated from every completion
-        // notification (see BridgeSessionCwdCacheTests). EnvironmentInfo.Cwd keeps the "~"
-        // placeholder, because that one is display text.
-        Assert.Equal(string.Empty, _context.GetCurrentDirectory());
+        // Was the literal "~", and there was a synchronous accessor handing it out. That pairing
+        // is what made it dangerous: the value feeds process working directories (git invocations,
+        // a PTY's start directory), and "~" is shell notation, not a path — it reached
+        // Process.Start and failed with "The directory name is invalid". Unknown now reads as
+        // unknown, and callers go through GetSessionLocationAsync, which fetches rather than
+        // guesses. EnvironmentInfo.Cwd keeps the "~" placeholder, because that one is display text.
+        Assert.Null(_context.CachedLocation.Cwd);
     }
 
     [Fact]
@@ -245,7 +245,7 @@ public class BridgeSessionContextTests : IDisposable
         Assert.Equal("access denied", errors[0]);
 
         // CWD should be updated from ps.complete
-        Assert.Equal("/home/user/work", _context.GetCurrentDirectory());
+        Assert.Equal("/home/user/work", _context.CachedLocation.Cwd);
 
         // Verify ps.execute was sent
         Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.execute");

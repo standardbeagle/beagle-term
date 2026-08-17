@@ -42,7 +42,7 @@ public sealed class BridgeSessionCwdCacheTests
 
         bridge.SimulateNotification(method, new { sessionId = "sess-1", cwd = "/srv/app" });
 
-        Assert.Equal("/srv/app", context.GetCurrentDirectory());
+        Assert.Equal("/srv/app", context.CachedLocation.Cwd);
     }
 
     [Fact]
@@ -56,7 +56,7 @@ public sealed class BridgeSessionCwdCacheTests
 
         bridge.SimulateNotification("sm.complete", new { sessionId = "someone-else", cwd = "/theirs" });
 
-        Assert.Equal("/mine", context.GetCurrentDirectory());
+        Assert.Equal("/mine", context.CachedLocation.Cwd);
     }
 
     [Fact]
@@ -68,7 +68,7 @@ public sealed class BridgeSessionCwdCacheTests
 
         bridge.SimulateNotification("sm.output", new { sessionId = "sess-1", output = "hello" });
 
-        Assert.Equal("/srv/app", context.GetCurrentDirectory());
+        Assert.Equal("/srv/app", context.CachedLocation.Cwd);
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class BridgeSessionCwdCacheTests
         bridge.SimulateNotification("sm.complete", new { sessionId = "sess-1", cwd = "/first" });
         bridge.SimulateNotification("ps.complete", new { sessionId = "sess-1", cwd = "/second" });
 
-        Assert.Equal("/second", context.GetCurrentDirectory());
+        Assert.Equal("/second", context.CachedLocation.Cwd);
     }
 
     [Fact]
@@ -95,6 +95,6 @@ public sealed class BridgeSessionCwdCacheTests
         context.Dispose();
         bridge.SimulateNotification("sm.complete", new { sessionId = "sess-1", cwd = "/after" });
 
-        Assert.Equal("/before", context.GetCurrentDirectory());
+        Assert.Equal("/before", context.CachedLocation.Cwd);
     }
 }

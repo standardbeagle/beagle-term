@@ -42,10 +42,12 @@ public interface ISessionContext : IDisposable
     TabCompletionResult? GetCompletions(string input, int cursorPosition,
         CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Get the current working directory.
-    /// </summary>
-    string GetCurrentDirectory();
+    // No GetCurrentDirectory(). A working directory is not something a client can hold: it lives
+    // in the session's runspace on the session's host and moves whenever a command runs there.
+    // Ask the session — BridgeSessionContext.GetSessionLocationAsync, or SessionCwd.ResolveAsync,
+    // which expands the answer in that host's own path dialect. The synchronous accessor this
+    // replaced handed callers a raw string that could be empty, or the alias "~", and several of
+    // them passed it straight to a process start.
 
     /// <summary>
     /// Get command history entries.

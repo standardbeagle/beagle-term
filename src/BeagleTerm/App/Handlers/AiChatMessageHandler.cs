@@ -150,8 +150,16 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                 EnsureCopilotForwarding(remote);
                 _remoteSessions[sessionId] = remote;
 
+                // The REMOTE session's directory, resolved from the session itself. Omit the line
+                // entirely when it cannot be resolved: an agent told "Current working directory: "
+                // is worse informed than one told nothing, and a GUI-side path would name a
+                // directory that does not exist on the host the agent runs on.
                 string? systemContext = null;
-                try { systemContext = $"Current working directory: {remote.GetCurrentDirectory()}"; }
+                try
+                {
+                    if (await SessionCwd.ResolveAsync(remote).ConfigureAwait(false) is { } remoteCwd)
+                        systemContext = $"Current working directory: {remoteCwd}";
+                }
                 catch { /* Non-critical */ }
 
                 await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt);

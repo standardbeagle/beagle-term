@@ -65,7 +65,7 @@ internal sealed class GitMessageHandler : IMessageHandler
         };
 
     private readonly MessageSender _sender;
-    private readonly Func<string?, Task<(ISessionBridge Bridge, string Cwd)?>> _resolveSession;
+    private readonly Func<string?, Task<(ISessionBridge Bridge, string? Cwd)?>> _resolveSession;
 
     public GitMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
         : this(sender, async sessionId =>
@@ -75,15 +75,18 @@ internal sealed class GitMessageHandler : IMessageHandler
                 : sessionContextManager.TryGetContext(sessionId);
             if (resolved is not BridgeSessionContext context)
                 return null;
+            // Cwd is nullable on purpose: a session that cannot report where it is must produce
+            // a visible error, not a git invocation in some other directory. The payload may
+            // still carry its own cwd, which is why this is not an early return.
             return (await context.GetSessionBridgeAsync().ConfigureAwait(false),
-                context.GetCurrentDirectory());
+                await SessionCwd.ResolveAsync(context).ConfigureAwait(false));
         })
     {
     }
 
     internal GitMessageHandler(
         MessageSender sender,
-        Func<string?, Task<(ISessionBridge Bridge, string Cwd)?>> resolveSession)
+        Func<string?, Task<(ISessionBridge Bridge, string? Cwd)?>> resolveSession)
     {
         _sender = sender;
         _resolveSession = resolveSession;
@@ -117,16 +120,19 @@ internal sealed class GitMessageHandler : IMessageHandler
         else try
         {
             var session = await _resolveSession(sessionId).ConfigureAwait(false);
+            var cwd = GetString(payload, "cwd") ?? session?.Cwd;
             outcome = session is null
                 ? new GitProxyResult(null, sessionId is null
                     ? "No session bridge available"
                     : "Session not found")
-                : await new GitProxy(session.Value.Bridge)
-                    .InvokeAsync(
-                        capabilityMethod,
-                        payload,
-                        GetString(payload, "cwd") ?? session.Value.Cwd)
-                    .ConfigureAwait(false);
+                : cwd is null
+                    // The session could not say where it is — a dead or still-connecting bridge.
+                    // Reporting that beats running git in whatever directory happened to be
+                    // lying around: the wrong repository answers just as confidently.
+                    ? new GitProxyResult(null, "Session working directory unavailable")
+                    : await new GitProxy(session.Value.Bridge)
+                        .InvokeAsync(capabilityMethod, payload, cwd)
+                        .ConfigureAwait(false);
         }
         catch (Exception ex)
         {

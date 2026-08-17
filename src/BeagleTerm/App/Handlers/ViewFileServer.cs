@@ -100,22 +100,6 @@ internal sealed class ViewFileServer
         await WriteFileResponseAsync(context, content!, mimeType!, cancellationToken);
     }
 
-    private static async Task ServeLocalFileAsync(
-        HttpListenerContext context,
-        ISessionContext sessionContext,
-        string filePath,
-        CancellationToken cancellationToken)
-    {
-        // Resolve relative paths against the session's working directory
-        if (!Path.IsPathRooted(filePath))
-        {
-            var cwd = sessionContext.GetCurrentDirectory();
-            filePath = Path.Combine(cwd, filePath);
-        }
-
-        await ServeLocalFileFromDiskAsync(context, filePath, cancellationToken);
-    }
-
     private static async Task ServeLocalFileFromDiskAsync(
         HttpListenerContext context,
         string filePath,

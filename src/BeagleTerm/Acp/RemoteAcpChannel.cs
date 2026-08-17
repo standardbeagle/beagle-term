@@ -83,7 +83,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
         var cwd = request.Scope.Derivation?.Cwd;
         if (string.IsNullOrEmpty(cwd))
         {
-            try { cwd = _context.GetCurrentDirectory(); } catch { /* non-critical */ }
+            try { cwd = await SessionCwd.ResolveAsync(_context, ct).ConfigureAwait(false); }
+            catch { /* non-critical */ }
         }
 
         await _context.CreateAcpSessionAsync(
