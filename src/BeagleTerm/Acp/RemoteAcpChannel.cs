@@ -80,11 +80,19 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
         // Resolved against the REMOTE session this channel is bound to — the GUI's own cwd is
         // meaningless on that host. A derived scope names a path the caller already knows to be
         // remote; otherwise the session's own directory is the answer.
+        // One resolution, no fallback chain — the same contract LocalAcpChannel enforces. An
+        // unresolved cwd used to travel to the daemon as null, and the daemon then started the
+        // agent in whatever directory it had inherited; for a WSL-launched daemon that is a
+        // Windows-mapped path like /mnt/c/Windows. The two channels must fail the same way, or
+        // the remote one quietly becomes the lenient path.
         var cwd = request.Scope.Derivation?.Cwd;
         if (string.IsNullOrEmpty(cwd))
+            cwd = await SessionCwd.ResolveAsync(_context, ct).ConfigureAwait(false);
+
+        if (string.IsNullOrEmpty(cwd))
         {
-            try { cwd = await SessionCwd.ResolveAsync(_context, ct).ConfigureAwait(false); }
-            catch { /* non-critical */ }
+            throw new InvalidOperationException(
+                $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
         }
 
         await _context.CreateAcpSessionAsync(

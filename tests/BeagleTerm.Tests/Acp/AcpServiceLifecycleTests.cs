@@ -20,6 +20,14 @@ public class AcpServiceLifecycleTests
     // TimeoutException rather than hanging the whole test run.
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>
+    /// Every one of these used to pass <c>cwd: null</c> and let the service substitute the test
+    /// process's own directory. The service now refuses that — a caller names the directory its
+    /// agent runs in — so the tests name one too, which is also what makes them independent of
+    /// wherever the runner happens to have been started.
+    /// </summary>
+    private static string Cwd => AppContext.BaseDirectory;
+
     private static string MockAcpScript =>
         Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
@@ -71,7 +79,7 @@ public class AcpServiceLifecycleTests
         svc.SessionCreated += _ => created.TrySetResult();
 
         var returned = await svc.CreateSessionAsync(
-            initialPrompt: null, cwd: null, command: command, sessionId: "acp-1",
+            initialPrompt: null, cwd: Cwd, command: command, sessionId: "acp-1",
             sendInitialPrompt: false).WaitAsync(Timeout);
 
         Assert.Equal("acp-1", returned);
@@ -91,7 +99,7 @@ public class AcpServiceLifecycleTests
         var idle = new TaskCompletionSource();
         svc.SessionIdle += _ => idle.TrySetResult();
 
-        await svc.CreateSessionAsync(null, null, command, "acp-2", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-2", sendInitialPrompt: false).WaitAsync(Timeout);
         await svc.SendMessageAsync("acp-2", "hello world").WaitAsync(Timeout);
 
         await idle.Task.WaitAsync(Timeout);
@@ -119,10 +127,10 @@ public class AcpServiceLifecycleTests
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
 
         await using var svc = new AcpService();
-        await svc.CreateSessionAsync(null, null, command, "dup", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.CreateSessionAsync(null, Cwd, command, "dup", sendInitialPrompt: false).WaitAsync(Timeout);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => svc.CreateSessionAsync(null, null, command, "dup", sendInitialPrompt: false).WaitAsync(Timeout));
+            () => svc.CreateSessionAsync(null, Cwd, command, "dup", sendInitialPrompt: false).WaitAsync(Timeout));
     }
 
     [SkippableFact]
@@ -132,7 +140,7 @@ public class AcpServiceLifecycleTests
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
 
         await using var svc = new AcpService();
-        await svc.CreateSessionAsync(null, null, command, "acp-close", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-close", sendInitialPrompt: false).WaitAsync(Timeout);
         Assert.True(svc.HasSession("acp-close"));
 
         Assert.True(svc.CloseSession("acp-close"));
@@ -153,7 +161,7 @@ public class AcpServiceLifecycleTests
         svc.SessionIdle += _ => idle.TrySetResult();
 
         // sendInitialPrompt: true fires SendMessageAsync fire-and-forget.
-        await svc.CreateSessionAsync("greetings", null, command, "acp-init", sendInitialPrompt: true).WaitAsync(Timeout);
+        await svc.CreateSessionAsync("greetings", Cwd, command, "acp-init", sendInitialPrompt: true).WaitAsync(Timeout);
 
         await idle.Task.WaitAsync(Timeout);
         Assert.Contains(deltas, d => d.Contains("greetings"));

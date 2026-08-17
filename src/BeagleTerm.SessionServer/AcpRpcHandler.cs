@@ -113,8 +113,19 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         var correlationId = request.GetStringParam("correlationId");
         var command = request.GetStringParam("command");
-        var cwd = request.GetStringParam("cwd");
         var initialPrompt = request.GetStringParam("initialPrompt");
+
+        // Required, like sessionId. Only the caller knows which session this agent belongs to, so
+        // only the caller can name its directory; this daemon's own cwd is whatever launched it,
+        // which for a wsl.exe launch is a Windows-mapped path (see SessionRpcHandler). Rejecting
+        // here gives the client a named parameter instead of a scrubbed internal error.
+        var cwd = request.GetStringParam("cwd");
+        if (string.IsNullOrEmpty(cwd))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'cwd' parameter", ct);
+            return;
+        }
 
         // Register ownership before launching so streamed events reach this client.
         _sessionOwners[sessionId] = client.Id;

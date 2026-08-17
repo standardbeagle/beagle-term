@@ -157,8 +157,9 @@ internal sealed class PtyMessageHandler : IMessageHandler
             {
                 // The session's own directory, so a PTY opened after a `cd` starts where the
                 // session is (.claude/rules/uniform-pty-behavior.md). Left null when it cannot be
-                // resolved: PtySession then uses its own default, which beats handing an alias
-                // like "~" to the process start — that fails with "The directory name is invalid".
+                // resolved, which LocalPtyTransport reads as home — the answer a shell would give.
+                // Both beat passing the raw cached string, which could be the alias "~" and
+                // reached the process start as "The directory name is invalid".
                 cwd = await SessionCwd.ResolveAsync(bridgeContext);
             }
 

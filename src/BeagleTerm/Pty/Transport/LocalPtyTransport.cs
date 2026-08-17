@@ -22,6 +22,29 @@ public sealed class LocalPtyTransport : IPtyTransport
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 #pragma warning restore CS0067
 
+    /// <summary>
+    /// Where a local PTY starts when the caller could not name a directory.
+    ///
+    /// <para>
+    /// Home, never <c>Environment.CurrentDirectory</c>. The session server states this rule for
+    /// its own PTYs (<c>SessionRpcHandler.HandleSessionCreate</c>: "then $HOME. Never use
+    /// Environment.CurrentDirectory") and this is the same decision on the GUI side. The process
+    /// cwd is wherever the app happened to be launched from — <c>C:\Windows\System32</c> for an
+    /// elevated or shell-activated start — so a local terminal whose session could not report a
+    /// directory opened there. An unresolved cwd is not a reason to pick a system directory; home
+    /// is the answer a shell would give.
+    /// </para>
+    /// <para>
+    /// Empty counts as absent, not as a directory: the caller's cwd arrives as a string and an
+    /// unresolved one has historically been <c>""</c>, which <c>??</c> would have passed straight
+    /// through to the spawn.
+    /// </para>
+    /// </summary>
+    internal static string ResolveStartDirectory(string? requested)
+        => string.IsNullOrEmpty(requested)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            : requested;
+
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
     {
         var portaOptions = new Porta.Pty.PtyOptions
@@ -30,7 +53,7 @@ public sealed class LocalPtyTransport : IPtyTransport
             CommandLine = options.Args,
             Cols = options.Cols,
             Rows = options.Rows,
-            Cwd = options.Cwd ?? Environment.CurrentDirectory,
+            Cwd = ResolveStartDirectory(options.Cwd),
             Name = $"beagle-term-{Guid.NewGuid():N}",
             Environment = options.Environment
         };

@@ -343,6 +343,9 @@
               correlationId: session.correlationId,
               initialPrompt,
               model: selectedModel || model,
+              // The local agent belongs to the same session the remote one failed for; the
+              // backend resolves its working directory from this and has no other way to know it.
+              sessionManagerId,
             });
           }}
         >Run locally instead?</button>

@@ -169,7 +169,7 @@ public sealed class MessageRouter : IDisposable
             new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             _aiChatHandler = new AiChatMessageHandler(
-                _dispatcher.Sender, _sessionManager, _services.CopilotService,
+                _dispatcher.Sender, _services.CopilotService,
                 _services.SessionContextManager),
 
             _acpHandler = new AcpMessageHandler(

@@ -203,6 +203,84 @@ public class AcpChannelTests
         Assert.Equal("acp:configOptions", e.Type);
     }
 
+    // --- no channel invents a directory ---------------------------------------------------
+    // Both channels must refuse the same way. The remote one used to pass an unresolved cwd
+    // through as null, and the daemon then started the agent in whatever directory it had
+    // inherited — for a wsl.exe-launched daemon, a Windows-mapped path like /mnt/c/Windows.
+    // An agent in the wrong directory answers confidently about the wrong project.
+
+    [Fact]
+    public async Task LocalAcpChannel_RefusesToStartWhenTheSessionHasNoResolvableCwd()
+    {
+        await using var service = new AcpService();
+        using var channel = new LocalAcpChannel(service, (_, _) => Task.FromResult<string?>(null));
+
+        var request = new AcpCreateRequest { SessionId = "agent-1", Scope = SessionScope.For("sm-7") };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => channel.CreateSessionAsync(request));
+        Assert.Contains("sm-7", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RemoteAcpChannel_RefusesToStartWhenTheSessionHasNoResolvableCwd()
+    {
+        // The fake bridge answers sm.get-env with {}, i.e. a session that reports no directory —
+        // the shape of a dead or still-connecting bridge.
+        var manager = new BeagleTerm.Tests.PowerShell.FakeBridgeManager();
+        using var context = new BeagleTerm.PowerShell.BridgeSessionContext(
+            manager, new BeagleTerm.Pty.Transport.WslTransportConfig { Distro = "Ubuntu" }, "sm-7")
+        {
+            SessionManagerId = "sm-7",
+        };
+        using var channel = new RemoteAcpChannel(context);
+
+        var request = new AcpCreateRequest { SessionId = "agent-1", Scope = SessionScope.For("sm-7") };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => channel.CreateSessionAsync(request));
+        Assert.Contains("sm-7", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            manager.Bridge.SentRequests, r => r.Method == "acp.create");
+    }
+
+    [Fact]
+    public async Task RemoteAcpChannel_DerivedScopeStillNamesItsOwnDirectory()
+    {
+        // A derived scope carries a path the caller already knows is on the target host, so it
+        // must not be dragged down by the guard above.
+        var manager = new BeagleTerm.Tests.PowerShell.FakeBridgeManager();
+        using var context = new BeagleTerm.PowerShell.BridgeSessionContext(
+            manager, new BeagleTerm.Pty.Transport.WslTransportConfig { Distro = "Ubuntu" }, "sm-7")
+        {
+            SessionManagerId = "sm-7",
+        };
+        using var channel = new RemoteAcpChannel(context);
+
+        var request = new AcpCreateRequest
+        {
+            SessionId = "agent-1",
+            Scope = SessionScope.For("sm-7").DeriveAt("/srv/app"),
+        };
+
+        await channel.CreateSessionAsync(request);
+
+        Assert.Contains(manager.Bridge.SentRequests, r => r.Method == "acp.create");
+    }
+
+    [Fact]
+    public async Task AcpService_RefusesAnEmptyCwdRatherThanUsingItsOwn()
+    {
+        // The backstop behind both channels. This was the last of the four fallbacks SessionScope
+        // describes, and the only one whose answer was the PROCESS's cwd.
+        await using var service = new AcpService();
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => service.CreateSessionAsync(null, null, "some-agent", "s1"));
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => service.CreateSessionAsync(null, "", "some-agent", "s1"));
+    }
+
     [Fact]
     public async Task LocalAcpChannel_StopsForwardingAfterDispose()
     {

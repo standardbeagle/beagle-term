@@ -84,7 +84,20 @@ public sealed class AcpService : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
         var (cmd, args) = ResolveAgentCommand(command);
-        var workdir = string.IsNullOrEmpty(cwd) ? Directory.GetCurrentDirectory() : cwd!;
+
+        // No fallback. This was the last of the four places that could invent a directory for an
+        // agent (see SessionScope), and the only one whose answer was this PROCESS's cwd — for a
+        // daemon launched by wsl.exe that is a Windows-mapped path like /mnt/c/Windows, and the
+        // agent would load the wrong project's config while looking like it worked. Both channels
+        // resolve the cwd from the session before they get here; this refuses the rest.
+        if (string.IsNullOrEmpty(cwd))
+        {
+            throw new ArgumentException(
+                "An ACP agent needs the working directory of the session it runs in; " +
+                "none was supplied.", nameof(cwd));
+        }
+
+        var workdir = cwd!;
         var conn = AcpConnection.Launch(cmd, args, workdir, _logger);
         var session = new AcpSession(sessionId, conn, workdir);
 
