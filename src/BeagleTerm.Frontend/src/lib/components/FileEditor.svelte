@@ -24,7 +24,6 @@
 
   interface Props {
     filePath: string;
-    cwd?: string;
     sessionId?: string | null;
     savedContent?: string | null;
     savedDirty?: boolean;
@@ -33,7 +32,7 @@
     onBufferChange?: (content: string, dirty: boolean) => void;
   }
 
-  let { filePath, cwd, sessionId, savedContent, savedDirty, onClose, onSave, onBufferChange }: Props = $props();
+  let { filePath, sessionId, savedContent, savedDirty, onClose, onSave, onBufferChange }: Props = $props();
 
   let editorContainer: HTMLDivElement;
   let editorView: EditorView | null = $state(null);
@@ -219,7 +218,7 @@
     // `wslDistro` was the tell that the abstraction had stopped holding: it was derived by
     // stripping the scheme off ANY connection uri, so an SSH session passed `user@host` in a
     // field named for WSL. A transport's identity does not belong in the editor.
-    send('file:read', { path: filePath, cwd, requestId, sessionId: sessionId ?? undefined });
+    send('file:read', { path: filePath, requestId, sessionId: sessionId ?? undefined });
 
     // Timeout after 10 seconds
     setTimeout(() => {
@@ -261,7 +260,7 @@
     });
 
     // Same as the read above: the session id addresses the file, nothing else. See that comment.
-    send('file:write', { path: filePath, cwd, content, requestId, sessionId: sessionId ?? undefined });
+    send('file:write', { path: filePath, content, requestId, sessionId: sessionId ?? undefined });
 
     // Timeout after 10 seconds
     setTimeout(() => {

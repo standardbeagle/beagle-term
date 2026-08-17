@@ -56,7 +56,11 @@ internal static class SessionCwd
             // AbsoluteCwd resolves any alias and tests absoluteness in THAT host's dialect. No
             // literal "~" appears here and no `OperatingSystem.IsWindows()` either: both would be
             // answering for the GUI's machine about a directory on someone else's.
-            var location = await ctx.GetSessionLocationAsync(scope.SessionId, ct).ConfigureAwait(false);
+            // ctx.SessionManagerId, not scope.SessionId. The scope may name this session by either
+            // id — a caller holding a PS session id is just as entitled to ask — and only the
+            // session manager's id addresses sm.* state on the server. Reading it off the resolved
+            // context is what makes both callers correct without either knowing the difference.
+            var location = await ctx.GetSessionLocationAsync(ctx.SessionManagerId, ct).ConfigureAwait(false);
             return location?.AbsoluteCwd;
         }
         catch (Exception ex)

@@ -90,7 +90,12 @@ public sealed class SessionContextManager : IDisposable
             existing.Dispose();
         }
 
-        var context = new BridgeSessionContext(bridgeManager, config, sessionId);
+        // Remote registrations pass the sessionManagerId as `sessionId` on purpose (see
+        // WorkspaceMessageHandler), so here the two id-spaces already coincide.
+        var context = new BridgeSessionContext(bridgeManager, config, sessionId)
+        {
+            SessionManagerId = sessionId,
+        };
         _bridgeSessions[sessionId] = context;
     }
 
@@ -112,7 +117,15 @@ public sealed class SessionContextManager : IDisposable
             throw new InvalidOperationException("Local bridge is not available");
 
         var config = new LocalTransportConfig();
-        var context = new BridgeSessionContext(_localBridgeManager, config, sessionId);
+        var context = new BridgeSessionContext(_localBridgeManager, config, sessionId)
+        {
+            // Local is the case where the two ids genuinely differ: the context is keyed by the
+            // in-process Session.Id while the server keys its sm.* state by the manager id. Record
+            // the canonical one so callers never have to work out which they were handed.
+            // Falling back to sessionId keeps a caller that omits it addressable rather than
+            // silently unresolvable.
+            SessionManagerId = string.IsNullOrEmpty(sessionManagerId) ? sessionId : sessionManagerId,
+        };
         _bridgeSessions[sessionId] = context;
 
         if (!string.IsNullOrEmpty(sessionManagerId) && sessionManagerId != sessionId)

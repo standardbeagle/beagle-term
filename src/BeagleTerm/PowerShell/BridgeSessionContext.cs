@@ -76,6 +76,25 @@ public sealed class BridgeSessionContext : ISessionContext
 
     public string Id => _sessionId;
 
+    /// <summary>
+    /// The id the SESSION SERVER keys this session's state by — its <c>sm.*</c> identity, and the
+    /// one the GUI knows sessions by.
+    ///
+    /// <para>
+    /// Two id-spaces name one session. Remote registrations converge them on purpose
+    /// (<c>WorkspaceMessageHandler</c> registers under the sessionManagerId), but a local session
+    /// is registered under the in-process <c>Session.Id</c>, so <see cref="Id"/> is the session
+    /// manager's id for remote sessions and something else for local ones. Callers cannot tell
+    /// which they are holding, and the ones that guessed wrong failed silently: a lookup missed
+    /// and they fell back to some other session's directory.
+    /// </para>
+    /// <para>
+    /// This is the canonical answer, set once at registration. Anything addressing server-side
+    /// session state — <c>sm.get-env</c>, <c>sm.exec</c> — uses THIS, never <see cref="Id"/>.
+    /// </para>
+    /// </summary>
+    public string SessionManagerId { get; internal set; } = string.Empty;
+
     public string? Host => _config switch
     {
         WorkspaceTransportConfig ws => ws.Hostname,

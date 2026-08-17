@@ -1,6 +1,8 @@
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 
+using BeagleTerm.Sessions;
+
 namespace BeagleTerm.App.Handlers;
 
 internal sealed class FileMessageHandler : IMessageHandler
@@ -192,13 +194,12 @@ internal sealed class FileMessageHandler : IMessageHandler
         var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
             ? reqIdElement.GetString() ?? ""
             : "";
-        var cwd = payload.TryGetProperty("cwd", out var cwdEl) ? cwdEl.GetString() : null;
         var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
 
         try
         {
             var context = _contextResolver(sessionId);
-            var (content, isNew, error) = await context.ReadFileAsync(path, cwd);
+            var (content, isNew, error) = await context.ReadFileAsync(path, await ResolveCwdAsync(context, path));
 
             if (error != null)
                 _sender.Send("file:read:result", new { requestId, error });
@@ -218,13 +219,13 @@ internal sealed class FileMessageHandler : IMessageHandler
         var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
             ? reqIdElement.GetString() ?? ""
             : "";
-        var cwd = payload.TryGetProperty("cwd", out var cwdEl) ? cwdEl.GetString() : null;
         var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
 
         try
         {
             var context = _contextResolver(sessionId);
-            var (success, resolvedPath, error) = await context.WriteFileAsync(path, cwd, content);
+            var (success, resolvedPath, error) =
+                await context.WriteFileAsync(path, await ResolveCwdAsync(context, path), content);
 
             if (error != null)
                 _sender.Send("file:write:result", new { requestId, error });
@@ -235,6 +236,35 @@ internal sealed class FileMessageHandler : IMessageHandler
         {
             _sender.Send("file:write:result", new { requestId, error = ex.Message });
         }
+    }
+
+    /// <summary>
+    /// Working directory a RELATIVE path should resolve against, asked of the session itself.
+    ///
+    /// <para>
+    /// The client no longer sends one. It used to send its own copy, which is the GUI's cache of
+    /// a value the session server owns — stale whenever a <c>cd</c> had not yet round-tripped, and
+    /// meaningless on a remote host. The context knows its canonical
+    /// <see cref="BridgeSessionContext.SessionManagerId"/>, so it can ask regardless of which
+    /// id-space the caller addressed it by.
+    /// </para>
+    /// <para>
+    /// An absolute path needs no cwd, so the round trip is skipped for one. "Absolute" is checked
+    /// in BOTH dialects deliberately: this runs before we know the session's platform, and a path
+    /// absolute under either convention cannot need a working directory. The rare path that is
+    /// absolute in one and relative in the other costs an unnecessary lookup, never a wrong answer.
+    /// </para>
+    /// </summary>
+    private static async Task<string?> ResolveCwdAsync(ISessionContext context, string path)
+    {
+        if (PathDialect.Posix().IsAbsolute(path) || PathDialect.Windows().IsAbsolute(path))
+            return null;
+
+        if (context is not BridgeSessionContext bridge)
+            return null;
+
+        var location = await bridge.GetSessionLocationAsync(bridge.SessionManagerId);
+        return location?.AbsoluteCwd;
     }
 
     /// <summary>

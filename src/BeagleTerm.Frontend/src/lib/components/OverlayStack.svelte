@@ -259,7 +259,6 @@
   <div class="overlay-layer editor-layer">
     <FileEditor
       filePath={overlay.editingFilePath}
-      cwd={activeCwd}
       sessionId={desktopStore.activeSessionId}
       savedContent={overlay.editorContent}
       savedDirty={overlay.editorDirty}
