@@ -67,9 +67,9 @@ public sealed class BridgeSessionContext : ISessionContext
         _sessionId = sessionId ?? throw new ArgumentNullException(nameof(sessionId));
         _connectionKey = ComputeConnectionKey(config);
 
-        _fileContext = new BridgeFileContext(GetBridgeAsync, _sessionId, JsonOptions);
+        _fileContext = new BridgeFileContext(GetBridgeAsync, () => WireSessionId, JsonOptions);
         _aiContext = new BridgeAiContext(GetBridgeAsync);
-        _envContext = new BridgeEnvContext(GetBridgeAsync, _sessionId);
+        _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 
         _bridgeManager.BridgeReconnected += OnBridgeReconnected;
     }
@@ -94,6 +94,28 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </para>
     /// </summary>
     public string SessionManagerId { get; internal set; } = string.Empty;
+
+    /// <summary>
+    /// The id every <c>ps.*</c> and <c>sm.*</c> RPC must carry.
+    ///
+    /// <para>
+    /// <c>PsRpcHandler</c> and <c>SmRpcHandler</c> are constructed with the SAME
+    /// <c>_sessionManagers</c> dictionary, so <c>ps.execute</c> and <c>sm.exec</c> are not two
+    /// execution engines — they are one, addressed by two ids. Where the ids agree (remote, which
+    /// registers the context under the session-manager id) they drive one runspace and everything
+    /// is consistent. Where they disagree (local) <c>ps.*</c> made the server mint a SECOND
+    /// SessionManagerInstance with its own runspace: a session that never saw the user's
+    /// <c>cd</c>, held its own cwd, and answered user aliases as unknown.
+    /// </para>
+    /// <para>
+    /// That split is the source of the "env context is a separate runspace that never sees cd"
+    /// note in CommandInput, of this type's <c>_cwd</c> drift, and of the one-off workaround that
+    /// used to live in ResolveCommandAsync. Addressing both families by the canonical id collapses
+    /// them onto a single runspace per session.
+    /// </para>
+    /// </summary>
+    private string WireSessionId =>
+        string.IsNullOrEmpty(SessionManagerId) ? _sessionId : SessionManagerId;
 
     public string? Host => _config switch
     {
@@ -122,7 +144,10 @@ public sealed class BridgeSessionContext : ISessionContext
             if (p.TryGetProperty("sessionId", out var sidEl))
             {
                 var notifSid = sidEl.GetString();
-                if (notifSid != _sessionId)
+                // Must match what the REQUEST carried (WireSessionId), not _sessionId: the server
+                // echoes back the id it was addressed by. Comparing the other one silently drops
+                // every ps.output/ps.complete for a local session and the execution never finishes.
+                if (notifSid != WireSessionId)
                 {
                     DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ignoring {e.Method} for session {notifSid?[..Math.Min(8, notifSid.Length)]}");
                     return;
@@ -188,7 +213,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command} cwd={_cwd}");
             var response = await bridge.SendRequestAsync("ps.execute",
-                new { sessionId = _sessionId, command, cwd = _cwd }, cancellationToken);
+                new { sessionId = WireSessionId, command, cwd = _cwd }, cancellationToken);
             DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.execute response: error={response.IsError}");
 
             if (response.IsError)
@@ -234,7 +259,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             try
             {
-                await bridge.SendRequestAsync("ps.cancel", new { sessionId = _sessionId });
+                await bridge.SendRequestAsync("ps.cancel", new { sessionId = WireSessionId });
             }
             catch
             {
@@ -258,7 +283,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             var bridge = await GetBridgeAsync(cancellationToken);
             var response = await bridge.SendRequestAsync("ps.getCompletions",
-                new { sessionId = _sessionId, input, cursorPosition }, cancellationToken);
+                new { sessionId = WireSessionId, input, cursorPosition }, cancellationToken);
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.ValueKind != JsonValueKind.Null)
@@ -287,7 +312,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             var bridge = await GetBridgeAsync();
             var response = await bridge.SendRequestAsync("ps.getHistory",
-                new { sessionId = _sessionId });
+                new { sessionId = WireSessionId });
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("entries", out var entriesEl)
@@ -338,11 +363,10 @@ public sealed class BridgeSessionContext : ISessionContext
         // above still answers known PS-native commands without any RPC.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var bridge = await GetBridgeAsync(cts.Token);
-        // The server keys its session-manager registry on this parameter, so it must carry the
-        // SESSION MANAGER id when we have one — that is the runspace the command executes in.
-        // Falling back to _sessionId (a PS session id) makes the server mint a second, empty
-        // runspace and answer every user alias/function as "unknown".
-        var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? _sessionId : sessionManagerId;
+        // A caller-supplied sessionManagerId still wins (some callers know a manager this context
+        // was not registered for); otherwise WireSessionId is already the canonical one. The
+        // former local workaround here is gone: every ps.* call now addresses the same runspace.
+        var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? WireSessionId : sessionManagerId;
         var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command }, cts.Token);
 
         if (response.IsError)
@@ -420,7 +444,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             var bridge = await GetBridgeAsync();
             var response = await bridge.SendRequestAsync("ps.getEnvironment",
-                new { sessionId = _sessionId });
+                new { sessionId = WireSessionId });
 
             if (!response.IsError && response.Result is { } r)
             {

@@ -12,12 +12,13 @@ namespace BeagleTerm.PowerShell;
 internal sealed class BridgeFileContext
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
-    private readonly string _sessionId;
+    /// <summary>Lazily resolved — see BridgeEnvContext for why this cannot be a captured value.</summary>
+    private readonly Func<string> _sessionId;
     private readonly JsonSerializerOptions _jsonOptions;
 
     public BridgeFileContext(
         Func<CancellationToken, Task<ISessionBridge>> getBridge,
-        string sessionId,
+        Func<string> sessionId,
         JsonSerializerOptions jsonOptions)
     {
         _getBridge = getBridge;
@@ -124,7 +125,7 @@ internal sealed class BridgeFileContext
         {
             var bridge = await _getBridge(default);
             var response = await bridge.SendRequestAsync("ps.getChildren",
-                new { sessionId = _sessionId, path = directoryPath });
+                new { sessionId = _sessionId(), path = directoryPath });
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("children", out var childrenEl)

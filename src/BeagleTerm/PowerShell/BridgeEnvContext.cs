@@ -10,11 +10,16 @@ namespace BeagleTerm.PowerShell;
 internal sealed class BridgeEnvContext
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
-    private readonly string _sessionId;
+    /// <summary>
+    /// Resolved lazily: the canonical session-manager id is assigned to the owning context AFTER
+    /// construction, and capturing the value here would pin the pre-convergence id — which
+    /// addresses a different runspace, so env vars set in the terminal would not be visible.
+    /// </summary>
+    private readonly Func<string> _sessionId;
 
     public BridgeEnvContext(
         Func<CancellationToken, Task<ISessionBridge>> getBridge,
-        string sessionId)
+        Func<string> sessionId)
     {
         _getBridge = getBridge;
         _sessionId = sessionId;
@@ -31,7 +36,7 @@ internal sealed class BridgeEnvContext
         {
             var bridge = await _getBridge(default);
             var response = await bridge.SendRequestAsync("ps.getEnvVars",
-                new { sessionId = _sessionId });
+                new { sessionId = _sessionId() });
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("variables", out var varsEl)
@@ -64,7 +69,7 @@ internal sealed class BridgeEnvContext
         {
             var bridge = await _getBridge(default);
             var response = await bridge.SendRequestAsync("ps.setEnvVar",
-                new { sessionId = _sessionId, name, value });
+                new { sessionId = _sessionId(), name, value });
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("success", out var successEl))
@@ -91,7 +96,7 @@ internal sealed class BridgeEnvContext
         {
             var bridge = await _getBridge(default);
             var response = await bridge.SendRequestAsync("ps.deleteEnvVar",
-                new { sessionId = _sessionId, name });
+                new { sessionId = _sessionId(), name });
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("success", out var successEl))
