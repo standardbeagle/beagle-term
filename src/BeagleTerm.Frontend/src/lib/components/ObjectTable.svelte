@@ -7,6 +7,9 @@
   import { transferStore, formatBytes as transferFormatBytes, calculateSpeed, formatSpeed } from '$lib/stores/transfer.svelte';
   import type { TransferEntry } from '$lib/stores/transfer.svelte';
   import { isTransferEligible } from '$lib/utils/source';
+  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+
+  const overlayManager = getOverlayManager();
 
   interface Props {
     objects: ObjectData[];
@@ -118,7 +121,13 @@
         if (resolved) navigator.clipboard.writeText(resolved);
         break;
       case 'edit':
-        if (resolved) send('file:edit', { path: resolved });
+        // Opens the editor overlay directly. This used to send `file:edit`, which no handler has
+        // ever registered — the action silently did nothing. Routed through the overlay manager so
+        // it lands in the same state `/edit` uses, rather than becoming a third way in.
+        if (resolved) {
+          const overlay = overlayManager.activeOverlay;
+          if (overlay) overlayManager.openEditor(overlay, resolved);
+        }
         break;
       case 'download':
         requestDownload(obj);

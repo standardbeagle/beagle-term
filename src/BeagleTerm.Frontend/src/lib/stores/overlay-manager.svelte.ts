@@ -60,6 +60,9 @@ export interface OverlayManager {
   /** Close the viewer overlay. */
   closeViewer(overlay: DesktopOverlayState): void;
 
+  /** Open the file editor for a file path. */
+  openEditor(overlay: DesktopOverlayState, filePath: string): void;
+
   /** Open a viewer for a file path. */
   openViewer(overlay: DesktopOverlayState, filePath: string): void;
 
@@ -150,6 +153,21 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     tick().then(() => overlay.terminalRef?.focusInput());
   }
 
+  /**
+   * Open the file editor on `filePath`, discarding a stale buffer if it belongs to another file.
+   *
+   * The counterpart to openViewer, and the entry point `/edit` already reaches through
+   * handlePtyRequest. It exists because ObjectTable's "Edit" action had no way in: it sent a
+   * `file:edit` message that no handler has ever registered, so the action silently did nothing.
+   */
+  function openEditor(overlay: DesktopOverlayState, filePath: string): void {
+    if (overlay.editingFilePath !== filePath) {
+      overlay.editorContent = null;
+      overlay.editorDirty = false;
+    }
+    overlay.editingFilePath = filePath;
+  }
+
   function openViewer(overlay: DesktopOverlayState, filePath: string): void {
     if (overlay.viewerFilePath !== filePath) {
       overlay.viewerCache = null;
@@ -174,6 +192,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     handlePtyRequest,
     closeEditor,
     closeViewer,
+    openEditor,
     openViewer,
     releaseIframe,
     updateEditorBuffer

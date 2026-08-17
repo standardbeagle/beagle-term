@@ -1,4 +1,6 @@
 import { send, on } from '$lib/stores/messages';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import type { NotificationSeverity } from '$lib/types/notification-types';
 import type { PluginAPI } from './types';
 
 /**
@@ -29,7 +31,18 @@ export function createPluginAPI(pluginName: string): PluginAPI {
     },
 
     showNotification(severity: string, title: string, message: string) {
-      send('notification:show', { severity, title, message });
+      // Shown locally. This used to `send('notification:show', ...)`, which no handler has ever
+      // registered — a plugin's notifications went nowhere, silently. A round trip was never
+      // needed either: the toast is frontend state, so asking the backend to ask the frontend to
+      // render it added a hop and a failure mode for nothing.
+      //
+      // Unknown severities fall back to 'info' rather than being dropped: a plugin is third-party
+      // input, and losing the message is worse than showing it with the wrong colour.
+      const allowed: NotificationSeverity[] = ['info', 'success', 'warning', 'error', 'inputRequired'];
+      const resolved = (allowed as string[]).includes(severity)
+        ? (severity as NotificationSeverity)
+        : 'info';
+      notificationStore.showToast(title, message, resolved);
     }
   };
 }
