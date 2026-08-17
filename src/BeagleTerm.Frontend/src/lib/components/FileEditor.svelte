@@ -8,7 +8,6 @@
   import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
   import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
   import { send, on } from '$lib/stores/messages';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { editorThemeFor } from '$lib/theme/codemirror-theme';
 
@@ -26,7 +25,6 @@
   interface Props {
     filePath: string;
     cwd?: string;
-    sessionManagerId?: string;
     sessionId?: string | null;
     savedContent?: string | null;
     savedDirty?: boolean;
@@ -35,7 +33,7 @@
     onBufferChange?: (content: string, dirty: boolean) => void;
   }
 
-  let { filePath, cwd, sessionManagerId, sessionId, savedContent, savedDirty, onClose, onSave, onBufferChange }: Props = $props();
+  let { filePath, cwd, sessionId, savedContent, savedDirty, onClose, onSave, onBufferChange }: Props = $props();
 
   let editorContainer: HTMLDivElement;
   let editorView: EditorView | null = $state(null);
@@ -213,11 +211,15 @@
       }
     });
 
-    // Request file content (pass sessionManagerId for remote path resolution)
-    const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
-    const sourceKind = sm?.connectionKind;
-    const wslDistro = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
-    send('file:read', { path: filePath, cwd, requestId, sourceKind, wslDistro, sessionId: sessionId ?? undefined });
+    // The session id is the whole address. Reading a file must not depend on WHICH kind of
+    // session it is — FileMessageHandler resolves the context from sessionId and the channel
+    // implementation differs beneath a common interface.
+    //
+    // This used to also send `sourceKind` and `wslDistro`, neither of which the backend reads.
+    // `wslDistro` was the tell that the abstraction had stopped holding: it was derived by
+    // stripping the scheme off ANY connection uri, so an SSH session passed `user@host` in a
+    // field named for WSL. A transport's identity does not belong in the editor.
+    send('file:read', { path: filePath, cwd, requestId, sessionId: sessionId ?? undefined });
 
     // Timeout after 10 seconds
     setTimeout(() => {
@@ -258,11 +260,8 @@
       }
     });
 
-    // Request file write (pass sessionManagerId for remote path resolution)
-    const writeSm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
-    const writeSourceKind = writeSm?.connectionKind;
-    const writeWslDistro = writeSm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
-    send('file:write', { path: filePath, cwd, content, requestId, sourceKind: writeSourceKind, wslDistro: writeWslDistro, sessionId: sessionId ?? undefined });
+    // Same as the read above: the session id addresses the file, nothing else. See that comment.
+    send('file:write', { path: filePath, cwd, content, requestId, sessionId: sessionId ?? undefined });
 
     // Timeout after 10 seconds
     setTimeout(() => {

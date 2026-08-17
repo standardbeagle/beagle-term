@@ -260,7 +260,6 @@
     <FileEditor
       filePath={overlay.editingFilePath}
       cwd={activeCwd}
-      sessionManagerId={activeSessionManagerId}
       sessionId={desktopStore.activeSessionId}
       savedContent={overlay.editorContent}
       savedDirty={overlay.editorDirty}
