@@ -213,7 +213,13 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command} cwd={_cwd}");
             var response = await bridge.SendRequestAsync("ps.execute",
-                new { sessionId = WireSessionId, command, cwd = _cwd }, cancellationToken);
+                // No cwd. The server applies a client-sent cwd via SyncCwdFromClient ->
+                // SetCurrentDirectory, so sending one MOVES the session. That was harmless while
+                // ps.* addressed its own phantom runspace; now that both families share one
+                // runspace it would relocate the user's real session to whatever this cache last
+                // saw — and the cache is only fed by ps.complete, which the terminal's sm:exec
+                // path never fires. The runspace already knows where it is.
+                new { sessionId = WireSessionId, command }, cancellationToken);
             DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] ps.execute response: error={response.IsError}");
 
             if (response.IsError)
@@ -299,6 +305,24 @@ public sealed class BridgeSessionContext : ISessionContext
         return null;
     }
 
+    /// <summary>
+    /// Last cwd this context happened to observe. A SNAPSHOT, not the session's current directory.
+    ///
+    /// <para>
+    /// It is seeded by the environment fetch and refreshed only by <c>ps.complete</c> — which the
+    /// terminal's <c>sm:exec</c> path never emits — so for any session the user actually types in
+    /// it holds wherever they were when the value was last captured, and goes stale on the next
+    /// <c>cd</c>. It starts life as the literal <c>"~"</c>, which is not a path at all.
+    /// </para>
+    /// <para>
+    /// For an authoritative answer ask the session: <c>SessionCwd.ResolveAsync</c>, which reads
+    /// <c>sm.get-env</c> and resolves aliases in the host's own dialect. Callers that pass this
+    /// value to a process, a git invocation, or a PTY's start directory are relying on the
+    /// snapshot being fresh, and several currently do. Migrating them is outstanding work; this
+    /// summary exists so the assumption is visible at every call site rather than implied by the
+    /// method's name.
+    /// </para>
+    /// </summary>
     public string GetCurrentDirectory() => _cwd;
 
     public IReadOnlyList<HistoryEntry> GetHistory()

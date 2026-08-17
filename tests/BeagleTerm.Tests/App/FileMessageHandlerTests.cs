@@ -9,7 +9,7 @@ namespace BeagleTerm.Tests.App;
 
 /// <summary>
 /// Unit tests for FileMessageHandler file:read and file:write via session context.
-/// OS-level handlers (openInExplorer, open, openTerminal) are not tested here
+/// The local-only OS handlers (openInExplorer, open, openTerminal) have been removed;
 /// since they launch external processes.
 /// </summary>
 public class FileMessageHandlerTests : IDisposable
@@ -64,9 +64,19 @@ public class FileMessageHandlerTests : IDisposable
     {
         Assert.True(_routes.ContainsKey("file:read"));
         Assert.True(_routes.ContainsKey("file:write"));
-        Assert.True(_routes.ContainsKey("file:open"));
-        Assert.True(_routes.ContainsKey("file:openInExplorer"));
-        Assert.True(_routes.ContainsKey("file:openTerminal"));
+    }
+
+    [Fact]
+    public void LocalOnlyOsHandlers_AreNotRegistered()
+    {
+        // file:open / file:openInExplorer / file:openTerminal were registered but never sent, and
+        // each took a raw path with no sessionId and acted on the GUI's machine — so the first
+        // caller from a remote file tree would have opened explorer.exe on a path that only
+        // exists on the session host. Asserting their ABSENCE keeps them from drifting back in
+        // without going through the session like every other file operation here.
+        Assert.False(_routes.ContainsKey("file:open"));
+        Assert.False(_routes.ContainsKey("file:openInExplorer"));
+        Assert.False(_routes.ContainsKey("file:openTerminal"));
     }
 
     // ---- file:read ----
