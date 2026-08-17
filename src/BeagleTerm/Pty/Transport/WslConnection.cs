@@ -348,9 +348,15 @@ internal sealed class WslConnection : RemoteConnectionBase
             localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(targetRid, useFd);
         }
 
-        // Check if deploy is needed
+        // One judge for both transports — see ServerDeployment.Evaluate.
         var remoteHash = useFd ? probe.VersionFd : probe.VersionSc;
-        var needsDeploy = embeddedDir is not null && localHash is not null && remoteHash != localHash;
+        var decision = Utilities.ServerDeployment.Evaluate(
+            embeddedDir, localHash, remoteHash, probe.SocketRunning);
+        var needsDeploy = decision.NeedsDeploy;
+        DiagnosticLog.Log($"WSL deploy decision — needsDeploy={decision.NeedsDeploy} " +
+            $"needsDaemonStart={decision.NeedsDaemonStart} " +
+            $"local={localHash?[..Math.Min(8, localHash.Length)]} " +
+            $"remote={remoteHash?[..Math.Min(8, remoteHash.Length)]}");
 
         // If no embedded dir and no remote binary/socket, fail
         if (embeddedDir is null && !probe.BinaryExists && !probe.SocketRunning)
@@ -362,9 +368,9 @@ internal sealed class WslConnection : RemoteConnectionBase
                 "Run scripts/build.sh && scripts/deploy.sh first.");
         }
 
-        var needsDaemonStart = !probe.SocketRunning || needsDeploy;
+        var needsDaemonStart = decision.NeedsDaemonStart;
 
-        if (!needsDeploy && !needsDaemonStart)
+        if (decision.IsNoOp)
         {
             DiagnosticLog.Log("WSL probe: no deploy needed, daemon running");
             return; // 1 call total

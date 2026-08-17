@@ -11,6 +11,49 @@ RIDS=(linux-x64 win-x64 osx-x64 osx-arm64)
 # Session server only targets Unix platforms (runs inside WSL/SSH remotes)
 SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 
+# Content hash of a deployed payload, written to the .hash sidecar that stale-server
+# detection compares against.
+#
+# This hashes the WHOLE payload. It used to hash BeagleTerm.SessionServer.dll alone — one file
+# out of 109 in the FD layout and 296 in the SC one — so a release changing only Core.dll,
+# Services.dll, Capabilities.dll, the embedded PsBash module or a dependency shipped an
+# unchanged hash, and every remote host kept running the old server forever with nothing to
+# show for it. The proof was in the artifacts: linux-x64.hash and linux-x64-fd.hash came out
+# byte-identical across a 139MB and a 60MB payload.
+#
+# The manifest format is a CONTRACT shared with ServerVersionHash.ComputeDirectory in C#, which
+# produces this same value when no sidecar exists. It is sha256sum's own output for every file,
+# sorted by relative path under LC_ALL=C, hashed again. ServerVersionHashShellParityTests runs
+# this function against the C# one so the two cannot drift apart unnoticed.
+# *.pdb is excluded because deploy deletes pdbs on the remote.
+# The manifest line is built explicitly rather than by echoing sha256sum's own output: GNU
+# coreutils prints "<hash>  <file>" in text mode but "<hash> *<file>" in binary mode, and the
+# Git-for-Windows build defaults to binary. Depending on that default would make the SAME payload
+# hash differently on a Windows publish than on a Linux one — every host redeploying whenever the
+# release machine changed. Only the hash field is taken, and the separator is written here.
+payload_hash() {
+    local dir="$1"
+    ( cd "$dir" && find . -type f ! -name '*.pdb' -printf '%P\n' \
+        | LC_ALL=C sort \
+        | while IFS= read -r f; do
+              printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"
+          done ) \
+      | sha256sum | cut -d' ' -f1
+}
+
+# Writes payload_hash for $1 into $2. A payload with no server DLL is a broken build for the FD
+# variant ($3 is the variant, $4 the FD variant name) — shipping it without a usable hash is how
+# redeploy-on-change gets silently defeated.
+write_payload_hash() {
+    local dir="$1" out="$2" variant="$3" fd_variant="$4"
+    if [ -f "$dir/BeagleTerm.SessionServer.dll" ]; then
+        payload_hash "$dir" > "$out"
+    elif [ "$variant" = "$fd_variant" ]; then
+        echo "ERROR: $dir/BeagleTerm.SessionServer.dll missing — refusing to ship an FD session-server tarball with no hash." >&2
+        exit 1
+    fi
+}
+
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend
@@ -146,15 +189,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         if [ -d "$top_path" ]; then
             echo "  Creating $variant.tar.gz + .hash (top-level)"
             tar czf "$top_path.tar.gz" -C "$top_path" .
-            dll="$top_path/BeagleTerm.SessionServer.dll"
-            if [ -f "$dll" ]; then
-                sha256sum "$dll" | cut -d' ' -f1 > "$top_path.hash"
-            elif [ "$variant" = "$server_rid-fd" ]; then
-                # The FD tarball is what stale-binary detection hashes; shipping it without a
-                # .hash silently defeats redeploy-on-change. A missing DLL is a build failure.
-                echo "ERROR: $dll missing — refusing to ship an FD session-server tarball with no hash." >&2
-                exit 1
-            fi
+            write_payload_hash "$top_path" "$top_path.hash" "$variant" "$server_rid-fd"
         fi
 
         # Embedded in each app dir
@@ -163,13 +198,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
             if [ -d "$embed_path" ]; then
                 echo "  Creating $variant.tar.gz + .hash ($rid)"
                 tar czf "$embed_path.tar.gz" -C "$embed_path" .
-                dll="$embed_path/BeagleTerm.SessionServer.dll"
-                if [ -f "$dll" ]; then
-                    sha256sum "$dll" | cut -d' ' -f1 > "$embed_path.hash"
-                elif [ "$variant" = "$server_rid-fd" ]; then
-                    echo "ERROR: $dll missing — refusing to ship an FD session-server tarball with no hash." >&2
-                    exit 1
-                fi
+                write_payload_hash "$embed_path" "$embed_path.hash" "$variant" "$server_rid-fd"
             fi
         done
     done

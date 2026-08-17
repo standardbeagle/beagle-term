@@ -129,12 +129,50 @@ public static class ServerDeployment
 
     /// <summary>
     /// Computes a version hash at runtime when no pre-built .hash file exists.
+    /// Hashes the whole payload, matching what <c>scripts/build.sh</c> writes into the sidecar —
+    /// see <see cref="ServerVersionHash.ComputeDirectory"/> for why one DLL was not enough.
     /// </summary>
     public static string? ComputeHashFallback(string rid, bool fd)
     {
         var dir = FindEmbeddedServerDir(rid, fd);
-        if (dir is null) return null;
-        var dll = Path.Combine(dir, "BeagleTerm.SessionServer.dll");
-        return File.Exists(dll) ? ServerVersionHash.Compute(dll) : null;
+        return dir is null ? null : ServerVersionHash.ComputeDirectory(dir);
     }
+
+    /// <summary>
+    /// Whether a connect must redeploy the payload, and whether it must (re)start the daemon.
+    ///
+    /// <para>
+    /// Both transports asked this question with the same three lines copied into each. That is
+    /// the duplication <c>.claude/rules/single-source-of-truth.md</c> is about, and it is
+    /// load-bearing here: this decision is the entire remote-upgrade mechanism, and a fix
+    /// applied to one copy would leave the other host type running stale servers.
+    /// </para>
+    /// </summary>
+    /// <param name="embeddedDir">Chosen payload directory, or null when nothing is embedded.</param>
+    /// <param name="localHash">Hash of that payload, or null when it could not be computed.</param>
+    /// <param name="remoteHash">Hash the remote recorded at its last deploy, or null when none.</param>
+    /// <param name="socketRunning">Whether the remote daemon's socket is currently live.</param>
+    public static DeploymentDecision Evaluate(
+        string? embeddedDir, string? localHash, string? remoteHash, bool socketRunning)
+    {
+        // Never redeploy on a null local hash: "cannot tell" is not "is stale". Doing so would
+        // reinstall on every connect for any build that failed to produce a hash.
+        var needsDeploy = embeddedDir is not null
+            && localHash is not null
+            && remoteHash != localHash;
+
+        // A redeploy replaces the binary the running daemon was started from, so the daemon has
+        // to come back on the new one. Deploying without restarting is the failure that looks
+        // like a successful upgrade: new files on disk, old code still serving.
+        return new DeploymentDecision(needsDeploy, !socketRunning || needsDeploy);
+    }
+}
+
+/// <summary>Outcome of <see cref="ServerDeployment.Evaluate"/>.</summary>
+/// <param name="NeedsDeploy">Upload and extract the payload.</param>
+/// <param name="NeedsDaemonStart">Start the daemon (it is down, or the payload just changed).</param>
+public readonly record struct DeploymentDecision(bool NeedsDeploy, bool NeedsDaemonStart)
+{
+    /// <summary>True when the connect can attach to what is already running, doing nothing else.</summary>
+    public bool IsNoOp => !NeedsDeploy && !NeedsDaemonStart;
 }

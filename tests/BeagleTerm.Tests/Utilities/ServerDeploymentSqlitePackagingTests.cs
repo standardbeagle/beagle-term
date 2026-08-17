@@ -177,17 +177,28 @@ public sealed class ServerDeploymentSqlitePackagingTests
         finally { CleanupRid(rid); }
     }
 
+    /// <summary>
+    /// With no shipped sidecar the fallback hashes the whole payload directory, not the server
+    /// DLL. It asserted the single-DLL hash before, which is the behaviour that let a release
+    /// changing only Core/Services/Capabilities ship an unchanged version and leave every remote
+    /// host on the old server — see <see cref="ServerVersionHash.ComputeDirectory"/>.
+    /// </summary>
     [Fact]
-    public void ResolveLocalVersionHash_ComputesFromDll_WhenNoHashFileShipped()
+    public void ResolveLocalVersionHash_HashesTheWholePayload_WhenNoHashFileShipped()
     {
         var rid = NewRid();
         byte[] dllBytes = [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x33];
         CreateEmbeddedLayout(rid, frameworkDependent: false, dllBytes, hashFileContent: null);
         try
         {
+            var dir = ServerDeployment.FindEmbeddedServerDir(rid);
+            Assert.NotNull(dir);
+
             var resolved = ServerDeployment.ResolveLocalVersionHash(rid, frameworkDependent: false);
 
-            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(dllBytes)), resolved);
+            Assert.Equal(ServerVersionHash.ComputeDirectory(dir!), resolved);
+            // Explicitly NOT the server DLL's own hash — that is the regression.
+            Assert.NotEqual(Convert.ToHexStringLower(SHA256.HashData(dllBytes)), resolved);
         }
         finally { CleanupRid(rid); }
     }

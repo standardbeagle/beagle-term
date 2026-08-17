@@ -37,7 +37,20 @@ internal static class DiagnosticLog
         Directory.CreateDirectory(dir);
         LogPath = Path.Combine(dir, "debug.log");
 
-        // Truncate on startup so we only see the current session
+        // Roll the previous run aside instead of truncating it.
+        //
+        // The truncate-on-startup it replaced destroyed the evidence for the failure you had just
+        // hit: the natural response to a broken session is to restart the app, and restarting is
+        // what erased the log. Twice in one debugging session the only record of a reported bug
+        // was already gone by the time anyone looked. One generation back is enough — the failing
+        // run is almost always the one before the restart — and it costs one file.
+        try
+        {
+            if (File.Exists(LogPath))
+                File.Move(LogPath, Path.Combine(dir, "debug.prev.log"), overwrite: true);
+        }
+        catch { /* best effort — a locked previous log must not stop the app starting */ }
+
         try { File.WriteAllText(LogPath, $"=== BeagleTerm started {DateTime.UtcNow:O} ==={Environment.NewLine}"); }
         catch { /* best effort */ }
 
