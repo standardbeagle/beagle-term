@@ -1,3 +1,5 @@
+using BeagleTerm.Sessions;
+
 namespace BeagleTerm.Acp;
 
 /// <summary>
@@ -17,8 +19,17 @@ public sealed record AcpCreateRequest
     public string? CorrelationId { get; init; }
     /// <summary>Agent CLI as typed after <c>/acp</c>; null uses the configured default.</summary>
     public string? Command { get; init; }
-    /// <summary>Working directory ON THE HOST THAT RUNS THE AGENT. Resolved by the channel.</summary>
-    public string? Cwd { get; init; }
+    /// <summary>
+    /// The session this agent belongs to. Its cwd, environment and host all follow from here and
+    /// are resolved by whoever runs the agent — see <see cref="SessionScope"/> for why the
+    /// request names a session rather than carrying a resolved directory.
+    /// <para>
+    /// To start an agent somewhere other than the session's own directory, pass a derived scope
+    /// (<see cref="SessionScope.DeriveAt"/>) rather than looking for a cwd parameter: an
+    /// override is a side session, not a field.
+    /// </para>
+    /// </summary>
+    public required SessionScope Scope { get; init; }
     public string? InitialPrompt { get; init; }
 }
 

@@ -272,6 +272,14 @@ internal sealed class TerminalExecutionHandler : IMessageHandler, IDisposable
             ? pidElement.GetString()
             : null;
 
+        // The id the GUI knows this session by. Registered as an alias below so anything that
+        // names the session manager — every SessionScope, among others — resolves to this
+        // session's context. Remote sessions already converge the two ids; local did not, which
+        // is why a scope naming a local session used to resolve to nothing.
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smElement)
+            ? smElement.GetString()
+            : null;
+
         // Wait for the local bridge to finish initializing (races with startup).
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         bool available;
@@ -299,7 +307,7 @@ internal sealed class TerminalExecutionHandler : IMessageHandler, IDisposable
         var session = _sessionManager.CreateSession(name);
 
         // All local sessions are routed through the local SessionServer bridge.
-        _sessionContextManager.RegisterLocalBridgeSession(session.Id);
+        _sessionContextManager.RegisterLocalBridgeSession(session.Id, sessionManagerId);
 
         _sender.Send("session:created", new { sessionId = session.Id, name = session.Name, processId });
     }

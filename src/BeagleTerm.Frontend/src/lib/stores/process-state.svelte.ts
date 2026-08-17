@@ -44,7 +44,11 @@ export function createProcessState(ctx: DesktopContext) {
       // converges proc.sessionId and proc.sessionManagerId on remote channels.
       send('workspace:openTab', { host: sm.connectionUri, processId: resolvedProcessId, sessionManagerId });
     } else {
-      send('createSession', { name: 'PowerShell', processId: resolvedProcessId });
+      // sessionManagerId travels here for the same reason workspace:openTab carries it above:
+      // the backend registers the session's context under this id too, so anything that names
+      // the session manager (a SessionScope, for one) resolves to this session rather than
+      // missing and falling back to some other session's directory.
+      send('createSession', { name: 'PowerShell', processId: resolvedProcessId, sessionManagerId });
     }
 
     const hostname = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');

@@ -14,6 +14,10 @@
 'use strict';
 
 let sessionCounter = 0;
+// cwd as the client declared it in session/new. Echoed back on prompt so a test can assert the
+// agent was started where the user actually is — an agent's cwd selects which project config it
+// loads, and a wrong one fails silently (the agent just answers about the wrong directory).
+let sessionCwd = null;
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -50,17 +54,24 @@ function handle(msg) {
       break;
     case 'session/new':
       sessionCounter += 1;
+      sessionCwd = (params && params.cwd) || null;
       reply(id, { sessionId: 'acp-mock-' + sessionCounter });
       break;
     case 'session/prompt': {
       const sessionId = params && params.sessionId;
       const text = promptText(params);
+      // `/cwd` is a test probe, not part of ACP: it reports the cwd the client declared in
+      // session/new alongside the process's real working directory. A separate keyword rather
+      // than appending to every echo, so existing "Echo: ..." assertions keep working.
+      const body = text.trim() === '/cwd'
+        ? 'CWD: ' + (sessionCwd === null ? '<none>' : sessionCwd) + ' PROC: ' + process.cwd()
+        : 'Echo: ' + text;
       // Stream one assistant chunk (agent_message_chunk), then end the turn.
       notify('session/update', {
         sessionId,
         update: {
           sessionUpdate: 'agent_message_chunk',
-          content: { text: 'Echo: ' + text },
+          content: { text: body },
         },
       });
       reply(id, { stopReason: 'end_turn' });

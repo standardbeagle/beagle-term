@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState,
+  runCommand,
   textarea,
   acpChat,
   acpChatCloseBtn,
@@ -131,6 +132,35 @@ test.describe('/acp command', () => {
 
     // The header still names the agent that failed, so the user can see which one it was.
     await expect(acpChatHeader(page)).toContainText('beagle-no-such-acp-agent');
+  });
+
+  // An agent must start where the user is. `/acp` sent no cwd at all, so the backend fell back
+  // to a default PowerShell session that no `cd` had ever touched — the agent always started in
+  // the GUI's home directory and loaded that directory's project config, while running the same
+  // CLI directly as a PTY (which inherits the session's cwd) worked fine. Cosmetically invisible
+  // and only observable from the agent's own answer, which is why it needs an E2E.
+  test('the agent starts in the session cwd, not the home directory', async ({ localPage: page }) => {
+    // A directory that is definitely not $HOME, created and entered through the session itself.
+    const marker = `beagle-acp-cwd-${Date.now()}`;
+    await runCommand(page, `New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) '${marker}') | Out-Null`);
+    await runCommand(page, `Set-Location (Join-Path ([IO.Path]::GetTempPath()) '${marker}')`);
+
+    await openAcp(page);
+
+    // `/cwd` is the mock's probe: it reports the cwd the client declared in session/new plus the
+    // agent process's real working directory. Both must land in the directory just entered.
+    await acpChatInput(page).fill('/cwd');
+    await acpChatInput(page).press('Enter');
+
+    await expect(
+      acpChatMessages(page),
+      'the agent did not answer the cwd probe'
+    ).toContainText(/CWD:/, { timeout: 30_000 });
+
+    await expect(
+      acpChatMessages(page),
+      'the agent was started somewhere other than the session cwd (regression: it used $HOME)'
+    ).toContainText(new RegExp(marker));
   });
 
   test('close ACP panel returns to terminal', async ({ localPage: page }) => {

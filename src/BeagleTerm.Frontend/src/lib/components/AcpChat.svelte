@@ -15,13 +15,21 @@
      */
     command?: string;
     initialPrompt?: string;
+    /**
+     * OPTIONAL override that starts the agent somewhere other than its session's own directory.
+     * Leave unset for the normal case: the backend resolves the working directory from
+     * `sessionManagerId` (see SessionScope), because only the host running the agent knows
+     * where a session actually is — a GUI-side path is meaningless on an SSH or WSL host.
+     * Setting this derives a side session rather than moving the parent.
+     */
+    cwd?: string;
     sessionManagerId?: string;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, command, initialPrompt, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, command, initialPrompt, cwd, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -220,7 +228,7 @@
     });
 
     if (!sess.sessionId) {
-      send('acp:create', { command, initialPrompt, correlationId: sess.correlationId, sessionManagerId });
+      send('acp:create', { command, initialPrompt, cwd, correlationId: sess.correlationId, sessionManagerId });
     }
 
     return () => {

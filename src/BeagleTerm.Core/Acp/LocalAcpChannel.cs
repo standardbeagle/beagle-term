@@ -1,3 +1,5 @@
+using BeagleTerm.Sessions;
+
 namespace BeagleTerm.Acp;
 
 /// <summary>
@@ -17,21 +19,28 @@ namespace BeagleTerm.Acp;
 public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 {
     private readonly AcpService _service;
-    private readonly Func<string?>? _cwdProvider;
+    private readonly Func<SessionScope, CancellationToken, Task<string?>>? _resolveCwd;
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _tracker = new();
     private int _disposed;
 
     public event Action<AcpChannelEvent>? Event;
 
     /// <param name="service">Owns the agent processes and the ACP protocol.</param>
-    /// <param name="cwdProvider">
-    /// Supplies the working directory when a request does not carry one — the shell's current
-    /// directory on this host. Optional; falls back to the process cwd.
+    /// <param name="resolveCwd">
+    /// Turns a <see cref="SessionScope"/> into a directory ON THIS HOST. This is the channel's
+    /// one job beyond adapting events: only the host running the agent can say where a session
+    /// is. Returning null means the session could not be resolved, and the request fails rather
+    /// than starting the agent in an arbitrary directory.
+    /// <para>
+    /// Optional only so tests can construct a channel that never creates a session. A null
+    /// resolver with a real request is a configuration error, not a cue to guess.
+    /// </para>
     /// </param>
-    public LocalAcpChannel(AcpService service, Func<string?>? cwdProvider = null)
+    public LocalAcpChannel(
+        AcpService service, Func<SessionScope, CancellationToken, Task<string?>>? resolveCwd = null)
     {
         _service = service;
-        _cwdProvider = cwdProvider;
+        _resolveCwd = resolveCwd;
 
         // Through the tracker, not bare `+=`: AcpService outlives this channel (the handler
         // rebuilds channels on reconnect), so an unpaired subscription would double-forward
@@ -69,12 +78,14 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         if (request.CorrelationId is { } cid)
             _correlationIds[request.SessionId] = cid;
 
-        var cwd = request.Cwd;
-        if (string.IsNullOrEmpty(cwd))
-        {
-            try { cwd = _cwdProvider?.Invoke(); } catch { /* non-critical */ }
-            cwd ??= Directory.GetCurrentDirectory();
-        }
+        // One resolution, no fallback chain. An agent started in the wrong directory answers
+        // confidently about the wrong project, so "could not resolve" must surface as an error
+        // the user sees rather than as this process's own cwd.
+        var cwd = (_resolveCwd is null
+                ? null
+                : await _resolveCwd(request.Scope, ct).ConfigureAwait(false))
+            ?? throw new InvalidOperationException(
+                $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
 
         try
         {

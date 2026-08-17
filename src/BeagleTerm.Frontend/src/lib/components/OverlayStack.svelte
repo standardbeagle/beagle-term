@@ -24,6 +24,13 @@
   const activeSmIsLocal = $derived(!activeSessionManager || activeSessionManager.connectionKind === 'local');
   const activeCwd = $derived(activeSmIsLocal ? activeSessionEnv?.cwd : (activeSessionManager?.cwd ?? activeSessionEnv?.cwd));
 
+  // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
+  // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
+  // live working directory — see SessionScope / SessionCwd. `cd` runs inside the session's
+  // runspace like any other command and the server re-reads the runspace's location afterwards,
+  // so the server already holds the only correct answer; a GUI copy could only go stale, and on
+  // a remote host would name a directory on the wrong machine.
+
   interface ConnectionSelection {
     kind: string;
     name: string;
@@ -53,6 +60,7 @@
   }: Props = $props();
 
   const overlayManager = getOverlayManager();
+
 
   // Doctor results by connectionKey — populated by workspace:doctor-result events
   let doctorResults = $state<Map<string, { stage: string; status: string; message: string; fix?: string; fixAction?: string }[]>>(new Map());

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Acp;
 using BeagleTerm.PowerShell;
+using BeagleTerm.Sessions;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
@@ -55,30 +56,15 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 
         _localChannel = new Lazy<IAcpChannel>(() =>
         {
-            // No cwd provider: the cwd is resolved per REQUEST from the session the command
-            // was issued in (see HandleCreateAsync), not once from a global default.
-            var channel = new LocalAcpChannel(_acpService);
+            // Resolved per REQUEST from the scope's own session — never once from a global
+            // default. SessionCwd is the only resolver; if it cannot answer, the channel fails
+            // the request instead of starting the agent somewhere arbitrary.
+            var channel = new LocalAcpChannel(
+                _acpService, (scope, ct) => SessionCwd.ResolveAsync(_contextManager, scope, ct));
             _tracker.Track(() => channel.Event += ForwardEvent,
                            () => channel.Event -= ForwardEvent);
             return channel;
         });
-    }
-
-    /// <summary>
-    /// Last-resort cwd when the request names no session, or that session has no context.
-    /// Only reached after <see cref="SessionCwd"/> has tried the real session.
-    /// </summary>
-    private string? DefaultCwdFallback()
-    {
-        try
-        {
-            var psSession = _sessionManager.GetOrCreateDefaultSession();
-            return psSession?.GetCurrentDirectory() ?? Directory.GetCurrentDirectory();
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     /// <summary>Channel events are already frontend-shaped; forward without inspection.</summary>
@@ -126,18 +112,20 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
 
+        // The agent belongs to the session the command was typed in. An explicit cwd is not a
+        // parameter alongside it — it derives a side session from it, so both cases resolve
+        // down one path. See SessionScope.
+        var scope = SessionScope.For(sessionManagerId ?? string.Empty);
+        if (payload.TryGetProperty("cwd", out var cw) && cw.GetString() is { Length: > 0 } explicitCwd)
+            scope = scope.DeriveAt(explicitCwd);
+
         var request = new AcpCreateRequest
         {
             SessionId = sessionId,
             CorrelationId = correlationId,
             Command = payload.TryGetProperty("command", out var c) ? c.GetString() : null,
             InitialPrompt = payload.TryGetProperty("initialPrompt", out var p) ? p.GetString() : null,
-            // Resolved HERE, from the session the command was typed in — an agent must start
-            // where the user is, not in whatever directory the default session happens to
-            // hold. The cwd also selects which project config the agent loads.
-            Cwd = payload.TryGetProperty("cwd", out var cw) && cw.GetString() is { Length: > 0 } explicitCwd
-                ? explicitCwd
-                : SessionCwd.Resolve(_contextManager, sessionManagerId, DefaultCwdFallback),
+            Scope = scope,
         };
 
         var channel = ResolveChannel(sessionManagerId);

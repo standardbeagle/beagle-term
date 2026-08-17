@@ -13,6 +13,20 @@ namespace BeagleTerm.PowerShell;
 public sealed class SessionContextManager : IDisposable
 {
     private readonly ConcurrentDictionary<string, BridgeSessionContext> _bridgeSessions = new();
+
+    /// <summary>
+    /// session-manager id -> the session id its context is registered under.
+    /// <para>
+    /// Two id-spaces name the same session. Remote sessions converge them on purpose
+    /// (<c>WorkspaceMessageHandler</c> registers under the sessionManagerId), but local sessions
+    /// register under the in-process <c>Session.Id</c> while every GUI message names the session
+    /// manager. So a lookup by sessionManagerId missed for local sessions and silently fell
+    /// through to whatever default the caller had — how <c>/acp</c> ended up in the home
+    /// directory. An alias, rather than a second registration, so the context has exactly one
+    /// owner and is disposed exactly once.
+    /// </para>
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _sessionManagerAliases = new();
     private readonly SessionManager _sessionManager;
     private readonly ISessionBridgeManager _workspaceBridgeManager;
     private readonly ISessionBridgeManager _wslBridgeManager;
@@ -84,7 +98,12 @@ public sealed class SessionContextManager : IDisposable
     /// Register a local session to be routed through the local SessionServer bridge.
     /// Only call this when the local bridge is available.
     /// </summary>
-    public void RegisterLocalBridgeSession(string sessionId)
+    /// <param name="sessionId">The in-process Session's id; also the wire session id.</param>
+    /// <param name="sessionManagerId">
+    /// The id the GUI knows this session by. Registered as an alias so a lookup by either id
+    /// finds the same context — see <see cref="_sessionManagerAliases"/>.
+    /// </param>
+    public void RegisterLocalBridgeSession(string sessionId, string? sessionManagerId = null)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -95,7 +114,18 @@ public sealed class SessionContextManager : IDisposable
         var config = new LocalTransportConfig();
         var context = new BridgeSessionContext(_localBridgeManager, config, sessionId);
         _bridgeSessions[sessionId] = context;
+
+        if (!string.IsNullOrEmpty(sessionManagerId) && sessionManagerId != sessionId)
+            _sessionManagerAliases[sessionManagerId] = sessionId;
     }
+
+    /// <summary>
+    /// Maps either id-space onto the key <see cref="_bridgeSessions"/> is actually keyed by.
+    /// </summary>
+    private string ResolveSessionKey(string id)
+        => _bridgeSessions.ContainsKey(id) ? id
+            : _sessionManagerAliases.TryGetValue(id, out var aliased) ? aliased
+            : id;
 
     /// <summary>
     /// Unregister a session (called on session close). Disposes the bridge context if present.
@@ -104,7 +134,14 @@ public sealed class SessionContextManager : IDisposable
     {
         ArgumentNullException.ThrowIfNull(sessionId);
 
-        if (_bridgeSessions.TryRemove(sessionId, out var context))
+        var key = ResolveSessionKey(sessionId);
+
+        // Drop every alias pointing at this context first, so a late lookup by session-manager id
+        // resolves to nothing rather than to a disposed context.
+        foreach (var alias in _sessionManagerAliases.Where(kv => kv.Value == key).Select(kv => kv.Key).ToList())
+            _sessionManagerAliases.TryRemove(alias, out _);
+
+        if (_bridgeSessions.TryRemove(key, out var context))
             context.Dispose();
     }
 
@@ -118,7 +155,7 @@ public sealed class SessionContextManager : IDisposable
         ArgumentNullException.ThrowIfNull(sessionId);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_bridgeSessions.TryGetValue(sessionId, out var remote))
+        if (_bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var remote))
             return remote;
 
         throw new InvalidOperationException(
@@ -134,7 +171,7 @@ public sealed class SessionContextManager : IDisposable
         ArgumentNullException.ThrowIfNull(sessionId);
         if (_disposed) return null;
 
-        return _bridgeSessions.TryGetValue(sessionId, out var remote) ? remote : null;
+        return _bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var remote) ? remote : null;
     }
 
     /// <summary>
@@ -146,7 +183,7 @@ public sealed class SessionContextManager : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (sessionId != null && _bridgeSessions.TryGetValue(sessionId, out var ctx))
+        if (sessionId != null && _bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var ctx))
             return ctx;
 
         return GetLocalContext();
@@ -186,7 +223,7 @@ public sealed class SessionContextManager : IDisposable
     public bool IsRegistered(string sessionId)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
-        return _bridgeSessions.ContainsKey(sessionId);
+        return _bridgeSessions.ContainsKey(ResolveSessionKey(sessionId));
     }
 
     /// <summary>
@@ -197,6 +234,7 @@ public sealed class SessionContextManager : IDisposable
         foreach (var context in _bridgeSessions.Values)
             context.Dispose();
         _bridgeSessions.Clear();
+        _sessionManagerAliases.Clear();
     }
 
     public void Dispose()
@@ -207,6 +245,7 @@ public sealed class SessionContextManager : IDisposable
         foreach (var context in _bridgeSessions.Values)
             context.Dispose();
         _bridgeSessions.Clear();
+        _sessionManagerAliases.Clear();
     }
 
     private ISessionBridgeManager ResolveBridgeManager(TransportConfig config)

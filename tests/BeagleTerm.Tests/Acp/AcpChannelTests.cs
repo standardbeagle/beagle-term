@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Acp;
+using BeagleTerm.Sessions;
 using Xunit;
 
 namespace BeagleTerm.Tests.Acp;
@@ -130,15 +131,36 @@ public class AcpChannelTests
     }
 
     [Fact]
-    public void AcpCreateRequest_RequiresOnlyASessionId()
+    public void AcpCreateRequest_CarriesTheSessionItRunsIn()
     {
-        // Command/cwd/prompt are all optional: the channel resolves cwd for the host that will
-        // actually run the agent, and a null command means "the configured default agent".
-        var request = new AcpCreateRequest { SessionId = "s1" };
-        Assert.Equal("s1", request.SessionId);
+        // A request names its session; it does not carry a resolved directory. Command/prompt
+        // stay optional (a null command means "the configured default agent"), but Scope is
+        // `required` so a caller cannot omit the one thing that says where the work happens.
+        var request = new AcpCreateRequest { SessionId = "agent-1", Scope = SessionScope.For("sm-7") };
+
+        Assert.Equal("agent-1", request.SessionId);
+        Assert.Equal("sm-7", request.Scope.SessionId);
         Assert.Null(request.Command);
-        Assert.Null(request.Cwd);
         Assert.Null(request.InitialPrompt);
+
+        // Plain scope = "the session exactly as it stands".
+        Assert.Null(request.Scope.Derivation);
+    }
+
+    [Fact]
+    public void SessionScope_OverrideIsADerivedSideSession_NotAMutation()
+    {
+        var parent = SessionScope.For("sm-7");
+        var derived = parent.DeriveAt("/srv/app");
+
+        // The derived scope stays anchored to its parent session, so the HOST is inherited —
+        // it is a side session, not a free-floating path.
+        Assert.Equal("sm-7", derived.SessionId);
+        Assert.Equal("/srv/app", derived.Derivation?.Cwd);
+
+        // ...and deriving one leaves the parent alone. An override that mutated the session
+        // would silently relocate every later command issued in it.
+        Assert.Null(parent.Derivation);
     }
 
     [Fact]

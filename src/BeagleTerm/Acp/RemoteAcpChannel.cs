@@ -77,9 +77,10 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
 
     public async Task CreateSessionAsync(AcpCreateRequest request, CancellationToken ct = default)
     {
-        // Resolve the cwd on the host that will run the agent — the GUI's cwd is meaningless
-        // there, and cwd selects which project config the agent loads.
-        var cwd = request.Cwd;
+        // Resolved against the REMOTE session this channel is bound to — the GUI's own cwd is
+        // meaningless on that host. A derived scope names a path the caller already knows to be
+        // remote; otherwise the session's own directory is the answer.
+        var cwd = request.Scope.Derivation?.Cwd;
         if (string.IsNullOrEmpty(cwd))
         {
             try { cwd = _context.GetCurrentDirectory(); } catch { /* non-critical */ }

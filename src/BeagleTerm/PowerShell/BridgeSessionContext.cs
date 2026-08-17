@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using BeagleTerm.App;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.PowerShell;
@@ -593,6 +594,61 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     public Task<JsonElement?> GetCopilotAuthStatusAsync(CancellationToken ct = default)
         => _aiContext.GetCopilotAuthStatusAsync(ct);
+
+    /// <summary>
+    /// Asks the session server for a session manager's CURRENT working directory.
+    ///
+    /// <para>
+    /// This is the authoritative read. <c>cd</c> is not intercepted anywhere: it runs as an
+    /// ordinary command inside the session's runspace, and the server re-reads the runspace's
+    /// own location after every execution (<c>SessionManagerInstance.RefreshCwd</c>). So the
+    /// runspace IS the state, and <c>sm.get-env</c> reports it.
+    /// </para>
+    /// <para>
+    /// Deliberately NOT <see cref="GetCurrentDirectory"/>: that returns this context's cached
+    /// <c>_cwd</c>, which belongs to a different session id-space (the env/PS session, not the
+    /// session manager the terminal executes in) and starts life as the placeholder <c>"~"</c>.
+    /// Reading it is how an agent ended up in the wrong directory.
+    /// </para>
+    /// </summary>
+    /// <param name="sessionManagerId">
+    /// The session manager's id — the same id the daemon keys its <c>sm.*</c> state by, and the
+    /// one the GUI knows sessions by.
+    /// </param>
+    public async Task<SessionLocation?> GetSessionLocationAsync(
+        string sessionManagerId, CancellationToken ct = default)
+    {
+        try
+        {
+            var bridge = await GetBridgeAsync(ct);
+            // Parameter is `sessionManagerId`, not `sessionId` — sm.get-env looks the manager up
+            // in the daemon's _sessionManagers map, which is keyed by exactly that id. Sending
+            // the wrong name returns "not found" rather than a validation error naming the field.
+            var response = await bridge.SendRequestAsync(
+                "sm.get-env", new { sessionManagerId }, ct);
+
+            if (response.IsError || response.Result is not { } result) return null;
+
+            // Platform, shell and home come back in the SAME response as cwd, so the path rules
+            // are always the session's own — never this process's. One round trip, no inference.
+            return new SessionLocation
+            {
+                Cwd = Str(result, "cwd"),
+                Home = Str(result, "home"),
+                Platform = Str(result, "platform"),
+                Shell = Str(result, "loginShell"),
+            };
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"GetSessionLocationAsync({sessionManagerId}) failed: {ex.Message}");
+            return null;
+        }
+
+        static string? Str(JsonElement el, string name)
+            => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                ? v.GetString() : null;
+    }
 
     /// <summary>Creates an ACP agent session on the remote host via the session bridge.</summary>
     public Task CreateAcpSessionAsync(
