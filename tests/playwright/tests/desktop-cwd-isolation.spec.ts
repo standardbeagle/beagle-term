@@ -79,9 +79,27 @@ function switchTo(page: Page, index: number) {
 }
 
 function statusBarCwd(page: Page) {
-  // cwd is part of the prompt now (CommandInput), scoped to the active desktop —
-  // it's per-desktop context, not global status.
+  // cwd is a property of the SESSION; this reads the prompt of whichever session is in the
+  // foreground of the active desktop (CommandInput), which is what a user sees.
   return page.locator('.desktop-content:not(.hidden) .command-input .prompt-cwd');
+}
+
+/**
+ * The prompt's UNCOLLAPSED cwd, from its title attribute.
+ *
+ * Comparisons must use this, never `textContent()`. The visible text collapses $HOME to `~`
+ * (CommandInput derives it from the session manager's own home), so the rendered string is an
+ * alias whose meaning depends on the session's OS, shell and home — `~` on a WSL session in its
+ * home and `~` on a local session in its home are equal as strings while naming different
+ * directories on different machines, and the same directory renders as `~` or as a full path
+ * depending only on which session is asking.
+ *
+ * Every ordering-dependent flake in this file traced back to comparing those aliases.
+ */
+async function rawCwd(page: Page): Promise<string> {
+  const value = await statusBarCwd(page).getAttribute('title');
+  expect(value, 'prompt must expose its uncollapsed cwd via title').toBeTruthy();
+  return value!;
 }
 
 // ── 1. Local ↔ Local CWD isolation ────────────────────────────────────────
@@ -92,18 +110,18 @@ test.describe('Local ↔ Local CWD isolation', () => {
 
     // Wait for the initial CWD to be visible
     await expect(cwd).toBeVisible({ timeout: 10_000 });
-    const initialCwd = await cwd.textContent();
+    const initialCwd = await rawCwd(page);
 
     // cd to TEMP in Desktop 1
     await runCommand(page, `cd ${PS_TEMP_DIR}`);
     await expect(cwd).toContainText(/(temp|Temp|TEMP|tmp)/i, { timeout: 10_000 });
-    const desk1Cwd = await cwd.textContent();
+    const desk1Cwd = await rawCwd(page);
 
     // Create Desktop 2 (local)
     await addLocalDesktop(page);
     // Desktop 2 is now active; its CWD should be the default (home/user dir), not TEMP
     await expect(cwd).toBeVisible({ timeout: 5_000 });
-    const desk2Cwd = await cwd.textContent();
+    const desk2Cwd = await rawCwd(page);
 
     // Desktop 2 CWD must differ from Desktop 1's post-cd CWD
     expect(desk2Cwd).not.toBe(desk1Cwd);
@@ -114,7 +132,7 @@ test.describe('Local ↔ Local CWD isolation', () => {
   test('cd in Desktop 2 does not change CWD shown for Desktop 1', async ({ localPage: page }) => {
     const cwd = statusBarCwd(page);
     await expect(cwd).toBeVisible({ timeout: 10_000 });
-    const desk1InitialCwd = await cwd.textContent();
+    const desk1InitialCwd = await rawCwd(page);
 
     // Create Desktop 2 and cd to TEMP there
     await addLocalDesktop(page);
@@ -124,7 +142,7 @@ test.describe('Local ↔ Local CWD isolation', () => {
     // Switch back to Desktop 1 — its CWD must be unchanged
     await switchTo(page, 0);
     await expect(cwd).toBeVisible({ timeout: 5_000 });
-    const desk1AfterCwd = await cwd.textContent();
+    const desk1AfterCwd = await rawCwd(page);
 
     expect(desk1AfterCwd).toBe(desk1InitialCwd);
     expect(desk1AfterCwd).not.toMatch(/(temp|Temp|TEMP|tmp)/i);
@@ -137,21 +155,21 @@ test.describe('Local ↔ Local CWD isolation', () => {
     // Desktop 1: cd to TEMP
     await runCommand(page, `cd ${PS_TEMP_DIR}`);
     await expect(cwd).toContainText(/(temp|Temp|TEMP|tmp)/i, { timeout: 10_000 });
-    const desk1Cwd = await cwd.textContent();
+    const desk1Cwd = await rawCwd(page);
 
     // Desktop 2: stay in home dir
     await addLocalDesktop(page);
-    const desk2Cwd = await cwd.textContent();
+    const desk2Cwd = await rawCwd(page);
 
     // Switch back and forth — CWDs must be stable
     await switchTo(page, 0);
-    expect(await cwd.textContent()).toBe(desk1Cwd);
+    expect(await rawCwd(page)).toBe(desk1Cwd);
 
     await switchTo(page, 1);
-    expect(await cwd.textContent()).toBe(desk2Cwd);
+    expect(await rawCwd(page)).toBe(desk2Cwd);
 
     await switchTo(page, 0);
-    expect(await cwd.textContent()).toBe(desk1Cwd);
+    expect(await rawCwd(page)).toBe(desk1Cwd);
   });
 });
 
@@ -184,17 +202,21 @@ test.describe('Local ↔ WSL CWD isolation', () => {
 
     // Open WSL Desktop 2
     await addWslDesktop(page, distro!);
-    const wslCwd = await cwd.textContent();
+    const wslCwd = await rawCwd(page);
 
     // WSL desktop starts in the WSL home dir — should NOT be a Windows TEMP path
     expect(wslCwd).not.toMatch(/(temp|Temp|TEMP|tmp)/i);
-    expect(wslCwd).toMatch(/^\//); // Unix-style path
+    // Unix-style absolute path. Sound against the RAW cwd: the WSL home is /home/<user>. Read
+    // off the rendered text this assertion failed on a perfectly healthy session, because the
+    // prompt collapses that same home to `~`.
+    expect(wslCwd).toMatch(/^\//);
+    expect(wslCwd).not.toMatch(/^[A-Za-z]:[\\/]/);
   });
 
   test('cd in WSL desktop does not affect local desktop CWD', async ({ localPage: page }) => {
     const cwd = statusBarCwd(page);
     await expect(cwd).toBeVisible({ timeout: 10_000 });
-    const localInitialCwd = await cwd.textContent();
+    const localInitialCwd = await rawCwd(page);
 
     // Open WSL Desktop 2 and cd to /tmp there
     await addWslDesktop(page, distro!);
@@ -204,6 +226,6 @@ test.describe('Local ↔ WSL CWD isolation', () => {
     // Switch back to local Desktop 1 — CWD must be unchanged
     await switchTo(page, 0);
     await expect(cwd).toBeVisible({ timeout: 5_000 });
-    expect(await cwd.textContent()).toBe(localInitialCwd);
+    expect(await rawCwd(page)).toBe(localInitialCwd);
   });
 });
