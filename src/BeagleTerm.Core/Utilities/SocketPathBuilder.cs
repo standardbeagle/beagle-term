@@ -1,15 +1,42 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace BeagleTerm.Utilities;
 
 /// <summary>
-/// Builds Unix domain socket paths using XDG_RUNTIME_DIR with UID fallback.
+/// Builds Unix domain socket paths using XDG_RUNTIME_DIR with a temp-directory fallback.
 /// Centralises the socket path logic shared by TerminalSocket, ControlSocket, and SessionServer.
 /// </summary>
 public static class SocketPathBuilder
 {
     /// <summary>
+    /// Budget for the whole socket path, in bytes.
+    ///
+    /// <para>
+    /// A Unix domain socket address is a fixed <c>sun_path[108]</c> on Linux and 104 on macOS —
+    /// including the NUL terminator, and Windows' AF_UNIX uses the same 108-byte struct. This is
+    /// not a soft limit that truncates: <c>bind()</c> fails, and the caller sees a platform errno
+    /// with no mention of length.
+    /// </para>
+    /// <para>
+    /// The default fallback path is already close. On an ordinary Windows profile,
+    /// <c>{Temp}/beagle-term-{user}/{guid}.sock</c> measures 93 bytes — 15 to spare. A
+    /// twenty-character username, a redirected TEMP (common on managed/corporate machines), or a
+    /// deeper XDG_RUNTIME_DIR crosses it, and the app fails at startup on that machine only.
+    /// 100 leaves room for the terminator and for a slightly longer name than we generate today.
+    /// </para>
+    /// </summary>
+    internal const int MaxSocketPathBytes = 100;
+
+    /// <summary>
     /// Returns the base directory for beagle-term Unix domain sockets.
     /// Uses <c>$XDG_RUNTIME_DIR/beagle-term</c> when available, otherwise
     /// falls back to <c>{TempPath}/beagle-term-{UID|UserName}</c>.
+    /// <para>
+    /// Note <c>UID</c> is a shell variable, not an exported one, so in practice this is almost
+    /// always <c>UserName</c>. Both are per-user and stable, which is all the path needs; the
+    /// name is kept for the case where a launcher does export it.
+    /// </para>
     /// </summary>
     private static string GetBaseDir()
     {
@@ -26,10 +53,44 @@ public static class SocketPathBuilder
 
     /// <summary>
     /// Builds the full path for a named Unix domain socket.
+    ///
+    /// <para>
+    /// When the natural path would exceed <see cref="MaxSocketPathBytes"/>, the NAME is replaced
+    /// by a short digest of itself. The digest is deterministic, so both ends still derive the
+    /// same path from the same inputs and discovery keeps working — which a random or truncated
+    /// name would break. The directory is left alone: it carries the per-user ownership and
+    /// permissions that are the access boundary.
+    /// </para>
     /// </summary>
     /// <param name="socketName">Socket filename without extension (e.g. "control", "session-server", or a session ID).</param>
+    /// <exception cref="IOException">
+    /// The base directory alone leaves no room for any name. Thrown here, naming the limit and the
+    /// offending path, rather than surfacing later as an opaque bind failure.
+    /// </exception>
     public static string Build(string socketName)
     {
-        return Path.Combine(GetBaseDir(), $"{socketName}.sock");
+        var baseDir = GetBaseDir();
+        var natural = Path.Combine(baseDir, $"{socketName}.sock");
+        if (Encoding.UTF8.GetByteCount(natural) <= MaxSocketPathBytes)
+            return natural;
+
+        var shortened = Path.Combine(baseDir, $"{ShortDigest(socketName)}.sock");
+        if (Encoding.UTF8.GetByteCount(shortened) <= MaxSocketPathBytes)
+            return shortened;
+
+        throw new IOException(
+            $"Socket directory '{baseDir}' is too long to hold a Unix domain socket path " +
+            $"(limit {MaxSocketPathBytes} bytes including the name). " +
+            "Set XDG_RUNTIME_DIR, or TMPDIR/TEMP, to a shorter directory.");
+    }
+
+    /// <summary>
+    /// 16 hex chars of SHA-256 over the name. Short enough to fit, wide enough that a collision
+    /// between two live socket names on one machine is not a practical concern.
+    /// </summary>
+    private static string ShortDigest(string value)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
     }
 }
