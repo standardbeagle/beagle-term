@@ -19,8 +19,7 @@
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
-  import PortsPanel from '$lib/components/PortsPanel.svelte';
-  import PortForwardToasts from '$lib/components/PortForwardToasts.svelte';
+  import PortsDrawer from '$lib/components/PortsDrawer.svelte';
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
@@ -51,6 +50,7 @@
   let showModules = $state(false);
   let showPlugins = $state(false);
   let showFileTree = $state(false);
+  let showPorts = $state(false);
 
   // --- Background item tracking (app-level; jobs are not yet per-tab) ---
   let hasBackgroundProcesses = $derived(
@@ -380,6 +380,13 @@
               {/snippet}
             </svelte:boundary>
           </div>
+          {#if showPorts}
+            <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
+                 desktop's foreground session, so a port always names a host you are attached to. -->
+            <div class="ports-panel">
+              <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
+            </div>
+          {/if}
         </div>
       {/each}
     </main>
@@ -440,6 +447,21 @@
       <span class="status-separator">|</span>
       <button
         type="button"
+        class="status-btn ports-btn"
+        class:active={showPorts}
+        class:has-pending={portForwardStore.prompts.length > 0}
+        onclick={() => (showPorts = !showPorts)}
+        title="Toggle forwarded ports for this desktop"
+        aria-label="Toggle forwarded ports"
+      >
+        PORTS
+        {#if portForwardStore.prompts.length > 0}
+          <span class="ports-badge">{portForwardStore.prompts.length}</span>
+        {/if}
+      </button>
+      <span class="status-separator">|</span>
+      <button
+        type="button"
         class="status-btn plg-btn"
         class:active={showPlugins}
         onclick={() => (showPlugins = !showPlugins)}
@@ -492,8 +514,6 @@
     {/snippet}
   </StatusBar>
   <NotificationToast />
-  <PortsPanel />
-  <PortForwardToasts />
   {#if showKeybindingsHelp}
     <KeybindingsHelp onClose={() => { showKeybindingsHelp = false; }} />
   {/if}
@@ -617,6 +637,26 @@
     padding: 6px 10px;
     color: var(--text-muted);
     font-size: 12px;
+  }
+
+  .ports-panel {
+    width: 300px;
+    flex-shrink: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    background: var(--surface-base);
+  }
+
+  .ports-badge {
+    margin-left: 4px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--accent-blue);
+    color: var(--bg-primary);
+    font-weight: 600;
+    font-size: 0.85em;
   }
 
   .env-panel-container {

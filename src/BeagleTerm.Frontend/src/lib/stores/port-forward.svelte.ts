@@ -289,6 +289,25 @@ function createPortForwardStore() {
         .filter((e) => e.sessionManagerId === sessionManagerId)
         .sort((a, b) => a.remotePort - b.remotePort);
     },
+    /**
+     * Undecided detections for one session. Ports belong to the session that opened them, so the
+     * drawer that offers to forward one must be the drawer of that session's desktop — a prompt
+     * answered from another desktop would forward a port the user cannot see.
+     */
+    promptsForSession(sessionManagerId: string): ForwardPrompt[] {
+      return prompts
+        .filter((p) => p.sessionManagerId === sessionManagerId)
+        .sort((a, b) => a.remotePort - b.remotePort);
+    },
+    activeCountForSession(sessionManagerId: string): number {
+      let n = 0;
+      for (const e of entries.values()) if (e.sessionManagerId === sessionManagerId && e.active) n++;
+      return n;
+    },
+    /** Undecided detections belonging to any OTHER session — drives the "elsewhere" hint. */
+    promptCountExcept(sessionManagerId: string | undefined): number {
+      return prompts.filter((p) => p.sessionManagerId !== sessionManagerId).length;
+    },
     initialize,
     cleanup,
     ensureWatching,
