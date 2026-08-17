@@ -137,9 +137,15 @@ public class BridgeSessionContextTests : IDisposable
 
 
     [Fact]
-    public void GetCurrentDirectory_ReturnsDefaultTilde()
+    public void GetCurrentDirectory_IsEmptyUntilTheSessionReportsOne()
     {
-        Assert.Equal("~", _context.GetCurrentDirectory());
+        // Was "~". That default is what made this accessor dangerous: it feeds process working
+        // directories (git invocations, a PTY's start directory), and "~" is shell notation, not a
+        // path — it reached Process.Start and failed with "The directory name is invalid".
+        // Unknown now reads as unknown, and the value is push-updated from every completion
+        // notification (see BridgeSessionCwdCacheTests). EnvironmentInfo.Cwd keeps the "~"
+        // placeholder, because that one is display text.
+        Assert.Equal(string.Empty, _context.GetCurrentDirectory());
     }
 
     [Fact]

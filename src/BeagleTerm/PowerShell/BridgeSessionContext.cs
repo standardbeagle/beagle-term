@@ -38,8 +38,31 @@ public sealed class BridgeSessionContext : ISessionContext
     private readonly BridgeAiContext _aiContext;
     private readonly BridgeEnvContext _envContext;
     private ISessionBridge? _bridge;
-    private string _cwd = "~";
     private bool _disposed;
+
+    /// <summary>
+    /// Cached session location, with a real invalidation contract rather than a hope.
+    ///
+    /// <para>
+    /// The two halves have different lifetimes, which is why one cache is correct where a plain
+    /// "remember the last cwd" was not:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><b>home / platform / shell</b> — fixed for the session's life. Fetched once.</item>
+    /// <item><b>cwd</b> — changes at exactly ONE moment: a command completing. The server already
+    /// reports it on every such moment (<c>sm.complete</c> and <c>ps.complete</c> both carry
+    /// <c>cwd = sm.Cwd</c>), so the cache is push-updated from those notifications and cannot go
+    /// stale between them. Nothing else on the host moves a session's directory: a PTY is a
+    /// separate process and cannot relocate the runspace.</item>
+    /// </list>
+    /// <para>
+    /// It replaced a field initialised to the literal <c>"~"</c> and refreshed only by
+    /// <c>ps.complete</c> — which the terminal's <c>sm:exec</c> path never emits — so for any
+    /// session the user actually typed in it held a directory they had since left, or a string
+    /// that was not a path at all.
+    /// </para>
+    /// </summary>
+    private SessionLocation _location = new();
 
     /// <summary>
     /// The connection key used to identify which bridge this session belongs to
@@ -72,6 +95,39 @@ public sealed class BridgeSessionContext : ISessionContext
         _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 
         _bridgeManager.BridgeReconnected += OnBridgeReconnected;
+
+        // Keeps _location.Cwd current. Registered through SubscribeNotifications so it inherits
+        // the existing lifecycle: attached when the bridge is first acquired, re-attached on
+        // reconnect, and removed in Dispose — no separate bookkeeping, and paired removal keeps
+        // it clear of .claude/rules/event-subscriptions.md.
+        SubscribeNotifications(OnCwdCarryingNotification);
+    }
+
+    /// <summary>
+    /// Absorbs the cwd from any notification that reports one for THIS session.
+    ///
+    /// <para>
+    /// Deliberately keyed on the presence of a <c>cwd</c> field rather than on a list of method
+    /// names. <c>sm.complete</c> and <c>ps.complete</c> both carry it today; a future completion
+    /// notification that also does will update the cache without anyone remembering to add it
+    /// here, which is the failure mode that left the old field tracking only one of the two.
+    /// </para>
+    /// </summary>
+    private void OnCwdCarryingNotification(object? sender, WorkspaceNotificationEventArgs e)
+    {
+        if (e.Params is not { } p) return;
+        if (!p.TryGetProperty("cwd", out var cwdEl) || cwdEl.ValueKind != JsonValueKind.String) return;
+
+        // Scope to this session: one bridge carries every session on that host.
+        if (p.TryGetProperty("sessionId", out var sidEl)
+            && sidEl.GetString() is { } sid
+            && sid != WireSessionId)
+        {
+            return;
+        }
+
+        if (cwdEl.GetString() is { Length: > 0 } cwd)
+            _location = _location with { Cwd = cwd };
     }
 
     public string Id => _sessionId;
@@ -189,7 +245,7 @@ public sealed class BridgeSessionContext : ISessionContext
                     {
                         var remoteCwd = cwdEl.GetString();
                         if (!string.IsNullOrEmpty(remoteCwd))
-                            _cwd = remoteCwd;
+                            _location = _location with { Cwd = remoteCwd };
                     }
                     if (p.TryGetProperty("exitCode", out var exitEl) && exitEl.ValueKind == JsonValueKind.Number)
                         exitCode = exitEl.GetInt32();
@@ -211,7 +267,7 @@ public sealed class BridgeSessionContext : ISessionContext
 
         try
         {
-            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command} cwd={_cwd}");
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command}");
             var response = await bridge.SendRequestAsync("ps.execute",
                 // No cwd. The server applies a client-sent cwd via SyncCwdFromClient ->
                 // SetCurrentDirectory, so sending one MOVES the session. That was harmless while
@@ -323,7 +379,7 @@ public sealed class BridgeSessionContext : ISessionContext
     /// method's name.
     /// </para>
     /// </summary>
-    public string GetCurrentDirectory() => _cwd;
+    public string GetCurrentDirectory() => _location.Cwd ?? string.Empty;
 
     public IReadOnlyList<HistoryEntry> GetHistory()
     {
@@ -482,13 +538,21 @@ public sealed class BridgeSessionContext : ISessionContext
                 var gitRepo = r.TryGetProperty("gitRepo", out var grEl) ? grEl.GetString() : null;
                 var pythonVersion = r.TryGetProperty("pythonVersion", out var pyEl) ? pyEl.GetString() : null;
 
-                if (cwd != null) _cwd = cwd;
+                // Populate the whole cache: home/platform are fixed for the session and are what
+                // PathDialect needs to resolve an alias, so fetching them here removes the extra
+                // sm.get-env round trip every cwd resolution used to make.
+                _location = _location with
+                {
+                    Cwd = cwd ?? _location.Cwd,
+                    Home = home ?? _location.Home,
+                    Platform = platform ?? _location.Platform,
+                };
 
                 return new EnvironmentInfo
                 {
                     User = user ?? FallbackUser(),
                     Hostname = hostname ?? FallbackHostname(),
-                    Cwd = cwd ?? _cwd,
+                    Cwd = cwd ?? _location.Cwd ?? "~",
                     Home = home ?? "~",
                     GitBranch = gitBranch,
                     GitRepo = gitRepo,
@@ -508,7 +572,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             User = FallbackUser(),
             Hostname = FallbackHostname(),
-            Cwd = _cwd,
+            Cwd = _location.Cwd ?? "~",
             Home = "~",
             Platform = "Unix",
             PowerShellVersion = "7.4"
@@ -560,7 +624,7 @@ public sealed class BridgeSessionContext : ISessionContext
         {
             var bridge = await GetBridgeAsync(ct);
             var response = await bridge.SendRequestAsync("process.run",
-                new { command, arguments, cwd = workingDirectory ?? _cwd }, ct);
+                new { command, arguments, cwd = workingDirectory ?? _location.Cwd }, ct);
 
             if (response.IsError)
                 return (string.Empty, response.Error!.Message, -1);
@@ -685,6 +749,14 @@ public sealed class BridgeSessionContext : ISessionContext
     public async Task<SessionLocation?> GetSessionLocationAsync(
         string sessionManagerId, CancellationToken ct = default)
     {
+        // Serve from cache once it is complete. This is not an optimisation bolted onto a guess:
+        // cwd is push-updated by OnCwdCarryingNotification at the only moment it can change, and
+        // home/platform do not change at all, so a complete cache is as correct as a fetch and
+        // saves an RPC on every file open, agent start and cwd resolution — over SSH that round
+        // trip is tens of milliseconds, and it sat on the critical path of opening a file.
+        if (_location is { Cwd.Length: > 0, Home.Length: > 0, Platform.Length: > 0 })
+            return _location;
+
         try
         {
             var bridge = await GetBridgeAsync(ct);
@@ -698,13 +770,17 @@ public sealed class BridgeSessionContext : ISessionContext
 
             // Platform, shell and home come back in the SAME response as cwd, so the path rules
             // are always the session's own — never this process's. One round trip, no inference.
-            return new SessionLocation
+            // Seed the cache so this is the only fetch. Cwd keeps whatever a completion
+            // notification may already have reported — that is fresher than this response if one
+            // landed while it was in flight.
+            _location = new SessionLocation
             {
-                Cwd = Str(result, "cwd"),
+                Cwd = Str(result, "cwd") ?? _location.Cwd,
                 Home = Str(result, "home"),
                 Platform = Str(result, "platform"),
                 Shell = Str(result, "loginShell"),
             };
+            return _location;
         }
         catch (Exception ex)
         {
