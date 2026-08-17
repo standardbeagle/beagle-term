@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount, tick, flushSync, getContext } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { send, on } from '$lib/stores/messages';
@@ -32,12 +33,16 @@
   // Collapse $HOME using the session manager's home (known from sm:connected, so the
   // collapse is stable from first paint) with the legacy env as fallback.
   const promptHome = $derived(promptSm?.env?.home ?? promptEnv?.home);
+  // Case rules follow the SESSION's platform, not the browser's: a Windows session whose cwd
+  // casing differs from its home casing must still collapse. Shared with the desktop cards so
+  // the two cannot drift — the inline version here was a bare startsWith, which both missed
+  // that and rendered /home/andy2 as "~2" by matching mid-segment.
   const promptCwd = $derived(
-    !promptRawCwd
-      ? ''
-      : promptHome && promptRawCwd.startsWith(promptHome)
-        ? '~' + promptRawCwd.slice(promptHome.length)
-        : promptRawCwd,
+    collapseHome(
+      promptRawCwd,
+      promptHome,
+      isCaseInsensitivePlatform(promptSm?.env?.platform ?? promptEnv?.platform),
+    ),
   );
   const promptGitBranch = $derived(promptEnv?.gitBranch);
 

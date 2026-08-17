@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { baseName } from '$lib/utils/path-display';
   import { onMount, flushSync } from 'svelte';
   import { send, on } from '$lib/stores/messages';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -30,7 +31,7 @@
   let iframeUrl = $state(cachedIframeUrl());
 
   const sessionId = $derived(desktopStore.activeSessionId);
-  const fileName = $derived(filePath.split('/').pop() || filePath.split('\\').pop() || filePath);
+  const fileName = $derived(baseName(filePath));
 
   function handleClose() {
     onClose();

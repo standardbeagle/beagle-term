@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { baseName } from '$lib/utils/path-display';
   import { onMount, onDestroy } from 'svelte';
   import { EditorState, Compartment } from '@codemirror/state';
   import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine } from '@codemirror/view';
@@ -48,7 +49,7 @@
   let originalContent = $state('');
 
   // Get file name from path
-  const fileName = $derived(filePath.split('/').pop() || filePath.split('\\').pop() || filePath);
+  const fileName = $derived(baseName(filePath));
 
   // Detect language from file extension
   function getLanguageExtension(path: string) {

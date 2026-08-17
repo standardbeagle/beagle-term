@@ -69,12 +69,11 @@
     processCount === 1 ? '1 process' : `${processCount} processes`
   );
 
-  let abbreviatedCwd = $derived(() => {
-    if (!cwd) return '';
-    const home = cwd.match(/^(\/home\/[^/]+|C:\\Users\\[^\\]+|\/Users\/[^/]+)/);
-    if (home) return '~' + cwd.slice(home[0].length).replace(/\\/g, '/');
-    return cwd.replace(/\\/g, '/');
-  });
+  // `cwd` arrives ready to render (DesktopSidebar collapses it against the session's own home).
+  // This used to guess the home directory here with a regex matching /home/x, C:\Users\x and
+  // /Users/x — wrong for every account living somewhere else (/root, a service account, a
+  // redirected profile), and a second implementation of a rule the prompt already had.
+  let abbreviatedCwd = $derived(() => cwd ?? '');
 
   let initials = $derived(() => {
     const parts = desktop.name.trim().split(/\s+/);

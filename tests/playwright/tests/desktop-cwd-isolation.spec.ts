@@ -27,6 +27,30 @@ import type { Page } from '@playwright/test';
 
 const isWindows = process.platform === 'win32';
 
+function statusBarCwd(page: Page) {
+  // cwd is a property of the SESSION; this reads the prompt of whichever session is in the
+  // foreground of the active desktop (CommandInput), which is what a user sees.
+  return page.locator('.desktop-content:not(.hidden) .command-input .prompt-cwd');
+}
+
+/**
+ * The prompt's UNCOLLAPSED cwd, from its title attribute.
+ *
+ * Comparisons must use this, never `textContent()`. The visible text collapses $HOME to `~`
+ * (CommandInput derives it from the session manager's own home), so the rendered string is an
+ * alias whose meaning depends on the session's OS, shell and home — `~` on a WSL session in its
+ * home and `~` on a local session in its home are equal as strings while naming different
+ * directories on different machines, and the same directory renders as `~` or as a full path
+ * depending only on which session is asking.
+ *
+ * Every ordering-dependent flake in this file traced back to comparing those aliases.
+ */
+async function rawCwd(page: Page): Promise<string> {
+  const value = await statusBarCwd(page).getAttribute('title');
+  expect(value, 'prompt must expose its uncollapsed cwd via title').toBeTruthy();
+  return value!;
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
@@ -34,6 +58,14 @@ test.beforeEach(async ({ localPage }) => {
   // localPage is worker-scoped, so a prior test's `cd` persists in Desktop 1's
   // session. Reset to a known baseline ($HOME) so each test starts comparably.
   await runCommand(localPage, 'Set-Location $HOME');
+
+  // ...and WAIT for the prompt to show it. runCommand returns when the shell goes idle, but the
+  // prompt's cwd repaints a moment later, off sm:complete. Reading the "initial" cwd inside that
+  // window returned the PREVIOUS test's directory, and the test then failed at the end for
+  // having moved — an ordering-dependent flake that looked like a cwd-isolation defect.
+  await expect(statusBarCwd(localPage)).not.toHaveText(/(temp|Temp|TEMP|tmp)/i, {
+    timeout: 10_000,
+  });
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -76,30 +108,6 @@ async function addWslDesktop(page: Page, distro: string): Promise<void> {
 
 function switchTo(page: Page, index: number) {
   return tabs(page).nth(index).click();
-}
-
-function statusBarCwd(page: Page) {
-  // cwd is a property of the SESSION; this reads the prompt of whichever session is in the
-  // foreground of the active desktop (CommandInput), which is what a user sees.
-  return page.locator('.desktop-content:not(.hidden) .command-input .prompt-cwd');
-}
-
-/**
- * The prompt's UNCOLLAPSED cwd, from its title attribute.
- *
- * Comparisons must use this, never `textContent()`. The visible text collapses $HOME to `~`
- * (CommandInput derives it from the session manager's own home), so the rendered string is an
- * alias whose meaning depends on the session's OS, shell and home — `~` on a WSL session in its
- * home and `~` on a local session in its home are equal as strings while naming different
- * directories on different machines, and the same directory renders as `~` or as a full path
- * depending only on which session is asking.
- *
- * Every ordering-dependent flake in this file traced back to comparing those aliases.
- */
-async function rawCwd(page: Page): Promise<string> {
-  const value = await statusBarCwd(page).getAttribute('title');
-  expect(value, 'prompt must expose its uncollapsed cwd via title').toBeTruthy();
-  return value!;
 }
 
 // ── 1. Local ↔ Local CWD isolation ────────────────────────────────────────
@@ -199,16 +207,19 @@ test.describe('Local ↔ WSL CWD isolation', () => {
     // cd to TEMP on local Desktop 1
     await runCommand(page, `cd ${PS_TEMP_DIR}`);
     await expect(cwd).toContainText(/(temp|Temp|TEMP|tmp)/i, { timeout: 10_000 });
+    const localCwd = await rawCwd(page);
 
     // Open WSL Desktop 2
     await addWslDesktop(page, distro!);
     const wslCwd = await rawCwd(page);
 
-    // WSL desktop starts in the WSL home dir — should NOT be a Windows TEMP path
-    expect(wslCwd).not.toMatch(/(temp|Temp|TEMP|tmp)/i);
-    // Unix-style absolute path. Sound against the RAW cwd: the WSL home is /home/<user>. Read
-    // off the rendered text this assertion failed on a perfectly healthy session, because the
-    // prompt collapses that same home to `~`.
+    // The isolation claim, stated directly: the local `cd` did not become the WSL desktop's cwd.
+    expect(wslCwd).not.toBe(localCwd);
+
+    // A Unix path on a different machine. NOT `not.toMatch(/temp|tmp/i)`: that conflates the
+    // Windows %TEMP% this test cd'd into with Unix /tmp, which is a perfectly legitimate place
+    // for a WSL session to sit — and WSL sessions persist across runs, so a previous run's
+    // `cd /tmp` (the next test does exactly that) made this fail on a healthy session.
     expect(wslCwd).toMatch(/^\//);
     expect(wslCwd).not.toMatch(/^[A-Za-z]:[\\/]/);
   });

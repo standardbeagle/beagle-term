@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
@@ -358,7 +359,13 @@
           connectionBadge={hasRemote ? connInfo.badge : undefined}
           profileColor={connInfo.color}
           gitBranch={isActive ? fgEnv?.gitBranch : undefined}
-          cwd={isActive ? (fgSmIsLocal ? fgEnv?.cwd : (fgSm?.cwd ?? fgEnv?.cwd)) : undefined}
+          cwd={isActive
+            ? collapseHome(
+                fgSmIsLocal ? fgEnv?.cwd : (fgSm?.cwd ?? fgEnv?.cwd),
+                fgSm?.env?.home ?? fgEnv?.home,
+                isCaseInsensitivePlatform(fgSm?.env?.platform ?? fgEnv?.platform),
+              ) || undefined
+            : undefined}
           renameRequested={renamingDesktopId === desktop.id}
           onActivate={() => desktopStore.setActiveDesktop(desktop.id)}
           onClose={() => desktopStore.closeDesktop(desktop.id)}

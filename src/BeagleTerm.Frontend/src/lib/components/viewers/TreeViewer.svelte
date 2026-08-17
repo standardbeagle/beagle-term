@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { baseName } from '$lib/utils/path-display';
   import { onMount, onDestroy } from 'svelte';
   import { send, on } from '$lib/stores/messages';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
@@ -52,7 +53,7 @@
   let expandedPaths: Set<string> = cachedExpandedPaths();
   let pendingScrollTop = cachedScrollTop();
 
-  const fileName = $derived(filePath.split('/').pop() || filePath.split('\\').pop() || filePath);
+  const fileName = $derived(baseName(filePath));
   const format = $derived(detectFormat(filePath));
   const formatLabel = $derived(
     format === 'json' ? 'JSON' : format === 'yaml' ? 'YAML' : format === 'xml' ? 'XML' : '',
