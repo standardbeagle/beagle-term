@@ -55,7 +55,26 @@ function handle(msg) {
     case 'session/new':
       sessionCounter += 1;
       sessionCwd = (params && params.cwd) || null;
-      reply(id, { sessionId: 'acp-mock-' + sessionCounter });
+      // configOptions in the session/new result is where a real agent reports its model/mode
+      // settings — opencode's shape, trimmed. It is the ONLY place they arrive, so a client that
+      // mishandles this block shows no picker for the session's whole life. Included here so the
+      // ordering contract (acp.created before acp.configOptions) is testable without a real agent.
+      reply(id, {
+        sessionId: 'acp-mock-' + sessionCounter,
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select',
+            currentValue: 'mock/model-a',
+            options: [
+              { value: 'mock/model-a', name: 'Mock Model A' },
+              { value: 'mock/model-b', name: 'Mock Model B' },
+            ],
+          },
+        ],
+      });
       break;
     case 'session/prompt': {
       const sessionId = params && params.sessionId;

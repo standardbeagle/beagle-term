@@ -123,4 +123,79 @@ public class AcpRpcHandlerTests : IAsyncLifetime
         Assert.False(response.TryGetProperty("error", out _), "permissionResponse must not reject missing params");
         Assert.True(response.GetProperty("result").GetProperty("ok").GetBoolean());
     }
+
+    // ---- created-before-configOptions ------------------------------------------------------
+
+    /// <summary>
+    /// A remote session must receive <c>acp.created</c> before <c>acp.configOptions</c>.
+    ///
+    /// <para>
+    /// The frontend binds its sessionId on created and drops messages for sessions it does not
+    /// know yet, which is why <see cref="BeagleTerm.Acp.AcpService"/> raises SessionCreated first
+    /// and says so in a comment. A local channel inherits that order by being wired straight to
+    /// the events. This handler sends created only after CreateSessionAsync RETURNS, while the
+    /// options are raised from inside it — so they used to overtake created on the wire, and the
+    /// user-visible result was that a local opencode session had model dropdowns and the same
+    /// session over SSH had none.
+    /// </para>
+    /// </summary>
+    [SkippableFact]
+    public async Task AcpCreate_SendsCreatedBeforeConfigOptions()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        var id = Interlocked.Increment(ref _requestId);
+        await _writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(id, "acp.create", new
+        {
+            sessionId = "order-1",
+            correlationId = "corr-1",
+            command,
+            cwd = AppContext.BaseDirectory,
+        }));
+
+        // Read until both notifications have been seen, recording the order they arrived in.
+        var seen = new List<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (!seen.Contains("acp.created") || !seen.Contains("acp.configOptions"))
+        {
+            var line = await _reader.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            var el = JsonDocument.Parse(line!).RootElement;
+            if (el.TryGetProperty("method", out var m) && m.GetString() is { } method)
+                seen.Add(method);
+        }
+
+        Assert.True(
+            seen.IndexOf("acp.created") < seen.IndexOf("acp.configOptions"),
+            $"acp.configOptions overtook acp.created — the frontend drops options for an unbound "
+            + $"session, so this is a silently missing model picker. Order: {string.Join(", ", seen)}");
+    }
+
+    /// <summary>The mock agent, or null when Node/the fixture path is unusable.</summary>
+    private static string? MockAcpCommand()
+    {
+        var script = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
+        if (!File.Exists(script) || script.Contains(' ')) return null;
+
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "node",
+                Arguments = "--version",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (p is null) return null;
+            p.WaitForExit(5000);
+            if (!p.HasExited || p.ExitCode != 0) return null;
+        }
+        catch { return null; }
+
+        return $"node {script}";
+    }
 }

@@ -67,9 +67,24 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         });
     }
 
-    /// <summary>Channel events are already frontend-shaped; forward without inspection.</summary>
+    /// <summary>
+    /// Channel events are already frontend-shaped; forward without inspection.
+    ///
+    /// <para>
+    /// Every event is traced, because until it was, an agent session produced NO record at all.
+    /// "The agent started subagents and seems stuck on them" is a question about which events
+    /// arrived — a toolStart with no matching toolComplete, or no idle — and with nothing logged
+    /// there was no way to tell an agent that had stopped talking from a forwarding path that had
+    /// stopped listening. The type alone answers it, so this stays cheap; only errors carry their
+    /// payload.
+    /// </para>
+    /// </summary>
     private void ForwardEvent(AcpChannelEvent e)
     {
+        DiagnosticLog.Log(e.Type == "acp:error"
+            ? $"[acp] {e.Type} {System.Text.Json.JsonSerializer.Serialize(e.Payload)}"
+            : $"[acp] {e.Type}");
+
         try { _sender.Send(e.Type, e.Payload); }
         catch (Exception ex) { DiagnosticLog.Log($"Failed to send {e.Type}: {ex.Message}"); }
     }
