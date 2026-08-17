@@ -5,15 +5,20 @@ using Xunit;
 namespace BeagleTerm.Tests.Deployment;
 
 /// <summary>
-/// <c>scripts/build.sh</c> writes the shipped <c>.hash</c> sidecar in shell; C# computes the same
-/// value when no sidecar exists (dev tree). Two implementations of one contract, and the failure
-/// mode if they drift is invisible in both directions: agree-when-they-should-not means a stale
-/// remote is never upgraded, disagree-when-they-should-not means a full redeploy on every connect.
+/// Checks <see cref="ServerVersionHash.ComputeDirectory"/> against an INDEPENDENT implementation
+/// of the documented manifest format, written in shell.
 ///
 /// <para>
-/// So this runs the shell implementation for real and compares. Skipped where bash is unavailable
-/// rather than silently passing — see the testing rule about SSH/WSL tests that must never
-/// quietly skip.
+/// The build scripts no longer compute this themselves — they shell out to
+/// <c>--hash-dir</c>, because three separate producers all drifted (see the type docs). What is
+/// still worth guarding is the format itself: the doc comment states a specific manifest, and a
+/// later "optimisation" of ComputeDirectory that silently changed it would make every remote host
+/// redeploy once and then look fine, so nobody would notice the contract had moved. An outside
+/// implementation of the written spec is what keeps the spec honest.
+/// </para>
+/// <para>
+/// Skipped where bash is unavailable rather than silently passing — see the testing rule about
+/// infrastructure tests that must never quietly skip.
 /// </para>
 /// </summary>
 public class ServerVersionHashShellParityTests : IDisposable

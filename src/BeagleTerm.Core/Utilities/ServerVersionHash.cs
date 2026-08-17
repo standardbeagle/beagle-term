@@ -24,7 +24,7 @@ namespace BeagleTerm.Utilities;
 /// tell a self-contained server from a framework-dependent one.
 /// </para>
 /// </summary>
-internal static class ServerVersionHash
+public static class ServerVersionHash
 {
     /// <summary>
     /// Files excluded from the manifest. Deploy deletes <c>*.pdb</c> on the remote

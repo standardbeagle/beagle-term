@@ -17,6 +17,7 @@ return mode switch
     Mode.Attach => await RunAttachAsync(),
     Mode.Run => await RunScriptAsync(args),
     Mode.Version => RunVersion(),
+    Mode.HashDir => RunHashDir(args),
     Mode.Help => RunHelp(),
     _ => RunHelp()
 };
@@ -34,6 +35,7 @@ static Mode ParseMode(string[] args)
         "--attach" => Mode.Attach,
         "--run" => Mode.Run,
         "--version" or "-v" => Mode.Version,
+        "--hash-dir" => Mode.HashDir,
         "--help" or "-h" => Mode.Help,
         _ => Mode.Help
     };
@@ -49,6 +51,37 @@ static int RunVersion()
     return 0;
 }
 
+/// <summary>
+/// Prints the content hash of a payload directory — the value stale-server detection compares
+/// against, written into the shipped .hash sidecar.
+///
+/// <para>
+/// This mode exists so the build scripts do not reimplement it. There were three
+/// implementations (build.sh, publish-windows.ps1, and this assembly) and all three were wrong
+/// the same way, hashing BeagleTerm.SessionServer.dll alone out of a 296-file payload; when the
+/// shell one was fixed the PowerShell one silently disagreed with it on the very next run.
+/// A hash with more than one producer is a hash waiting to drift.
+/// </para>
+/// </summary>
+static int RunHashDir(string[] args)
+{
+    if (args.Length < 2 || string.IsNullOrWhiteSpace(args[1]))
+    {
+        Console.Error.WriteLine("--hash-dir requires a directory");
+        return 1;
+    }
+
+    var hash = BeagleTerm.Utilities.ServerVersionHash.ComputeDirectory(args[1]);
+    if (hash is null)
+    {
+        Console.Error.WriteLine($"--hash-dir: not a directory: {args[1]}");
+        return 1;
+    }
+
+    Console.Out.Write(hash);
+    return 0;
+}
+
 static int RunHelp()
 {
     Console.Error.WriteLine("Usage: workspace-server <mode>");
@@ -61,6 +94,7 @@ static int RunHelp()
     Console.Error.WriteLine("  --attach              Connect to running daemon (bridge stdin/stdout)");
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
     Console.Error.WriteLine("  --version             Print version and exit");
+    Console.Error.WriteLine("  --hash-dir <dir>      Print the deploy content hash of a payload directory");
     Console.Error.WriteLine("  --help                Show this help");
     return 1;
 }
@@ -293,5 +327,6 @@ enum Mode
     Attach,
     Run,
     Version,
+    HashDir,
     Help
 }

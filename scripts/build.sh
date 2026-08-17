@@ -26,19 +26,23 @@ SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 # sorted by relative path under LC_ALL=C, hashed again. ServerVersionHashShellParityTests runs
 # this function against the C# one so the two cannot drift apart unnoticed.
 # *.pdb is excluded because deploy deletes pdbs on the remote.
-# The manifest line is built explicitly rather than by echoing sha256sum's own output: GNU
-# coreutils prints "<hash>  <file>" in text mode but "<hash> *<file>" in binary mode, and the
-# Git-for-Windows build defaults to binary. Depending on that default would make the SAME payload
-# hash differently on a Windows publish than on a Linux one — every host redeploying whenever the
-# release machine changed. Only the hash field is taken, and the separator is written here.
+# Delegates to the one implementation (ServerVersionHash.ComputeDirectory) rather than
+# reimplementing it here.
+#
+# There were three producers of this number — this script, publish-windows.ps1, and the C#
+# fallback — and all three hashed BeagleTerm.SessionServer.dll alone, one file out of a 296-file
+# payload, so a release changing only Core/Services/Capabilities shipped an unchanged hash and
+# every remote host kept running the old server. Fixing the shell one first proved the point the
+# hard way: the PowerShell reimplementation silently disagreed with it on the very next run. A
+# hash with more than one producer is a hash waiting to drift.
 payload_hash() {
     local dir="$1"
-    ( cd "$dir" && find . -type f ! -name '*.pdb' -printf '%P\n' \
-        | LC_ALL=C sort \
-        | while IFS= read -r f; do
-              printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f"
-          done ) \
-      | sha256sum | cut -d' ' -f1
+    local server_dll="$REPO_ROOT/src/BeagleTerm.SessionServer/bin/$CONFIGURATION/net10.0/BeagleTerm.SessionServer.dll"
+    if [ ! -f "$server_dll" ]; then
+        echo "ERROR: $server_dll not built — cannot compute the deploy hash, and shipping a wrong one silently defeats redeploy-on-change." >&2
+        exit 1
+    fi
+    dotnet "$server_dll" --hash-dir "$dir"
 }
 
 # Writes payload_hash for $1 into $2. A payload with no server DLL is a broken build for the FD

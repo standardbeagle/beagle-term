@@ -33,6 +33,34 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 Set-Location $repo
 
+# Content hash of a deployed payload — the value stale-server detection compares against.
+#
+# THREE producers of this number have to agree: this script, payload_hash() in
+# scripts/build.sh, and ServerVersionHash.ComputeDirectory in C# (the dev-tree fallback).
+# All three hashed BeagleTerm.SessionServer.dll alone, which is one file out of 109 in the
+# FD payload and 296 in the SC one — so a release changing only Core/Services/Capabilities,
+# the embedded PsBash module or a dependency shipped an unchanged hash and every remote host
+# kept running the old server. The tell was that linux-x64.hash and linux-x64-fd.hash came
+# out identical across a 139MB and a 60MB payload; they must never match again.
+#
+# The manifest is a contract: "{sha256}  {relative/path}\n" per file, paths with forward
+# slashes, sorted ordinal, *.pdb excluded (deploy deletes those on the remote). Hash of that
+# text is the answer. ServerVersionHashShellParityTests pins the shell half against C#.
+function Get-PayloadHash {
+    param([Parameter(Mandatory)][string]$Directory)
+
+    $serverDll = Join-Path $repo "src\BeagleTerm.SessionServer\bin\$Configuration\net10.0\BeagleTerm.SessionServer.dll"
+    if (-not (Test-Path $serverDll)) {
+        throw "Cannot compute payload hash: $serverDll not built. Stale-server detection would ship a wrong value."
+    }
+
+    $hash = & dotnet $serverDll --hash-dir $Directory
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($hash)) {
+        throw "--hash-dir failed for $Directory (exit $LASTEXITCODE)"
+    }
+    return $hash.Trim()
+}
+
 $rid        = 'win-x64'
 $publishDir = Join-Path $repo "publish\$rid"
 $project    = Join-Path $repo 'src\BeagleTerm\BeagleTerm.csproj'
@@ -78,8 +106,7 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     # "Cannot connect to C: resolve failed".
     & "$env:SystemRoot\System32\tar.exe" -czf $tar -C $dst .
     if ($LASTEXITCODE -ne 0) { throw "tar failed for $variant" }
-    (Get-FileHash (Join-Path $dst 'BeagleTerm.SessionServer.dll') -Algorithm SHA256).Hash.ToLowerInvariant() |
-        Set-Content -Path $hash -NoNewline -Encoding ASCII
+    Get-PayloadHash $dst | Set-Content -Path $hash -NoNewline -Encoding ASCII
     Write-Host "    $([IO.Path]::GetFileName($tar)) + .hash" -ForegroundColor Gray
 }
 
