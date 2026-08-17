@@ -93,16 +93,21 @@ test.describe('port detected on a remote session', () => {
     // are not weakened to accommodate it.
     test.skip(!sshReady, 'SSH fixture / workspace server unavailable');
 
-    // The container runs a DEPLOYED linux session-server payload, and port detection lives in
-    // it. `tests/playwright/fixtures/ssh/setup.sh` refuses to start when that payload is older
-    // than src/, precisely so a green run cannot mean "tested code you did not write" — this
-    // test then exercises an old watcher and reports a product failure for a fixture problem.
-    // Rebuild with `bash scripts/build.sh` (needs a WSL-native node; a corepack that resolves
-    // to the Windows nvm install fails with ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING), then set
-    // BEAGLE_PORTS_REMOTE_E2E=1 to run this.
+    // Opt-in, and NOT yet observed passing — do not read a green suite as covering this.
+    //
+    // The fixture side is solved: `bash scripts/build-session-server-payloads.sh` (from WSL)
+    // publishes the linux payloads without the frontend step, which is what used to block
+    // setup.sh — it refuses to start on a payload older than src/, so a green run cannot mean
+    // "tested code you did not write".
+    //
+    // What remains unverified is the detection itself: with the fixture fresh, the SSH desktop
+    // connects and the drawer renders scoped and empty, so the wiring is right, but no
+    // forward:detected arrives for a listener started on the host. Whether that is the
+    // listener not starting, the watcher not polling it, or a payload/watcher mismatch is
+    // still open. Run with BEAGLE_PORTS_REMOTE_E2E=1 to work on it.
     test.skip(
       process.env.BEAGLE_PORTS_REMOTE_E2E !== '1',
-      'remote port detection needs a freshly built SSH fixture payload — see comment above'
+      'remote port detection is opt-in and not yet passing — see comment above'
     );
   });
 
@@ -111,7 +116,13 @@ test.describe('port detected on a remote session', () => {
     await addDesktop(page, 'workspace://testuser@beagle-test-ssh');
     const port = 18000 + (Date.now() % 900);
 
-    await runCommand(page, `nohup python3 -m http.server ${port} >/dev/null 2>&1 & sleep 1; echo started`);
+    // The remote session is PowerShell, not bash — `cmd &` there is the call operator, not
+    // backgrounding, so a `nohup ... &` line starts nothing and the test reads as a detection
+    // failure. Start-Process is the portable form.
+    await runCommand(
+      page,
+      `Start-Process -FilePath python3 -ArgumentList '-m','http.server','${port}'; Start-Sleep -Seconds 2; 'started'`
+    );
 
     await openDrawer(page);
     const row = prompts(page).or(drawer(page).locator('[data-testid="port-row"]'))
