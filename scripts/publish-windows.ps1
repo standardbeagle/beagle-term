@@ -75,6 +75,28 @@ Write-Host "==> Publishing $rid ($Configuration)" -ForegroundColor Cyan
 dotnet publish $project -c $Configuration -r $rid -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
+# --- re-sync wwwroot ---------------------------------------------------------------
+# dotnet publish enumerates content files during EVALUATION, before the frontend build
+# target runs. A bundle produced by that build is therefore not in the item list and is
+# never copied — while index.html, which already existed, IS copied, carrying its new
+# contents that point at the missing file. The package installs, launches, and shows a
+# white screen: index.html asks for a main-*.js the package does not contain.
+#
+# The window is only open when frontend code changed, since the asset hash is content
+# derived — which is why this survived every publish that touched C# alone.
+#
+# Mirroring after the build closes it. /MIR also removes stale assets, which had
+# accumulated into the thousands because nothing ever pruned them.
+$srcWwwroot = Join-Path $repo 'src\BeagleTerm\wwwroot'
+$dstWwwroot = Join-Path $publishDir 'wwwroot'
+if (Test-Path $srcWwwroot) {
+    Write-Host "==> Syncing wwwroot" -ForegroundColor Cyan
+    & robocopy $srcWwwroot $dstWwwroot /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    # robocopy exit codes below 8 are success (0 = no change, 1 = copied, 3 = copied+extras).
+    if ($LASTEXITCODE -ge 8) { throw "wwwroot sync failed (robocopy $LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
+}
+
 # --- embed the freshly built session servers -------------------------------------
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
     $src = Join-Path $buildOut "session-server\$variant"

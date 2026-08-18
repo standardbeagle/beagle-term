@@ -28,6 +28,24 @@ $problems = @()
 foreach ($required in @($appBin, 'wwwroot\index.html', 'System.Management.Automation.dll',
                         'BeagleTerm.SessionServer.dll')) {
     if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required" }
+
+# The frontend actually LOADS. index.html existing proves nothing: dotnet publish can copy a
+# rewritten index.html without the bundle it references (the content-file list is fixed before
+# the frontend build runs), and the result launches a window that is blank forever. Checking the
+# reference resolves turns that silent failure into a build failure.
+$indexPath = Join-Path $Path 'wwwroot\index.html'
+if (Test-Path $indexPath) {
+    $indexHtml = Get-Content $indexPath -Raw
+    foreach ($m in [regex]::Matches($indexHtml, '(?:src|href)="\./(assets/[^"]+)"')) {
+        # Forward slashes throughout: .NET path APIs accept them on Windows, and a backslash
+        # substitution here is exactly the kind of quoting that silently produced "assetsmain-*.js".
+        $asset = Join-Path $Path ('wwwroot/' + $m.Groups[1].Value)
+        if (-not (Test-Path $asset)) {
+            $problems += "index.html references $($m.Groups[1].Value), which is not in the package"
+        }
+    }
+}
+
 }
 
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
