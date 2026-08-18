@@ -274,6 +274,7 @@
 </script>
 
 <AiChat
+  slashCommands={activity.commands}
   {session}
   provider={providerConfig}
   onSetup={setup}

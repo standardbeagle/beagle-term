@@ -44,6 +44,15 @@
     belowMessages?: Snippet;
     /** Extra overlays (permission/question dialogs). */
     overlays?: Snippet;
+    /**
+     * Slash commands the agent advertises, for "/" autocomplete in the composer.
+     *
+     * Opt-in per provider: ACP agents report theirs via available_commands_update, and a provider
+     * that reports none must not grow a "/" affordance that does nothing. Commands are sent as
+     * ordinary message text — the protocol has no separate invoke method — so this only helps the
+     * user type; it changes nothing about how the message travels.
+     */
+    slashCommands?: { name: string; description?: string; input?: { hint?: string } | null }[];
   }
 
   let {
@@ -51,6 +60,7 @@
     inputEnabledDuringProcessing = false, processingPlaceholder,
     onClose, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays,
+    slashCommands = []
   }: Props = $props();
 
   let inputRef: HTMLTextAreaElement;
@@ -102,7 +112,7 @@
     onSendMessage(session, content);
   }
 
-  function handleKeyDown(event: KeyboardEvent) {
+  function handleKeyDownInner(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       sendMessage();
@@ -172,6 +182,56 @@
   const sendDisabled = $derived(
     !session.inputValue.trim() || inputDisabled
   );
+
+  // --- slash command autocomplete -------------------------------------------------------------
+  // Active only while the input is a leading "/word" with no space yet: once the user types an
+  // argument the command is chosen, and a popover that keeps interrupting is worse than none.
+  const slashQuery = $derived.by(() => {
+    const v = session.inputValue ?? '';
+    const m = /^\/([\w:-]*)$/.exec(v);
+    return m ? m[1].toLowerCase() : null;
+  });
+
+  const slashMatches = $derived.by(() => {
+    if (slashQuery === null || slashCommands.length === 0) return [];
+    return slashCommands
+      .filter((c) => c.name.toLowerCase().includes(slashQuery))
+      .sort((a, b) => {
+        const ap = a.name.toLowerCase().startsWith(slashQuery) ? 0 : 1;
+        const bp = b.name.toLowerCase().startsWith(slashQuery) ? 0 : 1;
+        return ap - bp || a.name.localeCompare(b.name);
+      })
+      .slice(0, 8);
+  });
+
+  let slashIndex = $state(0);
+  $effect(() => { void slashQuery; slashIndex = 0; });
+
+  function applySlash(command: { name: string; input?: { hint?: string } | null }) {
+    // Trailing space when the command takes an argument, so the user keeps typing rather than
+    // having to clear a selection first.
+    session.inputValue = '/' + command.name + (command.input ? ' ' : '');
+    inputRef?.focus();
+  }
+
+  /** Returns true when the key was consumed by the popover. */
+  function handleSlashKey(e: KeyboardEvent): boolean {
+    if (slashMatches.length === 0) return false;
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault(); slashIndex = (slashIndex + 1) % slashMatches.length; return true;
+      case 'ArrowUp':
+        e.preventDefault();
+        slashIndex = (slashIndex - 1 + slashMatches.length) % slashMatches.length; return true;
+      case 'Tab':
+      case 'Enter':
+        e.preventDefault(); applySlash(slashMatches[slashIndex]); return true;
+      case 'Escape':
+        e.preventDefault(); e.stopPropagation(); session.inputValue = ''; return true;
+      default:
+        return false;
+    }
+  }
 </script>
 
 <div class="ai-chat" style="--provider-accent: var(--{provider.accentColor})">
@@ -263,12 +323,32 @@
     {@render belowMessages()}
   {/if}
 
+  {#if slashMatches.length > 0}
+    <div class="slash-popover" role="listbox" aria-label="Agent commands">
+      {#each slashMatches as cmd, i (cmd.name)}
+        <button
+          type="button"
+          class="slash-item"
+          role="option"
+          aria-selected={i === slashIndex}
+          data-highlighted={i === slashIndex}
+          onmouseenter={() => (slashIndex = i)}
+          onmousedown={(e) => { e.preventDefault(); applySlash(cmd); }}
+        >
+          <span class="slash-name">/{cmd.name}</span>
+          {#if cmd.input?.hint}<span class="slash-hint">{cmd.input.hint}</span>{/if}
+          {#if cmd.description}<span class="slash-desc">{cmd.description}</span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   <div class="input-area">
     <textarea
       bind:this={inputRef}
       bind:value={session.inputValue}
       oninput={handleInput}
-      onkeydown={handleKeyDown}
+      onkeydown={(e) => { if (!handleSlashKey(e)) handleKeyDownInner(e); }}
       placeholder={placeholder}
       disabled={inputDisabled}
       rows="1"
@@ -294,6 +374,41 @@
 </div>
 
 <style>
+  .slash-popover {
+    margin: 0 0.5rem;
+    max-height: 14rem;
+    overflow-y: auto;
+    background: var(--surface-1, #181818);
+    border: 1px solid var(--border, #3a3a3a);
+    border-radius: 6px;
+    padding: 0.2rem;
+  }
+  .slash-item {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    gap: 0.5rem;
+    align-items: baseline;
+    width: 100%;
+    font: inherit;
+    font-size: 0.78rem;
+    text-align: left;
+    background: none;
+    border: 0;
+    color: var(--text, #ddd);
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .slash-item[data-highlighted='true'] { background: var(--accent-dim, #2a3f5f); }
+  .slash-name { font-weight: 600; }
+  .slash-hint { opacity: 0.7; font-style: italic; }
+  .slash-desc {
+    opacity: 0.6;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .ai-chat {
     display: flex;
     flex-direction: column;
