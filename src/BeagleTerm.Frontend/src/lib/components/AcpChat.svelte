@@ -1,5 +1,9 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
+  import ProviderModelSelect from './ProviderModelSelect.svelte';
+  import AcpActivity from './AcpActivity.svelte';
+  import { createAcpActivity } from '$lib/stores/acp-activity.svelte';
+  import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { send, on } from '$lib/stores/messages';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
@@ -63,6 +67,9 @@
     options?: AcpConfigChoice[];
   }
   let configOptions = $state<AcpConfigOption[]>([]);
+
+  // Live view of the agent's work, built from the raw acp:update stream.
+  const activity = createAcpActivity();
 
   function setConfigOption(optionId: string, value: string) {
     if (!session.sessionId) return;
@@ -172,6 +179,17 @@
       }
     );
 
+    // Every session/update, raw. This is where a running tool call's status and streamed content
+    // arrive — the information a spinner alone cannot convey.
+    const unsubUpdate = on<{ sessionId: string; kind: string; update: Record<string, unknown> }>(
+      'acp:update',
+      (payload) => {
+        if (payload.sessionId !== sess.sessionId) return;
+        // flushSync: activity state mutated from a WS handler — paint now.
+        flushSync(() => activity.apply(payload.kind, payload.update ?? {}));
+      }
+    );
+
     const unsubError = on<{ sessionId: string; error: string }>('acp:error', (payload) => {
       if (sess.sessionId !== null && payload.sessionId !== sess.sessionId) return;
       // flushSync: appends an error message from a WS handler — paint now.
@@ -239,6 +257,7 @@
       unsubIdle();
       unsubExited();
       unsubError();
+      unsubUpdate();
       unsubToolStart();
       unsubToolComplete();
       unsubPermission();
@@ -272,18 +291,32 @@
     -->
     {#each configOptions as opt (opt.id)}
       {#if opt.options?.length}
-        <label class="acp-config" title={opt.name ?? opt.id}>
-          <span class="acp-config-label">{opt.name ?? opt.id}</span>
-          <select
+        {#if isTwoStageSetting(opt.options)}
+          <!--
+            provider/model values, or simply too many to scan. A <select> forces the user to read
+            a flat list whose left half repeats and whose right half is the part they came for.
+          -->
+          <ProviderModelSelect
+            label={opt.name ?? opt.id}
+            choices={opt.options}
             value={opt.currentValue ?? ''}
             disabled={!session.isConnected}
-            onchange={(e) => setConfigOption(opt.id, (e.currentTarget as HTMLSelectElement).value)}
-          >
-            {#each opt.options as choice (choice.value)}
-              <option value={choice.value}>{choice.name ?? choice.value}</option>
-            {/each}
-          </select>
-        </label>
+            onselect={(value) => setConfigOption(opt.id, value)}
+          />
+        {:else}
+          <label class="acp-config" title={opt.name ?? opt.id}>
+            <span class="acp-config-label">{opt.name ?? opt.id}</span>
+            <select
+              value={opt.currentValue ?? ''}
+              disabled={!session.isConnected}
+              onchange={(e) => setConfigOption(opt.id, (e.currentTarget as HTMLSelectElement).value)}
+            >
+              {#each opt.options as choice (choice.value)}
+                <option value={choice.value}>{choice.name ?? choice.value}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
       {/if}
     {/each}
 
@@ -295,6 +328,9 @@
   {/snippet}
 
   {#snippet belowMessages()}
+    <!-- Plan and tool activity: what is happening now, above the reasoning toggle. -->
+    <AcpActivity {activity} />
+
     {#if reasoningContent}
       <button type="button" class="reasoning-toggle" onclick={() => showReasoning = !showReasoning}>
         {showReasoning ? 'Hide' : 'Show'} reasoning

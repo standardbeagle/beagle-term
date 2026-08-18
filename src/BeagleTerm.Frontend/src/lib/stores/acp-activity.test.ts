@@ -1,0 +1,92 @@
+import { describe, it, expect } from 'vitest';
+import { createAcpActivity } from './acp-activity.svelte';
+
+/**
+ * The two protocol rules this store exists to honour, and the two ways clients get them wrong:
+ * tool call updates are SPARSE and keyed by id (append instead of merge and one edit renders as
+ * five), and a plan update REPLACES the plan (merge instead of replace and finished work never
+ * leaves the screen).
+ */
+describe('acp activity', () => {
+  it('merges sparse tool call updates by id instead of appending', () => {
+    const a = createAcpActivity();
+
+    a.apply('tool_call', { toolCallId: 't1', title: 'read foo.ts', kind: 'read', status: 'pending' });
+    a.apply('tool_call_update', { toolCallId: 't1', status: 'in_progress' });
+    a.apply('tool_call_update', { toolCallId: 't1', status: 'completed' });
+
+    expect(a.toolCalls).toHaveLength(1);
+    expect(a.toolCalls[0].status).toBe('completed');
+    // Absent fields mean "unchanged", not "cleared" — the update carried no title.
+    expect(a.toolCalls[0].title).toBe('read foo.ts');
+    expect(a.toolCalls[0].kind).toBe('read');
+  });
+
+  it('accumulates streamed content across updates', () => {
+    // This is what makes a long subagent legible while it runs.
+    const a = createAcpActivity();
+
+    a.apply('tool_call', { toolCallId: 't1', title: 'tasks', kind: 'other', status: 'in_progress' });
+    a.apply('tool_call_update', { toolCallId: 't1', content: [{ type: 'content', text: 'scanning…' }] });
+    a.apply('tool_call_update', { toolCallId: 't1', content: [{ type: 'content', text: 'found 3' }] });
+
+    expect(a.toolCalls[0].content.map((c) => c.text)).toEqual(['scanning…', 'found 3']);
+  });
+
+  it('materialises a call first seen via an update', () => {
+    // Reconnects, and agents that only report updates, must not lose the only news available.
+    const a = createAcpActivity();
+
+    a.apply('tool_call_update', { toolCallId: 'orphan', title: 'edit', status: 'in_progress' });
+
+    expect(a.toolCalls).toHaveLength(1);
+    expect(a.toolCalls[0].id).toBe('orphan');
+  });
+
+  it('replaces the plan wholesale rather than merging it', () => {
+    const a = createAcpActivity();
+
+    a.apply('plan', {
+      entries: [
+        { content: 'one', priority: 'high', status: 'in_progress' },
+        { content: 'two', priority: 'low', status: 'pending' }
+      ]
+    });
+    a.apply('plan', { entries: [{ content: 'one', priority: 'high', status: 'completed' }] });
+
+    expect(a.plan).toHaveLength(1);
+    expect(a.plan[0].status).toBe('completed');
+    expect(a.planDone).toBe(1);
+  });
+
+  it('tracks the running call so a status line can name it', () => {
+    const a = createAcpActivity();
+
+    a.apply('tool_call', { toolCallId: 'a', title: 'first', status: 'completed' });
+    a.apply('tool_call', { toolCallId: 'b', title: 'second', status: 'in_progress' });
+
+    expect(a.activeCall?.title).toBe('second');
+  });
+
+  it('records commands and mode changes the old typed events dropped', () => {
+    const a = createAcpActivity();
+
+    a.apply('available_commands_update', {
+      availableCommands: [{ name: 'web', description: 'search', input: { hint: 'query' } }]
+    });
+    a.setModes([{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }], 'build');
+    a.apply('current_mode_update', { modeId: 'plan' });
+
+    expect(a.commands[0].name).toBe('web');
+    expect(a.commands[0].input?.hint).toBe('query');
+    expect(a.currentModeId).toBe('plan');
+  });
+
+  it('ignores unknown update kinds rather than throwing', () => {
+    // New protocol variants must be inert here, not fatal — that is the point of forwarding raw.
+    const a = createAcpActivity();
+
+    expect(() => a.apply('some_future_variant', { anything: true })).not.toThrow();
+    expect(a.toolCalls).toHaveLength(0);
+  });
+});

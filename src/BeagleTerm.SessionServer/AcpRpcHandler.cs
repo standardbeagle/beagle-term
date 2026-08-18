@@ -20,24 +20,23 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly EventSubscriptionTracker _tracker = new(msg => ServerLog.Log(msg));
 
     /// <summary>
-    /// Sessions whose <c>acp.created</c> has gone out, and the options that arrived before it.
+    /// Notifications raised before a session's <c>acp.created</c> has gone out, held until it has.
     ///
     /// <para>
-    /// <see cref="AcpService"/> raises SessionCreated and then ConfigOptionsReceived, in that
-    /// order and for a stated reason — the GUI binds its sessionId on the first and would drop
-    /// the second otherwise. A local channel forwards both in that order because it is wired
-    /// straight to the events. This handler is not: it sends <c>acp.created</c> only after
-    /// <c>CreateSessionAsync</c> RETURNS, while the options are raised from inside that call, so
-    /// on the wire they overtook it. The result was the reported asymmetry — a local opencode
-    /// session had model/mode dropdowns and the same session over SSH had none, because the one
-    /// message carrying them arrived for a session the frontend had not heard of yet.
+    /// The frontend binds its sessionId on <c>acp.created</c> and drops messages for sessions it
+    /// has not heard of, so anything overtaking it is lost silently. That is not hypothetical: the
+    /// agent reports its model/mode options from inside <c>session/new</c>, i.e. before this
+    /// handler returns and sends created, and remote sessions therefore had no model picker while
+    /// local ones did. A local channel cannot hit this because it forwards straight from the
+    /// events, in the order the service raises them.
     /// </para>
     /// <para>
-    /// Value null means "created not yet sent, nothing held"; a non-null value is the pending
-    /// options. Both are flushed and the entry marked announced by <see cref="MarkCreated"/>.
+    /// Held generically rather than per-message-type: the session update stream now carries plans,
+    /// commands and mode changes too, and any of them can be reported during session/new. A gate
+    /// that lists the affected types is a gate that misses the next one.
     /// </para>
     /// </summary>
-    private readonly ConcurrentDictionary<string, object?> _pendingConfigOptions = new();
+    private readonly ConcurrentDictionary<string, List<(string Method, object Payload)>> _pendingNotifications = new();
     private readonly HashSet<string> _announced = [];
     private readonly object _announceLock = new();
     private int _disposed;
@@ -72,20 +71,12 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // acp.created, which is what silently cost remote sessions their picker. See
         // _pendingConfigOptions.
         Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = (sid, options) =>
-        {
-            var payload = new { sessionId = sid, options };
-            lock (_announceLock)
-            {
-                if (!_announced.Contains(sid))
-                {
-                    // Held, not dropped: these are the options from session/new, the only place
-                    // an agent reports them. Losing them means no picker for the session's life.
-                    _pendingConfigOptions[sid] = payload;
-                    return;
-                }
-            }
-            SendToOwner(sid, "acp.configOptions", payload);
-        };
+            SendGated(sid, "acp.configOptions", new { sessionId = sid, options });
+
+        // Every session/update, forwarded raw so a protocol variant with no case on either side
+        // still reaches the renderer.
+        Action<string, string, System.Text.Json.JsonElement> onSessionUpdate = (sid, kind, update) =>
+            SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
 
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
@@ -97,6 +88,8 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _tracker.Track(() => _acp.SessionExited += onExited, () => _acp.SessionExited -= onExited);
         _tracker.Track(() => _acp.ConfigOptionsReceived += onConfigOptions,
                        () => _acp.ConfigOptionsReceived -= onConfigOptions);
+        _tracker.Track(() => _acp.SessionUpdateReceived += onSessionUpdate,
+                       () => _acp.SessionUpdateReceived -= onSessionUpdate);
 
         Register("acp.create", HandleCreate);
         Register("acp.input", HandleInput);
@@ -196,20 +189,37 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     }
 
     /// <summary>
-    /// Marks a session announced and flushes any config options that arrived first. Everything
-    /// after this point sends straight through.
+    /// Sends a notification, or holds it when the session's <c>acp.created</c> has not gone out yet.
+    /// </summary>
+    private void SendGated(string sessionId, string method, object payload)
+    {
+        lock (_announceLock)
+        {
+            if (!_announced.Contains(sessionId))
+            {
+                _pendingNotifications.GetOrAdd(sessionId, _ => []).Add((method, payload));
+                return;
+            }
+        }
+        SendToOwner(sessionId, method, payload);
+    }
+
+    /// <summary>
+    /// Marks a session announced and flushes anything held, in arrival order. Everything after
+    /// this point sends straight through.
     /// </summary>
     private void MarkCreated(string sessionId)
     {
-        object? held;
+        List<(string Method, object Payload)>? held;
         lock (_announceLock)
         {
             _announced.Add(sessionId);
-            _pendingConfigOptions.TryRemove(sessionId, out held);
+            _pendingNotifications.TryRemove(sessionId, out held);
         }
 
-        if (held is not null)
-            SendToOwner(sessionId, "acp.configOptions", held);
+        if (held is null) return;
+        foreach (var (method, payload) in held)
+            SendToOwner(sessionId, method, payload);
     }
 
     /// <summary>Drops the gate state for a session that failed or closed.</summary>
@@ -218,7 +228,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         lock (_announceLock)
         {
             _announced.Remove(sessionId);
-            _pendingConfigOptions.TryRemove(sessionId, out _);
+            _pendingNotifications.TryRemove(sessionId, out _);
         }
     }
 

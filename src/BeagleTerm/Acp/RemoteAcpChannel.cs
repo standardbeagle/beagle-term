@@ -41,6 +41,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.toolComplete"] = "acp:toolComplete",
             ["acp.permissionRequest"] = "acp:permissionRequest",
             ["acp.configOptions"] = "acp:configOptions",
+            ["acp.update"] = "acp:update",
         };
 
     private readonly BridgeSessionContext _context;

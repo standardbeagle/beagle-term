@@ -65,6 +65,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
                        () => _service.SessionExited -= OnExited);
         _tracker.Track(() => _service.ConfigOptionsReceived += OnConfigOptions,
                        () => _service.ConfigOptionsReceived -= OnConfigOptions);
+        _tracker.Track(() => _service.SessionUpdateReceived += OnSessionUpdate,
+                       () => _service.SessionUpdateReceived -= OnSessionUpdate);
     }
 
     /// <summary>
@@ -167,6 +169,13 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
     private void OnConfigOptions(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => Emit("acp:configOptions", new { sessionId, options });
+
+    /// <summary>
+    /// Every session update, raw. The renderer needs the parts the typed events never carried —
+    /// a tool call's status and streamed content, the plan, the agent's commands and mode.
+    /// </summary>
+    private void OnSessionUpdate(string sessionId, string kind, System.Text.Json.JsonElement update)
+        => Emit("acp:update", new { sessionId, kind, update });
 
     public void Dispose()
     {

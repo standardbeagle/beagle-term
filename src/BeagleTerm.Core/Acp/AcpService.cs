@@ -40,6 +40,24 @@ public sealed class AcpService : IAsyncDisposable
     public event Action<string, IReadOnlyList<AcpConfigOption>>? ConfigOptionsReceived;
 
     /// <summary>
+    /// EVERY <c>session/update</c> notification, forwarded raw. (sessionId, sessionUpdate kind, update)
+    ///
+    /// <para>
+    /// The typed events above name one concept each, which means a protocol variant nobody wrote a
+    /// case for is silently dropped — and three of them were: <c>plan</c>,
+    /// <c>available_commands_update</c> and <c>current_mode_update</c>, along with every
+    /// non-terminal <c>tool_call_update</c>. That is exactly the information a user needs while an
+    /// agent is working, so its absence showed up as a spinner with nothing behind it.
+    /// </para>
+    /// <para>
+    /// Forwarding the raw update makes new variants cost nothing here or in either channel: the
+    /// channel layer already carries (type, payload) pairs rather than one event per concept, so
+    /// the renderer is the only place that needs to learn a new shape.
+    /// </para>
+    /// </summary>
+    public event Action<string, string, JsonElement>? SessionUpdateReceived;
+
+    /// <summary>
     /// Resolve the agent executable + args from an explicit override, env var, or default.
     /// <para>
     /// A bare command name (<c>/acp opencode</c>) picks up its ACP activation arguments from
@@ -342,7 +360,12 @@ public sealed class AcpService : IAsyncDisposable
         if (!p.TryGetProperty("update", out var update) || !update.TryGetProperty("sessionUpdate", out var kindEl))
             return;
 
-        var kind = kindEl.GetString();
+        var kind = kindEl.GetString() ?? "";
+
+        // Raised for EVERY variant, before the typed handling below, so a kind with no case here
+        // still reaches the client. Cloned because the caller's JsonDocument is disposed on return.
+        SessionUpdateReceived?.Invoke(session.Id, kind, update.Clone());
+
         switch (kind)
         {
             case "agent_message_chunk":
