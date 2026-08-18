@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using BeagleTerm.App;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty.Transport;
 
@@ -978,11 +979,18 @@ internal sealed class WslConnection : RemoteConnectionBase
             // Read stdout and stderr CONCURRENTLY. Reading one fully before the other
             // deadlocks when the process writes enough to the unread pipe to fill its OS
             // buffer (chatty stderr) — it blocks writing, so stdout never completes.
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-            var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+            // Raw bytes, decoded by WslCli. The encoding here is genuinely mixed: output from the
+            // command running INSIDE the distro is UTF-8, but if wsl.exe fails before running it
+            // (bad distro name, WSL not started) the message is wsl.exe's OWN and therefore
+            // UTF-16LE. Decoding as UTF-8 replaced every non-ASCII character with U+FFFD, which is
+            // how "There is no distribution with the supplied name" reached the log unreadable.
+            using var stdoutBuffer = new MemoryStream();
+            using var stderrBuffer = new MemoryStream();
+            var stdoutTask = process.StandardOutput.BaseStream.CopyToAsync(stdoutBuffer, timeoutCts.Token);
+            var stderrTask = process.StandardError.BaseStream.CopyToAsync(stderrBuffer, timeoutCts.Token);
             await Task.WhenAll(stdoutTask, stderrTask);
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
+            var stdout = WslCli.DecodeOutput(stdoutBuffer.ToArray());
+            var stderr = WslCli.DecodeOutput(stderrBuffer.ToArray());
             await process.WaitForExitAsync(timeoutCts.Token);
 
             if (process.ExitCode != 0)
@@ -991,6 +999,11 @@ internal sealed class WslConnection : RemoteConnectionBase
                 // failures write nothing to stderr). Previously an empty-stderr non-zero exit was
                 // swallowed and stdout returned as if the command succeeded, masking real bootstrap
                 // failures. Fall back to stdout, then a generic message, for diagnostics.
+                // Decoded through WslCli: when wsl.exe itself fails (bad distro name, WSL not
+                // running) the message is its OWN output and therefore UTF-16LE, which read as
+                // UTF-8 reaches the user as "T h e r e   i s   n o   d i s t r i b u t i o n".
+                // Output from the command INSIDE the distro is already UTF-8 and passes through
+                // untouched, so one decode is right for both.
                 var detail = !string.IsNullOrWhiteSpace(stderr) ? stderr.Trim()
                     : !string.IsNullOrWhiteSpace(stdout) ? stdout.Trim()
                     : "(no output)";

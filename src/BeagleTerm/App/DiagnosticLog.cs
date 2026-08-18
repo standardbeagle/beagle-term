@@ -28,6 +28,12 @@ internal static class DiagnosticLog
             SingleWriter = false,
         });
 
+    /// <summary>
+    /// How many past runs' logs to keep. Each process writes its OWN file, so this is a count of
+    /// runs, not a size cap; ten covers "it broke a few restarts ago" without unbounded growth.
+    /// </summary>
+    private const int RetainedLogs = 10;
+
     static DiagnosticLog()
     {
         var dir = OperatingSystem.IsWindows()
@@ -35,27 +41,59 @@ internal static class DiagnosticLog
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "beagle-term");
 
         Directory.CreateDirectory(dir);
-        LogPath = Path.Combine(dir, "debug.log");
 
-        // Roll the previous run aside instead of truncating it.
+        // ONE FILE PER PROCESS, named by start time and pid.
         //
-        // The truncate-on-startup it replaced destroyed the evidence for the failure you had just
-        // hit: the natural response to a broken session is to restart the app, and restarting is
-        // what erased the log. Twice in one debugging session the only record of a reported bug
-        // was already gone by the time anyone looked. One generation back is enough — the failing
-        // run is almost always the one before the restart — and it costs one file.
+        // Every instance used to write to a single "debug.log", opened by path on each flush. Two
+        // BeagleTerm processes are entirely normal — an installed app alongside a dev build, or
+        // two windows — and the consequences were bad in both directions: their lines interleaved
+        // into one file with nothing to tell them apart, and whichever started LAST truncated (and
+        // later rotated) the log of the one already running, mid-session.
+        //
+        // The reader then sees a fresh "BeagleTerm started" header partway through and concludes
+        // the app restarted. It had not; a second process had started. Real evidence was destroyed
+        // repeatedly this way, and a continuously-open session looked like a series of short ones.
+        //
+        // A per-process file cannot be clobbered by another instance, and it spans that instance's
+        // whole lifetime, so "how long has this session been up" is answerable from the file.
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        LogPath = Path.Combine(dir, $"debug-{stamp}-{Environment.ProcessId}.log");
+
+        PruneOldLogs(dir);
+
         try
         {
-            if (File.Exists(LogPath))
-                File.Move(LogPath, Path.Combine(dir, "debug.prev.log"), overwrite: true);
+            File.WriteAllText(LogPath,
+                $"=== BeagleTerm started {DateTime.UtcNow:O} pid={Environment.ProcessId} " +
+                $"exe={Environment.ProcessPath} ==={Environment.NewLine}");
         }
-        catch { /* best effort — a locked previous log must not stop the app starting */ }
-
-        try { File.WriteAllText(LogPath, $"=== BeagleTerm started {DateTime.UtcNow:O} ==={Environment.NewLine}"); }
         catch { /* best effort */ }
 
         _ = Task.Run(ConsumeAsync);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => FlushOnExit();
+    }
+
+    /// <summary>
+    /// Keeps the newest <see cref="RetainedLogs"/> logs and deletes the rest. Ordering is by write
+    /// time, so a file a LIVE process is still appending to sorts newest and is never a deletion
+    /// candidate while more than a handful of instances would have to be running to reach it.
+    /// A file held open elsewhere simply fails to delete, which is fine — this is housekeeping.
+    /// </summary>
+    private static void PruneOldLogs(string dir)
+    {
+        try
+        {
+            var stale = new DirectoryInfo(dir)
+                .GetFiles("debug-*.log")
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .Skip(RetainedLogs);
+
+            foreach (var file in stale)
+            {
+                try { file.Delete(); } catch { /* in use by another instance, or gone */ }
+            }
+        }
+        catch { /* best effort — logging must never stop the app starting */ }
     }
 
     internal static void Log(string message, [CallerMemberName] string? caller = null)

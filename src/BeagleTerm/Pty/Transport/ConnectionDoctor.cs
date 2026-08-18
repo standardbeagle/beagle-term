@@ -370,11 +370,10 @@ internal sealed class ConnectionDoctor
         {
             try
             {
-                var (_, stdout, _) = await RunProcessAsync("wsl.exe", ["-l", "-q"], ct);
-                var distros = stdout.Replace("\0", "")
-                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Where(d => !string.IsNullOrWhiteSpace(d))
-                    .ToList();
+                // Through WslCli, which reads raw bytes and detects UTF-16LE vs UTF-8. The generic
+                // process runner decodes with the default encoding, which corrupts every non-ASCII
+                // distro name before this code ever sees it.
+                var distros = await BeagleTerm.Utilities.WslCli.ListDistrosAsync(ct);
 
                 if (distros.Any(d => d.Equals(config.Distro, StringComparison.OrdinalIgnoreCase)))
                 {

@@ -68,7 +68,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         register("workspace:openTab", HandleWorkspaceOpenTabAsync);
         register("workspace:doctor", HandleWorkspaceDoctorAsync);
         register("workspace:doctor:fix", HandleWorkspaceDoctorFixAsync);
-        register("connections:list", p => { HandleConnectionsList(); return Task.CompletedTask; });
+        register("connections:list", _ => HandleConnectionsListAsync());
 
         // Named methods (not lambdas) so the tracker's `-=` can actually remove them: an anonymous
         // lambda keeps no reference and is unremovable even manually.
@@ -478,7 +478,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
     }
 
-    private void HandleConnectionsList()
+    private async Task HandleConnectionsListAsync()
     {
         var connections = new List<object>
         {
@@ -490,24 +490,12 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         {
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo("wsl", "-l -q")
+                // Through WslCli: it reads raw bytes and detects UTF-16LE vs UTF-8, where reading
+                // wsl.exe's output as UTF-8 silently replaces every non-ASCII character in a
+                // distro name with U+FFFD — and that name is what `wsl -d` has to be handed back.
+                foreach (var distro in await BeagleTerm.Utilities.WslCli.ListDistrosAsync())
                 {
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                using var proc = System.Diagnostics.Process.Start(psi);
-                if (proc != null)
-                {
-                    var output = proc.StandardOutput.ReadToEnd();
-                    proc.WaitForExit(5000);
-                    var distros = output.Replace("\0", "")
-                        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .Where(d => !string.IsNullOrWhiteSpace(d));
-                    foreach (var distro in distros)
-                    {
-                        connections.Add(new { kind = "wsl", name = distro, uri = $"wsl://{distro}" });
-                    }
+                    connections.Add(new { kind = "wsl", name = distro, uri = $"wsl://{distro}" });
                 }
             }
             catch { /* WSL not available */ }

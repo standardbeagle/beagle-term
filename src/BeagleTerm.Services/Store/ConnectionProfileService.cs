@@ -231,42 +231,8 @@ public sealed class ConnectionProfileService
     /// Detects available WSL distributions via <c>wsl --list --quiet</c>.
     /// Returns distribution names suitable for creating WSL profiles.
     /// </summary>
-    public static List<string> DetectWslDistros()
-    {
-        var distros = new List<string>();
-
-        try
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "wsl.exe",
-                Arguments = "--list --quiet",
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-
-            using var process = System.Diagnostics.Process.Start(psi);
-            if (process is null)
-                return distros;
-
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(5000);
-
-            foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var name = line.Trim().TrimEnd('\r', '\0');
-                if (name.Length > 0)
-                    distros.Add(name);
-            }
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            // wsl.exe not available (non-Windows or not installed)
-        }
-
-        return distros;
-    }
+    public static Task<List<string>> DetectWslDistrosAsync(CancellationToken ct = default)
+        => BeagleTerm.Utilities.WslCli.ListDistrosAsync(ct);
 
     /// <summary>
     /// Detects running Docker containers via <c>docker ps</c>.

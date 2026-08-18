@@ -33,7 +33,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         register("profile:update", p => { HandleProfileUpdate(p); return Task.CompletedTask; });
         register("profile:delete", p => { HandleProfileDelete(p); return Task.CompletedTask; });
         register("profile:import-ssh", p => { HandleProfileImportSsh(); return Task.CompletedTask; });
-        register("profile:detect-wsl", p => { HandleDetectWsl(); return Task.CompletedTask; });
+        register("profile:detect-wsl", _ => HandleDetectWslAsync());
         register("profile:detect-docker", p => { HandleDetectDocker(); return Task.CompletedTask; });
         register("profile:connect", HandleProfileConnect);
 
@@ -204,11 +204,11 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
     }
 
-    private void HandleDetectWsl()
+    private async Task HandleDetectWslAsync()
     {
         try
         {
-            var distros = ConnectionProfileService.DetectWslDistros();
+            var distros = await ConnectionProfileService.DetectWslDistrosAsync();
             _sender.Send("profile:wsl:result", new { distros });
         }
         catch (Exception ex)
@@ -349,7 +349,13 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         return profile.TransportKind.ToLowerInvariant() switch
         {
             "ssh" => $"workspace://{profile.Username ?? ""}@{profile.Hostname}:{profile.Port}",
-            "wsl" => $"wsl://{profile.Distro ?? "default"}",
+            // "wsl://" with no name, NOT "wsl://default": null means "whichever distro is the
+            // default", and wsl.exe expresses that by omitting -d entirely. The literal string
+            // "default" is not a distribution name, so it reached wsl.exe as `-d default` and came
+            // back "There is no distribution with the supplied name" — about a distro the user had
+            // never named. TransportConfig.Parse maps an empty name to Distro = null, which is the
+            // representation the transport already understands.
+            "wsl" => profile.Distro is { Length: > 0 } distro ? $"wsl://{distro}" : "wsl://",
             "docker" => $"docker://{profile.Container}",
             "local" => null,
             _ => null,
