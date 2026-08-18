@@ -105,8 +105,14 @@ public sealed class AcpService : IAsyncDisposable
         conn.OnRequest = (method, prm) => HandleRequestAsync(session, method, prm);
         conn.Exited += exitCode =>
         {
-            if (_sessions.TryRemove(sessionId, out _))
+            if (_sessions.TryRemove(sessionId, out var exited))
+            {
+                // The agent is gone, so nothing will ever answer these — and nothing will ever
+                // read the answer either. Released so the awaiting handlers unwind instead of
+                // being held by a session that no longer exists.
+                ReleasePendingPermissions(exited, "the agent exited");
                 SessionExited?.Invoke(sessionId);
+            }
         };
 
         if (!_sessions.TryAdd(sessionId, session))
@@ -186,7 +192,15 @@ public sealed class AcpService : IAsyncDisposable
 
     public void Abort(string sessionId)
     {
-        if (_sessions.TryGetValue(sessionId, out var s) && s.AcpSessionId is not null)
+        if (!_sessions.TryGetValue(sessionId, out var s)) return;
+
+        // Abort is the user saying "stop waiting", and an unanswered permission request is the
+        // one thing that can make a turn wait indefinitely — so it has to be released here or
+        // the button does not do what it says. The agent gets an error reply for the request it
+        // is blocked on, which is what lets it act on the cancel it is about to receive.
+        ReleasePendingPermissions(s, "the turn was aborted");
+
+        if (s.AcpSessionId is not null)
             s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId });
     }
 
@@ -241,8 +255,35 @@ public sealed class AcpService : IAsyncDisposable
     public bool CloseSession(string sessionId)
     {
         if (!_sessions.TryRemove(sessionId, out var s)) return false;
+        ReleasePendingPermissions(s, "the session was closed");
         s.Connection.Dispose();
         return true;
+    }
+
+    /// <summary>
+    /// Fails every permission request this session is still waiting on.
+    ///
+    /// <para>
+    /// A permission request is the agent asking US a question and blocking on the answer. The
+    /// task returned by <see cref="HandlePermissionRequestAsync"/> is what eventually replies to
+    /// it, and nothing else ever completes that task — so if the answer never arrives, the agent
+    /// waits forever and the UI shows a tool call that never finishes. Closing the session did
+    /// not release it either, which is the part that made it unrecoverable: there was no action
+    /// available to the user that would end the wait.
+    /// </para>
+    /// <para>
+    /// Failing the task makes <c>AcpConnection</c> send a JSON-RPC error back, which is the reply
+    /// the agent is blocked on. Compare <c>CredentialPromptService</c>, the other blocking prompt
+    /// in this codebase: it bounds its wait and cleans up in a finally, and this did neither.
+    /// </para>
+    /// </summary>
+    private static void ReleasePendingPermissions(AcpSession session, string reason)
+    {
+        foreach (var requestId in session.PendingPermissions.Keys.ToList())
+        {
+            if (session.PendingPermissions.TryRemove(requestId, out var pending))
+                pending.TrySetException(new OperationCanceledException($"Permission request abandoned: {reason}."));
+        }
     }
 
     /// <summary>Whether a session with the given id exists (used by remote owner cleanup).</summary>

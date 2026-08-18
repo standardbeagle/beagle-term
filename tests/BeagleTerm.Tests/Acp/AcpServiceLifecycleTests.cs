@@ -148,6 +148,47 @@ public class AcpServiceLifecycleTests
         Assert.False(svc.CloseSession("acp-close")); // second close is a no-op
     }
 
+    /// <summary>
+    /// Aborting a turn must release a permission request the agent is blocked on.
+    ///
+    /// <para>
+    /// A permission request is the agent asking the client a question and waiting on the reply.
+    /// Nothing but the reply ever completed that wait — not abort, not close, not the agent
+    /// exiting — so a request that went unanswered (the dialog never rendered, or the user
+    /// dismissed the chat) left the turn unfinished with no action available that would end it.
+    /// The visible symptom is a tool call that spins forever.
+    /// </para>
+    /// </summary>
+    [SkippableFact]
+    public async Task Abort_ReleasesAPermissionRequestTheAgentIsBlockedOn()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var requested = new TaskCompletionSource();
+        var idle = new TaskCompletionSource();
+        svc.PermissionRequested += (_, _) => requested.TrySetResult();
+        svc.SessionIdle += _ => idle.TrySetResult();
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-perm", sendInitialPrompt: false).WaitAsync(Timeout);
+
+        // Not awaited: SendMessageAsync completes when the TURN does, and this turn cannot end
+        // until the permission is answered — awaiting it here would deadlock the test on the very
+        // condition under test. The production path fires it the same way.
+        var turn = svc.SendMessageAsync("acp-perm", "/permission");
+
+        // The agent is now blocked: it has asked, and nobody has answered.
+        await requested.Task.WaitAsync(Timeout);
+        Assert.False(idle.Task.IsCompleted, "turn ended before the permission was answered");
+
+        // Deliberately never respond — this is the abandoned case. Abort is the user's way out.
+        svc.Abort("acp-perm");
+
+        await idle.Task.WaitAsync(Timeout);
+        await turn.WaitAsync(Timeout);
+    }
+
     [SkippableFact]
     public async Task InitialPrompt_IsDelivered_WhenRequested()
     {

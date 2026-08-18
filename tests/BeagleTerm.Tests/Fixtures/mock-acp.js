@@ -31,6 +31,21 @@ function notify(method, params) {
   send({ jsonrpc: '2.0', method, params });
 }
 
+// Outgoing requests (agent -> client). ACP lets the agent ask the client things; the one that
+// matters for tests is session/request_permission, because it BLOCKS the turn until the client
+// answers. Replies are correlated by id, and an error reply resolves the waiter too — that is
+// exactly what a client releasing an abandoned permission sends.
+let nextRequestId = 1000;
+const pendingRequests = new Map();
+
+function request(method, params) {
+  const id = nextRequestId++;
+  return new Promise((resolve) => {
+    pendingRequests.set(id, resolve);
+    send({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
 function promptText(params) {
   const p = params && params.prompt;
   if (Array.isArray(p)) {
@@ -41,6 +56,15 @@ function promptText(params) {
 
 function handle(msg) {
   const { id, method, params } = msg;
+
+  // A reply to one of OUR requests (has id, no method). Resolve the waiter either way: an error
+  // reply is a legitimate answer and must unblock the turn, not strand it.
+  if ((id !== undefined && id !== null) && method === undefined && pendingRequests.has(id)) {
+    const resolve = pendingRequests.get(id);
+    pendingRequests.delete(id);
+    resolve(msg.error ? { outcome: 'error', error: msg.error } : { outcome: 'ok', result: msg.result });
+    return;
+  }
 
   // Notifications (no id) — e.g. session/cancel from Abort(). Nothing to reply.
   if (id === undefined || id === null) return;
@@ -82,6 +106,24 @@ function handle(msg) {
       // `/cwd` is a test probe, not part of ACP: it reports the cwd the client declared in
       // session/new alongside the process's real working directory. A separate keyword rather
       // than appending to every echo, so existing "Echo: ..." assertions keep working.
+      // `/permission` is a test probe: ask the client for permission and BLOCK the turn on the
+      // answer, the way a real agent does before a tool call. A client that never answers leaves
+      // this turn unfinished forever — which is the hang this fixture exists to reproduce.
+      if (text.trim() === '/permission') {
+        request('session/request_permission', {
+          sessionId,
+          options: [{ optionId: 'allow', name: 'Allow' }, { optionId: 'deny', name: 'Deny' }],
+          toolCall: { toolCallId: 'tc-1', title: 'tasks' },
+        }).then((answer) => {
+          notify('session/update', {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { text: 'PERMISSION: ' + answer.outcome } },
+          });
+          reply(id, { stopReason: 'end_turn' });
+        });
+        break;
+      }
+
       const body = text.trim() === '/cwd'
         ? 'CWD: ' + (sessionCwd === null ? '<none>' : sessionCwd) + ' PROC: ' + process.cwd()
         : 'Echo: ' + text;
