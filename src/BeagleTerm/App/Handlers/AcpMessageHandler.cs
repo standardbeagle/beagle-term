@@ -81,13 +81,21 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private void ForwardEvent(AcpChannelEvent e)
     {
-        DiagnosticLog.Log(e.Type == "acp:error"
-            ? $"[acp] {e.Type} {System.Text.Json.JsonSerializer.Serialize(e.Payload)}"
-            : $"[acp] {e.Type}");
+        // Deltas and reasoning are per-token and logged by name only; everything else carries its
+        // payload. The type alone was not enough: "acp:update" 43 times says nothing about whether
+        // a tool completed, a plan advanced or the agent went quiet, and answering that meant
+        // going to the remote host to inspect the agent process instead of reading the log.
+        DiagnosticLog.Log(e.Type is "acp:delta" or "acp:reasoning"
+            ? $"[acp] {e.Type}"
+            : $"[acp] {e.Type} {Truncate(System.Text.Json.JsonSerializer.Serialize(e.Payload), 400)}");
 
         try { _sender.Send(e.Type, e.Payload); }
         catch (Exception ex) { DiagnosticLog.Log($"Failed to send {e.Type}: {ex.Message}"); }
     }
+
+    /// <summary>Caps a logged payload so one large tool result cannot flood the log.</summary>
+    private static string Truncate(string value, int max)
+        => value.Length <= max ? value : value[..max] + "…";
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {

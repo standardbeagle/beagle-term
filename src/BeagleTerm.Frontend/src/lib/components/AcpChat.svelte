@@ -118,6 +118,7 @@
 
     const unsubDelta = on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      activity.noteActivity();
       // flushSync: streamed ACP tokens mutate sess.messages from a WS handler — paint live.
       flushSync(() => {
         helpers.setActiveTool(null);
@@ -139,6 +140,7 @@
 
     const unsubReasoning = on<{ sessionId: string; content: string }>('acp:reasoning', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      activity.noteActivity();
       // flushSync: streamed reasoning text mutated from a WS handler — paint live.
       flushSync(() => {
         reasoningContent += payload.content;
@@ -330,7 +332,7 @@
 
   {#snippet belowMessages()}
     <!-- Plan and tool activity: what is happening now, above the reasoning toggle. -->
-    <AcpActivity {activity} />
+    <AcpActivity {activity} processing={session.isProcessing} />
 
     {#if reasoningContent}
       <button type="button" class="reasoning-toggle" onclick={() => showReasoning = !showReasoning}>

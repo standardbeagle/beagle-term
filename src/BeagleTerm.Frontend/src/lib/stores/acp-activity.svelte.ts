@@ -80,6 +80,15 @@ export function createAcpActivity() {
   let currentModeId = $state<string | null>(null);
 
   /**
+   * When the agent last said ANYTHING, of any kind.
+   *
+   * Per-call quiet time only covers a running tool call, and an agent can go silent between
+   * tools — thinking, or stuck, with no tool in progress to attach a timer to. That is the case
+   * that reads as a bare spinner, so the session needs its own last-heard-from clock.
+   */
+  let lastEventAt = $state<number>(Date.now());
+
+  /**
    * The call the agent is working on right now — what a status line should name.
    *
    * Computed in the getter rather than with $derived: this store is also constructed outside a
@@ -145,6 +154,7 @@ export function createAcpActivity() {
 
   /** Applies one raw session/update. Unknown kinds are ignored, not an error. */
   function apply(kind: string, update: Record<string, unknown>) {
+    lastEventAt = Date.now();
     switch (kind) {
       case 'tool_call':
         upsertToolCall(update, true);
@@ -179,6 +189,12 @@ export function createAcpActivity() {
     commands = [];
     modes = [];
     currentModeId = null;
+    lastEventAt = Date.now();
+  }
+
+  /** Anything at all from the agent — deltas and reasoning included, not just session updates. */
+  function noteActivity() {
+    lastEventAt = Date.now();
   }
 
   return {
@@ -189,6 +205,8 @@ export function createAcpActivity() {
     get modes() { return modes; },
     get currentModeId() { return currentModeId; },
     get activeCall() { return computeActiveCall(); },
+    get lastEventAt() { return lastEventAt; },
+    noteActivity,
     apply,
     setModes,
     reset

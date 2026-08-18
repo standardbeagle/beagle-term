@@ -10,16 +10,31 @@
    */
   import { KIND_ICON, type AcpActivity, type ToolCall } from '$lib/stores/acp-activity.svelte';
 
-  interface Props { activity: AcpActivity; }
-  let { activity }: Props = $props();
+  interface Props {
+    activity: AcpActivity;
+    /** Whether a turn is in flight — silence only means something while the agent owes a reply. */
+    processing?: boolean;
+  }
+  let { activity, processing = false }: Props = $props();
 
   /** Ticks only while something is running, so an idle chat costs nothing. */
   let now = $state(Date.now());
   $effect(() => {
-    if (!activity.toolCalls.some((c) => c.status === 'in_progress' || c.status === 'pending')) return;
+    const running = activity.toolCalls.some((c) => c.status === 'in_progress' || c.status === 'pending');
+    if (!running && !processing) return;
     const id = setInterval(() => (now = Date.now()), 1000);
     return () => clearInterval(id);
   });
+
+  /**
+   * How long the agent has said nothing, while it still owes a reply.
+   *
+   * The per-call timer below cannot cover this: an agent that finishes a tool and then goes quiet
+   * has NOTHING in progress, so there is no row to hang a clock on — and that is precisely when
+   * the UI degenerates into a bare spinner. Reported at the session level so "thinking" and
+   * "wedged" stop looking identical.
+   */
+  const sessionQuiet = $derived(processing ? now - activity.lastEventAt : 0);
 
   function duration(ms: number): string {
     const total = Math.max(0, Math.round(ms / 1000));
@@ -51,6 +66,18 @@
     return collapsed[call.id] ?? call.status === 'in_progress';
   }
 </script>
+
+{#if processing && sessionQuiet > 20000}
+  <div class="session-quiet" role="status">
+    <span class="sq-dot"></span>
+    No output from the agent for {duration(sessionQuiet)}
+    {#if activity.activeCall}
+      — waiting on {activity.activeCall.title}
+    {:else}
+      — it is between tool calls
+    {/if}
+  </div>
+{/if}
 
 {#if activity.plan.length > 0}
   <section class="plan" aria-label="Agent plan">
@@ -115,6 +142,25 @@
 
 <style>
   section { margin: 0.4rem 0; font-size: 0.78rem; }
+
+  .session-quiet {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: 0.4rem 0;
+    padding: 0.3rem 0.5rem;
+    font-size: 0.76rem;
+    border-radius: 4px;
+    background: var(--surface-2, #1e1e1e);
+    color: var(--warn, #d19a66);
+  }
+  .sq-dot {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.8;
+  }
 
   .plan { border: 1px solid var(--border, #3a3a3a); border-radius: 6px; padding: 0.35rem 0.5rem; }
   .plan header { display: flex; justify-content: space-between; align-items: baseline; }
