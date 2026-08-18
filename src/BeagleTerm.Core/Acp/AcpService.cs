@@ -141,17 +141,34 @@ public sealed class AcpService : IAsyncDisposable
 
         try
         {
-            await conn.RequestAsync("initialize", new
+            var initRes = await conn.RequestAsync("initialize", new
             {
                 protocolVersion = 1,
                 clientCapabilities = new { fs = new { readTextFile = true, writeTextFile = true } }
             }, ct).ConfigureAwait(false);
 
-            var newRes = await conn.RequestAsync("session/new", new
+            // The agent lists how it can be authenticated. An agent that needs a login it has not
+            // had fails at session/new with a message about its own internals, so the list is kept
+            // to turn that into something the user can act on. opencode, for instance, answers
+            // with "Run `opencode auth login` in the terminal", which is the entire fix.
+            session.AuthMethods = ParseAuthMethods(initRes);
+
+            JsonElement newRes;
+            try
             {
-                cwd = workdir,
-                mcpServers = Array.Empty<object>()
-            }, ct).ConfigureAwait(false);
+                newRes = await conn.RequestAsync("session/new", new
+                {
+                    cwd = workdir,
+                    mcpServers = Array.Empty<object>()
+                }, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (session.AuthMethods.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"{ex.Message} — this agent reports it needs authentication: " +
+                    string.Join("; ", session.AuthMethods.Select(m =>
+                        string.IsNullOrWhiteSpace(m.Description) ? m.Name : m.Description)), ex);
+            }
 
             session.AcpSessionId = newRes.TryGetProperty("sessionId", out var sidEl)
                 ? sidEl.GetString()
@@ -306,6 +323,41 @@ public sealed class AcpService : IAsyncDisposable
 
     /// <summary>Whether a session with the given id exists (used by remote owner cleanup).</summary>
     public bool HasSession(string sessionId) => _sessions.ContainsKey(sessionId);
+
+    /// <summary>
+    /// Authenticates with the agent using one of the methods it advertised at initialize.
+    /// Only useful for methods the agent can complete without a terminal of its own; the rest
+    /// describe a command the user runs, which is why the description is surfaced verbatim.
+    /// </summary>
+    public async Task AuthenticateAsync(string sessionId, string methodId, CancellationToken ct = default)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var s))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+
+        await s.Connection.RequestAsync("authenticate", new { methodId }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Auth methods from the initialize result; empty when the agent needs none.</summary>
+    private static IReadOnlyList<AcpAuthMethod> ParseAuthMethods(JsonElement initResult)
+    {
+        if (!initResult.TryGetProperty("authMethods", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var methods = new List<AcpAuthMethod>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            var id = GetString(el, "id");
+            if (string.IsNullOrEmpty(id)) continue;
+            methods.Add(new AcpAuthMethod
+            {
+                Id = id!,
+                Name = GetString(el, "name") ?? id!,
+                Description = GetString(el, "description")
+            });
+        }
+        return methods;
+    }
 
     /// <summary>
     /// Reads the <c>configOptions</c> array from a session/new result or a config_option_update
@@ -497,6 +549,8 @@ public sealed class AcpService : IAsyncDisposable
         public string? AcpSessionId { get; set; }
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
+        /// <summary>What the agent said at initialize about how to authenticate.</summary>
+        public IReadOnlyList<AcpAuthMethod> AuthMethods { get; set; } = [];
         public ConcurrentDictionary<string, TaskCompletionSource<object?>> PendingPermissions { get; } = new();
 
         public AcpSession(string id, AcpConnection connection, string cwd)

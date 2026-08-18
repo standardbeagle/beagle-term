@@ -29,6 +29,8 @@ public static class AcpAgentRegistry
 
             // `gemini --experimental-acp` — matches AcpService.DefaultAgentCommand.
             ["gemini"] = ["--experimental-acp"],
+            // `goose acp` — "Run Goose as an ACP agent server on stdio".
+            ["goose"] = ["acp"],
         };
 
     /// <summary>

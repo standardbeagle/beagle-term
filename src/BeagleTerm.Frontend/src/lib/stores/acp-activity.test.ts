@@ -90,3 +90,74 @@ describe('acp activity', () => {
     expect(a.toolCalls).toHaveLength(0);
   });
 });
+
+/**
+ * Captured verbatim from opencode 1.18.18 over real ACP. Synthetic fixtures agree with whatever
+ * the code already assumes; these are what the agent actually sent, including the details that
+ * were not obvious from the spec — the title changing mid-call, and a variant (`usage_update`)
+ * that is not in the published SessionUpdate list at all.
+ */
+describe('against real opencode payloads', () => {
+  it('renders one row for a call reported five times, with the final title', () => {
+    const a = createAcpActivity();
+
+    a.apply('tool_call', {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_20e6e1a1054641238bcea3da',
+      title: 'bash',
+      kind: 'execute',
+      status: 'pending',
+      locations: [{ path: '/home/dev' }],
+      rawInput: { cwd: '/home/dev' }
+    });
+    a.apply('tool_call_update', {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_20e6e1a1054641238bcea3da',
+      status: 'in_progress',
+      kind: 'execute',
+      title: 'ls',
+      locations: [{ path: '/home/dev' }],
+      rawInput: { command: 'ls', cwd: '/home/dev' }
+    });
+    a.apply('tool_call_update', {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_20e6e1a1054641238bcea3da',
+      status: 'completed'
+    });
+
+    expect(a.toolCalls).toHaveLength(1);
+    // The agent renamed the call once it knew the command — the later title wins.
+    expect(a.toolCalls[0].title).toBe('ls');
+    expect(a.toolCalls[0].kind).toBe('execute');
+    expect(a.toolCalls[0].status).toBe('completed');
+    expect(a.toolCalls[0].locations[0].path).toBe('/home/dev');
+  });
+
+  it('survives usage_update, which is not in the published variant list', () => {
+    // Forwarding raw is what makes an unlisted variant harmless instead of a dropped message.
+    const a = createAcpActivity();
+
+    expect(() =>
+      a.apply('usage_update', {
+        sessionUpdate: 'usage_update',
+        used: 13712,
+        size: 1000000,
+        cost: { amount: 0, currency: 'USD' }
+      })
+    ).not.toThrow();
+  });
+
+  it('reads the available_commands_update opencode sends', () => {
+    const a = createAcpActivity();
+
+    a.apply('available_commands_update', {
+      sessionUpdate: 'available_commands_update',
+      availableCommands: [
+        { name: 'agnt', description: 'agnt toolkit (36 skills).' },
+        { name: 'init', description: 'Initialise the project' }
+      ]
+    });
+
+    expect(a.commands.map((c) => c.name)).toEqual(['agnt', 'init']);
+  });
+});

@@ -172,6 +172,66 @@ public class AcpRpcHandlerTests : IAsyncLifetime
             + $"session, so this is a silently missing model picker. Order: {string.Join(", ", seen)}");
     }
 
+    /// <summary>
+    /// Session updates reach the client verbatim, including variants nobody wrote a case for.
+    ///
+    /// <para>
+    /// Real agents send more than the published variant list: opencode 1.18.18 emits
+    /// <c>usage_update</c>, which appears in no spec page. The typed events this replaced named one
+    /// concept each, so every such variant was dropped silently — along with <c>plan</c>,
+    /// <c>available_commands_update</c> and every non-terminal <c>tool_call_update</c>, which is
+    /// most of what a user needs while an agent works.
+    /// </para>
+    /// </summary>
+    [SkippableFact]
+    public async Task AcpUpdate_ForwardsToolCallsVerbatim()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        var id = Interlocked.Increment(ref _requestId);
+        await _writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(id, "acp.create", new
+        {
+            sessionId = "upd-1",
+            correlationId = "corr-upd",
+            command,
+            cwd = AppContext.BaseDirectory,
+        }));
+
+        // Prompt the mock into a tool call once the session exists.
+        var seenKinds = new List<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var prompted = false;
+
+        while (!seenKinds.Contains("tool_call"))
+        {
+            var line = await _reader.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            var el = JsonDocument.Parse(line!).RootElement;
+
+            if (!prompted && el.TryGetProperty("method", out var created)
+                && created.GetString() == "acp.created")
+            {
+                prompted = true;
+                var promptId = Interlocked.Increment(ref _requestId);
+                await _writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(promptId, "acp.input",
+                    new { sessionId = "upd-1", content = "/tool" }));
+                continue;
+            }
+
+            if (el.TryGetProperty("method", out var m) && m.GetString() == "acp.update"
+                && el.TryGetProperty("params", out var p)
+                && p.TryGetProperty("kind", out var kind))
+            {
+                seenKinds.Add(kind.GetString() ?? "");
+                // The raw update travels with it — merging by id needs the fields, not just a name.
+                Assert.True(p.TryGetProperty("update", out _), "acp.update carried no update body");
+            }
+        }
+
+        Assert.Contains("tool_call", seenKinds);
+    }
+
     /// <summary>The mock agent, or null when Node/the fixture path is unusable.</summary>
     private static string? MockAcpCommand()
     {

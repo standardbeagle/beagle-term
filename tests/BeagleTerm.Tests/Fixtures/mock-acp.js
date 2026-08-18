@@ -109,6 +109,39 @@ function handle(msg) {
       // `/permission` is a test probe: ask the client for permission and BLOCK the turn on the
       // answer, the way a real agent does before a tool call. A client that never answers leaves
       // this turn unfinished forever — which is the hang this fixture exists to reproduce.
+      // `/tool` is a test probe: report a tool call the way a real agent does — a `tool_call`
+      // followed by sparse `tool_call_update`s that rename it and carry its status. Captured from
+      // opencode, which renames "bash" to the command once it knows it.
+      if (text.trim() === '/tool') {
+        notify('session/update', {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc-mock-1',
+            title: 'bash',
+            kind: 'execute',
+            status: 'pending',
+            locations: [{ path: '/tmp' }],
+          },
+        });
+        notify('session/update', {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc-mock-1',
+            title: 'ls',
+            status: 'in_progress',
+            content: [{ type: 'content', text: 'entry-a entry-b' }],
+          },
+        });
+        notify('session/update', {
+          sessionId,
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-mock-1', status: 'completed' },
+        });
+        reply(id, { stopReason: 'end_turn' });
+        break;
+      }
+
       if (text.trim() === '/permission') {
         request('session/request_permission', {
           sessionId,
