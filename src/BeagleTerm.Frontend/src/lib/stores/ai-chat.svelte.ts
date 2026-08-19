@@ -78,7 +78,18 @@ export interface AiChatSession {
 
   /** Open a new session with the given init payload. */
   open(init: AiChatInit): void;
-  /** Close the session and reset all state. */
+  /**
+   * End the session: reset all state here, and signal that the BACKEND session should be closed
+   * too.
+   *
+   * That second half is indirect and load-bearing. This only clears `init`, which unmounts the
+   * chat component; the component's cleanup is what actually sends `acp:close`, and it decides
+   * by checking `session.active`. So calling `close()` kills the agent, while the component
+   * being destroyed for any other reason (a re-render, a page teardown) leaves it running and
+   * detached on its host. Reversing that — closing the agent on every unmount — is how a reload
+   * used to destroy a running agent. See AcpChat.svelte's cleanup and
+   * .claude/rules/cleanup-on-destroy.md.
+   */
   close(): void;
   /** Background the session (hide but keep alive). */
   background(onDone?: () => void): void;

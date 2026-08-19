@@ -18,7 +18,8 @@ import { processStore } from '$lib/stores/process.svelte';
 import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
-import { createDefaultTabState, type DesktopContext, type TabState } from './desktop-shared';
+import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
+  type RecordedAgentSession, type TabState } from './desktop-shared';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
@@ -27,6 +28,18 @@ import { createHistoryStore } from './history-store.svelte';
 const MAX_OUTPUTS = 10000;
 
 const inlinePtyCorrelations = new Set<string>();
+
+/**
+ * Agent chats that survived a reload, keyed by the desktop that owned them, waiting for that
+ * desktop's overlay to reopen them. See DesktopContext.setPendingAgentRestore.
+ *
+ * REACTIVE, and replaced rather than mutated on every write. It is filled asynchronously — the
+ * restore first asks the host which recorded sessions are still alive — so it lands well after
+ * the desktop list has settled. The OverlayManager consumes it from an `$effect`; with a plain
+ * Map that effect had nothing to re-run on, and the chats stayed queued forever while the panel
+ * never reappeared. In-place `set`/`delete` on a $state Map would have the same problem.
+ */
+let pendingAgentRestores = $state<Map<string, PendingAgentRestore>>(new Map());
 
 function createDesktopStore() {
   let desktops = $state<Desktop[]>([]);
@@ -260,6 +273,20 @@ function createDesktopStore() {
     getExecutionProcess: (id) => executionToProcess.get(id),
     setExecutionProcess: (execId, procId) => { executionToProcess.set(execId, procId); },
     deleteExecutionProcess: (id) => { executionToProcess.delete(id); },
+    setPendingAgentRestore: (desktopId, restore) => {
+      pendingAgentRestores = new Map(pendingAgentRestores).set(desktopId, restore);
+    },
+    takePendingAgentRestore: (desktopId) => {
+      // The `get` is what subscribes the OverlayManager's effect to this map, so a restore that
+      // arrives later still wakes it. The write clears the entry, so the chat reopens once.
+      const restore = pendingAgentRestores.get(desktopId);
+      if (restore) {
+        const next = new Map(pendingAgentRestores);
+        next.delete(desktopId);
+        pendingAgentRestores = next;
+      }
+      return restore;
+    },
     registerInlinePtyCorrelation: (id) => { inlinePtyCorrelations.add(id); },
     consumeInlinePtyCorrelation: (id) => {
       if (inlinePtyCorrelations.has(id)) {
@@ -375,6 +402,16 @@ function createDesktopStore() {
       }
     }
 
+    // Agent chats (/acp) the backend recorded, same linkage. Held until the desktop's session
+    // manager resolves below, because reattaching needs the host the agent runs on — the chat
+    // has to be reopened against the same session it was started in, not the default one.
+    const recordedAgents = new Map<string, RecordedAgentSession[]>();
+    for (const d of uniqueDesktops) {
+      if (Array.isArray(d.agentSessions) && d.agentSessions.length > 0) {
+        recordedAgents.set(d.id, d.agentSessions);
+      }
+    }
+
     for (const desktop of desktops) {
       for (const p of desktop.processes) {
         ctx.initProcessState(p.id);
@@ -407,6 +444,7 @@ function createDesktopStore() {
             send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: existingSmId });
           }
           if (recorded) reattachPtySessions(p.id, existingSmId, recorded, ownsUnattributed);
+          if (ownsUnattributed) queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), existingSmId);
         } else {
           // For local restore, reuse the (persisted, stable) process id as the session
           // key so we reattach to the same daemon runspace this desktop had before the
@@ -423,6 +461,9 @@ function createDesktopStore() {
             if (recorded) {
               reattachPtySessions(p.id, result.sessionManagerId, recorded, ownsUnattributed);
             }
+            if (ownsUnattributed) {
+              queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), result.sessionManagerId);
+            }
           }).catch((err: Error) => {
             console.error('[desktop] createSessionManager failed on restore:', err.message);
             ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, connectionStatus: `Connection failed: ${err.message}` }));
@@ -430,6 +471,85 @@ function createDesktopStore() {
         }
       }
     }
+  }
+
+  // --- Agent chat reattach across reloads ---
+
+  /**
+   * A surviving agent chat the backend recorded against a desktop, waiting for its overlay.
+   *
+   * The store cannot open an overlay itself — overlay state lives in the OverlayManager, which is
+   * Svelte context — so restore publishes the intent here and the manager consumes it. That keeps
+   * the store free of component concerns and means an overlay created later (a desktop rendered
+   * after restore ran) still picks its chats up.
+   */
+  function queueAgentRestores(
+    desktopId: string,
+    recorded: RecordedAgentSession[] | undefined,
+    sessionManagerId: string
+  ) {
+    if (!recorded || recorded.length === 0) return;
+
+    const acp = recorded.filter((r) => (r.kind ?? 'acp') === 'acp');
+    if (acp.length === 0) return;
+
+    let settled = false;
+    // A timeout means we could not VERIFY, not that the agents are dead. Give up silently and
+    // KEEP the records: a slow reconnect must not permanently delete a running agent from the
+    // layout. Same reasoning as the inline-PTY reattach below.
+    const timeoutId = setTimeout(() => finish(null), 15_000);
+
+    const unsub = on<{
+      sessionManagerId: string | null;
+      sessions: Array<{ sessionId: string; exited?: boolean }> | null;
+    }>('acp:sessions', (payload) => {
+      if (payload.sessionManagerId !== sessionManagerId) return;
+      finish(payload.sessions ?? []);
+    });
+
+    function finish(sessions: Array<{ sessionId: string; exited?: boolean }> | null) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      unsub();
+      if (sessions === null) return;
+
+      const alive = new Set(sessions.filter((x) => !x.exited).map((x) => x.sessionId));
+
+      // Records whose agent is gone are dropped now rather than reopened as a chat that can
+      // never connect — otherwise a dead record reattaches, fails, and comes back every reload.
+      const live = acp.filter((r) => {
+        if (alive.has(r.sessionId)) return true;
+        forgetAgentSession(r.sessionId);
+        return false;
+      });
+      if (live.length === 0) return;
+
+      // The overlay holds one ACP chat per desktop, so only one can be restored. This picks the
+      // most recently CREATED (the backend orders these by created_at) — which is not necessarily
+      // the one the user was last talking to, if they went back to an older chat before
+      // reloading. Living with that for now: the server does track lastActivity in
+      // AgentSessionJournal, so ordering on it is a matter of adding the field to the
+      // acp:sessions payload if this turns out to matter.
+      //
+      // The others stay recorded and keep running — they are NOT closed here, because ending an
+      // agent is a decision only the user makes. They are also unreachable until one of them
+      // becomes the newest live record, which is a real gap, not a design.
+      const newest = live[live.length - 1];
+      ctx.setPendingAgentRestore(desktopId, {
+        sessionId: newest.sessionId,
+        kind: 'acp',
+        command: newest.command || undefined,
+        sessionManagerId
+      });
+    }
+
+    send('acp:list', { sessionManagerId });
+  }
+
+  /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */
+  function forgetAgentSession(sessionId: string) {
+    send('desktop:forgetAgentSession', { sessionId });
   }
 
   // --- Inline PTY reattach across reloads ---
@@ -1067,6 +1187,8 @@ function createDesktopStore() {
     completePtyExecution: exec.completePtyExecution,
     recordInlinePtySession,
     forgetInlinePtySession,
+    forgetAgentSession,
+    takePendingAgentRestore: ctx.takePendingAgentRestore,
     isDesktopExecuting: core.isDesktopExecuting,
     hasDesktopError: core.hasDesktopError,
     getDesktopSourceKind: core.getDesktopSourceKind,

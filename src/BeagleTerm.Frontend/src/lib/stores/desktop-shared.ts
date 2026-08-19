@@ -58,6 +58,31 @@ export function appendExecution(state: TabState, execution: Execution): void {
   });
 }
 
+/**
+ * An agent chat the backend recorded against a desktop, as it arrives in `desktop:restored`.
+ * `kind` names the RPC surface that owns the session (`acp` today) — restore must ask the right
+ * one, since neither surface knows the other's ids.
+ */
+export interface RecordedAgentSession {
+  sessionId: string;
+  kind?: string;
+  command?: string;
+  ownerProcessId?: string | null;
+  sourceKind?: string | null;
+  sourceUri?: string | null;
+}
+
+/**
+ * A surviving agent chat waiting for its overlay to be reopened, with the host to reattach on.
+ * Published by restore and consumed by the OverlayManager — see `setPendingAgentRestore`.
+ */
+export interface PendingAgentRestore {
+  sessionId: string;
+  kind: string;
+  command?: string;
+  sessionManagerId: string;
+}
+
 export interface DesktopContext {
   // Desktop state accessors
   getDesktops(): Desktop[];
@@ -102,6 +127,15 @@ export interface DesktopContext {
   // Inline PTY correlations
   registerInlinePtyCorrelation(correlationId: string): void;
   consumeInlinePtyCorrelation(correlationId: string): boolean;
+
+  // Agent chats that survived a reload, waiting to be reopened.
+  //
+  // A handoff rather than a direct call, because overlay state lives in the OverlayManager
+  // (Svelte context) and this store has no access to it. Restore publishes; the manager takes.
+  // `take` clears the entry, so a chat is reopened once even though the manager's effect reruns
+  // whenever the desktop list changes.
+  setPendingAgentRestore(desktopId: string, restore: PendingAgentRestore): void;
+  takePendingAgentRestore(desktopId: string): PendingAgentRestore | undefined;
 
   // Persistence
   persistDesktops(): void;
