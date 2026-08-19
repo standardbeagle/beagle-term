@@ -1,6 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <!--
+      Declared so a plain restore keeps the net10.0/<rid> lockfile sections this project's
+      consumer (BeagleTerm.SessionServer, published self-contained) depends on. Without it a
+      Windows build silently strips them. Full reasoning in BeagleTerm.Capabilities.csproj.
+      Keep in step with BeagleTerm.SessionServer's list.
+    -->
+    <RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>

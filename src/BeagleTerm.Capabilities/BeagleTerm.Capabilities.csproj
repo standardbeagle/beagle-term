@@ -2,6 +2,25 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <!--
+      RIDs are declared here even though this is a library, and that is the fix for a real trap.
+
+      This project is referenced by BeagleTerm.SessionServer, which IS published self-contained
+      for linux-x64 (see ServerDeployment). With RestorePackagesWithLockFile=true, NuGet writes a
+      lockfile section per (framework, RID) it restored for. A plain `dotnet build` on Windows
+      restores this project for its framework ALONE, so it rewrites the lockfile WITHOUT the
+      net10.0/linux-x64 section — silently deleting the entries the remote self-contained deploy
+      needs, while every Windows build stays green.
+
+      That produced a standing workaround: "git checkout these lockfiles after any restore".
+      Declaring the RIDs makes the sections part of every restore instead, so an ordinary build
+      keeps them and there is nothing to remember.
+
+      Keep this list identical to BeagleTerm.SessionServer's. A RID here that the server does not
+      publish is wasted restore work; a RID the server publishes that is missing here reintroduces
+      the trap for that platform.
+    -->
+    <RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
