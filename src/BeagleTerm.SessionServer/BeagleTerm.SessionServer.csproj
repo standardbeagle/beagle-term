@@ -23,6 +23,7 @@
     <ProjectReference Include="..\BeagleTerm.Capabilities\BeagleTerm.Capabilities.csproj" />
     <ProjectReference Include="..\BeagleTerm.Core\BeagleTerm.Core.csproj" />
     <ProjectReference Include="..\BeagleTerm.Services\BeagleTerm.Services.csproj" />
+    <ProjectReference Include="..\..\third_party\XTerm.NET\XTerm.NET.csproj" />
   </ItemGroup>
 
 </Project>

@@ -35,6 +35,9 @@ paths:
 
 - 響應事件 — 過去時（`created`、`exited`、`closed`）。
 - 請求 — 祈使（`create`、`close`、`execute`、`resize`）。
+- **查詢之答 — 複數名詞**，非過去時。所答者物也。非事也。
+  已行：`sm:list-processes` → `sm:processes`。`acp:list` → `acp:sessions`。
+  勿改為 `acp:listed`。
 - 域名短。合既有。
 - 舊域可用。勿造新。
 
