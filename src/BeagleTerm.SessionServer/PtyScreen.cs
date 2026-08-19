@@ -1,0 +1,124 @@
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// A PTY's screen as the server sees it: a terminal emulator fed from the same bytes the client
+/// receives, so the daemon can answer "what does this look like now" without a client attached.
+///
+/// <para>
+/// This is the tmux model. A byte ring can only answer "what went past", which is the wrong
+/// question for a reattach: replay costs time proportional to history, can begin mid-escape-
+/// sequence once the ring evicts its head, and for a full-screen program the history is thousands
+/// of redraws of which only the last matters. A screen answers the right question in screen-sized
+/// output.
+/// </para>
+/// <para>
+/// Shared by both PTY id-spaces — <c>ManagedSession</c> (<c>session.*</c>) and
+/// <c>ManagedProcess</c> (<c>process.*</c>) — so the two cannot drift into different answers for
+/// the same contract, which is exactly what happened when only one of them had an emulator.
+/// </para>
+/// <para>
+/// <b>Not thread-safe.</b> The owner serializes access under the same lock that guards its output
+/// buffer, so a snapshot taken during an attach cannot observe a half-applied chunk. Every method
+/// here assumes that lock is already held.
+/// </para>
+/// </summary>
+internal sealed class PtyScreen
+{
+    /// <summary>
+    /// Scrollback retained per PTY, in lines.
+    ///
+    /// <para>
+    /// Costs memory per SESSION, so it is deliberately modest: a cell carries content, width,
+    /// attributes and a hyperlink reference, and a user can leave many terminals detached. The
+    /// visible screen is always retained in full; this only bounds how far back a reattached
+    /// client can scroll. Env-tunable for anyone trading memory for history.
+    /// </para>
+    /// </summary>
+    internal static readonly int ScrollbackLines =
+        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_SCREEN_SCROLLBACK"), out var v) && v >= 0
+            ? v
+            : 500;
+
+    private readonly XTerm.Terminal _terminal;
+    private readonly XTerm.TerminalByteFeed _feed;
+    private readonly string _ownerId;
+
+    /// <param name="ownerId">Session or process id, used only to attribute log lines.</param>
+    public PtyScreen(string ownerId, int cols, int rows)
+    {
+        _ownerId = ownerId;
+        _terminal = new XTerm.Terminal(new XTerm.Options.TerminalOptions
+        {
+            Scrollback = ScrollbackLines,
+        });
+        _terminal.Resize(cols > 0 ? cols : 80, rows > 0 ? rows : 24);
+        _feed = new XTerm.TerminalByteFeed(_terminal);
+    }
+
+    /// <summary>
+    /// Applies raw PTY bytes to the screen.
+    /// </summary>
+    /// <remarks>
+    /// Faults are swallowed and logged. Output delivery is the load-bearing path and the screen is
+    /// an optimisation on top of it — a parse bug must not take down the read loop that feeds
+    /// every attached client.
+    /// </remarks>
+    public void Feed(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            _feed.Write(bytes);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen feed failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Keeps the screen at the PTY's geometry. Wrapped lines are reflowed rather than clipped, so
+    /// a resize preserves text instead of truncating it.
+    /// </summary>
+    public void Resize(int cols, int rows)
+    {
+        if (cols <= 0 || rows <= 0) return;
+
+        try
+        {
+            _terminal.Resize(cols, rows);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen resize failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The current screen as a base64 payload of replayable escape sequences, or null when it
+    /// cannot be produced.
+    /// </summary>
+    /// <remarks>
+    /// Null rather than throwing: a snapshot is the fast path, and a fault must degrade to
+    /// draining the caller's buffer rather than leave a client with nothing. Scrollback is
+    /// included so a restored terminal has history to scroll through, not just the visible rows.
+    /// </remarks>
+    public string? TrySerialize()
+    {
+        try
+        {
+            var text = XTerm.TerminalSerializer.Serialize(_terminal, new XTerm.TerminalSerializeOptions
+            {
+                ScrollbackLines = ScrollbackLines,
+            });
+
+            return string.IsNullOrEmpty(text)
+                ? null
+                : Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen snapshot failed: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+}

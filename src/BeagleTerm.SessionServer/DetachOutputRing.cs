@@ -1,22 +1,59 @@
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Shared caps for detached-output buffering. Both PTY id-spaces use these — <c>ManagedSession</c>
-/// (the <c>session.*</c> space) and <c>ManagedProcess</c> (the <c>process.*</c> space) — so a
-/// detached PTY costs the same bounded memory whichever RPC surface created it.
+/// Caps for detached-output buffering.
+///
+/// <para>
+/// The two PTY id-spaces no longer need the same budget, because they no longer use the ring for
+/// the same thing. <c>ManagedSession</c> (the <c>session.*</c> space) still REPLAYS the ring on
+/// reattach, so its budget is how much scrollback a returning client gets.
+/// <c>ManagedProcess</c> (the <c>process.*</c> space) paints a screen from its emulator instead,
+/// so its ring is a live hand-off buffer and a degraded fallback — history there is the
+/// emulator's scrollback, not the ring's bytes.
+/// </para>
 /// </summary>
 internal static class DetachBufferLimits
 {
     /// <summary>
+    /// Budget for a ring that is still the reattach MECHANISM (<c>ManagedSession</c>).
+    ///
+    /// <para>
     /// The BYTE budget is the primary bound — it matches the OOM failure mode (a chatty detached
     /// PTY accumulating output overnight). Configurable via env for ops tuning; default 2 MB of
-    /// decoded output per session/process.
+    /// decoded output per session.
+    /// </para>
     /// </summary>
     internal static readonly long MaxBytes =
         ParseEnvLong("BEAGLE_DETACH_BUFFER_BYTES", 2L * 1024 * 1024);
 
+    /// <summary>
+    /// Budget for a ring that is only a hand-off buffer and a fallback (<c>ManagedProcess</c>).
+    ///
+    /// <para>
+    /// An eighth of the replay budget, because nothing replays it in the normal path: attach and
+    /// foreground both paint the emulator's screen and then clear this. Sizing it for overnight
+    /// history was a cost paid per DETACHED PROCESS for output that is now delivered from the
+    /// screen instead — a user with several terminals left running was holding megabytes of bytes
+    /// nobody would ever read.
+    /// </para>
+    /// <para>
+    /// It still needs real capacity: it absorbs output between the read loop and a slow writer,
+    /// and it is what a client gets if the emulator cannot produce a snapshot.
+    /// </para>
+    /// </summary>
+    internal static readonly long ProcessMaxBytes =
+        ParseEnvLong("BEAGLE_PROCESS_BUFFER_BYTES", 256L * 1024);
+
     /// <summary>Preallocation ceiling, so a flood of tiny chunks is bounded too.</summary>
     internal const int MaxChunks = 8192;
+
+    /// <summary>
+    /// Slot ceiling for the process ring. Preallocated per process, so it is sized against
+    /// <see cref="ProcessMaxBytes"/> rather than inherited from the replay ring: 8192 slots is
+    /// roughly 200 KB of empty array guarding a 256 KB byte budget, which is most of the memory
+    /// this ring was just shrunk to save.
+    /// </summary>
+    internal const int ProcessMaxChunks = 2048;
 
     private static long ParseEnvLong(string name, long fallback)
     {
@@ -100,6 +137,26 @@ internal sealed class DetachOutputRing
         _count--;
         _bufferedBytes -= c.DecodedBytes;
         _droppedBytes += c.DecodedBytes;
+    }
+
+    /// <summary>
+    /// Drops every buffered chunk and forgets any pending truncation marker.
+    ///
+    /// <para>
+    /// Used when a screen snapshot has been delivered instead of a replay: the snapshot already
+    /// reflects everything in the ring, so keeping it would show the client the same output twice
+    /// — once as the painted screen and again as the transcript behind it. The dropped-bytes
+    /// counter is settled too, because a truncation marker describes a gap in a replay that is no
+    /// longer going to happen.
+    /// </para>
+    /// </summary>
+    public void Clear()
+    {
+        Array.Clear(_slots);
+        _head = 0;
+        _count = 0;
+        _bufferedBytes = 0;
+        _announcedDroppedBytes = _droppedBytes;
     }
 
     /// <summary>Peeks the oldest chunk without removing it. The returned <paramref name="seq"/>

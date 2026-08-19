@@ -330,6 +330,37 @@ public sealed class SessionServer : IAsyncDisposable
         {
             ServerLog.Log($"Process-index prune failed: {ex.GetType().Name}: {ex.Message}");
         }
+
+        // Agent chats (ACP / Claude / Copilot) are retained past their agent's exit for the same
+        // reason exited PTYs are: a GUI that was disconnected at that moment still learns of the
+        // exit when it reattaches. Only the EXITED ones age out — a detached-but-running agent is
+        // never swept, because reaping it is precisely the loss this retention exists to prevent.
+        SweepExitedAgentSessions(cutoff);
+    }
+
+    /// <summary>
+    /// Drops agent chat sessions whose agent exited before <paramref name="cutoff"/>. Each surface
+    /// is isolated so one throwing handler cannot stop the others from being swept.
+    /// </summary>
+    internal void SweepExitedAgentSessions(DateTime cutoff)
+    {
+        PruneAgentSurface("acp", () => _acpHandler.PruneExitedSessions(cutoff));
+        PruneAgentSurface("ai", () => _aiHandler.PruneExitedSessions(cutoff));
+        PruneAgentSurface("copilot", () => _copilotHandler.PruneExitedSessions(cutoff));
+    }
+
+    private static void PruneAgentSurface(string kind, Func<int> prune)
+    {
+        try
+        {
+            var pruned = prune();
+            if (pruned > 0)
+                ServerLog.Log($"Pruned {pruned} exited {kind} session(s) from the agent journal");
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Agent journal prune failed for {kind}: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -458,28 +489,59 @@ public sealed class SessionServer : IAsyncDisposable
     internal Action? ClientCleanupFaultHookForTest { get; set; }
 
     /// <summary>
-    /// Releases everything a disconnected client owned, then deregisters and disposes it.
+    /// Lets go of everything a disconnected client owned, then deregisters and disposes it.
     ///
+    /// <para>
+    /// "Lets go of" is doing real work in that sentence, because the steps below split two ways
+    /// and the split is the whole tmux contract:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><b>Released, still alive</b> — PTY sessions, reattachable session managers, PTY
+    /// processes, agent chats. The client reclaims them on reconnect. Closing any of these here
+    /// is the bug this file has already shipped twice.</item>
+    /// <item><b>Destroyed</b> — filetree watchers, DB connections, <c>net.watch</c> pollers, and
+    /// non-reattachable <c>ps.*</c> session managers. These belong to the CONNECTION, have no
+    /// reattach story, and leak if left.</item>
+    /// </list>
+    /// <para>
     /// Every step is fault-isolated. This runs from a <c>finally</c> on the most failure-prone
     /// path in the app (VPN drop, GUI crash) — precisely when a teardown is most likely to throw —
     /// and an escaping exception would skip all later steps, leaving the client in the registry
     /// with its socket undisposed and the idle-shutdown clock never restarted. It would also mask
     /// the original disconnect exception. A step that fails is logged and the sequence continues.
+    /// </para>
     /// </summary>
     internal async Task CleanupDisconnectedClientAsync(ServerClient client)
     {
         // Detach from any sessions this client was attached to
         RunCleanupStep("session.detach", () => _sessionHandler.DetachClient(client.Id));
 
-        // Dispose all session managers belonging to this client
+        // NOT "dispose all session managers", which is what this comment used to say: a
+        // reattachable SM (one with a ConnectionUri) is kept alive and merely marked
+        // disconnected, so a reconnect recovers its cwd/env/history. Only non-reattachable
+        // ps.* managers are disposed. See PsRpcHandler.CleanupClient.
         RunCleanupStep("ps", () => _psHandler.CleanupClient(client.Id));
 
-        // Close this client's AI/Copilot subprocesses and prune the process index so
-        // none leak across the disconnect (per-connection isolation).
+        // Release — never close — this client's agent chats. They keep running detached, exactly
+        // like its PTY sessions and PTY processes, and it reclaims them with acp.attach /
+        // ai.attach / copilot.attach on reconnect. See .claude/rules/tmux-architecture.md.
         RunCleanupStep("ai", () => _aiHandler.CleanupClient(client.Id));
         await RunCleanupStepAsync("copilot", () => _copilotHandler.CleanupClient(client.Id));
         RunCleanupStep("acp", () => _acpHandler.CleanupClient(client.Id));
+
+        // Also a release, for the same reason: this drops the client's OWNERSHIP claims so a
+        // later process.exited is not addressed to a dead connection, and deliberately leaves
+        // the process index intact so the processes stay resolvable for process.attach.
         RunCleanupStep("process", () => _processHandler.CleanupClient(client.Id));
+
+        // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
+        // client, and while it is, the state says Running — which process.attach cannot come
+        // back from. Detaching here is what makes a restored terminal reconnect instead of
+        // rendering empty forever.
+        RunCleanupStep("process.detach", () => _processHandler.DetachClientProcesses(client));
+
+        // Destroyed from here down. A net.watch poller belongs to the connection that asked for
+        // it — there is nothing to reattach to, and an unstopped one polls forever.
         RunCleanupStep("net", () => _netHandler.CleanupClient(client.Id));
 
         // Tear down any filetree watches this client opened (disposes their FileSystemWatchers
@@ -825,7 +887,19 @@ internal sealed class ManagedSession : IDisposable
     // ever held across _bufferLock.
     private readonly object _bufferLock = new();
     private readonly DetachOutputRing _outputBuffer =
-        new(DetachBufferLimits.MaxBytes, DetachBufferLimits.MaxChunks);
+        new(DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks);
+
+    /// <summary>
+    /// The screen as it stands right now, kept current whether or not a client is attached.
+    ///
+    /// <para>
+    /// Reattach paints this instead of replaying the ring. The <c>session.*</c> id-space used to
+    /// be the odd one out — <c>process.*</c> painted while this replayed — so one tmux contract
+    /// had two mechanisms and only one of them showed a full-screen program correctly. Guarded by
+    /// <see cref="_bufferLock"/>, the same lock the ring uses.
+    /// </para>
+    /// </summary>
+    private readonly PtyScreen _screen;
     // Serializes the two drainers (attach-time replay and post-append live delivery) so buffered
     // output always precedes live output and no chunk is sent twice or stranded.
     private readonly SemaphoreSlim _deliverGate = new(1, 1);
@@ -868,14 +942,21 @@ internal sealed class ManagedSession : IDisposable
     /// </summary>
     public event Action<string, int>? Exited;
 
+    /// <param name="cols">
+    /// PTY width. Passed in rather than defaulted because the screen is laid out at this width:
+    /// a session created at 200 columns whose screen assumed 80 paints its first snapshot with
+    /// the wrong wrapping, and nothing corrects it until the client happens to resize.
+    /// </param>
+    /// <param name="rows">PTY height, for the same reason.</param>
     public ManagedSession(string id, string name, string command, string cwd,
-        IPtyConnection connection)
+        IPtyConnection connection, int cols = 80, int rows = 24)
     {
         Id = id;
         Name = name;
         Command = command;
         Cwd = cwd;
         _connection = connection;
+        _screen = new PtyScreen($"Session {Id}", cols, rows);
         _connection.ProcessExited += OnProcessExited;
     }
 
@@ -905,11 +986,44 @@ internal sealed class ManagedSession : IDisposable
     }
 
     /// <summary>
-    /// Drains buffered output to the attached client. Invoked on attach (replay) and, via the read
-    /// loop, after every live append. Both callers serialize on <see cref="_deliverGate"/> so
-    /// buffered chunks always precede live ones with no gaps or duplicates.
+    /// Brings the attached client up to date after it stopped receiving output.
+    ///
+    /// <para>
+    /// Paints the current screen, exactly as the <c>process.*</c> id-space does. The ring is the
+    /// fallback, not the mechanism: if a snapshot cannot be produced or delivered, the buffered
+    /// output is drained instead, so a serializer fault degrades to the pre-emulator behaviour
+    /// rather than to an empty terminal.
+    /// </para>
+    /// <para>
+    /// Name kept for its callers; it no longer replays in the normal path.
+    /// </para>
     /// </summary>
-    public Task ReplayBufferedOutputAsync() => DeliverBufferedOutputAsync();
+    public async Task ReplayBufferedOutputAsync()
+    {
+        ServerClient? client;
+        string? snapshot;
+        lock (_bufferLock)
+        {
+            client = _attachedClient;
+            snapshot = client is null ? null : _screen.TrySerialize();
+        }
+
+        if (client is not null && snapshot is not null)
+        {
+            if (await TrySendOutputAsync(client, snapshot))
+            {
+                // The screen already reflects everything buffered, so drop it — otherwise the
+                // client is shown the same output twice, painted and then as the transcript.
+                lock (_bufferLock)
+                    _outputBuffer.Clear();
+                return;
+            }
+
+            // Send failed: leave the ring intact so the next attempt can still deliver it.
+        }
+
+        await DeliverBufferedOutputAsync();
+    }
 
     private async Task DeliverBufferedOutputAsync()
     {
@@ -1046,6 +1160,11 @@ internal sealed class ManagedSession : IDisposable
             throw new InvalidOperationException("Session process has exited");
 
         _connection.Resize(cols, rows);
+
+        // Keep the screen at the PTY's geometry, or the snapshot an attach produces is laid out
+        // for the wrong width. Wrapped lines reflow rather than clip, so this preserves text.
+        lock (_bufferLock)
+            _screen.Resize(cols, rows);
     }
 
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
@@ -1092,7 +1211,13 @@ internal sealed class ManagedSession : IDisposable
                 // this same drain instead of being stranded. When detached, the drain is a no-op and
                 // the chunk waits in the (byte-capped) ring for the next attach.
                 lock (_bufferLock)
+                {
                     _outputBuffer.Append(data, bytesRead);
+
+                    // Feed the screen from the same lock and the same chunk, so it and the ring
+                    // can never disagree about what has been seen.
+                    _screen.Feed(buffer.AsSpan(0, bytesRead));
+                }
                 await DeliverBufferedOutputAsync();
             }
         }

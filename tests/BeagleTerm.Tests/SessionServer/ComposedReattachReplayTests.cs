@@ -13,11 +13,18 @@ namespace BeagleTerm.Tests.Sessions;
 ///
 /// Existing tests cover the pieces in isolation: SmReattachTests proves an SM survives a full
 /// client disconnect and reattaches (identity + cwd); ProcessSpawnTests.ProcessAttach_Reattaches
-/// AfterDetach proves output replay on the SAME bridge. This exercises the COMPOSED scenario the
+/// AfterDetach proves output delivery on the SAME bridge. This exercises the COMPOSED scenario the
 /// review called out as untested: a client FULLY disconnects (drops the bridge), a brand-new bridge
-/// reconnects and reattaches the SM, and buffered process output replays to the NEW client's
+/// reconnects and reattaches the SM, and the process's output reaches the NEW client's
 /// process.output notification channel — the two paths use different channels, so the join is what
 /// this test pins.
+///
+/// <para>
+/// What arrives is now the PAINTED SCREEN from the server-side emulator, not a replay of the
+/// buffered bytes (see ManagedProcess.ResumeDeliveryAsync). The assertion is unchanged and still
+/// correct — the marker is on screen, so painting delivers it — but do not read a pass here as
+/// evidence that transcript replay works; that path is only the fallback now.
+/// </para>
 ///
 /// [SkippableFact] + a unix-shell guard: process.spawn needs a real bash (Windows bash.exe is the
 /// WSL launcher, not equivalent), so this visibly skips on Windows rather than silently no-opping
