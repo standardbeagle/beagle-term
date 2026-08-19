@@ -12,6 +12,22 @@ namespace BeagleTerm.Acp;
 /// <param name="Payload">Serializable payload for that message.</param>
 public readonly record struct AcpChannelEvent(string Type, object Payload);
 
+/// <summary>
+/// One agent session as reported by <see cref="IAcpChannel.ListSessionsAsync"/>.
+/// </summary>
+/// <param name="SessionId">The id to pass to <see cref="IAcpChannel.AttachSessionAsync"/>.</param>
+/// <param name="Command">Agent CLI as launched, when the host recorded it.</param>
+/// <param name="Cwd">Directory the agent runs in, on its own host.</param>
+/// <param name="Attached">True while some client already owns it.</param>
+/// <param name="Exited">True once the agent process is gone; the session lingers briefly so a
+/// returning client still learns of the exit.</param>
+public readonly record struct AcpSessionSummary(
+    string SessionId,
+    string? Command,
+    string? Cwd,
+    bool Attached,
+    bool Exited);
+
 /// <summary>Everything needed to start an agent, independent of where it will run.</summary>
 public sealed record AcpCreateRequest
 {
@@ -34,9 +50,15 @@ public sealed record AcpCreateRequest
 }
 
 /// <summary>
-/// The ACP operations, as primitives a channel implements — one for a local agent, one for an
-/// agent on a remote host. ACP sits ABOVE this: callers select a channel once and then speak
-/// the same protocol regardless of where the agent lives.
+/// The ACP operations, as primitives a channel implements — one that drives an agent across the
+/// session bridge, one that runs it in this process. ACP sits ABOVE this: callers select a
+/// channel once and then speak the same protocol regardless of where the agent lives.
+/// <para>
+/// The split is the BRIDGE, not local-vs-remote. Both a local and an SSH session take the
+/// bridge channel; they differ only in which daemon is on the far end. Reading the split as
+/// local-vs-remote is what put local agents in the GUI process, where they died on reload — see
+/// <see cref="LocalAcpChannel"/>, which is the no-bridge fallback rather than "the local one".
+/// </para>
 /// <para>
 /// This exists because the alternative had already gone wrong. Every method of
 /// <c>AcpMessageHandler</c> re-decided local-vs-remote inline, so the two paths could drift —
@@ -61,6 +83,27 @@ public interface IAcpChannel
     /// </para>
     /// </summary>
     Task CreateSessionAsync(AcpCreateRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Every agent session this channel's host currently holds, attached or detached.
+    /// <para>
+    /// The list half of the tmux contract. A GUI that has just started — or just reconnected —
+    /// has no way to know what survived without asking, and the sessions it left behind are
+    /// still running.
+    /// </para>
+    /// </summary>
+    Task<IReadOnlyList<AcpSessionSummary>> ListSessionsAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Reclaims a surviving session and replays what it produced while nobody was attached.
+    /// <para>
+    /// Emits <c>acp:created</c> carrying <paramref name="correlationId"/> before any replayed
+    /// event, so a caller binds the session exactly as it does for a fresh one and needs no
+    /// separate restore path.
+    /// </para>
+    /// </summary>
+    Task AttachSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default);
 
     Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default);
 

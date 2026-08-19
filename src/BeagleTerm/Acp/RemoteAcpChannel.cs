@@ -11,14 +11,17 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.Acp;
 
 /// <summary>
-/// <see cref="IAcpChannel"/> for an agent running on a remote host, driven through the session
+/// <see cref="IAcpChannel"/> for an agent running in a SESSION SERVER, driven through the session
 /// bridge (<c>acp.*</c> RPC → <c>AcpRpcHandler</c> → a <see cref="LocalAcpChannel"/> there).
 /// <para>
-/// The agent deliberately runs ON the remote host rather than being driven pipe-by-pipe from
-/// the GUI. That keeps the tmux model (<c>.claude/rules/tmux-architecture.md</c>): the session
-/// outlives the GUI, survives a VPN drop, and its tool calls touch the remote filesystem —
-/// which is the point of asking for an agent on that machine. A pipe-level remoting of stdio
-/// would put the agent's lifetime back in the GUI and undo that.
+/// "Remote" here means across the bridge, not across the network: a LOCAL session goes down this
+/// same path over <c>LocalSessionBridge</c>. That is the point. The agent deliberately runs in
+/// the session server rather than being driven pipe-by-pipe from the GUI, which is what keeps the
+/// tmux model (<c>.claude/rules/tmux-architecture.md</c>): the session outlives the GUI, survives
+/// a VPN drop and a page reload, and its tool calls touch that host's filesystem. A pipe-level
+/// remoting of stdio would put the agent's lifetime back in the GUI and undo that — which is
+/// exactly what local sessions used to get, and why a local <c>/acp</c> died on reload while an
+/// identical WSL one lived.
 /// </para>
 /// <para>
 /// So the split is: the protocol lives in <see cref="AcpService"/> on whichever host runs the
@@ -100,6 +103,41 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct)
             .ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The sessions the host is holding for us. Deliberately asks the host rather than trusting
+    /// anything the GUI remembers: the GUI's memory is the thing a reload destroys, and a session
+    /// it recorded may since have exited.
+    /// </summary>
+    public async Task<IReadOnlyList<AcpSessionSummary>> ListSessionsAsync(CancellationToken ct = default)
+    {
+        var result = await _context.ListAcpSessionsAsync(ct).ConfigureAwait(false);
+        if (result is not { } payload
+            || !payload.TryGetProperty("sessions", out var arr)
+            || arr.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var sessions = new List<AcpSessionSummary>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            var id = el.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
+            if (string.IsNullOrEmpty(id)) continue;
+
+            sessions.Add(new AcpSessionSummary(
+                id,
+                el.TryGetProperty("command", out var cmd) ? cmd.GetString() : null,
+                el.TryGetProperty("cwd", out var cwd) ? cwd.GetString() : null,
+                Attached: el.TryGetProperty("attached", out var att) && att.ValueKind == JsonValueKind.True,
+                Exited: el.TryGetProperty("exited", out var ex) && ex.ValueKind == JsonValueKind.True));
+        }
+        return sessions;
+    }
+
+    public Task AttachSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default)
+        => _context.AttachAcpSessionAsync(sessionId, correlationId, ct);
 
     public Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default)
         => _context.SendAcpMessageAsync(sessionId, content, ct);
