@@ -35,6 +35,21 @@ export const textarea = (page: Page): Locator =>
 export const outputBlock = (page: Page): Locator =>
   page.locator(`${active}.output-block`);
 
+/**
+ * DEAD SELECTOR — `.pty-layer` exists nowhere in the frontend. PTYs stopped being an overlay
+ * layer and render inline (`.inline-pty`, see {@link xtermContainer}); this locator was never
+ * updated.
+ *
+ * It matches nothing, so:
+ *  - `toBeHidden()` / `not.toBeVisible()` pass VACUOUSLY. The remaining callers all assert
+ *    absence, so they still express "no PTY is showing" and are left alone.
+ *  - `toBeVisible()` can only ever time out. One spec did exactly that and fed the timeout to
+ *    `test.skip('PTY not available in this environment')`, so the only E2E covering PTY
+ *    reattach reported SKIPPED on every run while a restored terminal came back dead. See
+ *    local-session-reattach.spec.ts.
+ *
+ * Use {@link xtermContainer} to assert a terminal is present. Do not add new uses of this.
+ */
 export const ptyLayer = (page: Page): Locator => page.locator(`${active}.pty-layer`);
 
 export const xtermContainer = (page: Page): Locator =>
