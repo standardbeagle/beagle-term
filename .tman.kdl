@@ -60,10 +60,14 @@ alias "build" {
 // WARNING: because it excludes entire namespaces, a criterion "proven" by this filter
 // alone is false assurance for anything living in them — run `tman testf` with a
 // filter that targets those tests too, and confirm a nonzero count.
+// Category!=Perf keeps the measurement probes (LocalStartupCostProbe) out of the fast gate:
+// they exist to REPORT a breakdown, assert no budget, and cost seconds of real runspace work.
+// Run them deliberately:
+//   dotnet test tests/BeagleTerm.Tests/ --filter "Category=Perf" -l "console;verbosity=detailed"
 alias "gate" {
     command "dotnet"
     args "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
-        "Category!=Live&Category!=SshIntegration&Category!=Integration&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+        "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     max-time "15m"
 }
 

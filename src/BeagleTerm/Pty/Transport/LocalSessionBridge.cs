@@ -151,7 +151,12 @@ internal sealed class LocalSessionBridge : ISessionBridge
             var spawnStart = PerfTrace.Now();
             process = StartServerProcess(serverPath);
             var socketPath = await ReadSocketPathFromStdoutAsync(process, ct);
-            // Cold .NET start of the daemon lives here — usually the dominant local stage.
+            // Cold .NET start of the daemon lives here. Measured at ~150ms on Windows, which is
+            // NOT the dominant local stage — this comment used to claim it was, and optimising
+            // here would have bought nothing. The real cost is the PowerShell SDK coming up
+            // inside the daemon (~1.5s one-time, ~0.6s per further session); see
+            // tests/BeagleTerm.Tests/Perf/LocalStartupCostProbe.cs for the breakdown, and
+            // Program.WarmPowerShellInBackground for where that is now paid instead.
             PerfTrace.RecordSince("connect.stage", spawnStart, "local:spawn");
 
             DiagnosticLog.Log($"[LocalSessionBridge] Server started on socket {socketPath} (pid {process.Id})");

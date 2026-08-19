@@ -4,6 +4,35 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Beagle Terminal</title>
+  <!--
+    Critical inline style — the white-flash fix. Keep it inline and keep it FIRST.
+
+    Three separate paints happen before the app is on screen, and each one was white:
+
+      1. the engine's default canvas, painted before any stylesheet resolves;
+      2. the document, after HTML parses but before the external CSS applies;
+      3. the app, once Svelte mounts.
+
+    `color-scheme` fixes (1): it tells the engine which default canvas, scrollbar and form
+    colors to use, and it takes effect without waiting on a stylesheet request. The explicit
+    background fixes (2). Only (3) needs the real stylesheet.
+
+    The colours are duplicated from --surface-base in the theme (dark #1e1e1e / light #ffffff)
+    on purpose: this has to work before any CSS variable exists. The media query mirrors
+    `detectAppearance()` in theme.svelte.ts, which also keys off prefers-color-scheme, so the
+    first paint already matches the theme the app is about to choose — no dark flash for a
+    light-theme user, which a hardcoded dark background would have caused.
+
+    If these ever disagree with the theme tokens, the symptom is a one-frame colour blink on
+    startup, not a broken app.
+  -->
+  <style>
+    :root { color-scheme: dark light; }
+    html, body { background: #1e1e1e; margin: 0; }
+    @media (prefers-color-scheme: light) {
+      html, body { background: #ffffff; }
+    }
+  </style>
   <link rel="stylesheet" href="/src/styles/global.css">
 </head>
 <body>
