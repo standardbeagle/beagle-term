@@ -5,10 +5,31 @@ using System.Text;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Manages long-running AI CLI sessions (Claude, Copilot) on the server side.
-/// Each session wraps a Process that reads from stdin and writes to stdout/stderr.
-/// Output is streamed to clients via JSON-RPC notifications.
-/// Sessions persist across GUI disconnect/reconnect.
+/// Long-running AI CLI sessions driven over plain stdio pipes. Each session wraps a Process
+/// reading stdin and writing stdout/stderr, line by line;
+/// <see cref="AiRpcHandler"/> turns that into <c>ai.output</c> / <c>ai.exited</c> notifications.
+///
+/// <para>
+/// <b>Nothing in the app reaches this today.</b> The docstring here used to claim it manages
+/// "Claude, Copilot" sessions; it manages neither. <c>/pilot</c> goes through
+/// <see cref="CopilotRpcHandler"/> and the Copilot SDK. <c>/claude</c> goes through
+/// <c>process.spawn</c> and runs on a PTY, because the CLI needs a terminal — see
+/// <c>ClaudeChat.svelte</c>, which speaks <c>process:spawned</c> and <c>processStore.sendInput</c>
+/// and never sends an <c>ai:*</c> message. The whole <c>ai.*</c> surface, including
+/// <c>BridgeSessionContext.CreateAiSessionAsync</c>, has no production caller: only tests and
+/// the bridge plumbing that would carry it if one appeared.
+/// </para>
+/// <para>
+/// It is kept, and kept correct, because a pipe-driven agent is a reasonable thing for this
+/// daemon to offer and the RPC contract is already tested. But do not read it as documentation
+/// of how Claude works in this app, and do not "fix" <c>ClaudeChat</c> to use it without first
+/// solving why it needs a PTY.
+/// </para>
+/// <para>
+/// Lifetime: a session lives until it is closed or its process exits. A client disconnect only
+/// releases OWNERSHIP — that separation lives in <see cref="AgentSessionJournal"/>, not here;
+/// this class has no notion of clients at all.
+/// </para>
 /// </summary>
 internal sealed class AiSessionManager : IDisposable
 {
