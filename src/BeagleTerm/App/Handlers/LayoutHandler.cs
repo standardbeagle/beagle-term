@@ -45,6 +45,12 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:recordPtySession", p => { HandleRecordPtySession(p); return Task.CompletedTask; });
         register("desktop:forgetPtySession", p => { HandleForgetPtySession(p); return Task.CompletedTask; });
 
+        // Agent chats use the same desktop linkage as inline PTYs (one table, distinguished by
+        // kind) but their own messages, because the restore paths differ: a PTY is reattached in
+        // the process id-space, an agent chat through acp:attach.
+        register("desktop:recordAgentSession", p => { HandleRecordAgentSession(p); return Task.CompletedTask; });
+        register("desktop:forgetAgentSession", p => { HandleForgetPtySession(p); return Task.CompletedTask; });
+
         // Compatibility: bulk snapshot push from the legacy frontend persist path.
         register("desktop:layout-changed", p => { HandleLayoutChanged(p); return Task.CompletedTask; });
     }
@@ -134,6 +140,26 @@ internal sealed class LayoutHandler : IMessageHandler
             Str(p, "ownerProcessId"),
             Str(p, "sourceKind"),
             Str(p, "sourceUri"));
+    }
+
+    private void HandleRecordAgentSession(JsonElement p)
+    {
+        var desktopId = Str(p, "desktopId");
+        var sessionId = Str(p, "sessionId");
+        if (desktopId is null || sessionId is null) return;
+
+        // Defaulted, never inferred: a row whose kind we guessed would be restored through the
+        // wrong RPC surface, which cannot find the session and silently drops the chat.
+        var kind = Str(p, "kind") ?? "acp";
+
+        _layout.RecordPtySession(
+            desktopId,
+            sessionId,
+            Str(p, "command") ?? "",
+            Str(p, "ownerProcessId"),
+            Str(p, "sourceKind"),
+            Str(p, "sourceUri"),
+            kind);
     }
 
     private void HandleForgetPtySession(JsonElement p)

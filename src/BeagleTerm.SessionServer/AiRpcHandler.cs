@@ -6,18 +6,32 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Handles all ai.* RPC methods: create, input, close.
-/// Also owns the AiSessionManager event wiring for broadcasting
-/// ai.output and ai.exited notifications to connected clients.
+/// Handles the <c>ai.*</c> RPC surface: <c>create</c>, <c>input</c>, <c>close</c>, and the
+/// attach trio <c>list</c> / <c>attach</c> / <c>detach</c>.
+///
+/// <para>
+/// Also owns the <see cref="AiSessionManager"/> event wiring that turns CLI output and exit into
+/// <c>ai.output</c> / <c>ai.exited</c> notifications. Those go to the session's OWNER only —
+/// never broadcast to every connected client, which is what an earlier version did and how one
+/// GUI's Claude output reached another.
+/// </para>
+/// <para>
+/// A disconnect releases ownership without killing the CLI; the output raised meanwhile buffers
+/// in <see cref="AgentSessionJournal"/> and replays on <c>ai.attach</c>.
+/// </para>
 /// </summary>
 internal sealed class AiRpcHandler : RpcHandlerBase
 {
     private readonly AiSessionManager _aiManager;
     private readonly ConcurrentDictionary<string, ServerClient> _clients;
-    // sessionId -> owning clientId. AI output/exit must reach ONLY the client that created
-    // the session; broadcasting to every client leaked one GUI's Claude/Copilot output to
-    // another (per-connection isolation — '每連接各有其態').
-    private readonly ConcurrentDictionary<string, string> _sessionOwners = new();
+    /// <summary>
+    /// Ownership, transcript and detach state. AI output/exit must reach ONLY the client that
+    /// owns the session; broadcasting to every client leaked one GUI's Claude output to another
+    /// (per-connection isolation — '每連接各有其態'). Ownership is now separate from LIFETIME:
+    /// a disconnect releases the session instead of killing the CLI. See
+    /// <see cref="AgentSessionJournal"/>.
+    /// </summary>
+    private readonly AgentSessionJournal _journal = new("ai");
 
     public AiRpcHandler(AiSessionManager aiManager, ConcurrentDictionary<string, ServerClient> clients)
     {
@@ -30,6 +44,9 @@ internal sealed class AiRpcHandler : RpcHandlerBase
         Register("ai.create", HandleAiCreate);
         Register("ai.input", HandleAiInput);
         Register("ai.close", HandleAiClose);
+        Register("ai.list", HandleAiList);
+        Register("ai.attach", HandleAiAttach);
+        Register("ai.detach", HandleAiDetach);
     }
 
     /// <summary>
@@ -70,7 +87,7 @@ internal sealed class AiRpcHandler : RpcHandlerBase
         {
             CreateFaultHookForTest?.Invoke();
             var pid = _aiManager.Create(sessionId, command, args, cwd);
-            _sessionOwners[sessionId] = client.Id;
+            _journal.Register(sessionId, client.Id, command, cwd);
             ServerLog.Log($"AI session created: id={sessionId} command={command} pid={pid} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             await client.WriteResponseAsync(request.Id, new
@@ -151,7 +168,7 @@ internal sealed class AiRpcHandler : RpcHandlerBase
             return;
         }
 
-        _sessionOwners.TryRemove(sessionId, out _);
+        _journal.Forget(sessionId);
         ServerLog.Log($"AI session closed: id={sessionId}");
         await client.WriteResponseAsync(request.Id, new { sessionId, closed = true },
             cancellationToken);
@@ -177,37 +194,113 @@ internal sealed class AiRpcHandler : RpcHandlerBase
             exitCode
         });
         SendToOwner(sessionId, notification);
-        _sessionOwners.TryRemove(sessionId, out _);
-    }
 
-    /// <summary>Sends a notification only to the client that owns the AI session.</summary>
-    private void SendToOwner(string sessionId, string notification)
-    {
-        if (_sessionOwners.TryGetValue(sessionId, out var ownerId)
-            && _clients.TryGetValue(ownerId, out var client))
-        {
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
-        }
-        // No owner (already disconnected/closed): drop — never fan out to other clients.
+        // Kept, not dropped: a client that was disconnected when the CLI exited must still learn
+        // of the exit on reattach. The retention sweep drops it later.
+        _journal.MarkExited(sessionId);
     }
 
     /// <summary>
-    /// Closes and unregisters every AI session owned by a disconnecting client so its
-    /// subprocesses aren't orphaned and its session→owner entries don't leak.
+    /// Records a notification in the session's transcript and delivers it to the attached client.
+    /// A detached session keeps buffering, so a reconnecting GUI is handed the output it missed
+    /// rather than an empty pane. Never fanned out to other clients.
+    /// </summary>
+    private void SendToOwner(string sessionId, string notification)
+    {
+        var ownerId = _journal.RecordAndResolveOwner(sessionId, notification);
+        if (ownerId is not null && _clients.TryGetValue(ownerId, out var client))
+            _ = client.WriteLineAsync(notification, CancellationToken.None);
+    }
+
+    /// <summary>Lists every AI session on this host, attached or detached.</summary>
+    private async Task HandleAiList(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var sessions = _journal.List().Select(s => new
+        {
+            sessionId = s.SessionId,
+            command = s.Command,
+            cwd = s.Cwd,
+            attached = s.Attached,
+            exited = s.Exited,
+            created = s.Created,
+            lastActivity = s.LastActivity,
+            bufferedNotifications = s.BufferedNotifications,
+            droppedNotifications = s.DroppedNotifications,
+        }).ToList();
+
+        await client.WriteResponseAsync(request.Id, new { sessions }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Reclaims a surviving AI session for the calling client and replays the output it missed.
+    /// The response precedes the replay so the GUI has bound the sessionId before any buffered
+    /// notification arrives.
+    /// </summary>
+    private async Task HandleAiAttach(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var sessionId = request.GetStringParam("sessionId");
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", cancellationToken);
+            return;
+        }
+
+        var entry = _journal.Attach(sessionId, client.Id);
+        if (entry is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"AI session '{sessionId}' not found", cancellationToken);
+            return;
+        }
+
+        var summary = entry.Summarize();
+        await client.WriteResponseAsync(request.Id, new
+        {
+            sessionId,
+            command = summary.Command,
+            cwd = summary.Cwd,
+            exited = summary.Exited,
+            replayCount = summary.BufferedNotifications,
+            droppedNotifications = summary.DroppedNotifications,
+        }, cancellationToken);
+
+        await AgentSessionAttach.ReplayAsync(entry, client, cancellationToken);
+        ServerLog.Log($"AI session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
+    }
+
+    /// <summary>Gives up ownership without closing the CLI.</summary>
+    private Task HandleAiDetach(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        if (!string.IsNullOrEmpty(sessionId) && _journal.TryGet(sessionId, out var entry))
+            entry.DetachIf(client.Id);
+
+        return request.IsNotification
+            ? Task.CompletedTask
+            : client.WriteResponseAsync(request.Id, new { sessionId, detached = true },
+                cancellationToken);
+    }
+
+    /// <summary>
+    /// Releases the AI sessions a disconnecting client owned, leaving the CLI processes RUNNING —
+    /// the tmux contract (<c>.claude/rules/tmux-architecture.md</c>). This used to kill them, so a
+    /// GUI reload threw away a Claude conversation mid-answer.
     /// </summary>
     public void CleanupClient(string clientId)
     {
-        foreach (var (sessionId, ownerId) in _sessionOwners)
-        {
-            if (ownerId != clientId) continue;
-            if (_sessionOwners.TryRemove(sessionId, out _))
-            {
-                try { _aiManager.Close(sessionId); }
-                catch (Exception ex)
-                {
-                    ServerLog.Log($"AI CleanupClient: close {sessionId} threw: {ex.Message}");
-                }
-            }
-        }
+        var released = _journal.DetachClient(clientId);
+        if (released.Count > 0)
+            ServerLog.Log($"AI: detached {released.Count} session(s) from a disconnecting client; the CLIs keep running");
     }
+
+    /// <summary>Drops sessions whose CLI exited longer ago than <paramref name="cutoff"/>.</summary>
+    internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
 }

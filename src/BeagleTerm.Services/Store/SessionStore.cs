@@ -358,15 +358,16 @@ public sealed class SessionStore : IDisposable
     {
         const string sql = """
             INSERT INTO desktop_pty_sessions
-                (session_id, desktop_id, owner_process_id, command, source_kind, source_uri, created_at)
+                (session_id, desktop_id, owner_process_id, command, source_kind, source_uri, created_at, kind)
             VALUES
-                (@sessionId, @desktopId, @ownerProcessId, @command, @sourceKind, @sourceUri, @createdAt)
+                (@sessionId, @desktopId, @ownerProcessId, @command, @sourceKind, @sourceUri, @createdAt, @kind)
             ON CONFLICT(session_id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 owner_process_id = excluded.owner_process_id,
                 command = excluded.command,
                 source_kind = excluded.source_kind,
-                source_uri = excluded.source_uri
+                source_uri = excluded.source_uri,
+                kind = excluded.kind
             """;
 
         lock (_connectionLock)
@@ -380,6 +381,7 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@sourceKind", (object?)attachment.SourceKind ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sourceUri", (object?)attachment.SourceUri ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@createdAt", attachment.CreatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@kind", string.IsNullOrEmpty(attachment.Kind) ? "pty" : attachment.Kind);
             cmd.ExecuteNonQuery();
         }
     }
@@ -421,6 +423,7 @@ public sealed class SessionStore : IDisposable
         SourceKind = GetNullableString(reader, "source_kind"),
         SourceUri = GetNullableString(reader, "source_uri"),
         CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at"))),
+        Kind = GetNullableString(reader, "kind") ?? "pty",
     };
 
     // -- Connection History ---------------------------------------------------
@@ -960,6 +963,14 @@ public sealed class SessionStore : IDisposable
             );
 
             CREATE INDEX idx_desktop_pty_sessions_desktop ON desktop_pty_sessions(desktop_id);
+            """),
+
+        // Agent chats (/acp, Copilot) survive a GUI restart the same way inline PTYs do, so the
+        // desktop -> live-session linkage restore needs is the same one. `kind` is what tells the
+        // restore path which id-space a row belongs to; existing rows default to 'pty', which is
+        // what every row written before this migration was.
+        (6, """
+            ALTER TABLE desktop_pty_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'pty';
             """),
     ];
 }

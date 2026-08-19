@@ -14,6 +14,14 @@ namespace BeagleTerm.Tests.Sessions;
 /// disposed — a leak on the single most failure-prone path in the app (VPN drop / GUI crash),
 /// which is exactly when a cleanup step is most likely to throw.
 ///
+/// <para>
+/// These tests cover fault ISOLATION only, not what each step does. Whether a step releases a
+/// session or destroys it is the tmux contract, and it is pinned elsewhere:
+/// <c>AgentSessionJournalTests</c> and <c>AcpReconnectSurvivalTests</c> for the agent surfaces,
+/// <c>SmReattachTests</c> for session managers. Do not read a green run here as evidence that a
+/// disconnect leaves anything alive.
+/// </para>
+///
 /// Acceptance coverage: a faulting step is contained, and the remaining steps still run.
 /// </summary>
 public class ClientDisconnectCleanupTests

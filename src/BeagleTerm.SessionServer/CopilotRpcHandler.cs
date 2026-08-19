@@ -6,9 +6,20 @@ using GitHub.Copilot.SDK;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Handles all copilot.* RPC methods: create, send, abort, kill, listModels, authStatus.
-/// Wraps the GitHub Copilot SDK (CopilotClient + CopilotSession) and broadcasts
-/// SDK events as JSON-RPC notifications to connected clients.
+/// Handles the <c>copilot.*</c> RPC surface: <c>create</c>, <c>send</c>, <c>abort</c>,
+/// <c>kill</c>, <c>listModels</c>, <c>authStatus</c>, and the attach trio <c>list</c> /
+/// <c>attach</c> / <c>detach</c>.
+///
+/// <para>
+/// Wraps the GitHub Copilot SDK (CopilotClient + CopilotSession) and forwards SDK events as
+/// JSON-RPC notifications to the session's OWNER. Not broadcast: an earlier
+/// <c>BroadcastNotification</c> sent one GUI's Copilot stream to every connected client, and
+/// this docstring went on claiming that was the design long after it was fixed.
+/// </para>
+/// <para>
+/// A disconnect releases ownership without disposing the session; what it produces meanwhile
+/// buffers in <see cref="AgentSessionJournal"/> and replays on <c>copilot.attach</c>.
+/// </para>
 /// </summary>
 internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
@@ -16,10 +27,13 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     private CopilotClient? _client;
     private readonly SemaphoreSlim _clientLock = new(1, 1);
     private readonly ConcurrentDictionary<string, SessionWrapper> _sessions = new();
-    // sessionId -> owning clientId. Copilot events must reach only the creating client
-    // (per-connection isolation); the previous BroadcastNotification leaked one GUI's
-    // Copilot stream to every connected client.
-    private readonly ConcurrentDictionary<string, string> _sessionOwners = new();
+    /// <summary>
+    /// Ownership, transcript and detach state. Copilot events must reach only the owning client
+    /// (per-connection isolation); an earlier BroadcastNotification leaked one GUI's Copilot
+    /// stream to every connected client. Ownership is separate from LIFETIME: a disconnect
+    /// releases the session instead of disposing it. See <see cref="AgentSessionJournal"/>.
+    /// </summary>
+    private readonly AgentSessionJournal _journal = new("copilot");
     private int _disposed;
 
     public CopilotRpcHandler(ConcurrentDictionary<string, ServerClient> clients)
@@ -32,6 +46,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("copilot.kill", HandleKill);
         Register("copilot.listModels", HandleListModels);
         Register("copilot.authStatus", HandleAuthStatus);
+        Register("copilot.list", HandleList);
+        Register("copilot.attach", HandleAttach);
+        Register("copilot.detach", HandleDetach);
     }
 
     /// <summary>
@@ -103,7 +120,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 return;
             }
 
-            _sessionOwners[sessionId] = client.Id;
+            _journal.Register(sessionId, client.Id, model ?? "gpt-4.1", cwd: null);
             WireSessionEvents(session, sessionId, wrapper);
 
             await client.WriteResponseAsync(request.Id, new { sessionId, correlationId },
@@ -227,8 +244,6 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        _sessionOwners.TryRemove(sessionId, out _);
-
         try
         {
             if (wrapper.Session is { } session)
@@ -238,7 +253,10 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 await session.DisposeAsync().ConfigureAwait(false);
             }
 
+            // Send BEFORE forgetting: dropping the journal entry first would discard the exit
+            // notification, which is exactly what the old owner-map ordering did.
             SendToOwner(sessionId, "copilot.exited", new { sessionId });
+            _journal.Forget(sessionId);
             ServerLog.Log($"Copilot session killed: id={sessionId}");
             await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
         }
@@ -374,32 +392,109 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         });
     }
 
-    /// <summary>Sends a notification only to the client that owns the Copilot session.</summary>
+    /// <summary>
+    /// Records a notification in the session's transcript and delivers it to the attached client.
+    /// A detached session keeps buffering so a reconnecting GUI is replayed the stream it missed.
+    /// Never fanned out to other clients.
+    /// </summary>
     private void SendToOwner(string sessionId, string method, object payload)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        if (_sessionOwners.TryGetValue(sessionId, out var ownerId)
-            && _clients.TryGetValue(ownerId, out var client))
-        {
+        var ownerId = _journal.RecordAndResolveOwner(sessionId, notification);
+        if (ownerId is not null && _clients.TryGetValue(ownerId, out var client))
             _ = client.WriteLineAsync(notification, CancellationToken.None);
-        }
-        // No owner (disconnected/closed): drop — never fan out to other clients.
     }
 
-    /// <summary>Kills and unregisters every Copilot session owned by a disconnecting client.</summary>
-    public async Task CleanupClient(string clientId)
+    /// <summary>Lists every Copilot session on this host, attached or detached.</summary>
+    private async Task HandleList(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
     {
-        foreach (var (sessionId, ownerId) in _sessionOwners)
+        if (request.IsNotification) return;
+
+        var sessions = _journal.List().Select(s => new
         {
-            if (ownerId != clientId) continue;
-            if (_sessionOwners.TryRemove(sessionId, out _) && _sessions.TryRemove(sessionId, out var wrapper)
-                && wrapper.Session is { } session)
-            {
-                try { await session.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception ex) { ServerLog.Log($"Copilot CleanupClient: dispose {sessionId} threw: {ex.Message}"); }
-            }
-        }
+            sessionId = s.SessionId,
+            model = s.Command,
+            attached = s.Attached,
+            exited = s.Exited,
+            created = s.Created,
+            lastActivity = s.LastActivity,
+            bufferedNotifications = s.BufferedNotifications,
+            droppedNotifications = s.DroppedNotifications,
+        }).ToList();
+
+        await client.WriteResponseAsync(request.Id, new { sessions }, cancellationToken);
     }
+
+    /// <summary>
+    /// Reclaims a surviving Copilot session for the calling client and replays what it missed.
+    /// The response precedes the replay so the GUI has bound the sessionId first.
+    /// </summary>
+    private async Task HandleAttach(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var sessionId = request.GetStringParam("sessionId");
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", cancellationToken);
+            return;
+        }
+
+        var entry = _journal.Attach(sessionId, client.Id);
+        if (entry is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"Copilot session '{sessionId}' not found", cancellationToken);
+            return;
+        }
+
+        var summary = entry.Summarize();
+        await client.WriteResponseAsync(request.Id, new
+        {
+            sessionId,
+            correlationId = request.GetStringParam("correlationId"),
+            model = summary.Command,
+            exited = summary.Exited,
+            replayCount = summary.BufferedNotifications,
+            droppedNotifications = summary.DroppedNotifications,
+        }, cancellationToken);
+
+        await AgentSessionAttach.ReplayAsync(entry, client, cancellationToken);
+        ServerLog.Log($"Copilot session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
+    }
+
+    /// <summary>Gives up ownership without disposing the session.</summary>
+    private Task HandleDetach(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        if (!string.IsNullOrEmpty(sessionId) && _journal.TryGet(sessionId, out var entry))
+            entry.DetachIf(client.Id);
+
+        return request.IsNotification
+            ? Task.CompletedTask
+            : client.WriteResponseAsync(request.Id, new { sessionId, detached = true },
+                cancellationToken);
+    }
+
+    /// <summary>
+    /// Releases the Copilot sessions a disconnecting client owned, leaving them ALIVE — the tmux
+    /// contract (<c>.claude/rules/tmux-architecture.md</c>). This used to dispose them, so a GUI
+    /// reload discarded an in-flight Copilot conversation.
+    /// </summary>
+    public Task CleanupClient(string clientId)
+    {
+        var released = _journal.DetachClient(clientId);
+        if (released.Count > 0)
+            ServerLog.Log($"Copilot: detached {released.Count} session(s) from a disconnecting client; the sessions stay alive");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Drops sessions whose agent exited longer ago than <paramref name="cutoff"/>.</summary>
+    internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
 
     private async Task EnsureClientStartedAsync()
     {

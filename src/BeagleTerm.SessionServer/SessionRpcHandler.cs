@@ -179,7 +179,10 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         ServerLog.Log($"PTY spawned pid={ptyConnection.Pid} session={sessionId}");
 
-        var session = new ManagedSession(sessionId, name, command, cwd, ptyConnection);
+        // Same cols/rows the PTY was spawned with: the session's screen is laid out at this
+        // width, so a mismatch shows as wrongly-wrapped text in the first painted snapshot.
+        var session = new ManagedSession(
+            sessionId, name, command, cwd, ptyConnection, cols.Value, rows.Value);
         session.Exited += OnSessionExited;
         session.Attach(client);
         ServerLog.Log($"Client {client.Id[..8]} attached to session {sessionId}");

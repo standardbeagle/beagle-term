@@ -107,19 +107,29 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
-    /// Resolve the bridge context for a session manager, returning it only when the
-    /// channel is remote (WSL/SSH). Local sessions return null so the in-GUI
-    /// CopilotService path is used (the user opted to keep local unchanged).
+    /// Resolve the session bridge for a session manager. Returns null only when the session has
+    /// no bridge context at all, in which case the caller uses the in-GUI CopilotService.
+    ///
+    /// <para>
+    /// It used to exclude <c>local</c>, so a local Copilot chat ran as a child of the GUI and died
+    /// with it while an identical WSL/SSH chat — same command, same UI — survived a reload. That
+    /// is the <c>IsLocal</c> branch <c>.claude/rules/session-bridge-first.md</c> bans, and the
+    /// asymmetry it produced is precisely what the tmux contract exists to remove. A session on
+    /// the bridge is owned by the session server, so a disconnect detaches it (see
+    /// <c>AgentSessionJournal</c>) instead of killing it.
+    /// </para>
+    /// <para>
+    /// Nothing is lost if the daemon cannot serve it: a failure here already sends
+    /// <c>copilot:bridgeFailed</c>, and the frontend's "Run locally instead?" button routes to
+    /// <c>ai:localFallback</c>, which still uses the in-GUI SDK.
+    /// </para>
     /// </summary>
     private BridgeSessionContext? ResolveRemoteContext(string? sessionManagerId)
     {
         if (string.IsNullOrEmpty(sessionManagerId))
             return null;
 
-        if (_contextManager.TryGetContext(sessionManagerId) is not BridgeSessionContext ctx)
-            return null;
-
-        return ctx.ConnectionKey == "local" ? null : ctx;
+        return _contextManager.TryGetContext(sessionManagerId) as BridgeSessionContext;
     }
 
     private async Task HandleCopilotCreateAsync(JsonElement payload)

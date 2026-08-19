@@ -51,13 +51,30 @@ public class ManagedProcessDetachBufferTests
         Assert.True(h.Process.BufferedChunkCount <= MaxChunks);
     }
 
+    /// <summary>
+    /// After an overflow, a reattach shows the CURRENT SCREEN — not a truncation marker and the
+    /// surviving tail of the transcript.
+    ///
+    /// <para>
+    /// This test previously asserted the opposite, and the change is deliberate. A marker reading
+    /// "16000 bytes dropped" describes a gap in a REPLAY; once attach paints from a server-side
+    /// emulator there is no gap to describe, because the screen reflects every byte the process
+    /// wrote whether or not the ring still holds it. Reporting a loss that did not occur would be
+    /// worse than saying nothing.
+    /// </para>
+    /// <para>
+    /// What is still bounded, and still lossy, is SCROLLBACK: the emulator keeps
+    /// <c>BEAGLE_SCREEN_SCROLLBACK</c> lines (500 by default), so history beyond that is gone. The
+    /// visible screen never is.
+    /// </para>
+    /// </summary>
     [Fact]
-    public async Task ReplayAfterOverflow_EmitsTruncationMarker_ThenSurvivingTailInOrder()
+    public async Task ReattachAfterOverflow_PaintsTheCurrentScreen_WithoutATruncationMarker()
     {
         using var h = Harness.Create(MaxBytes, MaxChunks);
         Assert.True(h.Process.Detach());
 
-        // 20 chunks x 1000B into a 4000B budget: the last 4 survive, 16000B are dropped.
+        // 20 chunks x 1000B into a 4000B budget: the ring drops 16 of them.
         for (int i = 0; i < 20; i++)
             h.Pty.Reader.Emit(Payload(i));
 
@@ -69,17 +86,17 @@ public class ManagedProcessDetachBufferTests
 
         var delivered = h.Delivered;
         Assert.NotEmpty(delivered);
+        var painted = string.Concat(delivered);
 
-        // The marker lands first, carrying the exact dropped byte count.
-        Assert.Contains("16000 bytes", delivered[0]);
-        Assert.Contains("dropped", delivered[0]);
+        // No loss is reported, because none occurred as far as the screen is concerned.
+        Assert.DoesNotContain("dropped", painted, StringComparison.Ordinal);
 
-        // ...then the surviving tail, oldest-first, with nothing stale ahead of it.
-        var tail = delivered.Skip(1).ToArray();
-        Assert.Equal(4, tail.Length);
-        for (int i = 0; i < 4; i++)
-            Assert.Equal(Encoding.UTF8.GetString(Payload(16 + i)), tail[i]);
+        // The most recent output is on screen even though the ring had evicted most of the
+        // stream — the emulator saw every byte.
+        Assert.Contains("[0019]", painted, StringComparison.Ordinal);
 
+        // The ring is released once the snapshot lands, so the client is not shown the same
+        // output twice (painted screen, then the transcript behind it).
         Assert.Equal(0, h.Process.BufferedChunkCount);
     }
 

@@ -76,9 +76,37 @@ desktop layout, and execution history; they survive GUI death and reconnects. Th
 thin attach/detach client that owns no critical state. Remote `/commands` use remote
 resources — `/claude` on a WSL workspace runs the CLI on that WSL host.
 
-Migrated and server-owned today: PTY sessions, AI chat (`AiSessionManager`, `AiRpcHandler`,
-`CopilotRpcHandler`, `AcpRpcHandler`), desktop layout (`Services/Layout/LayoutService.cs` +
-`App/Handlers/LayoutHandler.cs`), execution history (`SmRpcHandler.sm.getHistory`).
+Migrated and server-owned today: PTY sessions, agent chats (`AcpRpcHandler`,
+`CopilotRpcHandler`; `/claude` rides `process.spawn` on a PTY, not `AiRpcHandler` — see below),
+desktop layout (`Services/Layout/LayoutService.cs` + `App/Handlers/LayoutHandler.cs`), execution
+history (`SmRpcHandler.sm.getHistory`).
+
+**Ownership is not lifetime.** A client disconnect must RELEASE a session, never close it.
+`AgentSessionJournal` holds that split for all three agent surfaces: `CleanupClient` detaches,
+notifications buffer into a byte-capped ring while nobody is attached, and `*.list` / `*.attach`
+/ `*.detach` bring a session back with its transcript replayed. Only sessions whose agent has
+**exited** age out; a detached-but-running one is never swept. Each surface used to keep a
+`sessionId → clientId` map whose removal doubled as "close the agent", so a reload killed a
+running agent while the PTY sessions beside it survived by design.
+
+Survival is server-wide; **restore is ACP-only so far.** The GUI sends `acp:list` / `acp:attach`
+on desktop restore; nothing calls `ai.attach`, `copilot.attach` or any `*.detach`. A Copilot chat
+therefore survives the disconnect and the GUI still forgets it. Finishing it is frontend work —
+record the desktop linkage with `kind: 'copilot'` and reattach on restore, mirroring
+`AcpChat.svelte` — not a server change.
+
+**The bridge is the lifetime boundary.** Whatever runs in a session server outlives the GUI;
+whatever runs in the GUI dies with it. So `ConnectionKey != "local"` is not a style violation,
+it is a lifetime switch — it is what made a local `/acp` die on reload while the identical WSL
+one lived. `AcpMessageHandler.ResolveChannel` and `AiChatMessageHandler.ResolveRemoteContext`
+take the bridge whenever the session has a context; `LocalAcpChannel` in the GUI is the
+no-bridge fallback, not the local path.
+
+**`ai.*` has no production caller.** `AiSessionManager` / `AiRpcHandler` drive an agent over
+plain stdio pipes, and nothing in the app uses them: `/pilot` goes through the Copilot SDK, and
+`/claude` needs a terminal so it goes through `process.spawn` (`ClaudeChat.svelte` speaks
+`process:spawned`, never `ai:*`). The surface is kept and tested; just don't read it as
+documentation of how Claude works here.
 
 **Capability plane.** Features that read files or run processes belong here, not in the GUI.
 Recipe: DTO in `BeagleTerm.Capabilities` → handler in `SessionServer/Capabilities/` (owns run
@@ -99,6 +127,25 @@ purpose.
 `ServerDeployment.IsDotNetCompatible` is the **sole** judge — never re-decide it elsewhere.
 `ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
 points for directory selection and the local hash.
+
+**Server-side terminal emulator.** Both PTY id-spaces — `ManagedSession` (`session.*`) and
+`ManagedProcess` (`process.*`) — hold a `PtyScreen` fed from the same chunks as their output ring,
+under the same `_bufferLock`. Attach and foreground both paint the **current screen**
+(`TerminalSerializer`) rather than replaying the ring, then clear it so the client is not shown the
+same output twice. The ring is the live-delivery path and the fallback if a snapshot cannot be
+produced. One contract, one mechanism: the two id-spaces answered this differently for a while and
+only one of them showed a full-screen program correctly.
+
+The transcript could only answer "what bytes went past", which is the wrong question: replay cost
+grows with history, it can begin mid-escape-sequence once the ring evicts its head, and a
+full-screen program's history is thousands of redraws of which only the last matters. Measured:
+50 redraw frames reattach in **81 bytes**; 2000 lines of scrolling output in **31 KB**.
+
+Consequences to know: a reattach no longer emits a `[beagleterm: N bytes dropped]` marker (the
+screen has no gap to describe), and scrollback is bounded by `BEAGLE_SCREEN_SCROLLBACK` (500
+lines) rather than by the ring's byte budget. The emulator is vendored at `third_party/XTerm.NET`
+— see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
+not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
 **WebSocket sends.** `WebSocketTransport` serializes per-client through a **bounded outbound
 `Channel<string>` drained by one writer task** — the only caller of `SendAsync`. `Send()`
@@ -135,10 +182,25 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
 4. **Never touch user/system SSH files.** Test fixtures write only to
    `tests/playwright/.ssh-test-state/`; the app is pointed there via
    `BEAGLETERM_SSH_KNOWN_HOSTS` (`SshPtyTransport.ApplyIsolatedKnownHosts`).
-5. **Never commit `packages.lock.json` RID churn.** A Windows restore/build strips the
-   `net10.0/linux-x64` sections from `BeagleTerm.Capabilities`, `.Core`, and `.Services`.
-   Committing that breaks remote SC deploy while every Windows build stays green.
-   `git checkout` those three after any solution-wide restore.
+5. **A project referenced by the SessionServer must declare its RIDs.** With
+   `RestorePackagesWithLockFile=true`, NuGet writes one lockfile section per *(framework, RID)*
+   it restored for. A library that declares no `RuntimeIdentifiers` gets restored for its
+   framework alone on a plain `dotnet build`, so the restore rewrites its lockfile **without**
+   the `net10.0/<rid>` sections — silently deleting what remote self-contained deploy needs,
+   while every Windows build stays green.
+   `BeagleTerm.Capabilities`, `.Core`, `.Services` and `third_party/XTerm.NET` therefore declare
+   `<RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>`, matching
+   `BeagleTerm.SessionServer`. **Keep the four lists in step**: a RID the server publishes but a
+   dependency omits reintroduces the trap for that platform.
+   This replaced a standing "git checkout those lockfiles after any restore" workaround. If you
+   ever see a diff deleting `net10.0/<rid>` sections, a `RuntimeIdentifiers` line has gone
+   missing — do not re-add the workaround.
+   **Do not restore with `-r <rid>` to "fix" a lockfile.** That narrows the restore to one RID and
+   strips the other two, which is the same damage in a new shape — it was the old workaround's
+   companion habit and it now causes the problem it used to paper over. A plain
+   `dotnet restore BeagleTerm.sln` produces all three.
+   Still watch for plain **version drift** (`7.5.9` → `7.5.10`): a restore picks up newer patch
+   versions, it is not your change, and it does not belong in a feature diff.
 
 Verify: `pwsh scripts/verify-current-source-security.ps1` (clean NuGet root, lockfile
 snapshots, runs the Git/process-runner security suites).

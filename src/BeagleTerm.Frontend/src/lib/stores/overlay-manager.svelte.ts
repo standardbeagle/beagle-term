@@ -101,10 +101,31 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       if (!overlayStates.has(desktop.id)) {
         overlayStates.set(desktop.id, createDesktopOverlayState(onBackground));
       }
+
+      // Reopen an agent chat that outlived the GUI. The store publishes these during restore
+      // (it cannot reach overlay state, which lives in this context) and `take` clears the entry,
+      // so a chat is reopened once even though this effect reruns on every desktop change.
+      //
+      // Opened in the FOREGROUND, deliberately. Backgrounding it would be the quieter choice, but
+      // nothing renders a backgrounded ACP chat — BackgroundChatIndicators covers Claude only —
+      // so a backgrounded restore is a running agent with no way back to it. Visible and
+      // dismissible beats invisible.
+      const restore = desktopStore.takePendingAgentRestore(desktop.id);
+      if (restore && restore.kind === 'acp') {
+        overlayStates.get(desktop.id)!.acp.open({
+          command: restore.command,
+          attachSessionId: restore.sessionId,
+          sessionManagerId: restore.sessionManagerId
+        });
+      }
     }
 
     _activeOverlay = did ? overlayStates.get(did) ?? null : null;
 
+    // The desktop is gone, so its chats are too. `close()` is the deliberate kill here — unlike
+    // an incidental unmount, there is no desktop left to reattach them to, and an agent recorded
+    // against a deleted desktop is one nothing can ever reach again. (The backend drops the
+    // linkage rows on its own: desktop_pty_sessions cascades on desktop delete.)
     const desktopIds = new Set(currentDesktops.map(d => d.id));
     for (const [id, overlay] of overlayStates) {
       if (!desktopIds.has(id)) {

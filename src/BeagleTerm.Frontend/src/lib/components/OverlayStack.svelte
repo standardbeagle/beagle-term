@@ -319,6 +319,8 @@
       command={overlay.acp.init?.command as string | undefined}
       initialPrompt={overlay.acp.init?.initialPrompt}
       sessionManagerId={overlay.acp.init?.sessionManagerId as string | undefined}
+      {desktopId}
+      attachSessionId={overlay.acp.init?.attachSessionId as string | undefined}
       onClose={() => overlay.acp.close()}
       onBackground={() => overlay.acp.background(() => overlay.terminalRef?.focusInput())}
       onInsertCommand={onCopilotInsertCommand}

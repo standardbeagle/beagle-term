@@ -25,7 +25,12 @@ public sealed record DesktopSnapshot(
     // rather than as desktop processes). Restore reattaches these; without them a
     // reload dropped every inline terminal even though the session server still
     // owned the session.
-    IReadOnlyList<PtyAttachmentSnapshot>? PtySessions = null);
+    IReadOnlyList<PtyAttachmentSnapshot>? PtySessions = null,
+    // Agent chats (/acp, Copilot) this desktop displays as overlays. Same reason as PtySessions
+    // and deliberately a SEPARATE list: the two are restored down different paths (a PTY is
+    // reattached in the process id-space, an agent chat via acp:attach), and one list the
+    // frontend had to re-sort by kind would put that dispatch in the renderer.
+    IReadOnlyList<AgentAttachmentSnapshot>? AgentSessions = null);
 
 /// <summary>
 /// A server-owned PTY session an inline execution block is attached to.
@@ -35,6 +40,19 @@ public sealed record DesktopSnapshot(
 /// </summary>
 public sealed record PtyAttachmentSnapshot(
     string SessionId,
+    string? OwnerProcessId,
+    string Command,
+    string? SourceKind,
+    string? SourceUri);
+
+/// <summary>
+/// A server-owned agent chat session an overlay is attached to. <c>SessionId</c> is the id the
+/// agent RPC surface names the chat by (<c>acp.*</c> / <c>copilot.*</c>), and <c>Kind</c> says
+/// which surface — restore must ask the right one, since neither knows the other's ids.
+/// </summary>
+public sealed record AgentAttachmentSnapshot(
+    string SessionId,
+    string Kind,
     string? OwnerProcessId,
     string Command,
     string? SourceKind,

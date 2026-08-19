@@ -328,14 +328,18 @@
       if (attachSessionId) {
         processId = attachSessionId;
         ourSessionCreated = true;
-        // Subscribe to output BEFORE foregrounding: the server replays its
-        // buffered scrollback in response to process:foreground, so the
-        // listener must be registered first or the replay is dropped (the
-        // attach path previously never subscribed — attaching showed nothing).
+        // Subscribe to output BEFORE attaching: the server replays its buffered scrollback as
+        // part of the attach, so the listener must be registered first or the replay is dropped
+        // (the attach path previously never subscribed — attaching showed nothing).
         unsubProcessOutput = processStore.onOutput(attachSessionId, (data) => {
           writeOutputData(data);
         });
-        processStore.foregroundProcess(attachSessionId);
+        // attach, NOT foreground. Only process.attach rebinds the server-side
+        // ManagedProcess._attachedClient to this connection; foreground merely flips state and
+        // drains into whatever client is bound — which, after an app restart, is nothing at all.
+        // Using foreground here is why a restored /claude or htop came back with the right label
+        // and a permanently empty terminal. See processStore.attachProcess.
+        processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
         onSessionCreated?.(attachSessionId);
         handleSessionReady();
       } else {

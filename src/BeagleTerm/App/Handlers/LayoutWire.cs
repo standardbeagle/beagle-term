@@ -56,5 +56,14 @@ internal static class LayoutWire
             sourceKind = a.SourceKind,
             sourceUri = a.SourceUri,
         }).ToArray(),
+        agentSessions = (d.AgentSessions ?? []).Select(a => new
+        {
+            sessionId = a.SessionId,
+            kind = a.Kind,
+            ownerProcessId = a.OwnerProcessId,
+            command = a.Command,
+            sourceKind = a.SourceKind,
+            sourceUri = a.SourceUri,
+        }).ToArray(),
     };
 }

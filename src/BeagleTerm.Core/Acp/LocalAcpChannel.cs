@@ -3,12 +3,22 @@ using BeagleTerm.Sessions;
 namespace BeagleTerm.Acp;
 
 /// <summary>
-/// <see cref="IAcpChannel"/> over an <see cref="AcpService"/> running in this process.
+/// <see cref="IAcpChannel"/> over an <see cref="AcpService"/> running in THIS process.
 /// <para>
-/// Used for a local session, and also INSIDE the session server on a remote host — there the
-/// agent is local to the server even though it is remote to the GUI. That reuse is the point
-/// of the seam: one implementation of the protocol, wrapped differently depending on which
-/// side of the bridge is speaking.
+/// Its real home is inside the session server — every session, local or remote, ends up here
+/// after crossing the bridge, because the agent is always local to whichever daemon runs it.
+/// That reuse is the point of the seam: one implementation of the protocol, wrapped differently
+/// depending on which side of the bridge is speaking.
+/// </para>
+/// <para>
+/// <b>In the GUI process it is the degraded fallback, not the local path.</b> "Local session"
+/// used to mean "use this channel", and that quietly made the agent a child of the GUI: it died
+/// on reload, while the identical agent over WSL or SSH survived. Local sessions now go over
+/// <c>LocalSessionBridge</c> like everything else (see <c>AcpMessageHandler.ResolveChannel</c>),
+/// and this channel is reached only when a session has no bridge at all — the local session
+/// server could not be started, or the caller named no session. An agent started here still dies
+/// with the GUI, and <see cref="ListSessionsAsync"/> still has nothing to report after a restart.
+/// That is the cost of having no daemon, not a design choice worth spreading.
 /// </para>
 /// <para>
 /// This type only adapts: it translates the service's many typed events into the uniform
@@ -100,6 +110,41 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
             _correlationIds.TryRemove(request.SessionId, out _);
             throw;
         }
+    }
+
+    /// <summary>
+    /// The agents this process is running. Non-empty only while the process that started them is
+    /// still alive — which is exactly the limitation that makes this channel the degraded one:
+    /// an in-process agent dies with its host, so after a restart there is nothing here to list.
+    /// A session server's own <see cref="LocalAcpChannel"/> is the case where this matters, and
+    /// there the host outlives the GUI.
+    /// </summary>
+    public Task<IReadOnlyList<AcpSessionSummary>> ListSessionsAsync(CancellationToken ct = default)
+    {
+        IReadOnlyList<AcpSessionSummary> sessions = _service.ListSessions()
+            .Select(s => new AcpSessionSummary(s.SessionId, Command: null, s.Cwd,
+                Attached: true, Exited: false))
+            .ToList();
+        return Task.FromResult(sessions);
+    }
+
+    /// <summary>
+    /// Rebinds a session this process still owns to a new correlation id and re-announces it.
+    /// <para>
+    /// There is no transcript to replay here: an in-process channel forwards events as the
+    /// service raises them and buffers nothing, so what a caller gets back is a live session, not
+    /// its history. Buffering belongs to the session server (see <c>AgentSessionJournal</c>), and
+    /// this channel is the path that has no server.
+    /// </para>
+    /// </summary>
+    public Task AttachSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default)
+    {
+        if (!_service.HasSession(sessionId))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
+
+        Emit("acp:created", new { sessionId, correlationId });
+        return Task.CompletedTask;
     }
 
     public Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default)

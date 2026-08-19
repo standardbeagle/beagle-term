@@ -725,14 +725,28 @@ internal sealed class ManagedProcess : IDisposable
 {
     private readonly IPtyConnection _connection;
     private readonly Action<string, string, int>? _onExited;
-    // Guards _outputBuffer AND the _attachedClient/_forwarding publication, so append and
-    // attach/replay are serialized: every chunk is routed through the buffer under this lock and
-    // the drain decides delivery under it too. All sections are short and synchronous — no await
-    // is ever held across _bufferLock.
+    // Guards _outputBuffer, the emulator, AND the _attachedClient/_forwarding publication, so
+    // append and attach/paint are serialized: every chunk reaches both the buffer and the screen
+    // under this lock, and delivery decisions are made under it too. That pairing is what stops a
+    // snapshot taken during an attach from observing a half-applied chunk. All sections are short
+    // and synchronous — no await is ever held across _bufferLock.
     private readonly object _bufferLock = new();
     private readonly DetachOutputRing _outputBuffer;
-    // Serializes the two drainers (attach/foreground replay and post-append live delivery) so
-    // buffered output always precedes live output and no chunk is sent twice or stranded.
+
+    /// <summary>
+    /// The screen as it stands right now, kept current whether or not anyone is attached. This is
+    /// what makes reattach show the right thing rather than a replay of history — see
+    /// <see cref="PtyScreen"/>.
+    ///
+    /// <para>
+    /// Guarded by <see cref="_bufferLock"/>, the same lock the ring uses, so a serialize during an
+    /// attach cannot observe a half-applied chunk from the read loop.
+    /// </para>
+    /// </summary>
+    private readonly PtyScreen _screen;
+    // Serializes the two drainers (the fallback drain on attach/foreground, and post-append live
+    // delivery) so buffered output always precedes live output and no chunk is sent twice or
+    // stranded. The normal attach/foreground path paints a screen instead and does not drain.
     private readonly SemaphoreSlim _deliverGate = new(1, 1);
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
@@ -768,7 +782,9 @@ internal sealed class ManagedProcess : IDisposable
     public ManagedProcess(ProcessModel model, IPtyConnection connection,
         Action<string, string, int>? onExited)
         : this(model, connection, onExited,
-            DetachBufferLimits.MaxBytes, DetachBufferLimits.MaxChunks)
+            // ProcessMaxBytes, not MaxBytes: this ring is a hand-off buffer and a fallback, not
+            // the reattach mechanism. See DetachBufferLimits.
+            DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks)
     {
     }
 
@@ -780,6 +796,9 @@ internal sealed class ManagedProcess : IDisposable
         _connection = connection;
         _onExited = onExited;
         _outputBuffer = new DetachOutputRing(detachBufferMaxBytes, detachBufferMaxChunks);
+
+        _screen = new PtyScreen($"Process {model.Id}", model.Cols, model.Rows);
+
         _connection.ProcessExited += OnProcessExited;
     }
 
@@ -819,6 +838,11 @@ internal sealed class ManagedProcess : IDisposable
         _connection.Resize(cols, rows);
         Model.Cols = cols;
         Model.Rows = rows;
+
+        // Keep the screen at the same geometry as the PTY, or the snapshot an attach produces is
+        // laid out for the wrong width.
+        lock (_bufferLock)
+            _screen.Resize(cols, rows);
     }
 
     public void Kill()
@@ -851,19 +875,53 @@ internal sealed class ManagedProcess : IDisposable
     }
 
     /// <summary>
-    /// Transitions from Backgrounded back to Running. Replays buffered output
-    /// to the attached client and resumes live forwarding.
+    /// Transitions from Backgrounded back to Running, repaints the screen for the attached
+    /// client, and resumes live forwarding.
     /// </summary>
     public async Task<bool> ForegroundAsync()
     {
         if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
             return false;
 
-        // Resume forwarding BEFORE draining: the drain is the serialization point, so a chunk
-        // appended while it runs is picked up by that same drain instead of being stranded.
+        ServerClient? client;
+
+        // Resume forwarding BEFORE delivering: the delivery is the serialization point, so a
+        // chunk appended while it runs is picked up by that same pass instead of being stranded.
         lock (_bufferLock)
+        {
             _forwarding = true;
-        await DeliverBufferedOutputAsync();
+            client = _attachedClient;
+        }
+
+        await ResumeDeliveryAsync(client);
+        return true;
+    }
+
+    /// <summary>
+    /// Releases <paramref name="client"/>'s hold on this process, iff it is the one attached.
+    ///
+    /// <para>
+    /// Id-checked for the same reason <c>ManagedSession.DetachIf</c> is: disconnect cleanup runs
+    /// asynchronously after the socket dies, and a reconnecting GUI can attach in between. An
+    /// unconditional detach here would then tear down the FRESH client's attachment moments after
+    /// it was established — the terminal would connect and immediately go dead again.
+    /// </para>
+    /// <para>
+    /// Without this being called on disconnect at all, the state stayed <c>Running</c> with a
+    /// dead client: the model claimed someone was attached and receiving output when nobody was.
+    /// </para>
+    /// </summary>
+    public bool DetachIf(ServerClient client)
+    {
+        lock (_bufferLock)
+        {
+            if (!ReferenceEquals(_attachedClient, client)) return false;
+            _attachedClient = null;
+            _forwarding = false;
+        }
+
+        // Best effort: a process mid-exit cannot go to Detached, and does not need to.
+        ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached);
         return true;
     }
 
@@ -885,16 +943,42 @@ internal sealed class ManagedProcess : IDisposable
     }
 
     /// <summary>
-    /// Reattaches a client to a detached process. Transitions back to Running,
-    /// replays buffered output, and optionally resizes the PTY.
+    /// Reattaches a client to a process, brings it up to date, and optionally resizes the PTY.
+    ///
+    /// <para>
+    /// Accepts two cases. The clean one is a state transition into Running (from Detached or
+    /// Backgrounded). The other is a process ALREADY marked Running whose attached client is gone
+    /// or dead — a takeover. That case is not an edge: <c>Running -> Running</c> is not a legal
+    /// transition, so without it every reattach after an app restart or a hard GUI kill failed
+    /// with "Cannot attach process in state 'Running'". The client is nulled when a send faults
+    /// (see TrySendOutputAsync) but the state is not always corrected first, and a reconnecting
+    /// GUI can beat the old connection's disconnect cleanup to the punch.
+    /// </para>
+    /// <para>
+    /// A live, healthy client is never displaced: that would let one GUI silently steal another's
+    /// terminal. Only a null or faulted one is taken over.
+    /// </para>
     /// </summary>
     public async Task<bool> AttachAsync(ServerClient client, int? cols, int? rows)
     {
-        if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+        if (Model.State == ProcessModelState.Exited)
             return false;
 
         lock (_bufferLock)
         {
+            var stale = _attachedClient is null
+                || _attachedClient.IsFaulted
+                || ReferenceEquals(_attachedClient, client);
+
+            if (Model.State == ProcessModelState.Running)
+            {
+                if (!stale) return false; // someone live already holds it
+            }
+            else if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+            {
+                return false;
+            }
+
             _attachedClient = client;
             _forwarding = true;
         }
@@ -903,19 +987,70 @@ internal sealed class ManagedProcess : IDisposable
         {
             try
             {
-                _connection.Resize(cols.Value, rows.Value);
-                Model.Cols = cols.Value;
-                Model.Rows = rows.Value;
+                Resize(cols.Value, rows.Value);
             }
             catch { /* Process may have exited between state check and resize */ }
         }
 
-        await DeliverBufferedOutputAsync();
+        await ResumeDeliveryAsync(client);
         return true;
     }
 
     /// <summary>
-    /// Drains buffered output to the attached client. Invoked on attach/foreground (replay) and,
+    /// Brings <paramref name="client"/> up to date after it stopped receiving output — a
+    /// reattach, or a backgrounded process returning to the foreground.
+    ///
+    /// <para>
+    /// Both cases ask the same question ("what does this look like now") and so get the same
+    /// answer: paint the emulator's current screen. They used to differ — attach painted while
+    /// foreground replayed the ring — which is the kind of split that quietly grows two
+    /// behaviours for one concept.
+    /// </para>
+    /// <para>
+    /// The ring is the fallback, not the mechanism. If a snapshot cannot be produced or cannot be
+    /// delivered, the buffered output is drained instead, so a serializer fault degrades to the
+    /// pre-emulator behaviour rather than to an empty terminal.
+    /// </para>
+    /// </summary>
+    private async Task ResumeDeliveryAsync(ServerClient? client)
+    {
+        if (client is not null && TrySnapshotScreen() is { } snapshot)
+        {
+            if (await TrySendOutputAsync(client, snapshot))
+            {
+                // The screen already reflects everything buffered, so drop it — otherwise the
+                // client is shown the same output twice, once painted and once as the transcript
+                // behind it.
+                lock (_bufferLock)
+                    _outputBuffer.Clear();
+                return;
+            }
+
+            // Send failed: leave the ring intact so the next attempt can still deliver it.
+        }
+
+        await DeliverBufferedOutputAsync();
+    }
+
+    /// <summary>
+    /// Serializes the emulator's current screen as a base64 <c>process.output</c> payload, or
+    /// null when it cannot be produced.
+    /// </summary>
+    /// <remarks>
+    /// Returns null rather than throwing: a snapshot is the fast path, and a fault in it must
+    /// degrade to draining the ring rather than leave the client with nothing. Scrollback is
+    /// included so the restored terminal has history to scroll through, not just the visible
+    /// screen.
+    /// </remarks>
+    private string? TrySnapshotScreen()
+    {
+        lock (_bufferLock)
+            return _screen.TrySerialize();
+    }
+
+    /// <summary>
+    /// Drains buffered output to the attached client. Invoked as the FALLBACK from
+    /// <see cref="ResumeDeliveryAsync"/> when a screen snapshot could not be produced or sent, and,
     /// via the read loop, after every live append. Both callers serialize on
     /// <see cref="_deliverGate"/> so buffered chunks always precede live ones with no gaps or
     /// duplicates. A chunk is only removed from the ring after its delivery is confirmed, so a
@@ -1046,7 +1181,13 @@ internal sealed class ManagedProcess : IDisposable
                 // picked up by that same drain instead of being stranded. When detached or
                 // backgrounded the drain is a no-op and the chunk waits in the (byte-capped) ring.
                 lock (_bufferLock)
+                {
                     _outputBuffer.Append(data, bytesRead);
+
+                    // Feed the screen from the same lock and the same chunk, so it and the ring
+                    // can never disagree about what has been seen.
+                    _screen.Feed(buffer.AsSpan(0, bytesRead));
+                }
                 await DeliverBufferedOutputAsync();
             }
         }

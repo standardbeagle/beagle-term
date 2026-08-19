@@ -168,10 +168,35 @@ public class ManagedSessionDeliveryTests
         }
     }
 
+    /// <summary>Counts non-overlapping occurrences of <paramref name="needle"/>.</summary>
+    private static int CountOccurrences(string haystack, string needle)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += needle.Length;
+        }
+        return count;
+    }
+
     // ---- tests -------------------------------------------------------------
 
+    /// <summary>
+    /// Attach paints the screen, and live output follows it in order with nothing lost or
+    /// duplicated.
+    ///
+    /// <para>
+    /// This used to assert that the buffered CHUNKS replayed verbatim ahead of the live ones.
+    /// Attach now paints the emulator's screen instead — the same change already made for the
+    /// <c>process.*</c> id-space, so one tmux contract stops having two mechanisms. The invariant
+    /// worth protecting is unchanged and still asserted: everything written before the attach is
+    /// present, everything written after follows it, and nothing appears twice.
+    /// </para>
+    /// </summary>
     [Fact]
-    public async Task BufferedOutput_ReplaysBeforeLiveOutput_InOrder_NoGapsOrDuplicates()
+    public async Task AttachPaintsScreen_ThenLiveOutputFollows_InOrderNoDuplicates()
     {
         var pty = new FakePtyConnection();
         var session = NewSession(pty);
@@ -184,7 +209,7 @@ public class ManagedSessionDeliveryTests
                 pty.Reader.Feed(Encoding.UTF8.GetBytes($"buffered-{i};"));
             await PollAsync(() => session.BufferedChunkCount == 5);
 
-            // 2) Attach and replay the buffered output.
+            // 2) Attach: the screen is painted and the ring released.
             var sink = new CaptureStream();
             var client = CaptureClient(sink);
             session.Attach(client);
@@ -194,23 +219,53 @@ public class ManagedSessionDeliveryTests
             // 3) Live: feed 5 more while attached -> delivered by the read loop.
             for (int i = 5; i < 10; i++)
                 pty.Reader.Feed(Encoding.UTF8.GetBytes($"live-{i};"));
-            await PollAsync(() => DecodeOutputs(sink).Count >= 10);
+            await PollAsync(() => string.Concat(DecodeOutputs(sink)).Contains("live-9;"));
 
-            // Concatenated payloads must be buffered-first, then live, strictly in order.
             var combined = string.Concat(DecodeOutputs(sink));
-            var expected = string.Concat(
-                Enumerable.Range(0, 5).Select(i => $"buffered-{i};")
-                .Concat(Enumerable.Range(5, 5).Select(i => $"live-{i};")));
-            Assert.Equal(expected, combined);
+
+            // Everything written before the attach is on the painted screen...
+            for (int i = 0; i < 5; i++)
+                Assert.Contains($"buffered-{i};", combined, StringComparison.Ordinal);
+
+            // ...the live output follows it, strictly in order...
+            var lastBuffered = combined.LastIndexOf("buffered-4;", StringComparison.Ordinal);
+            var firstLive = combined.IndexOf("live-5;", StringComparison.Ordinal);
+            Assert.True(lastBuffered >= 0 && firstLive > lastBuffered,
+                $"live output must follow the painted screen; got: {combined}");
+
+            for (int i = 5; i < 9; i++)
+            {
+                var a = combined.IndexOf($"live-{i};", StringComparison.Ordinal);
+                var b = combined.IndexOf($"live-{i + 1};", StringComparison.Ordinal);
+                Assert.True(a >= 0 && b > a, $"live output out of order at {i}: {combined}");
+            }
+
+            // ...and nothing is delivered twice: the ring is released once the screen is painted.
+            for (int i = 5; i < 10; i++)
+                Assert.Equal(1, CountOccurrences(combined, $"live-{i};"));
         }
         finally { session.Dispose(); }
     }
 
+    /// <summary>
+    /// A delivery that fails must leave the output recoverable for the next attach rather than
+    /// consuming it.
+    ///
+    /// <para>
+    /// The mechanism changed — a failed snapshot falls back to draining the ring, and a failed
+    /// drain retains its unsent chunks — but the guarantee is the same one this test was written
+    /// for: a client dying mid-delivery does not cost the user output.
+    /// </para>
+    /// </summary>
     [Fact]
-    public async Task ReplayWriteFailure_RetainsUnsentChunks_ForNextAttach()
+    public async Task DeliveryFailure_LeavesOutputRecoverable_ForNextAttach()
     {
         const int M = 6;
-        const int K = 2; // client dies after 2 delivered chunks
+
+        // Fail on the FIRST write. The delivery is now a single painted screen rather than one
+        // line per buffered chunk, so a client that survives two lines would never exercise the
+        // failure path at all — it would simply receive the snapshot and succeed.
+        const int K = 0;
 
         var pty = new FakePtyConnection();
         var session = NewSession(pty);
@@ -222,25 +277,28 @@ public class ManagedSessionDeliveryTests
                 pty.Reader.Feed(Encoding.UTF8.GetBytes($"chunk-{i};"));
             await PollAsync(() => session.BufferedChunkCount == M);
 
-            // Attach a client that faults after K lines, then replay.
+            // Attach a client that faults, then deliver.
             var faulting = FaultingClient(failAfterLines: K);
             session.Attach(faulting);
             await session.ReplayBufferedOutputAsync();
 
-            // Failure detached the client and left the unsent tail buffered (chunks K..M-1).
+            // The failure detached the client and did NOT consume the output.
             Assert.Null(session.AttachedClientId);
-            Assert.Equal(M - K, session.BufferedChunkCount);
+            Assert.True(session.BufferedChunkCount > 0,
+                "a failed delivery must retain the output for the next attach");
 
-            // Reattach a healthy client: the retained tail replays, in order, with no loss.
+            // Reattach a healthy client: everything written is delivered, with no loss.
             var sink = new CaptureStream();
             var good = CaptureClient(sink);
             session.Attach(good);
             await session.ReplayBufferedOutputAsync();
-            await PollAsync(() => session.BufferedChunkCount == 0);
 
-            var delivered = DecodeOutputs(sink);
-            var expectedTail = Enumerable.Range(K, M - K).Select(i => $"chunk-{i};").ToList();
-            Assert.Equal(expectedTail, delivered);
+            await PollAsync(() => Enumerable.Range(0, M)
+                .All(i => string.Concat(DecodeOutputs(sink)).Contains($"chunk-{i};")));
+
+            var combined = string.Concat(DecodeOutputs(sink));
+            for (int i = 0; i < M; i++)
+                Assert.Contains($"chunk-{i};", combined, StringComparison.Ordinal);
         }
         finally { session.Dispose(); }
     }

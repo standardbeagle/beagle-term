@@ -500,6 +500,43 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// Detaches every process still attached to a disconnecting client, so the model stops
+    /// claiming someone is receiving output when nobody is.
+    ///
+    /// <para>
+    /// Dropping ownership alone was not enough. <see cref="ProcessModelState"/> stayed
+    /// <c>Running</c> with a dead <c>_attachedClient</c>, and <c>Running -> Running</c> is not a
+    /// legal transition — so the reconnecting GUI's <c>process.attach</c> was refused with
+    /// "Cannot attach process in state 'Running'". Moving to Detached is both the truthful state
+    /// and the one attach can come back from.
+    /// </para>
+    /// <para>
+    /// Takes the <see cref="ServerClient"/> rather than an id because the detach is id-checked
+    /// against the currently attached instance: this runs after the socket died, and a
+    /// reconnecting GUI may already have attached.
+    /// </para>
+    /// </summary>
+    public void DetachClientProcesses(ServerClient client)
+    {
+        var detached = 0;
+        foreach (var (_, managed) in _processIndex)
+        {
+            try
+            {
+                if (managed.DetachIf(client)) detached++;
+            }
+            catch (Exception ex)
+            {
+                // One bad process must not stop the rest from being released.
+                ServerLog.Log($"process detach on disconnect threw: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        if (detached > 0)
+            ServerLog.Log($"Detached {detached} process(es) from a disconnecting client; they keep running");
+    }
+
+    /// <summary>
     /// Drops index entries for processes that have exited. Backstop for processes torn down
     /// without an exit event reaching <see cref="OnProcessExited"/> — notably those disposed
     /// wholesale when their session manager is swept — so the index cannot grow unbounded or keep

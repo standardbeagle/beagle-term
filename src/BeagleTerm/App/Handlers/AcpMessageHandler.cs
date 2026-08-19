@@ -10,12 +10,17 @@ namespace BeagleTerm.App.Handlers;
 /// <summary>
 /// Bridges frontend <c>acp:*</c> messages to an <see cref="IAcpChannel"/>.
 /// <para>
-/// Local-vs-remote is decided ONCE, when a session is created, by picking a channel. Every
-/// operation after that is a straight call on that channel. The previous shape re-decided it
-/// inside each method, which is the <c>IsRemote</c> branching
-/// <c>.claude/rules/session-bridge-first.md</c> bans — and it had already cost real behaviour:
-/// each new capability had to be threaded through two paths, so remote sessions quietly
-/// lacked what local ones had.
+/// A session's channel is chosen ONCE — at <c>acp:create</c>, or at <c>acp:attach</c> for one
+/// that outlived the GUI — and recorded in <see cref="_sessionChannels"/>. Every operation after
+/// that is a straight call on that channel. The previous shape re-decided it inside each method,
+/// which is the <c>IsRemote</c> branching <c>.claude/rules/session-bridge-first.md</c> bans —
+/// and it had already cost real behaviour: each new capability had to be threaded through two
+/// paths, so remote sessions quietly lacked what local ones had.
+/// </para>
+/// <para>
+/// <c>acp:list</c> is the one message that resolves a channel WITHOUT owning a session: it is
+/// asking a host what it is holding, so it is addressed by <c>sessionManagerId</c> rather than
+/// by session. That is not a second decision about an existing session, and must not become one.
 /// </para>
 /// <para>
 /// Events are forwarded verbatim from the channel, so a new ACP event type needs no change
@@ -105,17 +110,36 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         register("acp:abort", HandleAbortAsync);
         register("acp:permissionResponse", HandlePermissionResponseAsync);
         register("acp:setConfigOption", HandleSetConfigOptionAsync);
+        register("acp:list", HandleListAsync);
+        register("acp:attach", HandleAttachAsync);
     }
 
     /// <summary>
-    /// Selects the channel for a session manager: remote when it resolves to a non-local
-    /// bridge context, local otherwise. The ONLY place this decision is made.
+    /// Selects the channel for a session manager: the SESSION BRIDGE whenever the session has a
+    /// bridge context, and the in-process channel only when it has none. The ONLY place this
+    /// decision is made.
+    ///
+    /// <para>
+    /// It used to exclude <c>local</c> from the bridge path, which is the <c>IsLocal</c> branch
+    /// <c>.claude/rules/session-bridge-first.md</c> bans ("勿驗 IsRemote / IsLocal 以分支") — and
+    /// the exclusion cost the thing that rule exists to protect. An agent on the bridge runs
+    /// inside the session server and outlives the GUI; an agent on the in-process channel is a
+    /// child of the GUI and dies with it. So a <c>/acp</c> in a WSL or SSH session survived a
+    /// reload while the identical command in a local session was killed by it. Local sessions
+    /// already register a <see cref="BridgeSessionContext"/> over <c>LocalSessionBridge</c>
+    /// (<c>SessionContextManager.RegisterLocalBridgeSession</c>), so routing them the same way
+    /// costs nothing and makes the tmux contract uniform.
+    /// </para>
+    /// <para>
+    /// The in-process fallback remains for the case it is actually for: no bridge at all — the
+    /// local session server could not be started, or the caller named no session. That path still
+    /// works, and still dies with the GUI; it is a degraded mode, not a peer.
+    /// </para>
     /// </summary>
     private IAcpChannel ResolveChannel(string? sessionManagerId)
     {
         if (!string.IsNullOrEmpty(sessionManagerId)
-            && _contextManager.TryGetContext(sessionManagerId) is BridgeSessionContext ctx
-            && ctx.ConnectionKey != "local")
+            && _contextManager.TryGetContext(sessionManagerId) is BridgeSessionContext ctx)
         {
             return _remoteChannels.GetOrAdd(ctx, c =>
             {
@@ -166,6 +190,74 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
                 sessionId,
                 correlationId,
                 error = $"Failed to start ACP agent: {ex.Message}"
+            });
+        }
+    }
+
+    /// <summary>
+    /// Reports the agent sessions a host is still holding, so a GUI that has just started or just
+    /// reconnected can find what it left running. Answers with <c>acp:sessions</c>, echoing the
+    /// requested <c>sessionManagerId</c> so a caller with several hosts open can tell the replies
+    /// apart.
+    /// </summary>
+    private async Task HandleListAsync(JsonElement payload)
+    {
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+        var channel = ResolveChannel(sessionManagerId);
+
+        try
+        {
+            var sessions = await channel.ListSessionsAsync();
+            _sender.Send("acp:sessions", new
+            {
+                sessionManagerId,
+                sessions = sessions.Select(x => new
+                {
+                    sessionId = x.SessionId,
+                    command = x.Command,
+                    cwd = x.Cwd,
+                    attached = x.Attached,
+                    exited = x.Exited,
+                }).ToList()
+            });
+        }
+        catch (Exception ex)
+        {
+            // An empty list, not a missing reply: the caller is a restore path waiting on this,
+            // and leaving it waiting strands the chats it was trying to bring back.
+            DiagnosticLog.Log($"acp:list failed for sm={sessionManagerId}: {ex.Message}");
+            _sender.Send("acp:sessions", new { sessionManagerId, sessions = Array.Empty<object>() });
+        }
+    }
+
+    /// <summary>
+    /// Reattaches to a session that outlived the GUI. The channel emits <c>acp:created</c> with
+    /// this correlation id before replaying anything, so the chat binds and then receives its own
+    /// history through the ordinary event path — no separate restore rendering.
+    /// </summary>
+    private async Task HandleAttachAsync(JsonElement payload)
+    {
+        var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
+        if (string.IsNullOrEmpty(sessionId)) return;
+
+        var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+
+        var channel = ResolveChannel(sessionManagerId);
+        _sessionChannels[sessionId] = channel;
+
+        try
+        {
+            await channel.AttachSessionAsync(sessionId, correlationId);
+        }
+        catch (Exception ex)
+        {
+            _sessionChannels.TryRemove(sessionId, out _);
+            _sender.Send("acp:error", new
+            {
+                sessionId,
+                correlationId,
+                error = $"Could not reattach to the agent session: {ex.Message}"
             });
         }
     }

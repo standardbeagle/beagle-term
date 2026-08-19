@@ -181,6 +181,50 @@ function createProcessStore() {
     flushSync(() => { foregroundProcessId = processId; });
   }
 
+  /**
+   * Reattaches to a process this page did not spawn — after an app restart or a reconnect — and
+   * makes it the foreground process.
+   *
+   * <p>
+   * This is NOT `foregroundProcess`, and the difference is the whole bug it fixes. Server-side,
+   * `process.foreground` only flips state and drains the output ring; `process.attach` is what
+   * rebinds `ManagedProcess._attachedClient` to the calling connection and reassigns ownership.
+   * After a restart the old client is gone and `_attachedClient` has been nulled, so a foreground
+   * drains into nothing: the buffer stays intact, the process keeps running, the panel renders
+   * with the right label — and not one byte ever arrives. That is exactly what a restored
+   * `/claude` or `htop` looked like.
+   * </p>
+   * <p>
+   * cols/rows are sent because the restored terminal is measured fresh and may not match what the
+   * PTY was last sized to; attach resizes as part of rebinding, so a TUI repaints at the right
+   * dimensions instead of at the previous window's.
+   * </p>
+   */
+  function attachProcess(
+    processId: string,
+    sessionManagerId?: string,
+    cols?: number,
+    rows?: number
+  ): void {
+    // Background whatever held the foreground, same as foregroundProcess: attaching a restored
+    // terminal makes it the visible one.
+    if (foregroundProcessId && foregroundProcessId !== processId) {
+      const currentFg = processes.get(foregroundProcessId);
+      if (currentFg && currentFg.state === 'running') {
+        updateProcessState(foregroundProcessId, 'backgrounded');
+      }
+    }
+
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
+    const payload: Record<string, unknown> = { processId };
+    if (smId) payload.sessionManagerId = smId;
+    if (cols && cols > 0) payload.cols = cols;
+    if (rows && rows > 0) payload.rows = rows;
+
+    send('process:attach', payload);
+    flushSync(() => { foregroundProcessId = processId; });
+  }
+
   function killProcess(processId: string): void {
     const proc = processes.get(processId);
     if (!proc) return;
@@ -377,6 +421,7 @@ function createProcessStore() {
     getProcessesForSessionManager,
     spawnProcess,
     adoptProcess,
+    attachProcess,
     backgroundProcess,
     foregroundProcess,
     killProcess,

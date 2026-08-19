@@ -792,6 +792,15 @@ public sealed class BridgeSessionContext : ISessionContext
     public Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)
         => _aiContext.SendAcpMessageAsync(sessionId, content, ct);
 
+    /// <summary>Lists the ACP sessions this host holds, attached or detached.</summary>
+    public Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default)
+        => _aiContext.ListAcpSessionsAsync(ct);
+
+    /// <summary>Reclaims a surviving ACP session and replays what it produced while detached.</summary>
+    public Task AttachAcpSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default)
+        => _aiContext.AttachAcpSessionAsync(sessionId, correlationId, ct);
+
     /// <summary>Closes an ACP session on the remote host.</summary>
     public Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)
         => _aiContext.CloseAcpSessionAsync(sessionId, ct);

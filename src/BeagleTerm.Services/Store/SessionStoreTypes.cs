@@ -58,12 +58,19 @@ public sealed record DesktopProcess
 }
 
 /// <summary>
-/// Links a live PTY session to the desktop that displays it.
+/// Links a live session to the desktop that displays it — an inline PTY, or an agent chat.
 ///
-/// A PTY started from the command line renders inline inside an execution block
-/// rather than as a desktop process, so <see cref="DesktopProcess"/> never recorded
-/// it. Without this link a reload had no way to know which desktop owned a surviving
-/// server-side session, and dropped the tile instead of reattaching.
+/// Neither is a <see cref="DesktopProcess"/>: a PTY started from the command line renders inline
+/// inside an execution block, and an agent chat renders as an overlay. Without this link a reload
+/// had no way to know which desktop owned a surviving server-side session, and dropped the tile
+/// instead of reattaching.
+///
+/// <para>
+/// Agent chats share the table rather than getting their own because they need exactly the same
+/// four facts — which desktop, which owning process, which host, and what it was started as — and
+/// the restore path that reads them is the same walk over one desktop's attachments.
+/// <see cref="Kind"/> is what keeps the two from being restored down each other's path.
+/// </para>
 /// </summary>
 public sealed record DesktopPtySession
 {
@@ -75,6 +82,14 @@ public sealed record DesktopPtySession
     public string? SourceKind { get; init; }
     public string? SourceUri { get; init; }
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>
+    /// What kind of session this row names: <c>pty</c> (the original and the default, so every
+    /// pre-existing row keeps its meaning), or an agent surface — <c>acp</c>, <c>copilot</c>.
+    /// Restore dispatches on it; a row of the wrong kind sent down the PTY path would be looked
+    /// up in the process id-space, not found, and silently forgotten.
+    /// </summary>
+    public string Kind { get; init; } = "pty";
 }
 
 /// <summary>

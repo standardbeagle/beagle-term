@@ -325,6 +325,18 @@ public sealed class AcpService : IAsyncDisposable
     public bool HasSession(string sessionId) => _sessions.ContainsKey(sessionId);
 
     /// <summary>
+    /// Every live session on this host: (sessionId, cwd). The service does not track which client
+    /// owns one — that is the caller's bookkeeping — so this is deliberately just what exists.
+    /// </summary>
+    public IReadOnlyList<(string SessionId, string Cwd)> ListSessions()
+    {
+        var list = new List<(string, string)>(_sessions.Count);
+        foreach (var (id, session) in _sessions)
+            list.Add((id, session.Cwd));
+        return list;
+    }
+
+    /// <summary>
     /// Authenticates with the agent using one of the methods it advertised at initialize.
     /// Only useful for methods the agent can complete without a terminal of its own; the rest
     /// describe a command the user runs, which is why the description is surfaced verbatim.

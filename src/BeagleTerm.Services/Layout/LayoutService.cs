@@ -225,17 +225,34 @@ public sealed class LayoutService
     }
 
     /// <summary>
-    /// Records that a desktop displays a live inline PTY session, so restore can
-    /// reattach it. Idempotent per session id — a re-record (e.g. after a reattach)
-    /// just refreshes the owner/source.
+    /// Records that a desktop displays a live session, so restore can reattach it. Idempotent
+    /// per session id — a re-record (e.g. after a reattach) just refreshes the owner/source.
     ///
+    /// <para>
+    /// Despite the name it covers both attachment kinds, selected by <paramref name="kind"/>:
+    /// <c>pty</c> for an inline PTY (the original case, and the default so every existing caller
+    /// and every pre-migration row keeps its meaning) and <c>acp</c> / <c>copilot</c> for an
+    /// agent chat. They share the table because they need exactly the same four facts — which
+    /// desktop, which owning process, which host, what it was started as. The name is kept
+    /// because renaming it would touch the store, the wire payload and the migration for no
+    /// behavioural gain; <see cref="LayoutService.SnapshotLocked"/> is where the two kinds part
+    /// company, into <c>PtySessions</c> and <c>AgentSessions</c>.
+    /// </para>
+    /// <para>
     /// Written straight through to the store rather than folded into
     /// <see cref="PersistLocked"/>: the layout persist is a full rewrite of desktop
-    /// membership, and PTY attachments churn on their own (spawn/exit) cadence.
+    /// membership, and these attachments churn on their own (spawn/exit) cadence.
+    /// </para>
     /// </summary>
+    /// <param name="kind">
+    /// Which id-space this session belongs to. Never guess it: a row restored through the wrong
+    /// path is looked up in an id-space that does not contain it, comes back "not found", and is
+    /// silently forgotten — the exact failure this linkage exists to prevent.
+    /// </param>
     public void RecordPtySession(
         string desktopId, string sessionId, string command,
-        string? ownerProcessId, string? sourceKind, string? sourceUri)
+        string? ownerProcessId, string? sourceKind, string? sourceUri,
+        string kind = "pty")
     {
         lock (_lock)
         {
@@ -260,6 +277,7 @@ public sealed class LayoutService
                 Command = command,
                 SourceKind = sourceKind,
                 SourceUri = sourceUri,
+                Kind = string.IsNullOrEmpty(kind) ? "pty" : kind,
                 CreatedAt = d.PtySessions.TryGetValue(sessionId, out var existing)
                     ? existing.CreatedAt
                     : DateTime.UtcNow,
@@ -272,8 +290,10 @@ public sealed class LayoutService
     }
 
     /// <summary>
-    /// Drops a PTY session's desktop linkage — it exited, was killed, or the
-    /// reattach found it gone. Safe to call for an unknown session id.
+    /// Drops a session's desktop linkage — it exited, was killed, or the reattach found it gone.
+    /// Kind-agnostic (session ids are unique across both), so it serves
+    /// <c>desktop:forgetPtySession</c> and <c>desktop:forgetAgentSession</c> alike. Safe to call
+    /// for an unknown session id.
     /// </summary>
     public void ForgetPtySession(string sessionId)
     {
@@ -487,15 +507,25 @@ public sealed class LayoutService
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j));
             }
-            var ptys = d.PtySessions.Values
-                .OrderBy(a => a.CreatedAt)
+            // Split by kind here rather than in the renderer: the two lists are restored down
+            // different paths, and PtySessions must keep meaning "inline PTY" — an agent row
+            // leaking into it would be looked up in the process id-space, not found, and quietly
+            // forgotten, which is the failure this whole linkage exists to prevent.
+            var attachments = d.PtySessions.Values.OrderBy(a => a.CreatedAt).ToList();
+            var ptys = attachments
+                .Where(a => a.Kind is null or "" or "pty")
                 .Select(a => new PtyAttachmentSnapshot(
                     a.SessionId, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri))
+                .ToList();
+            var agents = attachments
+                .Where(a => a.Kind is not (null or "" or "pty"))
+                .Select(a => new AgentAttachmentSnapshot(
+                    a.SessionId, a.Kind, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri))
                 .ToList();
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
-                EnsureLayout(d), ptys));
+                EnsureLayout(d), ptys, agents));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }

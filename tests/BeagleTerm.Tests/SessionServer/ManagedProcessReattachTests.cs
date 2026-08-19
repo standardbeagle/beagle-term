@@ -1,0 +1,307 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Sessions;
+using BeagleTerm.SessionServer;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Rebinding a surviving PTY to a NEW connection — the half of the tmux contract that decides
+/// whether a restored terminal is alive or just drawn.
+///
+/// <para>
+/// The GUI restored an inline PTY (a <c>/claude</c> chat, an <c>htop</c>) by calling
+/// <c>process.foreground</c>. That was the bug: <c>ForegroundAsync</c> flips state and drains the
+/// output ring, but never touches <c>_attachedClient</c>. After an app restart that field has
+/// been nulled (the old client faulted), so the drain returns immediately and every subsequent
+/// byte goes nowhere. The panel came back with the right label and stayed permanently empty.
+/// </para>
+/// <para>
+/// Two further defects sat behind it, both of which would have turned the fix into a visible
+/// error instead of a working terminal:
+/// </para>
+/// <list type="number">
+/// <item>disconnect cleanup dropped ownership but left the state <c>Running</c>, and
+/// <c>Running -&gt; Running</c> is not a legal transition, so attach was refused;</item>
+/// <item>a hard kill leaves no cleanup at all, so attach must be able to take over a process
+/// whose attached client is merely dead.</item>
+/// </list>
+///
+/// Deterministic and cross-platform (scripted fake PTY, no shell), so it runs in the fast gate —
+/// unlike the ProcessSpawn tests, which skip on Windows and cannot cover this.
+/// </summary>
+public class ManagedProcessReattachTests
+{
+    [Fact]
+    public async Task Foreground_CannotReattachAfterARestart_AndDeliversNothingToTheNewClient()
+    {
+        using var h = Harness.Create();
+
+        // The GUI dies. The client faults, and the delivery path releases it — but nothing
+        // changes the STATE, so the process is still nominally Running.
+        h.FaultClient();
+        h.Pty.Reader.Emit(Bytes("while-away"));
+        await h.Pty.Reader.WaitDrainedAsync();
+
+        // A new connection arrives and does what the restore path used to do.
+        var (newClient, newSink) = Harness.NewClient();
+
+        // Refused outright: ForegroundAsync transitions INTO Running, and Running -> Running is
+        // not a legal transition. So the old restore path did not merely fail to rebind — the
+        // server answered "Cannot foreground process in state 'Running'" and the GUI was left
+        // with a rendered panel and an error it did nothing with.
+        Assert.False(await h.Process.ForegroundAsync());
+
+        h.Pty.Reader.Emit(Bytes("after-foreground"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await Task.Delay(100);
+
+        // And either way no byte reaches the new client: foreground never binds it.
+        Assert.Empty(Harness.Decode(newSink));
+    }
+
+    [Fact]
+    public async Task Attach_RebindsTheClient_AndReplaysWhatArrivedWhileNobodyWasListening()
+    {
+        using var h = Harness.Create();
+
+        h.FaultClient();
+        h.Pty.Reader.Emit(Bytes("while-away"));
+        await h.Pty.Reader.WaitDrainedAsync();
+
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(await h.Process.AttachAsync(newClient, cols: null, rows: null));
+
+        var replayed = Harness.Decode(newSink);
+        Assert.Contains(replayed, s => s.Contains("while-away", StringComparison.Ordinal));
+
+        // And live output flows from here on — restored, not just repainted once.
+        h.Pty.Reader.Emit(Bytes("after-attach"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("after-attach", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Attach_TakesOverAProcessLeftRunningByAHardKill()
+    {
+        using var h = Harness.Create();
+
+        // A hard kill: the client is gone but nothing detached the process, so it is still
+        // Running with a stale client. Running -> Running is not a legal transition, so an
+        // attach that relied on the state machine alone was refused outright.
+        h.FaultClient();
+        Assert.Equal(ProcessModelState.Running, h.Process.Model.State);
+
+        var (newClient, _) = Harness.NewClient();
+        Assert.True(await h.Process.AttachAsync(newClient, cols: null, rows: null),
+            "attach must take over a process whose attached client is dead");
+    }
+
+    [Fact]
+    public async Task Attach_DoesNotStealAProcessFromAHealthyClient()
+    {
+        using var h = Harness.Create();
+
+        // The original client is alive and attached. A second connection must not be able to
+        // silently take its terminal away.
+        var (intruder, _) = Harness.NewClient();
+        Assert.False(await h.Process.AttachAsync(intruder, cols: null, rows: null));
+
+        h.Pty.Reader.Emit(Bytes("still-mine"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await WaitUntilAsync(() => h.Delivered.Any(s => s.Contains("still-mine", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task DetachIf_ReleasesOnlyTheClientThatStillHoldsIt()
+    {
+        using var h = Harness.Create();
+
+        // A stale cleanup arriving after someone else attached must not tear down the new
+        // attachment — the disconnect path runs asynchronously and can lose that race.
+        h.FaultClient();
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(await h.Process.AttachAsync(newClient, cols: null, rows: null));
+
+        Assert.False(h.Process.DetachIf(h.Client), "the old client no longer holds this process");
+
+        h.Pty.Reader.Emit(Bytes("survives-stale-cleanup"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("survives-stale-cleanup", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void DetachIf_MovesTheProcessOutOfRunning_SoAttachCanComeBack()
+    {
+        using var h = Harness.Create();
+
+        Assert.True(h.Process.DetachIf(h.Client));
+        Assert.Equal(ProcessModelState.Detached, h.Process.Model.State);
+    }
+
+    private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        Assert.Fail("condition not met within the timeout");
+    }
+
+    private sealed class Harness : IDisposable
+    {
+        public required ScriptedPty Pty { get; init; }
+        public required ManagedProcess Process { get; init; }
+        public required ServerClient Client { get; init; }
+        public required MemoryStream Sink { get; init; }
+
+        public List<string> Delivered => Decode(Sink);
+
+        /// <summary>Decoded payloads of the <c>process.output</c> notifications written so far.</summary>
+        public static List<string> Decode(MemoryStream sink)
+        {
+            var raw = Encoding.UTF8.GetString(sink.ToArray());
+            var result = new List<string>();
+            foreach (var line in raw.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                using var doc = JsonDocument.Parse(line);
+                if (!doc.RootElement.TryGetProperty("method", out var m) ||
+                    m.GetString() != "process.output")
+                    continue;
+                var data = doc.RootElement.GetProperty("params").GetProperty("data").GetString()!;
+                result.Add(Encoding.UTF8.GetString(Convert.FromBase64String(data)));
+            }
+            return result;
+        }
+
+        public static (ServerClient Client, MemoryStream Sink) NewClient()
+        {
+            var sink = new MemoryStream();
+            var client = new ServerClient(
+                new StreamReader(Stream.Null),
+                new StreamWriter(sink, leaveOpen: true) { AutoFlush = true });
+            return (client, sink);
+        }
+
+        /// <summary>
+        /// Kills the attached client's transport the way a closed GUI does, and pushes one chunk
+        /// so the delivery path observes the fault and releases it — which is the state a
+        /// restarted app actually finds.
+        /// </summary>
+        public void FaultClient()
+        {
+            Client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Pty.Reader.Emit(Bytes("into-the-void"));
+            Pty.Reader.WaitDrainedAsync().GetAwaiter().GetResult();
+            Task.Delay(100).GetAwaiter().GetResult();
+        }
+
+        public static Harness Create()
+        {
+            var pty = new ScriptedPty();
+            var model = new ProcessModel
+            {
+                Id = "proc-reattach",
+                SessionManagerId = "sm",
+                Kind = ProcessKind.Pty,
+                Command = "x",
+                Name = "x",
+                StartedAt = DateTime.UtcNow
+            };
+            var (client, sink) = NewClient();
+
+            var process = new ManagedProcess(model, pty, onExited: null);
+            process.AttachAndStartReading(client);
+
+            return new Harness { Pty = pty, Process = process, Client = client, Sink = sink };
+        }
+
+        public void Dispose()
+        {
+            Process.Dispose();
+            Sink.Dispose();
+        }
+    }
+
+    /// <summary>Emits queued chunks from ReadAsync, then blocks until EOF is signaled.</summary>
+    private sealed class ScriptedReader : Stream
+    {
+        private readonly ConcurrentQueue<byte[]> _pending = new();
+        private readonly SemaphoreSlim _available = new(0);
+        private volatile bool _eof;
+
+        public void Emit(byte[] data)
+        {
+            _pending.Enqueue(data);
+            _available.Release();
+        }
+
+        public void SignalEof()
+        {
+            _eof = true;
+            _available.Release();
+        }
+
+        public async Task WaitDrainedAsync(int timeoutMs = 5000)
+        {
+            var deadline = Environment.TickCount64 + timeoutMs;
+            while (!_pending.IsEmpty && Environment.TickCount64 < deadline)
+                await Task.Delay(10);
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            while (true)
+            {
+                await _available.WaitAsync(ct);
+                if (_pending.TryDequeue(out var chunk))
+                {
+                    var n = Math.Min(chunk.Length, buffer.Length);
+                    chunk.AsMemory(0, n).CopyTo(buffer);
+                    return n;
+                }
+                if (_eof) return 0;
+            }
+        }
+
+        public override int Read(byte[] b, int o, int c) =>
+            ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long o, SeekOrigin w) => throw new NotSupportedException();
+        public override void SetLength(long v) => throw new NotSupportedException();
+        public override void Write(byte[] b, int o, int c) => throw new NotSupportedException();
+    }
+
+    private sealed class ScriptedPty : IPtyConnection
+    {
+        public ScriptedReader Reader { get; } = new();
+
+        public int Pid => 1234;
+        public int ExitCode => 0;
+        public Stream ReaderStream => Reader;
+        public Stream WriterStream { get; } = new MemoryStream();
+
+#pragma warning disable CS0067 // Raised only by tests that need it; this one does not.
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+
+        public void Resize(int cols, int rows) { }
+        public void Kill() { }
+        public bool WaitForExit(int milliseconds) => true;
+        public void Dispose() { Reader.SignalEof(); Reader.Dispose(); WriterStream.Dispose(); }
+    }
+}

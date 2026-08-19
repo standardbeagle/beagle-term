@@ -6,17 +6,35 @@ using BeagleTerm.Utilities;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// Handles all acp.* RPC methods: create, input, close, abort, permissionResponse.
+/// Handles the <c>acp.*</c> RPC surface: <c>create</c>, <c>input</c>, <c>close</c>,
+/// <c>abort</c>, <c>permissionResponse</c>, <c>setConfigOption</c>, and the attach trio
+/// <c>list</c> / <c>attach</c> / <c>detach</c>.
+///
+/// <para>
 /// Owns a single <see cref="AcpService"/> (shared Core implementation) that spawns the
-/// configured ACP agent on THIS host — so on a WSL/SSH SessionServer the agent runs
-/// remotely, matching Claude/Copilot. Streams ACP events back as acp.* notifications,
-/// scoped to the owning client (per-connection isolation — '每連接各有其態').
+/// configured ACP agent on THIS host — so on a WSL/SSH SessionServer the agent runs there, and
+/// on the local daemon it runs there. Either way the agent is a child of the session server, not
+/// of the GUI, which is what lets it outlive a reload.
+/// </para>
+/// <para>
+/// Events stream back as <c>acp.*</c> notifications addressed to the session's OWNER, never
+/// broadcast (per-connection isolation — '每連接各有其態'). A session with no owner is not a
+/// session that stops: its notifications accumulate in <see cref="AgentSessionJournal"/> and are
+/// replayed on <c>acp.attach</c>. Ownership and lifetime are separate concerns here — see the
+/// journal for why they used to be the same field and what that cost.
+/// </para>
 /// </summary>
 internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 {
     private readonly AcpService _acp;
     private readonly ConcurrentDictionary<string, ServerClient> _clients;
-    private readonly ConcurrentDictionary<string, string> _sessionOwners = new();
+
+    /// <summary>
+    /// Ownership, transcript and detach state. Replaced a plain sessionId -> clientId map, which
+    /// conflated ownership with LIFETIME: losing the owner meant closing the agent, so a GUI
+    /// reload or a VPN blip destroyed a running agent. See <see cref="AgentSessionJournal"/>.
+    /// </summary>
+    private readonly AgentSessionJournal _journal = new("acp");
     private readonly EventSubscriptionTracker _tracker = new(msg => ServerLog.Log(msg));
 
     /// <summary>
@@ -60,11 +78,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             SendToOwner(sid, "acp.toolComplete", new { sessionId = sid, toolCallId = callId, toolName = title, result = status });
         Action<string, string> onPermission = (sid, request) =>
             SendToOwner(sid, "acp.permissionRequest", new { sessionId = sid, request });
+        // The agent is gone, but the SESSION is not forgotten here: a client that was
+        // disconnected at this moment must still learn of the exit when it reattaches, so the
+        // entry and its transcript linger until the retention sweep or an explicit close.
         Action<string> onExited = sid =>
         {
             SendToOwner(sid, "acp.exited", new { sessionId = sid });
-            _sessionOwners.TryRemove(sid, out _);
-            ForgetPending(sid);
+            _journal.MarkExited(sid);
         };
         // The agent's own settings (model/mode/effort). Forwarded like any other event so a
         // remote session gets the same model picker a local one does — but never BEFORE
@@ -97,6 +117,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         Register("acp.abort", HandleAbort);
         Register("acp.permissionResponse", HandlePermissionResponse);
         Register("acp.setConfigOption", HandleSetConfigOption);
+        Register("acp.list", HandleList);
+        Register("acp.attach", HandleAttach);
+        Register("acp.detach", HandleDetach);
     }
 
     private async Task HandleSetConfigOption(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -159,7 +182,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
 
         // Register ownership before launching so streamed events reach this client.
-        _sessionOwners[sessionId] = client.Id;
+        _journal.Register(sessionId, client.Id, command, cwd);
 
         try
         {
@@ -181,7 +204,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            _sessionOwners.TryRemove(sessionId, out _);
+            _journal.Forget(sessionId);
             ForgetPending(sessionId);
             ServerLog.Log($"ACP create failed: {ex.Message}");
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, ct);
@@ -272,7 +295,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         }
 
         _acp.CloseSession(sessionId);
-        _sessionOwners.TryRemove(sessionId, out _);
+        _journal.Forget(sessionId);
         ForgetPending(sessionId);
         ServerLog.Log($"ACP session closed: id={sessionId}");
         await client.WriteResponseAsync(request.Id, new { sessionId, closed = true }, ct);
@@ -303,30 +326,128 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             : client.WriteResponseAsync(request.Id, new { ok = true }, ct);
     }
 
+    /// <summary>
+    /// Records a notification in the session's transcript and delivers it to the attached client,
+    /// if any. A detached session keeps buffering: that buffer is what a reconnecting GUI is
+    /// replayed on <c>acp.attach</c>, and it is why a VPN drop mid-answer no longer loses the
+    /// answer.
+    /// </summary>
     private void SendToOwner(string sessionId, string method, object payload)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        if (_sessionOwners.TryGetValue(sessionId, out var ownerId)
-            && _clients.TryGetValue(ownerId, out var client))
-        {
+        var ownerId = _journal.RecordAndResolveOwner(sessionId, notification);
+        if (ownerId is not null && _clients.TryGetValue(ownerId, out var client))
             _ = client.WriteLineAsync(notification, CancellationToken.None);
-        }
     }
 
-    /// <summary>Closes every ACP session owned by a disconnecting client.</summary>
+    /// <summary>Lists every ACP session on this host, attached or detached.</summary>
+    private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+
+        var sessions = _journal.List().Select(s => new
+        {
+            sessionId = s.SessionId,
+            command = s.Command,
+            cwd = s.Cwd,
+            attached = s.Attached,
+            exited = s.Exited,
+            created = s.Created,
+            lastActivity = s.LastActivity,
+            bufferedNotifications = s.BufferedNotifications,
+            droppedNotifications = s.DroppedNotifications,
+        }).ToList();
+
+        await client.WriteResponseAsync(request.Id, new { sessions }, ct);
+    }
+
+    /// <summary>
+    /// Reclaims a surviving ACP session for the calling client and replays the transcript it
+    /// missed while detached.
+    ///
+    /// <para>
+    /// The response goes out BEFORE the replay, for the same reason <c>acp.created</c> precedes
+    /// the initial prompt: the GUI binds its sessionId on the reply and drops notifications for
+    /// sessions it has not heard of, so a replay that overtook the reply would be discarded
+    /// silently.
+    /// </para>
+    /// </summary>
+    private async Task HandleAttach(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+
+        var sessionId = request.GetStringParam("sessionId");
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionId' parameter", ct);
+            return;
+        }
+
+        var entry = _journal.Attach(sessionId, client.Id);
+        if (entry is null)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"ACP session '{sessionId}' not found", ct);
+            return;
+        }
+
+        // Anything still held by the created-gate belongs to this session's history now.
+        // Releasing it here keeps a reattach after a create that raced the disconnect from
+        // stranding the agent's model/mode options.
+        MarkCreated(sessionId);
+
+        var correlationId = request.GetStringParam("correlationId");
+        var summary = entry.Summarize();
+        await client.WriteResponseAsync(request.Id, new
+        {
+            sessionId,
+            correlationId,
+            command = summary.Command,
+            cwd = summary.Cwd,
+            exited = summary.Exited,
+            replayCount = summary.BufferedNotifications,
+            droppedNotifications = summary.DroppedNotifications,
+        }, ct);
+
+        // A synthesized created, carrying THIS attach's correlation id, ahead of the replay.
+        // The GUI binds its sessionId on created and drops notifications for sessions it has not
+        // heard of, so the backlog must not overtake it. The transcript's own original created is
+        // replayed too, but with the previous correlation id, which the GUI ignores.
+        await client.WriteLineAsync(
+            JsonRpcProtocol.SerializeNotification("acp.created", new { sessionId, correlationId }), ct);
+
+        await AgentSessionAttach.ReplayAsync(entry, client, ct);
+        ServerLog.Log($"ACP session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
+    }
+
+    /// <summary>Gives up ownership without closing the agent - the explicit half of the detach.</summary>
+    private Task HandleDetach(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        var sessionId = request.GetStringParam("sessionId");
+        if (!string.IsNullOrEmpty(sessionId) && _journal.TryGet(sessionId, out var entry))
+            entry.DetachIf(client.Id);
+
+        return request.IsNotification
+            ? Task.CompletedTask
+            : client.WriteResponseAsync(request.Id, new { sessionId, detached = true }, ct);
+    }
+
+    /// <summary>
+    /// Releases the sessions a disconnecting client owned. They stay ALIVE and detached - the
+    /// tmux contract (<c>.claude/rules/tmux-architecture.md</c>). This used to close every one of
+    /// them, so a GUI reload or a dropped VPN killed a running agent while the PTY sessions next
+    /// to it survived.
+    /// </summary>
     public void CleanupClient(string clientId)
     {
-        foreach (var (sessionId, ownerId) in _sessionOwners)
-        {
-            if (ownerId != clientId) continue;
-            if (_sessionOwners.TryRemove(sessionId, out _))
-            {
-                ForgetPending(sessionId);
-                try { _acp.CloseSession(sessionId); }
-                catch (Exception ex) { ServerLog.Log($"ACP CleanupClient: close {sessionId} threw: {ex.Message}"); }
-            }
-        }
+        var released = _journal.DetachClient(clientId);
+        if (released.Count > 0)
+            ServerLog.Log($"ACP: detached {released.Count} session(s) from a disconnecting client; the agents keep running");
     }
+
+    /// <summary>Drops sessions whose agent exited longer ago than <paramref name="cutoff"/>.</summary>
+    internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
 
     public async ValueTask DisposeAsync()
     {

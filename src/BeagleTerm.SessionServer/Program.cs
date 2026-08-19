@@ -198,6 +198,23 @@ static async Task<int> RunLocalAsync(string[] args)
     // Print the bound socket path to stdout so the parent process can read it
     Console.WriteLine(server.LocalSocketPath);
 
+    // Warm the PowerShell SDK in the background, off the critical path.
+    //
+    // Measured on Windows (tests/BeagleTerm.Tests/Perf/LocalStartupCostProbe.cs): bringing up the
+    // first PowerShellHost in a process costs ~2-3s, of which ~1.5s is one-time — SDK assembly
+    // load, JIT, the first runspace open, embedded ps-bash extraction. Every session after it in
+    // the same daemon costs ~0.6s. That one-time cost used to land on the user's FIRST session,
+    // i.e. exactly when they are watching, while the daemon sat idle having already answered on
+    // the socket. Paying it here overlaps it with GUI and WebView2 startup instead.
+    //
+    // Deliberately here in Program rather than in SessionServer's constructor: the test suite
+    // creates SessionServer instances constantly, and warming a runspace for each would add real
+    // CPU to every one. Only the actual daemon warms.
+    //
+    // Best-effort and fully swallowed. A failure here must never affect serving — the health
+    // probe and the first real session both still work, they are just cold again.
+    WarmPowerShellInBackground();
+
     // Record socket path+pid to the well-known discovery file so a restarted GUI can RECONNECT to
     // this surviving daemon (tmux contract) instead of spawning a fresh one. Best-effort.
     try { BeagleTerm.Utilities.LocalServerDiscovery.Write(server.LocalSocketPath); }
@@ -317,6 +334,44 @@ static async Task<int> RunScriptAsync(string[] args)
     var jsonOutput = args.Skip(2).Any(a => a == "--json");
 
     return await ScriptRunner.RunAsync(scriptPath, jsonOutput);
+}
+
+/// <summary>
+/// Opens and closes a PowerShell runspace on a background thread so the SDK's one-time cost is
+/// already paid when the first session arrives.
+///
+/// <para>
+/// A plain runspace open, not a full <c>PowerShellHost</c>: it captures the expensive part (SDK
+/// assembly load, JIT, first-open cost — ~870ms of the ~1.5s one-time total measured on Windows)
+/// without running module imports or profile sourcing, which can have side effects and which a
+/// real session will do against its own configuration anyway.
+/// </para>
+/// <para>
+/// Lowest thread priority so it never competes with an early real request, and every failure is
+/// swallowed: this is an optimisation, and a daemon that cannot warm must still serve.
+/// </para>
+/// </summary>
+static void WarmPowerShellInBackground()
+{
+    var thread = new Thread(() =>
+    {
+        try
+        {
+            using var rs = System.Management.Automation.Runspaces.RunspaceFactory.CreateRunspace();
+            rs.Open();
+            rs.Close();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"PowerShell prewarm skipped: {ex.GetType().Name}: {ex.Message}");
+        }
+    })
+    {
+        IsBackground = true,
+        Priority = ThreadPriority.Lowest,
+        Name = "ps-prewarm",
+    };
+    thread.Start();
 }
 
 enum Mode

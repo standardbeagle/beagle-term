@@ -1,0 +1,180 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+/**
+ * Agent chat (/acp) reattach across a reload.
+ *
+ * An agent chat is an overlay, not a desktop process, so nothing recorded which desktop owned it
+ * — and the session server used to kill it on disconnect anyway. Both halves are fixed: the
+ * daemon detaches instead of closing (AgentSessionJournal), and the desktop → session linkage is
+ * persisted the way inline PTYs already were. These tests pin the frontend half:
+ *
+ *   1. restore asks the host which recorded agent sessions are still alive
+ *   2. a survivor is queued for its desktop's overlay to reattach, with the session manager it
+ *      belongs to — an agent reattached against the wrong host is a chat that cannot answer
+ *   3. an agent that died while the GUI was away is forgotten, not resurrected as a broken chat
+ *   4. failing to VERIFY (a slow reconnect) keeps the record — the opposite of proving it dead
+ */
+
+const handlers = new Map<string, Set<(payload: unknown) => void>>();
+const mockSend = vi.fn();
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  onConnectionChange: vi.fn(() => () => {}),
+  getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: {
+    get sessionManagers() { return new Map(); },
+    getSessionManager: vi.fn(),
+    createSessionManager: vi.fn(() => Promise.resolve({ sessionManagerId: 'sm-local' })),
+    adoptSessionManager: vi.fn(),
+    reconnect: vi.fn(),
+  }
+}));
+
+vi.mock('$lib/stores/process.svelte', () => ({
+  processStore: {
+    adoptProcess: vi.fn(),
+    foregroundProcess: vi.fn(),
+    onOutput: vi.fn(() => () => {}),
+  }
+}));
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+function sent(type: string) {
+  return mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1]);
+}
+
+import { desktopStore } from './desktop.svelte';
+
+/** Restores one local desktop that had `agentSessions` recorded against it. */
+function restoreDesktopWithAgents(
+  agentSessions: Array<{ sessionId: string; kind?: string; command?: string }>
+) {
+  emit('desktop:restored', {
+    desktops: [{
+      id: 'd1',
+      name: 'Desktop 1',
+      sortOrder: 0,
+      isActive: true,
+      foregroundProcessId: 'proc-ps',
+      processes: [{
+        id: 'proc-ps',
+        name: 'PowerShell',
+        type: 'powershell',
+        state: 'running',
+        isForeground: true,
+        sourceKind: 'local',
+      }],
+      ptySessions: [],
+      agentSessions,
+    }]
+  });
+}
+
+/** Lets the restore's session-manager promise settle before assertions. */
+async function settle() {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('agent chat reattach on restore', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+  });
+
+  it("asks the restored desktop's host which recorded agent sessions survived", async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-1', kind: 'acp', command: 'opencode' }]);
+    await settle();
+
+    expect(sent('acp:list')).toContainEqual({ sessionManagerId: 'sm-local' });
+  });
+
+  it('queues a surviving agent for its desktop, bound to the session manager it runs on', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-1', kind: 'acp', command: 'opencode' }]);
+    await settle();
+
+    emit('acp:sessions', {
+      sessionManagerId: 'sm-local',
+      sessions: [{ sessionId: 'a-1', exited: false }]
+    });
+
+    expect(desktopStore.takePendingAgentRestore('d1')).toEqual({
+      sessionId: 'a-1',
+      kind: 'acp',
+      command: 'opencode',
+      sessionManagerId: 'sm-local'
+    });
+  });
+
+  it('takes a queued restore only once, so a rerendering overlay cannot reopen it twice', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-1', kind: 'acp' }]);
+    await settle();
+    emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
+
+    expect(desktopStore.takePendingAgentRestore('d1')).toBeDefined();
+    expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
+  });
+
+  it('forgets an agent that exited while the GUI was away, instead of reopening a dead chat', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-dead', kind: 'acp' }]);
+    await settle();
+
+    emit('acp:sessions', {
+      sessionManagerId: 'sm-local',
+      sessions: [{ sessionId: 'a-dead', exited: true }]
+    });
+
+    expect(sent('desktop:forgetAgentSession')).toContainEqual({ sessionId: 'a-dead' });
+    expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
+  });
+
+  it('forgets an agent the host no longer knows about at all', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-gone', kind: 'acp' }]);
+    await settle();
+
+    emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+
+    expect(sent('desktop:forgetAgentSession')).toContainEqual({ sessionId: 'a-gone' });
+  });
+
+  it('ignores an answer from a different host', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'a-1', kind: 'acp' }]);
+    await settle();
+
+    emit('acp:sessions', {
+      sessionManagerId: 'sm-somewhere-else',
+      sessions: [{ sessionId: 'a-1' }]
+    });
+
+    // Neither restored nor forgotten: this reply is about someone else's sessions.
+    expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
+    expect(sent('desktop:forgetAgentSession')).toHaveLength(0);
+  });
+
+  it('does not ask when the desktop had no agent chats', async () => {
+    restoreDesktopWithAgents([]);
+    await settle();
+
+    expect(sent('acp:list')).toHaveLength(0);
+  });
+});

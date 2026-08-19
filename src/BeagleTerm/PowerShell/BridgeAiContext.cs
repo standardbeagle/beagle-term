@@ -178,6 +178,38 @@ internal sealed class BridgeAiContext
                 $"Remote acp.create failed: {response.Error!.Message} (code {response.Error.Code})");
     }
 
+    /// <summary>
+    /// Every ACP session the host currently holds. The list half of the tmux contract: after a
+    /// reload or a reconnect the GUI has forgotten what it started, and the host has not.
+    /// </summary>
+    public async Task<JsonElement?> ListAcpSessionsAsync(CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.list", new { }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote acp.list failed: {response.Error!.Message} (code {response.Error.Code})");
+
+        return response.Result;
+    }
+
+    /// <summary>
+    /// Reclaims a surviving ACP session. The host answers, then streams the notifications the
+    /// session produced while detached — beginning with a fresh <c>acp.created</c> bound to
+    /// <paramref name="correlationId"/>, so the caller binds before the backlog arrives.
+    /// </summary>
+    public async Task AttachAcpSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote acp.attach failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
     public async Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)
     {
         var bridge = await _getBridge(ct);

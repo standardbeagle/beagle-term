@@ -28,12 +28,24 @@
      */
     cwd?: string;
     sessionManagerId?: string;
+    /**
+     * Desktop this chat belongs to. Recorded with the session so a reload knows which desktop
+     * to bring the agent back on — the same linkage inline PTYs use (desktop:recordPtySession).
+     */
+    desktopId?: string;
+    /**
+     * A surviving server-side session to REATTACH to instead of starting a new agent. Set by the
+     * restore path; the agent is already running and mid-conversation, and the host replays what
+     * it produced while the GUI was away.
+     */
+    attachSessionId?: string;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, command, initialPrompt, cwd, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, attachSessionId,
+        onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -96,13 +108,36 @@
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
       if (payload.correlationId !== sess.correlationId) return;
+      // Tell the backend which desktop owns this agent, so a reload can reattach rather than
+      // stranding a running agent nobody can reach. Same linkage inline PTYs record.
+      //
+      // owner/source are deliberately null, unlike an inline PTY's record. A PTY lives inside one
+      // process's execution stream, so it must name that process or two PowerShell tabs on one
+      // desktop would fight over resurrecting it. A chat is a per-DESKTOP overlay with no owning
+      // process, and its host is recovered at restore from the desktop's session manager (see
+      // queueAgentRestores) rather than from a value frozen here — which would go stale the
+      // moment the desktop reconnects to a different host.
+      if (desktopId) {
+        send('desktop:recordAgentSession', {
+          desktopId,
+          sessionId: payload.sessionId,
+          kind: 'acp',
+          command: command ?? '',
+          ownerProcessId: null,
+          sourceKind: null,
+          sourceUri: null
+        });
+      }
+
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
       flushSync(() => {
         sess.sessionId = payload.sessionId;
         sess.isConnected = true;
         sess.updateStatus('Connected', sess.lastResponse);
 
-        if (initialPrompt && !sess.initialPromptSent) {
+        // Not on a reattach: the prompt was sent to this agent when it was first opened, and its
+        // reply is in the replayed transcript. Sending it again would ask the same question twice.
+        if (initialPrompt && !attachSessionId && !sess.initialPromptSent) {
           sess.initialPromptSent = true;
           sess.isProcessing = true;
           sess.updateStatus('Thinking...', sess.lastResponse);
@@ -161,6 +196,9 @@
 
     const unsubExited = on<{ sessionId: string }>('acp:exited', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // The agent is gone, so there is nothing left to restore. Drop the desktop linkage now
+      // rather than leaving a record a future reload would try (and fail) to reattach.
+      send('desktop:forgetAgentSession', { sessionId: payload.sessionId });
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -194,6 +232,14 @@
 
     const unsubError = on<{ sessionId: string; error: string }>('acp:error', (payload) => {
       if (sess.sessionId !== null && payload.sessionId !== sess.sessionId) return;
+
+      // A reattach that failed names a session the host no longer has — it died between the
+      // liveness check and this call. Drop the desktop linkage so the next reload does not try
+      // it again; without this a dead record reopens a broken chat on every restart.
+      if (attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId) {
+        send('desktop:forgetAgentSession', { sessionId: attachSessionId });
+      }
+
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
         sess.isProcessing = false;
@@ -247,7 +293,16 @@
       }
     });
 
-    if (!sess.sessionId) {
+    if (attachSessionId) {
+      // Reattach: the agent is already running on its host. It answers with acp:created bound to
+      // this correlation id, then replays everything it produced while detached, so the ordinary
+      // handlers above rebuild the conversation with no restore-specific rendering.
+      send('acp:attach', {
+        sessionId: attachSessionId,
+        correlationId: sess.correlationId,
+        sessionManagerId
+      });
+    } else if (!sess.sessionId) {
       send('acp:create', { command, initialPrompt, cwd, correlationId: sess.correlationId, sessionManagerId });
     }
 
@@ -264,8 +319,14 @@
       unsubToolComplete();
       unsubPermission();
 
-      if (sess.sessionId) {
+      // Close the AGENT only when the chat itself was closed — `close()` clears `init`, so an
+      // inactive session here means the user (or a removed desktop) ended it. An unmount with the
+      // session still active is incidental (a re-render, a page teardown), and killing the agent
+      // there is what made a running agent disappear on reload. Detached is the resting state;
+      // the host detaches on its own when the connection drops.
+      if (sess.sessionId && !sess.active) {
         send('acp:close', { sessionId: sess.sessionId });
+        send('desktop:forgetAgentSession', { sessionId: sess.sessionId });
       }
     };
   }

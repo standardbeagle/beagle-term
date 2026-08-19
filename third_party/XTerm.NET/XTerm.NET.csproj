@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Vendored copy of XTerm.NET — see README.md in this directory for provenance and how to
+    re-sync from the fork.
+
+    This csproj is deliberately NOT the upstream one. The upstream project packs a NuGet
+    package on every build (GeneratePackageOnBuild), carries package metadata, and references
+    ../../README.md and ../../icon.png which do not exist here. None of that applies to a
+    source-vendored library, and the icon/readme references would fail the build outright.
+  -->
+
+  <PropertyGroup>
+    <!--
+      net10.0, not upstream's net6.0: this builds as part of the BeagleTerm solution, and a
+      net6.0 project reference would force every consumer down to that surface. The source is
+      C# 10 compatible either way (upstream targets net6.0), so nothing here depends on the
+      newer language version — keep it that way so changes stay upstreamable without rework.
+    -->
+    <TargetFramework>net10.0</TargetFramework>
+    <!--
+      Declared so a plain restore keeps the net10.0/<rid> lockfile sections this project's
+      consumer (BeagleTerm.SessionServer, published self-contained) depends on. Without it a
+      Windows build silently strips them. Full reasoning in BeagleTerm.Capabilities.csproj.
+      Keep in step with BeagleTerm.SessionServer's list.
+    -->
+    <RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>XTerm</RootNamespace>
+
+    <!--
+      Third-party source. Analyzer noise from code we did not write is not actionable, and
+      failing the solution build on it would block syncing upstream changes verbatim.
+    -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Unicode.net" Version="2.0.0" />
+    <PackageReference Include="Wcwidth" Version="3.0.0" />
+  </ItemGroup>
+
+</Project>
