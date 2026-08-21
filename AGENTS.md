@@ -147,6 +147,24 @@ lines) rather than by the ring's byte budget. The emulator is vendored at `third
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
+**A restart is not an exit, and the difference has to be provable.** The daemon holds every live
+thing in memory (`_sessions`, `_sessionManagers`, `_reattachIndex`); what survives is the SQLite
+record of which desktop held which session (`~/.config/beagleterm/sessions.db`, owned by the GUI's
+`LayoutService`). Restore therefore reads records with nothing behind them, and a recorded session
+missing from the live list means one of two opposite things: it exited while the GUI was away
+(forget it, or dead tiles accumulate), or the daemon that owned it is gone (keep it, and say so).
+`SessionServer.InstanceId` — a fresh GUID per daemon process, returned by `health` and `sm.connect`
+— is what separates them; it is stamped onto each `desktop_pty_sessions` row as
+`daemon_instance_id`. Unknown on either side means "cannot prove a restart", which keeps the old
+forget-on-missing behaviour for pre-migration rows rather than resurrecting stale tiles.
+
+Before this, restore resolved every casualty by DELETING the linkage row, so each daemon restart
+silently erased the desktop's contents and they eroded to nothing — the observable symptom being
+panels that return with the right labels and no live pipes. Casualties now land in the frontend
+`interruptions` store, which raises a warning toast and renders a tombstone execution where the
+terminal was. **Never make a failed reattach delete state**; the timeout path already had this
+right ("could not VERIFY is not the same as dead") and the restart path now matches it.
+
 **Deadlines are on silence, not duration.** A request that is slow must never be reported as a
 request that is dead. The daemon heartbeats `$/progress` for every in-flight request
 (`RequestProgress`, wrapping `SessionServer.DispatchAsync` — generic, so it covers every method),

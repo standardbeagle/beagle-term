@@ -139,7 +139,8 @@ internal sealed class LayoutHandler : IMessageHandler
             Str(p, "command") ?? "",
             Str(p, "ownerProcessId"),
             Str(p, "sourceKind"),
-            Str(p, "sourceUri"));
+            Str(p, "sourceUri"),
+            daemonInstanceId: Str(p, "daemonInstanceId"));
     }
 
     private void HandleRecordAgentSession(JsonElement p)
@@ -159,7 +160,8 @@ internal sealed class LayoutHandler : IMessageHandler
             Str(p, "ownerProcessId"),
             Str(p, "sourceKind"),
             Str(p, "sourceUri"),
-            kind);
+            kind,
+            Str(p, "daemonInstanceId"));
     }
 
     private void HandleForgetPtySession(JsonElement p)

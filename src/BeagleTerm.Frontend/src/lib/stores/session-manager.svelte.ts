@@ -20,6 +20,8 @@ interface SmConnectedPayload {
   env: Record<string, string>;
   shell: string;
   warning?: string;
+  /** The daemon process serving this session manager; changes on every daemon restart. */
+  daemonInstanceId?: string;
 }
 
 interface SmStateChangedPayload {
@@ -137,7 +139,8 @@ function createSessionManagerStore() {
           cwd: payload.cwd,
           env: payload.env,
           shellPath: payload.shell,
-          state: 'connected'
+          state: 'connected',
+          daemonInstanceId: payload.daemonInstanceId
         };
 
         flushSync(() => {

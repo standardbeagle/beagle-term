@@ -55,6 +55,7 @@ internal static class LayoutWire
             command = a.Command,
             sourceKind = a.SourceKind,
             sourceUri = a.SourceUri,
+            daemonInstanceId = a.DaemonInstanceId,
         }).ToArray(),
         agentSessions = (d.AgentSessions ?? []).Select(a => new
         {
@@ -64,6 +65,7 @@ internal static class LayoutWire
             command = a.Command,
             sourceKind = a.SourceKind,
             sourceUri = a.SourceUri,
+            daemonInstanceId = a.DaemonInstanceId,
         }).ToArray(),
     };
 }

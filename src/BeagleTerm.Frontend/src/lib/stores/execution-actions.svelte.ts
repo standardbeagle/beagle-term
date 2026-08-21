@@ -286,6 +286,41 @@ export function createExecutionActions(ctx: DesktopContext) {
     return executionId;
   }
 
+  /**
+   * Renders a tombstone where a terminal used to be.
+   *
+   * A session lost to a daemon restart keeps its desktop linkage (see the restore path in
+   * desktop.svelte.ts), but there is nothing live to attach to, so without this the pane simply
+   * would not appear and the loss would still be invisible in the place the user is looking. The
+   * block is closed immediately — it is a record of something that ended, not a running terminal.
+   */
+  function createLostSessionExecution(
+    processId: string,
+    command: string,
+    message: string
+  ): string | null {
+    if (!ctx.getProcessState(processId)) return null;
+
+    const now = new Date();
+    const executionId = `lost-${crypto.randomUUID()}`;
+
+    const execution: Execution = {
+      id: executionId,
+      command,
+      sessionId: ctx.getActiveSessionId() ?? '',
+      startTime: now,
+      endTime: now,
+      outputs: [{ type: 'error', message }]
+    };
+
+    ctx.updateProcessState(processId, (state) => {
+      appendExecution(state, execution);
+    });
+    ctx.setExecutionProcess(executionId, processId);
+
+    return executionId;
+  }
+
   function completePtyExecution(executionId: string, exitCode: number | null | undefined) {
     for (const [processId] of ctx.processStateEntries()) {
       const state = ctx.getProcessState(processId);
@@ -704,6 +739,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     getExecutionRenderState,
     createPtyExecution,
     createPtyExecutionForProcess,
+    createLostSessionExecution,
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents

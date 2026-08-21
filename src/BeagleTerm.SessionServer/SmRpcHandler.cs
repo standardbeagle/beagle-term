@@ -125,7 +125,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 cwd = existing.Cwd,
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
-                reattached = true
+                reattached = true,
+                daemonInstanceId = SessionServer.InstanceId
             }, cancellationToken);
             return;
         }
@@ -185,7 +186,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             env = new { user = info.User, hostname = info.Hostname, home = info.Home, platform = info.Platform },
             shell = info.PsVersion,
             warning,
-            reattached = false
+            reattached = false,
+            daemonInstanceId = SessionServer.InstanceId
         }, cancellationToken);
     }
 

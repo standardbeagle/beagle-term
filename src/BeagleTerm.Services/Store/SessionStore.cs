@@ -358,16 +358,17 @@ public sealed class SessionStore : IDisposable
     {
         const string sql = """
             INSERT INTO desktop_pty_sessions
-                (session_id, desktop_id, owner_process_id, command, source_kind, source_uri, created_at, kind)
+                (session_id, desktop_id, owner_process_id, command, source_kind, source_uri, created_at, kind, daemon_instance_id)
             VALUES
-                (@sessionId, @desktopId, @ownerProcessId, @command, @sourceKind, @sourceUri, @createdAt, @kind)
+                (@sessionId, @desktopId, @ownerProcessId, @command, @sourceKind, @sourceUri, @createdAt, @kind, @daemonInstanceId)
             ON CONFLICT(session_id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 owner_process_id = excluded.owner_process_id,
                 command = excluded.command,
                 source_kind = excluded.source_kind,
                 source_uri = excluded.source_uri,
-                kind = excluded.kind
+                kind = excluded.kind,
+                daemon_instance_id = excluded.daemon_instance_id
             """;
 
         lock (_connectionLock)
@@ -382,6 +383,7 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@sourceUri", (object?)attachment.SourceUri ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@createdAt", attachment.CreatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@kind", string.IsNullOrEmpty(attachment.Kind) ? "pty" : attachment.Kind);
+            cmd.Parameters.AddWithValue("@daemonInstanceId", (object?)attachment.DaemonInstanceId ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -424,6 +426,7 @@ public sealed class SessionStore : IDisposable
         SourceUri = GetNullableString(reader, "source_uri"),
         CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at"))),
         Kind = GetNullableString(reader, "kind") ?? "pty",
+        DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
     };
 
     // -- Connection History ---------------------------------------------------
@@ -971,6 +974,13 @@ public sealed class SessionStore : IDisposable
         // what every row written before this migration was.
         (6, """
             ALTER TABLE desktop_pty_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'pty';
+            """),
+
+        // Which daemon owned the session. Nullable on purpose: rows written before this migration
+        // have no answer, and restore treats "unknown" as "cannot prove a restart", which keeps
+        // the old forget-on-missing behaviour for them rather than resurrecting stale tiles.
+        (7, """
+            ALTER TABLE desktop_pty_sessions ADD COLUMN daemon_instance_id TEXT;
             """),
     ];
 }

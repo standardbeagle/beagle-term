@@ -249,10 +249,15 @@ public sealed class LayoutService
     /// path is looked up in an id-space that does not contain it, comes back "not found", and is
     /// silently forgotten — the exact failure this linkage exists to prevent.
     /// </param>
+    /// <param name="daemonInstanceId">
+    /// The daemon that owns this session right now. Restore compares it against the daemon it is
+    /// then talking to, which is the only way to tell a session that exited on its own from one
+    /// killed by a daemon restart — see <see cref="DesktopPtySession.DaemonInstanceId"/>.
+    /// </param>
     public void RecordPtySession(
         string desktopId, string sessionId, string command,
         string? ownerProcessId, string? sourceKind, string? sourceUri,
-        string kind = "pty")
+        string kind = "pty", string? daemonInstanceId = null)
     {
         lock (_lock)
         {
@@ -278,6 +283,10 @@ public sealed class LayoutService
                 SourceKind = sourceKind,
                 SourceUri = sourceUri,
                 Kind = string.IsNullOrEmpty(kind) ? "pty" : kind,
+                // Never downgrade a known owner to null on a re-record: a later update that omits
+                // it would otherwise erase the evidence restore needs.
+                DaemonInstanceId = daemonInstanceId
+                    ?? (d.PtySessions.TryGetValue(sessionId, out var prior) ? prior.DaemonInstanceId : null),
                 CreatedAt = d.PtySessions.TryGetValue(sessionId, out var existing)
                     ? existing.CreatedAt
                     : DateTime.UtcNow,
@@ -515,12 +524,14 @@ public sealed class LayoutService
             var ptys = attachments
                 .Where(a => a.Kind is null or "" or "pty")
                 .Select(a => new PtyAttachmentSnapshot(
-                    a.SessionId, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri))
+                    a.SessionId, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri,
+                    a.DaemonInstanceId))
                 .ToList();
             var agents = attachments
                 .Where(a => a.Kind is not (null or "" or "pty"))
                 .Select(a => new AgentAttachmentSnapshot(
-                    a.SessionId, a.Kind, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri))
+                    a.SessionId, a.Kind, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri,
+                    a.DaemonInstanceId))
                 .ToList();
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,

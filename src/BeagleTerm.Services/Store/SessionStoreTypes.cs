@@ -90,6 +90,21 @@ public sealed record DesktopPtySession
     /// up in the process id-space, not found, and silently forgotten.
     /// </summary>
     public string Kind { get; init; } = "pty";
+
+    /// <summary>
+    /// The daemon instance that owned this session when it was recorded, or null for rows written
+    /// before daemons reported one.
+    ///
+    /// <para>
+    /// This is what lets restore tell two very different situations apart. A recorded session that
+    /// is not in the live list either exited on its own while the GUI was away — forget it, or
+    /// dead tiles pile up forever — or is a casualty of the daemon restarting, which took every
+    /// session with it. Same observation, opposite correct response. Without this the second case
+    /// was treated as the first, so a restart silently DELETED every linkage row and the desktop's
+    /// contents eroded to nothing across restarts.
+    /// </para>
+    /// </summary>
+    public string? DaemonInstanceId { get; init; }
 }
 
 /// <summary>

@@ -13,6 +13,7 @@ import { send, on } from '$lib/stores/messages';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { connectionKeyFromUri } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
@@ -394,7 +395,12 @@ function createDesktopStore() {
     // Inline PTY sessions the backend recorded for each desktop, keyed by desktop id.
     const recordedPtys = new Map<
       string,
-      Array<{ sessionId: string; command: string; ownerProcessId?: string | null }>
+      Array<{
+        sessionId: string;
+        command: string;
+        ownerProcessId?: string | null;
+        daemonInstanceId?: string | null;
+      }>
     >();
     for (const d of uniqueDesktops) {
       if (Array.isArray(d.ptySessions) && d.ptySessions.length > 0) {
@@ -575,13 +581,22 @@ function createDesktopStore() {
 
     const execution = ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId);
 
+    // Stamp the daemon that owns this session. Restore compares it against the daemon it then
+    // reaches; without it, a restart is indistinguishable from the process having exited, and the
+    // record gets deleted (see reattachPtySessions).
+    const ownerSmId = owner?.sessionManagerId;
+    const daemonInstanceId = ownerSmId
+      ? sessionManagerStore.getSessionManager(ownerSmId)?.daemonInstanceId
+      : undefined;
+
     send('desktop:recordPtySession', {
       desktopId,
       sessionId,
       ownerProcessId: processId,
       command: execution?.command ?? '',
       sourceKind: owner?.source?.kind,
-      sourceUri: owner?.source?.uri
+      sourceUri: owner?.source?.uri,
+      daemonInstanceId
     });
   }
 
@@ -601,7 +616,12 @@ function createDesktopStore() {
   function reattachPtySessions(
     ownerProcessId: string,
     sessionManagerId: string,
-    recorded: Array<{ sessionId: string; command: string; ownerProcessId?: string | null }>,
+    recorded: Array<{
+      sessionId: string;
+      command: string;
+      ownerProcessId?: string | null;
+      daemonInstanceId?: string | null;
+    }>,
     isDesktopFallbackOwner: boolean
   ) {
     // Claim only this process's records. A record with no owner (written before the
@@ -639,9 +659,38 @@ function createDesktopStore() {
 
       // flushSync: this runs inside the sm:processes WS handler, so the restored
       // terminals must paint now rather than on the next user interaction.
+      // Which daemon are we actually talking to now? A recorded session that is not alive means
+      // one of two opposite things, and only this can separate them:
+      //   - same daemon  -> the process really exited while we were away. Forget it, or dead
+      //                     tiles accumulate forever.
+      //   - different    -> the daemon restarted and took EVERY session with it. These are
+      //                     casualties, not exits. Keeping them is the whole point: the previous
+      //                     behaviour deleted the linkage row for each one, so a restart silently
+      //                     erased the desktop's contents and they eroded to nothing over time.
+      // Unknown on either side means we cannot prove a restart, so we keep the old behaviour
+      // rather than resurrect tiles we have no evidence for.
+      const currentDaemon = sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId;
+      const lost: string[] = [];
+
       flushSync(() => {
         for (const rec of mine) {
           if (!alive.has(rec.sessionId)) {
+            const owningDaemon = rec.daemonInstanceId ?? null;
+            const daemonRestarted =
+              owningDaemon !== null && currentDaemon != null && owningDaemon !== currentDaemon;
+
+            if (daemonRestarted) {
+              lost.push(rec.sessionId);
+              // Render the loss where the terminal was. Keeping the record without showing
+              // anything would leave the pane silently missing, which is the behaviour this
+              // whole change exists to remove.
+              exec.createLostSessionExecution(
+                ownerProcessId,
+                rec.command || '(session)',
+                `${describeLostSession('daemon-restarted')} — ${rec.command || 'session'}`
+              );
+              continue;
+            }
             forgetInlinePtySession(rec.sessionId);
             continue;
           }
@@ -656,6 +705,10 @@ function createDesktopStore() {
           });
         }
       });
+
+      if (lost.length > 0) {
+        interruptions.report({ sessionManagerId, sessionIds: lost, reason: 'daemon-restarted' });
+      }
     }
 
     send('sm:list-processes', { sessionManagerId });

@@ -22,6 +22,21 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly ConcurrentDictionary<string, HashSet<string>> _clientPsSessions = new();
     private readonly ConcurrentDictionary<string, string> _reattachIndex = new();
 
+    /// <summary>
+    /// Identifies THIS daemon process. Regenerated every start, because everything above is
+    /// in-memory: a restart takes every PTY, runspace and agent chat with it, and leaves the
+    /// reattach index empty.
+    ///
+    /// <para>
+    /// Clients need that distinction and cannot otherwise make it. A recorded session that is not
+    /// in the live list means one of two very different things — it exited on its own while the
+    /// client was away (forget it), or this daemon is not the daemon that owned it (keep it, and
+    /// tell the user their sessions were interrupted). Comparing instance ids separates the two.
+    /// A GUID rather than the pid, because pids are recycled.
+    /// </para>
+    /// </summary>
+    public static readonly string InstanceId = Guid.NewGuid().ToString("N");
+
     // Detached (reattachable) session managers are kept alive across client disconnect for
     // the tmux contract; this sweep disposes ones never reattached so runspaces don't leak.
     private static readonly TimeSpan AbandonedSessionTtl = TimeSpan.FromMinutes(10);
@@ -704,12 +719,14 @@ public sealed class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId }, cancellationToken);
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId },
+                cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId }, cancellationToken);
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId },
+                cancellationToken);
         }
     }
 

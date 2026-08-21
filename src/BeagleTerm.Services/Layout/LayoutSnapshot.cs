@@ -43,7 +43,10 @@ public sealed record PtyAttachmentSnapshot(
     string? OwnerProcessId,
     string Command,
     string? SourceKind,
-    string? SourceUri);
+    string? SourceUri,
+    // Which daemon owned it. Restore compares this against the daemon it reaches to tell a
+    // session that exited on its own from one a daemon restart killed; null means unknown.
+    string? DaemonInstanceId = null);
 
 /// <summary>
 /// A server-owned agent chat session an overlay is attached to. <c>SessionId</c> is the id the
@@ -56,7 +59,8 @@ public sealed record AgentAttachmentSnapshot(
     string? OwnerProcessId,
     string Command,
     string? SourceKind,
-    string? SourceUri);
+    string? SourceUri,
+    string? DaemonInstanceId = null);
 
 public sealed record ProcessSnapshot(
     string Id,

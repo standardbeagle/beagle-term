@@ -28,7 +28,7 @@ public class SessionStoreFixtureSmokeTests
 
             Assert.NotNull(fx.Store);
             Assert.True(File.Exists(fx.DbPath));
-            Assert.Equal(6, fx.Store!.GetSchemaVersion());
+            Assert.Equal(7, fx.Store!.GetSchemaVersion());
 
             fx.Store.SetUiPreference("smoke.key", "smoke.value");
             Assert.Equal("smoke.value", fx.Store.GetUiPreference("smoke.key"));
@@ -47,7 +47,7 @@ public class SessionStoreFixtureSmokeTests
             Assert.True(File.Exists(fx.DbPath));
 
             var store = fx.OpenStore();
-            Assert.Equal(6, store.GetSchemaVersion());
+            Assert.Equal(7, store.GetSchemaVersion());
 
             store.SetUiPreference("upgraded.key", "upgraded.value");
             Assert.Equal("upgraded.value", store.GetUiPreference("upgraded.key"));

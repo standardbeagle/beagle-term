@@ -20,6 +20,12 @@ export interface SessionManagerModel {
   env: Record<string, string>;
   shellPath: string;
   state: SessionManagerState;
+  /**
+   * Identifies the daemon process serving this session manager. It changes on every daemon
+   * restart, which is the only way to tell "that session exited on its own" from "the daemon
+   * that owned it is gone" — the two look identical from a list of live sessions.
+   */
+  daemonInstanceId?: string;
 }
 
 export interface ProcessModel {
