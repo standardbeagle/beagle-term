@@ -248,6 +248,17 @@ Non-obvious invariants live in `.claude/rules/`. Read the one that matches befor
 - Restarting the dev server does **not** reload the session server → `tman stop-daemon`
   (`--stop-local` is a SessionServer mode; running it on BeagleTerm.exe launches the GUI).
 - `ExecuteAsync_AddsToHistory` always fails locally (reads real PS history).
+- **The GUI takes a hidden console at startup on purpose** (`HiddenConsole.ClaimHidden`, first
+  statement in `Main`). Creating a local PTY allocates a classic console host in-process — a
+  `conhost.exe 0x4` appears alongside the pseudoconsole's own
+  `conhost.exe --headless --width .. --height ..`. The daemon does this too and never flashes,
+  because `LocalSessionBridge` starts it with `CreateNoWindow = true` and a console allocated
+  under that flag is born hidden; an Explorer-launched GUI has no such flag, so the same
+  allocation produced a visible `ConsoleWindowClass` window (measured 895x518, visible 38ms,
+  ~17s in). Claiming it first makes the later allocation a no-op. `AllocConsole` **replaces the
+  process's std handles**, so the original ones are saved and restored — without that, a
+  supervisor capturing the dev backend's stdout loses it and a healthy process looks dead.
+  If a console already exists (terminal launch, `dotnet run`) it is left alone: it is the user's.
 - Frontend bundle >500KB Vite warning is pre-existing.
 - **No unit test may import `@xterm/xterm`.** It was true of exactly one test
   (`pty-setup.test.ts`, for a pure geometry function), and that one file deadlocked

@@ -7,6 +7,12 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // FIRST, before Photino, the WebView, or any message pump: take this process's console and
+        // hide it. Creating a local PTY allocates one in-process, and in a shell-launched GUI that
+        // allocation produces a briefly visible console window. See HiddenConsole.
+        if (OperatingSystem.IsWindows())
+            HiddenConsole.ClaimHidden();
+
         try
         {
             Run(args);
