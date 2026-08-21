@@ -78,6 +78,8 @@ function createPtyStore() {
       resolve: (outcome: PtyResolveOutcome) => void;
       reject: (error: Error) => void;
       timeoutId: ReturnType<typeof setTimeout>;
+      /** Restarts the silence deadline; called on every `pty:resolveCommand:progress`. */
+      restartDeadline: () => void;
     }
   >();
 
@@ -125,6 +127,16 @@ function createPtyStore() {
 
         // Notify callbacks
         richOutputCallbacks.forEach((cb) => cb(sessionId, data));
+      })
+    );
+
+    // The backend heartbeats a resolve that is taking a while. Each tick restarts the deadline,
+    // which is what makes the timeout below a deadline on *silence* rather than on duration —
+    // a cold session legitimately takes seconds to become answerable, and failing the resolve
+    // means the command never runs at all.
+    unsubscribes.push(
+      on<{ requestId: string }>('pty:resolveCommand:progress', (payload) => {
+        pendingResolves.get(payload.requestId)?.restartDeadline();
       })
     );
 
@@ -364,26 +376,38 @@ function createPtyStore() {
     return new Promise((resolve) => {
       const requestId = crypto.randomUUID();
 
+      // Budget for SILENCE, not for the whole resolve: `pty:resolveCommand:progress` restarts it.
+      // A fixed total-duration deadline could not tell a slow resolve from a dead backend, and
+      // reported one as the other — a cold session build took ~10s and every command issued in
+      // that window was failed here, which is what looked like `ls` doing nothing at all.
       const timeoutMs = sessionId ? 10_000 : 3_000;
       const fail = (reason: string): PtyResolveOutcome => {
         console.error(`[pty] resolveCommand("${command}"): ${reason}`);
         return { recommendPty: false, failure: reason };
       };
 
-      const timeoutId = setTimeout(() => {
+      const onSilence = () => {
         pendingResolves.delete(requestId);
         resolve(
           fail(
-            `Timed out after ${timeoutMs}ms (sessionId=${sessionId ?? 'local'}). ` +
-              `The session bridge may be slow, disconnected, or unavailable.`
+            `No response for ${timeoutMs}ms (sessionId=${sessionId ?? 'local'}). ` +
+              `The session bridge may be disconnected or unavailable.`
           )
         );
-      }, timeoutMs);
+      };
+
+      let timeoutId = setTimeout(onSilence, timeoutMs);
 
       pendingResolves.set(requestId, {
         resolve,
         reject: () => resolve(fail('The session bridge rejected the request.')),
-        timeoutId
+        get timeoutId() {
+          return timeoutId;
+        },
+        restartDeadline: () => {
+          clearTimeout(timeoutId);
+          timeoutId = setTimeout(onSilence, timeoutMs);
+        }
       });
 
       send('pty:resolveCommand', { command, requestId, sessionId, sessionManagerId });

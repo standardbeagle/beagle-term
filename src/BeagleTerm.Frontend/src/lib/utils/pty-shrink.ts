@@ -1,0 +1,50 @@
+/**
+ * Shrink-to-content geometry for an exited inline PTY.
+ *
+ * Deliberately a module of its own rather than part of `pty-setup.ts`: the math here is pure and
+ * structural — it never touches a real terminal — while `pty-setup.ts` imports `@xterm/xterm` plus
+ * four addons. Keeping them together meant the unit test for a pure function pulled the whole
+ * emulator into the test run, and it was the ONLY test that did. Vitest then had to optimize that
+ * dependency set for a single late-running file, which deadlocked the run (two idle workers, no
+ * CPU, no output) while the same file passed in isolation.
+ *
+ * `pty-setup.ts` re-exports both symbols, so callers are unaffected.
+ */
+
+/** Minimal buffer interface for shrink calculation (matches xterm IBuffer). */
+export interface ShrinkBuffer {
+  readonly length: number;
+  getLine(y: number): { translateToString(trimRight?: boolean): string } | undefined;
+}
+
+/**
+ * Compute how many rows an exited terminal should display and the wrapper height.
+ * @param buf          xterm active buffer
+ * @param cellHeight   CSS-pixel height of one cell row
+ * @param borderH      total vertical border (top + bottom) in CSS pixels
+ * @param maxCursorY   highest cursor Y seen during the session (fallback when buffer is cleared)
+ * @returns            { usedLines, height } — usedLines is the row count, height includes borders
+ */
+export function computeShrinkHeight(
+  buf: ShrinkBuffer,
+  cellHeight: number,
+  borderH: number,
+  maxCursorY = 0,
+): { usedLines: number; height: number } {
+  // Scan backwards for last non-empty line
+  let usedLines = 0;
+  for (let i = buf.length - 1; i >= 0; i--) {
+    const line = buf.getLine(i);
+    if (line && line.translateToString(true).trim() !== '') {
+      usedLines = i + 1;
+      break;
+    }
+  }
+  // Fallback: use tracked max cursor position if buffer was cleared by resize
+  if (usedLines === 0 && maxCursorY > 0) {
+    usedLines = maxCursorY + 1;
+  }
+  if (usedLines === 0) usedLines = 1;
+  const height = Math.ceil(usedLines * cellHeight + borderH);
+  return { usedLines, height };
+}

@@ -84,21 +84,51 @@ internal sealed class SessionManagerInstance : IDisposable
         ConnectionUri = connectionUri;
         Created = DateTime.UtcNow;
 
+        // Stage timings are logged unconditionally and cheaply (one Stopwatch, four log lines per
+        // session). Constructing a session is the slowest thing this daemon does — measured at
+        // ~11s cold, which is longer than the client's own resolveCommand timeout — and until
+        // these existed the only way to find out WHERE it went was to guess, because an in-test
+        // measurement of the same code reports a fraction of the daemon's real cost.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long mark = 0;
+        long Split()
+        {
+            var now = sw.ElapsedMilliseconds;
+            var delta = now - mark;
+            mark = now;
+            return delta;
+        }
+
         InitializeShellConfig();
+        var shellMs = Split();
 
         var env = new Dictionary<string, string>();
         if (ShellConfig.ExtractedPath != null) env["PATH"] = ShellConfig.ExtractedPath;
 
         _jobManager = new BeagleJobManager(() => Cwd);
-        _host = new PowerShellHost($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
-            _jobManager,
-            converters: BeagleServices.Converters,
-            services: BeagleServices.Registrations,
-            environmentVariables: env.Count > 0 ? env : null,
-            defaultPsBashRcContent: defaultPsBashRc);
+        var jobMs = Split();
+
+        // Serialized against the daemon's background prewarm: see PowerShellWarmup. Building
+        // concurrently with another host costs ~4.8s where building after one costs ~1.7s.
+        _host = PowerShellWarmup.Serialize("session", () =>
+            new PowerShellHost($"remote-{sessionId[..Math.Min(8, sessionId.Length)]}",
+                _jobManager,
+                converters: BeagleServices.Converters,
+                services: BeagleServices.Registrations,
+                environmentVariables: env.Count > 0 ? env : null,
+                defaultPsBashRcContent: defaultPsBashRc));
+        var hostMs = Split();
 
         _cwd = _host.GetCurrentDirectory();
+        var cwdMs = Split();
+
         _console = new ConsoleProcess(sessionId);
+        var consoleMs = Split();
+
+        ServerLog.Log(
+            $"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} constructed in " +
+            $"{sw.ElapsedMilliseconds}ms " +
+            $"(shell={shellMs} job={jobMs} pshost={hostMs} cwd={cwdMs} console={consoleMs})");
     }
 
     /// <summary>

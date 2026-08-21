@@ -50,6 +50,23 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public string? PsBashLoadError => _psBashLoadError;
 
+    /// <summary>
+    /// Optional sink for construction stage timings, as "stage=milliseconds" pairs.
+    ///
+    /// <para>
+    /// A static hook rather than a constructor dependency: this type is used by both the GUI and
+    /// the daemon and should not grow a logging parameter, but constructing it is by far the
+    /// slowest thing the daemon does (~9s cold) and the cost is invisible from outside. An
+    /// in-process measurement of the same code reports a fraction of it, so guessing from a test
+    /// is how the wrong stage gets optimised.
+    /// </para>
+    /// </summary>
+    public static Action<string>? StageLogger { get; set; }
+
+    /// <summary>Extraction and import halves of the psbashModule stage, for the timing line.</summary>
+    private long LastPsBashExtractMs;
+    private long LastPsBashImportMs;
+
     public PowerShellHost(
         string? name = null,
         BeagleJobManager? jobManager = null,
@@ -62,7 +79,18 @@ public sealed class PowerShellHost : IDisposable
         Id = Guid.NewGuid().ToString();
         Name = name ?? $"Session-{Id[..8]}";
 
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long mark = 0;
+        long Split()
+        {
+            var now = sw.ElapsedMilliseconds;
+            var delta = now - mark;
+            mark = now;
+            return delta;
+        }
+
         var iss = InitialSessionState.CreateDefault();
+        var issMs = Split();
 
         // Set up proper PSModulePath so PowerShellGet and other modules are available
         var modulePaths = GetDefaultModulePaths();
@@ -80,6 +108,7 @@ public sealed class PowerShellHost : IDisposable
 
         _runspace = RunspaceFactory.CreateRunspace(iss);
         _runspace.Open();
+        var openMs = Split();
 
         // Set initial location to user's home directory -- Directory.GetCurrentDirectory()
         // returns the .NET process CWD (e.g. C:\Windows on Windows) which is not useful.
@@ -90,8 +119,11 @@ public sealed class PowerShellHost : IDisposable
         ps.AddCommand("Set-Location").AddParameter("Path", initialPath);
         ps.Invoke();
 
+        var setLocationMs = Split();
+
         _executionEngine = new PowerShellExecutionEngine(_runspace, converters ?? [], initialPath);
         _completionEngine = new PowerShellCompletionEngine(_runspace, new OutputTypeRegistry());
+        var enginesMs = Split();
 
         // Bypass the execution policy (Windows only) BEFORE importing any module so the
         // script/format files PsBash ships (Format.ps1xml, the embedded runtime module)
@@ -99,6 +131,7 @@ public sealed class PowerShellHost : IDisposable
         // Previously this ran inside ImportPsBashModule — i.e. AFTER LoadPsBash — so the
         // gallery module's format data failed to load on a fresh Windows host.
         EnsureExecutionPolicyBypass();
+        var policyMs = Split();
 
         // ps-bash (ls, grep, find, etc. → typed objects with .BashText) is loaded from the
         // embedded, version-matched module bundled with this assembly — see
@@ -123,7 +156,10 @@ public sealed class PowerShellHost : IDisposable
 
         // Import the PsBash runtime module so transpiled commands can call
         // Invoke-BashGrep, Invoke-BashHead, etc. Silently skipped if extraction fails.
+        var injectMs = Split();
+
         ImportPsBashModule();
+        var psbashMs = Split();
 
         // Source ~/.psbashrc (bash, transpiled) into the runspace so the user's
         // aliases, functions, and exported env are available — mirrors ps-bash's
@@ -133,6 +169,14 @@ public sealed class PowerShellHost : IDisposable
         // remote host, so it reads that host's ~/.psbashrc — tmux-architecture correct.
         if (!noPsBashProfile)
             SourcePsBashRc(environmentVariables, defaultPsBashRcContent);
+        var rcMs = Split();
+
+        StageLogger?.Invoke(
+            $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
+            $"(iss={issMs} runspaceOpen={openMs} setLocation={setLocationMs} engines={enginesMs} " +
+            $"policy={policyMs} inject={injectMs} " +
+            $"psbashModule={psbashMs}[extract={LastPsBashExtractMs} import={LastPsBashImportMs}] " +
+            $"psbashrc={rcMs})");
     }
 
     /// <summary>
@@ -415,7 +459,9 @@ public sealed class PowerShellHost : IDisposable
 
     private void ImportPsBashModule()
     {
+        var esw = System.Diagnostics.Stopwatch.StartNew();
         var modulePath = _psBashModulePath.Value;
+        var extractMs = esw.ElapsedMilliseconds;
         if (modulePath == null)
         {
             // Embedded extraction failed — fall back to a host-installed (PSGallery) module
@@ -436,6 +482,12 @@ public sealed class PowerShellHost : IDisposable
             ps.AddCommand("Import-Module").AddParameter("Name", modulePath);
             ps.Invoke();
             _psBashModuleLoaded = true;
+
+            // Split because these two are very differently shaped: extraction is a static Lazy
+            // (~30ms, once per process) while the import is per-runspace and the single largest
+            // cost in this constructor. Reporting them together hid which one to attack.
+            LastPsBashExtractMs = extractMs;
+            LastPsBashImportMs = esw.ElapsedMilliseconds - extractMs;
         }
         catch (Exception ex)
         {

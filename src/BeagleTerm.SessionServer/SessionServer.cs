@@ -608,6 +608,11 @@ public sealed class SessionServer : IAsyncDisposable
             return;
         }
 
+        // Heartbeat for the whole dispatch, not for a list of known-slow methods: any handler can
+        // block this client's request loop (dispatch is sequential per client), and a client with
+        // a fixed deadline cannot otherwise distinguish that from a dead daemon.
+        await using var progress = RequestProgress.Begin(client, request, cancellationToken);
+
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);

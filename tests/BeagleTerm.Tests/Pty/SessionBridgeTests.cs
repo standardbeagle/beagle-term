@@ -635,6 +635,134 @@ public class SessionBridgeTests
         }
     }
 
+    /// <summary>
+    /// A daemon that is slow but alive heartbeats <c>$/progress</c> while it works, and each tick
+    /// must restart the silence deadline — so a request legitimately taking far longer than
+    /// <c>RequestTimeout</c> still completes.
+    ///
+    /// <para>
+    /// This is the difference between a deadline on total duration and a deadline on silence. A
+    /// cold session build takes seconds; under the old fixed deadline that was indistinguishable
+    /// from a dead daemon, and got reported to the user as a timed-out command.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task SendRequestAsync_ProgressHeartbeat_ExtendsDeadlineBeyondRequestTimeout()
+    {
+        var lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
+        Func<CancellationToken, Task<string?>> readLine = async ct => await lines.Reader.ReadAsync(ct);
+        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
+
+        var timeout = TimeSpan.FromMilliseconds(300);
+        var bridge = new SessionBridge(readLine, writeLine, "slow-but-alive")
+        {
+            RequestTimeout = timeout
+        };
+        bridge.StartReading();
+
+        try
+        {
+            var request = bridge.SendRequestAsync("sm.connect");
+
+            // Five ticks at roughly half the deadline: total elapsed comfortably exceeds a fixed
+            // 300ms deadline, but no single gap does.
+            for (var i = 0; i < 5; i++)
+            {
+                await Task.Delay(timeout / 2);
+                Assert.False(request.IsCompleted, $"request died at tick {i} despite heartbeats");
+                await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+                    "$/progress", new { id = 1L, method = "sm.connect", elapsedMs = 150 * (i + 1) }));
+            }
+
+            await lines.Writer.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
+
+            var response = await request.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(response.Result);
+        }
+        finally
+        {
+            lines.Writer.TryComplete();
+            bridge.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Heartbeats keep a request alive only while they keep arriving. Once the daemon goes silent
+    /// the deadline must still fire — otherwise the heartbeat would have replaced a wrong timeout
+    /// with no timeout at all.
+    /// </summary>
+    [Fact]
+    public async Task SendRequestAsync_ProgressThenSilence_StillTimesOut()
+    {
+        var lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
+        Func<CancellationToken, Task<string?>> readLine = async ct => await lines.Reader.ReadAsync(ct);
+        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
+
+        var bridge = new SessionBridge(readLine, writeLine, "went-silent")
+        {
+            RequestTimeout = TimeSpan.FromMilliseconds(300)
+        };
+        bridge.StartReading();
+
+        try
+        {
+            var request = bridge.SendRequestAsync("sm.connect");
+
+            await Task.Delay(150);
+            await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+                "$/progress", new { id = 1L, method = "sm.connect", elapsedMs = 150 }));
+
+            // ...and then nothing ever again.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                request.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            lines.Writer.TryComplete();
+            bridge.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A heartbeat naming a request that is no longer in flight (its response crossed the last
+    /// tick on the wire) is a normal race, not an error: it must be ignored silently rather than
+    /// faulting the read loop, which would tear down every other request on the bridge.
+    /// </summary>
+    [Fact]
+    public async Task ProgressForUnknownRequest_IsIgnored()
+    {
+        var lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
+        Func<CancellationToken, Task<string?>> readLine = async ct => await lines.Reader.ReadAsync(ct);
+        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
+
+        var bridge = new SessionBridge(readLine, writeLine, "stale-progress");
+        bridge.StartReading();
+
+        try
+        {
+            await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+                "$/progress", new { id = 999L, method = "sm.connect", elapsedMs = 1000 }));
+            await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+                "$/progress", new { method = "no-id-at-all" }));
+            // A non-numeric id must not fault the read loop: JsonElement.TryGetInt64 throws
+            // rather than returning false, and the loop tears down every request when it throws.
+            await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+                "$/progress", new { id = "not-a-number", method = "sm.connect" }));
+
+            // The bridge is still serving: a subsequent request completes normally.
+            var request = bridge.SendRequestAsync("health");
+            await lines.Writer.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
+
+            var response = await request.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(response.Result);
+        }
+        finally
+        {
+            lines.Writer.TryComplete();
+            bridge.Dispose();
+        }
+    }
+
     [Fact]
     public async Task DelegateBridge_Disconnect_FailsPendingRequests()
     {

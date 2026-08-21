@@ -1,11 +1,17 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using BeagleTerm.PowerShell;
 using BeagleTerm.SessionServer;
 
 // PS SDK is hosted outside pwsh.exe and needs PSHOME to locate its assemblies,
 // format data files, and built-in modules. Set it to the app directory (where
 // the embedded PS assemblies live) before any PS SDK code is loaded.
 Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
+
+// Route PowerShellHost's construction timings into the daemon log. Session construction is the
+// slowest operation this process performs and almost all of it happens inside that constructor,
+// so the breakdown has to be visible in the log a user can actually send us.
+PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
 
 var mode = ParseMode(args);
 
@@ -337,14 +343,20 @@ static async Task<int> RunScriptAsync(string[] args)
 }
 
 /// <summary>
-/// Opens and closes a PowerShell runspace on a background thread so the SDK's one-time cost is
-/// already paid when the first session arrives.
+/// Builds a complete throwaway <see cref="PowerShellHost"/> on a background thread so the costs
+/// that are one-time-per-process are already paid when the first session arrives.
 ///
 /// <para>
-/// A plain runspace open, not a full <c>PowerShellHost</c>: it captures the expensive part (SDK
-/// assembly load, JIT, first-open cost — ~870ms of the ~1.5s one-time total measured on Windows)
-/// without running module imports or profile sourcing, which can have side effects and which a
-/// real session will do against its own configuration anyway.
+/// A full host, not a bare runspace open. Measured breakdown of a cold session construction
+/// (~6.5s): <c>runspaceOpen=32ms</c> but <c>psbashModule=4263ms</c>, <c>inject=1050ms</c>,
+/// <c>setLocation=610ms</c>, <c>psbashrc=498ms</c>. The earlier bare-runspace prewarm warmed the
+/// 32ms and left the other 6.4s cold, which is why it measured as no improvement at all. Warming
+/// has to run the same code path a session runs.
+/// </para>
+/// <para>
+/// The host is disposed immediately — it is a warmer, not a pool. Sessions differ in job manager,
+/// injected PATH and default <c>.psbashrc</c>, so a prewarmed host cannot be handed to one; what
+/// carries over is process-level (assembly load, JIT, PS module analysis caches).
 /// </para>
 /// <para>
 /// Lowest thread priority so it never competes with an early real request, and every failure is
@@ -357,13 +369,17 @@ static void WarmPowerShellInBackground()
     {
         try
         {
-            using var rs = System.Management.Automation.Runspaces.RunspaceFactory.CreateRunspace();
-            rs.Open();
-            rs.Close();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var jobs = new BeagleJobManager(() => Environment.CurrentDirectory);
+            using var host = PowerShellWarmup.Serialize("prewarm", () =>
+                new PowerShellHost("prewarm", jobs,
+                    converters: BeagleServices.Converters,
+                    services: BeagleServices.Registrations));
+            ServerLog.Log($"PowerShell prewarm completed in {sw.ElapsedMilliseconds}ms", "prewarm");
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"PowerShell prewarm skipped: {ex.GetType().Name}: {ex.Message}");
+            ServerLog.Log($"PowerShell prewarm skipped: {ex.GetType().Name}: {ex.Message}", "prewarm");
         }
     })
     {

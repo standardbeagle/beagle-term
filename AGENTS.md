@@ -147,6 +147,31 @@ lines) rather than by the ring's byte budget. The emulator is vendored at `third
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
 
+**Deadlines are on silence, not duration.** A request that is slow must never be reported as a
+request that is dead. The daemon heartbeats `$/progress` for every in-flight request
+(`RequestProgress`, wrapping `SessionServer.DispatchAsync` — generic, so it covers every method),
+`SessionBridge` restarts that request's deadline on each tick, and the same shape repeats on the
+GUI→frontend hop for command resolution (`pty:resolveCommand:progress` → `restartDeadline`). Both
+hops are needed: they are separate wires with separate deadlines, and the frontend would otherwise
+fail a resolve underneath a bridge that was waiting patiently.
+
+Dispatch is **sequential per client**, so one slow handler stalls everything behind it — which is
+why a ~10s cold `sm.connect` surfaced as a timed-out `htop`, an empty command history, and an `ls`
+that appeared to do nothing. Raising a fixed deadline only moves that cliff. If you add a
+long-running RPC, it is already covered; if you add a *new wire*, carry the heartbeat across it.
+
+**Session construction is the daemon's slowest operation, and it is warmed, not fast.**
+Almost all of it is one-time-per-process, not per-runspace. Measured cold (Windows, Debug):
+~6.5s for the first `PowerShellHost` (`psbashModule=4263ms`, `inject=1050`, `setLocation=610`,
+`iss=603`), ~1.7s for one built after another has completed. So `Program.WarmPowerShellInBackground`
+builds a **complete throwaway host** at daemon boot, and `PowerShellWarmup` serializes host
+construction so the prewarm and an early `sm.connect` cooperate instead of racing — building
+concurrently costs ~4.8s and captures almost none of the benefit. Cold `sm.connect` measured
+9-11s before, ~2s after. The earlier prewarm opened a bare runspace, which warmed `runspaceOpen`
+(32ms of 6500) and nothing else; it measured as no improvement because it was none.
+`PowerShellHost.StageLogger` prints the per-stage breakdown to the daemon log — use it rather than
+guessing, since an in-test measurement of the same code reports a fraction of the real cost.
+
 **WebSocket sends.** `WebSocketTransport` serializes per-client through a **bounded outbound
 `Channel<string>` drained by one writer task** — the only caller of `SendAsync`. `Send()`
 enqueues without blocking. This supersedes an earlier `SemaphoreSlim` approach; do not
@@ -224,6 +249,13 @@ Non-obvious invariants live in `.claude/rules/`. Read the one that matches befor
   (`--stop-local` is a SessionServer mode; running it on BeagleTerm.exe launches the GUI).
 - `ExecuteAsync_AddsToHistory` always fails locally (reads real PS history).
 - Frontend bundle >500KB Vite warning is pre-existing.
+- **No unit test may import `@xterm/xterm`.** It was true of exactly one test
+  (`pty-setup.test.ts`, for a pure geometry function), and that one file deadlocked
+  `tman vitest` — two workers at zero CPU, no output, killed at the 10m cap — while passing
+  in isolation. Vitest had to optimize the emulator plus four addons for a single late file.
+  The math now lives in `pty-shrink.ts` with `pty-setup.ts` re-exporting it; collect for that
+  file went 8.97s → 0.32s and the suite 10m+ → 45s. If a pure helper needs testing, split it
+  out rather than importing the module that drags in the terminal.
 
 <!-- agnt:begin (managed by `agnt run` — do not edit inside this block) -->
 agnt MCP server = browser superpowers for AI coding agents. Tools below live on the `agnt` MCP server. Call as MCP tools directly. NOT shell. NOT `agnt <tool>` CLI.

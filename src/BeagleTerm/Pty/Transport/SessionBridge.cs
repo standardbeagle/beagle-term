@@ -13,7 +13,16 @@ namespace BeagleTerm.Pty.Transport;
 /// </summary>
 internal sealed class SessionBridge : ISessionBridge
 {
-    private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonRpcResponse>> _pending = new();
+    /// <summary>
+    /// In-flight requests. The deadline source is held alongside the completion source so a
+    /// <c>$/progress</c> heartbeat from the daemon can push the deadline out — see
+    /// <see cref="RequestTimeout"/>.
+    /// </summary>
+    private sealed record PendingRequest(
+        TaskCompletionSource<JsonRpcResponse> Completion,
+        CancellationTokenSource Deadline);
+
+    private readonly ConcurrentDictionary<long, PendingRequest> _pending = new();
     private readonly Func<CancellationToken, Task<string?>> _readLine;
     private readonly Func<string, CancellationToken, Task> _writeLine;
     // Serializes writes: StreamWriter / Tmds.Ssh WriteAsync are not concurrency-safe, and
@@ -75,11 +84,20 @@ internal sealed class SessionBridge : ISessionBridge
     }
 
     /// <summary>
-    /// Default per-request deadline, ALWAYS applied — linked alongside the caller's token
-    /// regardless of whether that token can be cancelled. Without it, a caller passing a
+    /// Per-request deadline, ALWAYS applied — linked alongside the caller's token regardless of
+    /// whether that token can be cancelled. Without it, a caller passing a
     /// long-lived-but-never-fired token (e.g. ListRemoteSessionsAsync) against a half-dead
     /// daemon (socket open but never responding) would await its response forever.
     /// Overridable so tests can drive the deadline without sleeping the full duration.
+    ///
+    /// <para>
+    /// It is a deadline on <b>silence</b>, not on total duration: the daemon emits
+    /// <c>$/progress</c> while it is working on a request, and each one restarts this timer. That
+    /// distinction is the point. A cold session build legitimately takes seconds, and a fixed
+    /// total-duration deadline cannot tell that apart from a dead daemon — it reported one as the
+    /// other, which is what surfaced to the user as a timed-out command, an empty history, and an
+    /// <c>ls</c> that appeared to do nothing.
+    /// </para>
     /// </summary>
     internal TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -97,7 +115,7 @@ internal sealed class SessionBridge : ISessionBridge
         var id = Interlocked.Increment(ref _requestId);
         var tcs = new TaskCompletionSource<JsonRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        if (!_pending.TryAdd(id, tcs))
+        if (!_pending.TryAdd(id, new PendingRequest(tcs, timeoutCts)))
             throw new InvalidOperationException("Duplicate request ID");
 
         // The read loop may have ended (and drained _pending) between our TryAdd and now. If so,
@@ -184,20 +202,20 @@ internal sealed class SessionBridge : ISessionBridge
     /// <summary>Fails all pending requests with the given exception.</summary>
     public void FailAllPending(Exception exception)
     {
-        foreach (var (id, tcs) in _pending)
+        foreach (var (id, pending) in _pending)
         {
             if (_pending.TryRemove(id, out _))
-                tcs.TrySetException(exception);
+                pending.Completion.TrySetException(exception);
         }
     }
 
     /// <summary>Cancels all pending requests.</summary>
     public void CancelAllPending()
     {
-        foreach (var (id, tcs) in _pending)
+        foreach (var (id, pending) in _pending)
         {
             if (_pending.TryRemove(id, out _))
-                tcs.TrySetCanceled();
+                pending.Completion.TrySetCanceled();
         }
     }
 
@@ -237,6 +255,12 @@ internal sealed class SessionBridge : ISessionBridge
                 var request = JsonRpcProtocol.TryParseRequest(line);
                 if (PerfTrace.IsEnabled)
                     PerfTrace.RecordSince("bridge.parse", parseStart, request?.Method ?? "unparseable");
+                if (request is { Method: ProgressMethod })
+                {
+                    ExtendDeadline(request.Params);
+                    continue;
+                }
+
                 if (request is not null)
                 {
                     if (request.Method is "output" or "ps.output")
@@ -292,11 +316,50 @@ internal sealed class SessionBridge : ISessionBridge
         }
     }
 
+    /// <summary>JSON-RPC method the daemon heartbeats in-flight requests with.</summary>
+    private const string ProgressMethod = "$/progress";
+
+    /// <summary>
+    /// Restarts the silence deadline for the request a <c>$/progress</c> heartbeat names.
+    /// <see cref="CancellationTokenSource.CancelAfter(TimeSpan)"/> reschedules rather than adds,
+    /// so each tick gives the request a fresh full <see cref="RequestTimeout"/> of silence budget.
+    ///
+    /// <para>
+    /// A heartbeat for an id we no longer hold is normal and ignored: the response and the last
+    /// tick can cross on the wire.
+    /// </para>
+    /// </summary>
+    private void ExtendDeadline(JsonElement? @params)
+    {
+        // ValueKind is checked before TryGetInt64 because that method *throws* on a non-number
+        // rather than returning false, and this runs on the read loop — an exception here would
+        // tear down the bridge and every request on it over one malformed heartbeat.
+        if (@params is not { } p
+            || !p.TryGetProperty("id", out var idElement)
+            || idElement.ValueKind != JsonValueKind.Number
+            || !idElement.TryGetInt64(out var id))
+        {
+            return;
+        }
+
+        if (!_pending.TryGetValue(id, out var pending))
+            return;
+
+        try
+        {
+            pending.Deadline.CancelAfter(RequestTimeout);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The request completed and disposed its deadline between the lookup and here.
+        }
+    }
+
     private void DispatchResponse(JsonRpcResponse response)
     {
-        if (response.Id is long id && _pending.TryRemove(id, out var tcs))
+        if (response.Id is long id && _pending.TryRemove(id, out var pending))
         {
-            tcs.TrySetResult(response);
+            pending.Completion.TrySetResult(response);
         }
         else
         {

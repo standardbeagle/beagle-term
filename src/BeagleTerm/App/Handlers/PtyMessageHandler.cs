@@ -396,6 +396,12 @@ internal sealed class PtyMessageHandler : IMessageHandler
         _sender.Send("pty:list", new { sessions = sessionList });
     }
 
+    /// <summary>
+    /// Spacing of <c>pty:resolveCommand:progress</c> heartbeats. Comfortably inside the frontend's
+    /// resolve deadline, so losing one tick to a busy send queue does not by itself fail routing.
+    /// </summary>
+    private static readonly TimeSpan ResolveProgressInterval = TimeSpan.FromSeconds(2);
+
     private void HandlePtyResolveCommand(JsonElement payload)
     {
         var command = payload.GetProperty("command").GetString() ?? "";
@@ -423,6 +429,27 @@ internal sealed class PtyMessageHandler : IMessageHandler
             }
 
             var context = _sessionContextManager.GetContext(sessionId ?? "default");
+
+            // Heartbeat the frontend for the duration of the resolve, mirroring the daemon's
+            // $/progress on the bridge below us. Both hops need it: the bridge heartbeat keeps
+            // SessionBridge from giving up on a slow-but-alive daemon, but the frontend runs its
+            // own deadline over the WebSocket and would still fail the command underneath us.
+            // A resolve that fails is not cosmetic — routing is decided here, so the command
+            // never runs at all.
+            var resolveDone = new CancellationTokenSource();
+            var heartbeat = Task.Run(async () =>
+            {
+                try
+                {
+                    while (!resolveDone.IsCancellationRequested)
+                    {
+                        await Task.Delay(ResolveProgressInterval, resolveDone.Token);
+                        _sender.Send("pty:resolveCommand:progress", new { requestId, command });
+                    }
+                }
+                catch (OperationCanceledException) { /* resolve finished */ }
+            });
+
             _ = Task.Run(() =>
             {
                 try
@@ -447,6 +474,14 @@ internal sealed class PtyMessageHandler : IMessageHandler
                         recommendPty = true,
                         error = ex.Message
                     });
+                }
+                finally
+                {
+                    // Stop the heartbeat, then dispose only once it has actually observed the
+                    // cancellation — disposing while it is still inside Task.Delay(token) would
+                    // race an ObjectDisposedException onto a healthy resolve.
+                    resolveDone.Cancel();
+                    _ = heartbeat.ContinueWith(_ => resolveDone.Dispose(), TaskScheduler.Default);
                 }
             });
         }

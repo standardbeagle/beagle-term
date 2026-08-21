@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeShrinkHeight, type ShrinkBuffer } from './pty-setup';
+import { computeShrinkHeight, type ShrinkBuffer } from './pty-shrink';
 
 /** Helper to build a mock buffer from an array of line strings. */
 function mockBuffer(lines: string[]): ShrinkBuffer {

@@ -5,6 +5,10 @@ import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import { themeStore } from '$lib/theme/theme.svelte';
 
+// Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
+// test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
+export { computeShrinkHeight, type ShrinkBuffer } from './pty-shrink';
+
 export const PTY_FONT_SIZE = 14;
 export const PTY_LINE_HEIGHT = 1.0;
 export const PTY_FONT_FAMILY = 'Cascadia Mono, Consolas, Menlo, Monaco, monospace';
@@ -91,44 +95,6 @@ export function measureCellDimensions(terminal: Terminal): { width: number; heig
   ctx.font = `${PTY_FONT_SIZE}px ${PTY_FONT_FAMILY}`;
   const metrics = ctx.measureText('W');
   return { width: metrics.width, height: Math.ceil(PTY_FONT_SIZE * PTY_LINE_HEIGHT) };
-}
-
-/** Minimal buffer interface for shrink calculation (matches xterm IBuffer). */
-export interface ShrinkBuffer {
-  readonly length: number;
-  getLine(y: number): { translateToString(trimRight?: boolean): string } | undefined;
-}
-
-/**
- * Compute how many rows an exited terminal should display and the wrapper height.
- * @param buf          xterm active buffer
- * @param cellHeight   CSS-pixel height of one cell row
- * @param borderH      total vertical border (top + bottom) in CSS pixels
- * @param maxCursorY   highest cursor Y seen during the session (fallback when buffer is cleared)
- * @returns            { usedLines, height } — usedLines is the row count, height includes borders
- */
-export function computeShrinkHeight(
-  buf: ShrinkBuffer,
-  cellHeight: number,
-  borderH: number,
-  maxCursorY = 0,
-): { usedLines: number; height: number } {
-  // Scan backwards for last non-empty line
-  let usedLines = 0;
-  for (let i = buf.length - 1; i >= 0; i--) {
-    const line = buf.getLine(i);
-    if (line && line.translateToString(true).trim() !== '') {
-      usedLines = i + 1;
-      break;
-    }
-  }
-  // Fallback: use tracked max cursor position if buffer was cleared by resize
-  if (usedLines === 0 && maxCursorY > 0) {
-    usedLines = maxCursorY + 1;
-  }
-  if (usedLines === 0) usedLines = 1;
-  const height = Math.ceil(usedLines * cellHeight + borderH);
-  return { usedLines, height };
 }
 
 export function calculateDimensions(
