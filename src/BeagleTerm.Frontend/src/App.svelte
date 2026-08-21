@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, flushSync } from 'svelte';
+  import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import BackgroundSidebar from '$lib/components/BackgroundSidebar.svelte';
@@ -248,6 +249,12 @@
     settingsStore.initialize();
 
     function globalKeyDown(event: KeyboardEvent) {
+      // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
+      // this check it consumed keys before xterm could see them at all — Ctrl+W, Ctrl+B, Ctrl+T,
+      // Ctrl+/ and Ctrl+1..9 are bound here and every one of them means something to a terminal.
+      // TERMINAL_ESCAPE_CHORD is the deliberate exception so focus is never a keyboard trap.
+      if (shouldYieldToTerminal(event)) return;
+
       const action = keybindingsStore.processKeyEvent(event);
       if (action !== null) {
         event.preventDefault();

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
 const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
@@ -22,6 +22,12 @@ vi.mock('svelte', async () => {
   return { ...actual, flushSync: (fn?: () => void) => fn?.() };
 });
 
+// Importing pty.svelte.ts costs ~6.3s on its own — measured, and it is the Svelte compiler
+// processing a large runes module, not anything this file does (every step after the import
+// measures 0ms). The default 5s budget therefore fails this file whenever the machine is busy,
+// which is exactly how it failed under full-suite load while passing in isolation.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
@@ -41,12 +47,22 @@ function lastRequestId(): string {
 describe('resolveCommand deadline', () => {
   let ptyStore: typeof import('./pty.svelte').ptyStore;
 
-  beforeEach(async () => {
-    vi.useFakeTimers();
+  // Imported ONCE, and never under fake timers. Re-importing per test (vi.resetModules) charged
+  // every test the module-compile cost — 8.7s for the first and ~0.5s for each of the rest, for
+  // tests whose own work is microseconds. Under full-suite load that exceeded the test timeout
+  // and this file failed intermittently.
+  //
+  // Per-test isolation does not need a fresh module here: clearing the mock handler registry
+  // drops the previous run's subscriptions, initialize() re-registers them, and every request is
+  // keyed by its own generated requestId so nothing carries over.
+  beforeAll(async () => {
+    ptyStore = (await import('./pty.svelte')).ptyStore;
+  });
+
+  beforeEach(() => {
     handlers.clear();
     mockSend.mockClear();
-    vi.resetModules();
-    ptyStore = (await import('./pty.svelte')).ptyStore;
+    vi.useFakeTimers();
     ptyStore.initialize();
   });
 

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, setContext, flushSync } from 'svelte';
+  import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -917,6 +918,10 @@
     // CSS-hidden, not unmounted). Only the active desktop's terminal must react — otherwise
     // Ctrl+H/Ctrl+L/Ctrl+C fire once per open desktop (e.g. 3 desktops → 3 Copilot sessions).
     if (desktopId && desktopId !== desktopStore.activeDesktopId) return;
+
+    // Ctrl+C, Ctrl+L and Ctrl+H below are the three a terminal needs most — interrupt, clear, and
+    // a plain control code. While a terminal has focus they are its input, not app shortcuts.
+    if (shouldYieldToTerminal(event)) return;
 
     // Ctrl+C to cancel current execution
     if (event.ctrlKey && event.key === 'c' && desktopStore.isExecuting) {
