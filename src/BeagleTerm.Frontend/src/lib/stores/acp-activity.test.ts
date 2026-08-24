@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createAcpActivity } from './acp-activity.svelte';
 
 /**
@@ -159,5 +159,78 @@ describe('against real opencode payloads', () => {
     });
 
     expect(a.commands.map((c) => c.name)).toEqual(['agnt', 'init']);
+  });
+
+  /**
+   * Silence is only evidence while the agent owes output. When a permission prompt is up the
+   * agent is blocked on the human, and the time the human spends reading, deciding and typing
+   * must not be charged to the agent — that produced "No output from the agent for 4m" about an
+   * agent that was waiting on an unanswered question.
+   */
+  describe('waiting on the user', () => {
+    it('stops the silence clock while a permission prompt is pending', () => {
+      const a = createAcpActivity();
+      a.apply('tool_call', { toolCallId: 't1', title: 'write file', kind: 'edit', status: 'in_progress' });
+
+      expect(a.awaitingUser).toBe(false);
+      a.noteAwaitingUser();
+      expect(a.awaitingUser).toBe(true);
+    });
+
+    it('restarts the clock from the answer, not from before the question', () => {
+      const a = createAcpActivity();
+      a.apply('tool_call', { toolCallId: 't1', title: 'write file', kind: 'edit', status: 'in_progress' });
+      a.noteAwaitingUser();
+
+      // The user leaves the prompt up for a while before answering.
+      const askedAt = a.lastEventAt;
+      const callAskedAt = a.toolCalls[0].updatedAt;
+      const later = Date.now() + 300_000;
+      vi.spyOn(Date, 'now').mockReturnValue(later);
+
+      a.noteUserResponded();
+
+      expect(a.awaitingUser).toBe(false);
+      // Both clocks move forward, so answering cannot immediately accuse the agent of the wait.
+      expect(a.lastEventAt).toBeGreaterThan(askedAt);
+      expect(a.lastEventAt).toBe(later);
+      expect(a.toolCalls[0].updatedAt).toBeGreaterThan(callAskedAt);
+      vi.restoreAllMocks();
+    });
+
+    it('only restarts in-progress calls — a finished one keeps its end time', () => {
+      const a = createAcpActivity();
+      a.apply('tool_call', { toolCallId: 'done', title: 'read', kind: 'read', status: 'completed' });
+      a.apply('tool_call', { toolCallId: 'live', title: 'write', kind: 'edit', status: 'in_progress' });
+      a.noteAwaitingUser();
+
+      const finishedAt = a.toolCalls.find((c) => c.id === 'done')!.updatedAt;
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 300_000);
+      a.noteUserResponded();
+
+      expect(a.toolCalls.find((c) => c.id === 'done')!.updatedAt).toBe(finishedAt);
+      vi.restoreAllMocks();
+    });
+
+    it('self-heals: any agent output clears the flag', () => {
+      // A lost permission response or an agent that proceeds anyway must not strand the clock,
+      // which would silence the warning for the rest of the session.
+      const a = createAcpActivity();
+
+      a.noteAwaitingUser();
+      a.apply('tool_call_update', { toolCallId: 't1', status: 'in_progress' });
+      expect(a.awaitingUser).toBe(false);
+
+      a.noteAwaitingUser();
+      a.noteActivity();
+      expect(a.awaitingUser).toBe(false);
+    });
+
+    it('does not survive a reset', () => {
+      const a = createAcpActivity();
+      a.noteAwaitingUser();
+      a.reset();
+      expect(a.awaitingUser).toBe(false);
+    });
   });
 });

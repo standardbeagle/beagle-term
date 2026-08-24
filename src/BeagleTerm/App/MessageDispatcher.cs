@@ -99,7 +99,10 @@ internal sealed class MessageDispatcher : IDisposable
             // workspace:connect that awaits the bridge) doesn't block unrelated input.
             // Per-stream ordering (PTY input/resize) is enforced downstream by the
             // session's execution queue, not here.
-            _ = HandleMessageAsync(type!, payload, requestId);
+            // Payload-level correlation is what the frontend actually stamps (the envelope-level
+            // requestId above is only ever set by internal callers). Read it here so dispatch can
+            // heartbeat the request without every handler having to opt in.
+            _ = HandleMessageAsync(type!, payload, requestId, RequestCorrelation.From(payload));
         }
         catch (JsonException ex)
         {
@@ -111,8 +114,13 @@ internal sealed class MessageDispatcher : IDisposable
         }
     }
 
-    private async Task HandleMessageAsync(string type, JsonElement payload, string? requestId)
+    private async Task HandleMessageAsync(string type, JsonElement payload, string? requestId,
+        string? correlationId)
     {
+        // Deadline-on-silence for the GUI->frontend hop. Null for fire-and-forget messages, so
+        // the per-keystroke pty:input path allocates nothing. See GuiRequestProgress.
+        await using var progress = GuiRequestProgress.Begin(Send, correlationId, type);
+
         // Backend-side service time for this message, keyed by type. This is the single
         // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
         // execute, workspace:connect) on every transport.

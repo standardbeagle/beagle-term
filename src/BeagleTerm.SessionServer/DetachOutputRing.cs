@@ -113,6 +113,48 @@ internal sealed class DetachOutputRing
     public bool IsEmpty => _count == 0;
 
     /// <summary>
+    /// Sequence of the most recently appended chunk, or -1 when nothing has ever been appended.
+    ///
+    /// <para>
+    /// A watermark for "everything the screen has already seen". A screen snapshot is taken under
+    /// the same lock as <see cref="Append"/>, so it reflects exactly the chunks up to this value;
+    /// discarding through it — rather than <see cref="Clear"/>ing — is what stops a chunk that
+    /// arrived AFTER the snapshot from being thrown away as though the snapshot covered it.
+    /// </para>
+    /// </summary>
+    public long NewestSeq => _seqCounter - 1;
+
+    /// <summary>
+    /// Drops buffered chunks up to and including <paramref name="seq"/>, leaving anything newer.
+    /// Returns the number dropped.
+    ///
+    /// <para>
+    /// The bounded counterpart to <see cref="Clear"/>: used after a screen snapshot has been
+    /// delivered, where "the snapshot already reflects the ring" is only true of the chunks that
+    /// existed when the snapshot was taken.
+    /// </para>
+    /// </summary>
+    public int DropThrough(long seq)
+    {
+        int dropped = 0;
+        while (_count > 0)
+        {
+            var c = _slots[_head];
+            if (c.Seq > seq) break;
+            _slots[_head] = default;
+            _head = (_head + 1) % _slots.Length;
+            _count--;
+            _bufferedBytes -= c.DecodedBytes;
+            dropped++;
+        }
+
+        // A truncation marker describes a gap in a replay that is no longer going to happen for
+        // the range the snapshot covered, so settle it exactly as Clear does.
+        _announcedDroppedBytes = _droppedBytes;
+        return dropped;
+    }
+
+    /// <summary>
     /// Appends a chunk, first evicting the oldest chunks while the new one would exceed the slot
     /// capacity or the byte budget. A single chunk larger than the whole budget is still stored
     /// (PTY reads are &lt;= 4 KB, far below any MB-scale cap); the invariant is only that total

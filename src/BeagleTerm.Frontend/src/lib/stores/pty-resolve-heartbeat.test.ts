@@ -109,7 +109,7 @@ describe('resolveCommand deadline', () => {
 
     const outcome = await pending;
     expect(outcome.recommendPty).toBe(false);
-    expect(outcome.failure).toMatch(/No response/);
+    expect(outcome.failure).toMatch(/no reply and no progress/);
   });
 
   it('ignores progress for a request it is not tracking', async () => {

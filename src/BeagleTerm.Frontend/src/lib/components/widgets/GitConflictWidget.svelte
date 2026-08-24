@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { onDestroy } from 'svelte';
+  import type { GitClient } from '$lib/stores/git';
   import {
     parseConflicts,
     applyResolutions,
@@ -9,9 +9,15 @@
 
   interface Props {
     data: Record<string, unknown>;
+    /** Session-bound RPC surface. Carries the panel repository binding; frozen clients no-op. */
+    client: GitClient;
+    /** False while the hosting panel is frozen. */
+    connected?: boolean;
+    /** Hand refreshed merge/rebase state back to the panel, which owns `data`. */
+    onData?: (data: Record<string, unknown>) => void;
   }
 
-  let { data }: Props = $props();
+  let { data, client, connected = true, onData }: Props = $props();
 
   // Merge state from data
   const isMerging = $derived((data.IsMerging ?? data.isMerging ?? false) as boolean);
@@ -54,13 +60,15 @@
   let actionInProgress = $state(false);
   let feedback = $state<{ msg: string; type: 'success' | 'error' } | null>(null);
   let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (feedbackTimer) clearTimeout(feedbackTimer);
+  });
   let resolvedFiles = $state<Set<string>>(new Set());
 
   // Rebase todo editing
   let editingTodo = $state(false);
   let editableTodo = $state<Array<{ action: string; hash: string; subject: string }>>([]);
-
-  let unsubs: (() => void)[] = [];
 
   function showFeedback(msg: string, type: 'success' | 'error') {
     feedback = { msg, type };
@@ -68,74 +76,61 @@
     feedbackTimer = setTimeout(() => { feedback = null; }, 4000);
   }
 
-  onMount(() => {
-    unsubs.push(on<{ path: string; content: string; regions: unknown[]; conflictCount: number; error?: string }>(
-      'git:conflictFile:result', (p) => {
-        conflictLoading = false;
-        if (p.error) {
-          showFeedback(p.error, 'error');
-          return;
-        }
-        conflictParsed = parseConflicts(p.content);
-      }
-    ));
+  /**
+   * Every conflict action goes through the panel's client, so it names the repository it is
+   * resolving. These were bare `send()` calls with no session and no correlation: two conflict
+   * panels open on two repositories both consumed each other's `git:resolveFile:result`, and each
+   * would mark ITS selected file resolved on the other's success.
+   */
+  async function act(
+    method: string,
+    params: Record<string, unknown>,
+    label: string,
+    onSuccess?: () => void
+  ): Promise<boolean> {
+    actionInProgress = true;
+    const outcome = await client.call<{ success?: boolean; error?: string }>(method, params);
+    actionInProgress = false;
 
-    unsubs.push(on<{ success: boolean; error?: string }>('git:resolveFile:result', (p) => {
-      actionInProgress = false;
-      if (p.success && selectedFilePath) {
-        resolvedFiles = new Set([...resolvedFiles, selectedFilePath]);
-        showFeedback(`Resolved: ${selectedFilePath}`, 'success');
-        selectedFilePath = null;
-        conflictParsed = null;
-        send('git:statusRefresh', {});
-      } else {
-        showFeedback(p.error ?? 'Failed to resolve', 'error');
-      }
-    }));
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return false;
+    }
+    if (outcome.value.success === false) {
+      showFeedback(outcome.value.error ?? `${label} failed`, 'error');
+      return false;
+    }
+    onSuccess?.();
+    showFeedback(`${label} successful`, 'success');
+    await refreshMergeState();
+    return true;
+  }
 
-    unsubs.push(on<{ success: boolean; error?: string }>('git:checkoutConflict:result', (p) => {
-      actionInProgress = false;
-      if (p.success && selectedFilePath) {
-        resolvedFiles = new Set([...resolvedFiles, selectedFilePath]);
-        showFeedback(`Accepted version for: ${selectedFilePath}`, 'success');
-        send('git:statusRefresh', {});
-      } else {
-        showFeedback(p.error ?? 'Failed', 'error');
-      }
-    }));
+  /**
+   * Re-read merge/rebase state after anything that could have changed it, and hand it to the
+   * panel. Previously each action fired `git:statusRefresh` and ignored the answer, so the banner
+   * kept claiming a merge was in progress after it had been aborted.
+   */
+  async function refreshMergeState(): Promise<void> {
+    const outcome = await client.call<Record<string, unknown>>('git:mergeState');
+    if (!outcome.ok) return;
+    onData?.({ ...data, ...outcome.value });
+  }
 
-    // Merge/rebase action results
-    const actionResultHandler = (label: string) => (p: { success: boolean; error?: string }) => {
-      actionInProgress = false;
-      if (p.success) {
-        showFeedback(`${label} successful`, 'success');
-        send('git:statusRefresh', {});
-      } else {
-        showFeedback(p.error ?? `${label} failed`, 'error');
-      }
-    };
-
-    unsubs.push(on('git:merge:abort:result', actionResultHandler('Merge abort')));
-    unsubs.push(on('git:merge:continue:result', actionResultHandler('Merge continue')));
-    unsubs.push(on('git:rebase:abort:result', actionResultHandler('Rebase abort')));
-    unsubs.push(on('git:rebase:continue:result', actionResultHandler('Rebase continue')));
-    unsubs.push(on('git:rebase:skip:result', actionResultHandler('Rebase skip')));
-    unsubs.push(on('git:rebase:editTodo:result', (p: { success: boolean }) => {
-      editingTodo = false;
-      if (p.success) showFeedback('Todo list updated', 'success');
-    }));
-  });
-
-  onDestroy(() => {
-    unsubs.forEach(u => u());
-    if (feedbackTimer) clearTimeout(feedbackTimer);
-  });
-
-  function loadConflictFile(path: string) {
+  async function loadConflictFile(path: string) {
     selectedFilePath = path;
     conflictParsed = null;
     conflictLoading = true;
-    send('git:conflictFile', { path });
+
+    const outcome = await client.call<{ content?: string; error?: string }>('git:conflictFile', { path });
+    conflictLoading = false;
+    // The user may have selected a different file while this was in flight.
+    if (selectedFilePath !== path) return;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+    conflictParsed = parseConflicts(outcome.value.content ?? '');
   }
 
   function resolveRegion(index: number, choice: 'ours' | 'theirs' | 'both') {
@@ -145,46 +140,59 @@
     conflictParsed = { ...conflictParsed };
   }
 
-  function saveResolution() {
+  async function saveResolution() {
     if (!conflictParsed || !selectedFilePath) return;
     const content = applyResolutions(conflictParsed);
     if (content === null) {
       showFeedback('Resolve all conflicts first', 'error');
       return;
     }
-    actionInProgress = true;
-    send('git:resolveFile', { path: selectedFilePath, content });
+    const path = selectedFilePath;
+    const ok = await act('git:resolveFile', { path, content }, `Resolved: ${path}`, () => {
+      resolvedFiles = new Set([...resolvedFiles, path]);
+      selectedFilePath = null;
+      conflictParsed = null;
+    });
+    if (!ok) return;
+  }
+
+  async function acceptSide(path: string, side: '--ours' | '--theirs') {
+    selectedFilePath = path;
+    await act('git:checkoutConflict', { path, side }, `Accepted version for: ${path}`, () => {
+      resolvedFiles = new Set([...resolvedFiles, path]);
+    });
   }
 
   function acceptOurs(path: string) {
-    actionInProgress = true;
-    selectedFilePath = path;
-    send('git:checkoutConflict', { path, side: '--ours' });
+    void acceptSide(path, '--ours');
   }
 
   function acceptTheirs(path: string) {
-    actionInProgress = true;
-    selectedFilePath = path;
-    send('git:checkoutConflict', { path, side: '--theirs' });
+    void acceptSide(path, '--theirs');
+  }
+
+  /** The in-progress operation decides which abort/continue applies. */
+  function currentOperation(): { abort: string; continue: string; label: string } | null {
+    if (isMerging) return { abort: 'git:merge:abort', continue: 'git:merge:continue', label: 'Merge' };
+    if (isRebasing) return { abort: 'git:rebase:abort', continue: 'git:rebase:continue', label: 'Rebase' };
+    if (isCherryPicking) {
+      return { abort: 'git:cherryPick:abort', continue: 'git:cherryPick:continue', label: 'Cherry-pick' };
+    }
+    return null;
   }
 
   function abortOperation() {
-    actionInProgress = true;
-    if (isMerging) send('git:merge:abort', {});
-    else if (isRebasing) send('git:rebase:abort', {});
-    else if (isCherryPicking) send('git:cherryPick:abort', {});
+    const op = currentOperation();
+    if (op) void act(op.abort, {}, `${op.label} abort`);
   }
 
   function continueOperation() {
-    actionInProgress = true;
-    if (isMerging) send('git:merge:continue', {});
-    else if (isRebasing) send('git:rebase:continue', {});
-    else if (isCherryPicking) send('git:cherryPick:continue', {});
+    const op = currentOperation();
+    if (op) void act(op.continue, {}, `${op.label} continue`);
   }
 
   function skipRebaseStep() {
-    actionInProgress = true;
-    send('git:rebase:skip', {});
+    void act('git:rebase:skip', {}, 'Rebase skip');
   }
 
   function startEditTodo() {
@@ -206,8 +214,9 @@
     editableTodo = [...editableTodo];
   }
 
-  function saveTodo() {
-    send('git:rebase:editTodo', { entries: editableTodo });
+  async function saveTodo() {
+    const ok = await act('git:rebase:editTodo', { entries: editableTodo }, 'Todo list updated');
+    if (ok) editingTodo = false;
   }
 
   const unresolvedCount = $derived(
@@ -236,16 +245,16 @@
     </div>
     <div class="header-actions">
       {#if isRebasing}
-        <button type="button" class="action-btn" onclick={skipRebaseStep} disabled={actionInProgress} title="Skip this commit">
+        <button type="button" class="action-btn" onclick={skipRebaseStep} disabled={actionInProgress || !connected} title="Skip this commit">
           Skip
         </button>
       {/if}
       <button type="button" class="action-btn continue-btn" onclick={continueOperation}
-        disabled={actionInProgress || !allFilesResolved}
+        disabled={actionInProgress || !connected || !allFilesResolved}
         title={allFilesResolved ? 'Continue' : 'Resolve all conflicts first'}>
         Continue
       </button>
-      <button type="button" class="action-btn abort-btn" onclick={abortOperation} disabled={actionInProgress}>
+      <button type="button" class="action-btn abort-btn" onclick={abortOperation} disabled={actionInProgress || !connected}>
         Abort
       </button>
     </div>
@@ -343,10 +352,10 @@
           <span class="conflict-file-path">{filePath}</span>
         </button>
         <div class="conflict-file-actions">
-          <button type="button" class="quick-resolve-btn ours" onclick={() => acceptOurs(filePath)} title="Accept ours" disabled={actionInProgress}>
+          <button type="button" class="quick-resolve-btn ours" onclick={() => acceptOurs(filePath)} title="Accept ours" disabled={actionInProgress || !connected}>
             Ours
           </button>
-          <button type="button" class="quick-resolve-btn theirs" onclick={() => acceptTheirs(filePath)} title="Accept theirs" disabled={actionInProgress}>
+          <button type="button" class="quick-resolve-btn theirs" onclick={() => acceptTheirs(filePath)} title="Accept theirs" disabled={actionInProgress || !connected}>
             Theirs
           </button>
         </div>
@@ -364,7 +373,7 @@
           <span class="editor-file-path">{selectedFilePath}</span>
           <span class="editor-count">{unresolvedCount} of {conflictParsed.totalCount} unresolved</span>
           <button type="button" class="toolbar-btn save-btn" onclick={saveResolution}
-            disabled={unresolvedCount > 0 || actionInProgress}>
+            disabled={unresolvedCount > 0 || actionInProgress || !connected}>
             {actionInProgress ? '...' : 'Save & Mark Resolved'}
           </button>
         </div>

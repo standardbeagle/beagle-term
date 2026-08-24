@@ -17,9 +17,13 @@
   }
   let { activity, processing = false }: Props = $props();
 
-  /** Ticks only while something is running, so an idle chat costs nothing. */
+  /**
+   * Ticks only while something is running, so an idle chat costs nothing — and not at all while
+   * the agent is blocked on the user, since every number this drives is frozen then anyway.
+   */
   let now = $state(Date.now());
   $effect(() => {
+    if (activity.awaitingUser) return;
     const running = activity.toolCalls.some((c) => c.status === 'in_progress' || c.status === 'pending');
     if (!running && !processing) return;
     const id = setInterval(() => (now = Date.now()), 1000);
@@ -34,7 +38,7 @@
    * the UI degenerates into a bare spinner. Reported at the session level so "thinking" and
    * "wedged" stop looking identical.
    */
-  const sessionQuiet = $derived(processing ? now - activity.lastEventAt : 0);
+  const sessionQuiet = $derived(processing && !activity.awaitingUser ? now - activity.lastEventAt : 0);
 
   function duration(ms: number): string {
     const total = Math.max(0, Math.round(ms / 1000));
@@ -48,9 +52,14 @@
     return duration((call.endedAt ?? now) - call.startedAt);
   }
 
-  /** Only meaningful while running: a finished call is not silent, it is done. */
+  /**
+   * Only meaningful while running: a finished call is not silent, it is done — and neither is one
+   * whose agent is waiting on a permission prompt. The call that triggered the prompt is still
+   * `in_progress`, so without the second test the user's own deliberation is displayed as that
+   * tool call going quiet.
+   */
   function silence(call: ToolCall): number {
-    return call.status === 'in_progress' ? now - call.updatedAt : 0;
+    return call.status === 'in_progress' && !activity.awaitingUser ? now - call.updatedAt : 0;
   }
 
   function textOf(call: ToolCall): string {

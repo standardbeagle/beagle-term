@@ -1,14 +1,32 @@
 <script lang="ts">
   import type { WidgetData } from '$lib/types';
+  import type { GitClient } from '$lib/stores/git';
   import type { Component } from 'svelte';
   import ErrorBoundary from '$lib/components/ErrorBoundary.svelte';
   import PluginWidgetWrapper from './PluginWidgetWrapper.svelte';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
 
-  type WidgetComponent = Component<{ data: Record<string, unknown> }>;
+  /** A widget that only renders the payload it was handed. */
+  type PlainWidget = Component<{ data: Record<string, unknown> }>;
 
-  /** Maps widget kind to its dynamic import function. */
-  const widgetLoaders: Record<string, () => Promise<{ default: WidgetComponent }>> = {
+  /**
+   * A widget that also *acts* on a repository — staging, committing, fetching more of it. It takes
+   * the panel's `GitClient`, which carries the binding, so the widget never chooses a session
+   * itself. `connected` is the panel's frozen state; `onData` hands a refreshed payload back to
+   * the panel, which owns `data`.
+   */
+  type SessionBoundWidget = Component<{
+    data: Record<string, unknown>;
+    client: GitClient;
+    connected?: boolean;
+    onData?: (data: Record<string, unknown>) => void;
+  }>;
+
+  /**
+   * Two maps rather than one loose type: the split is the contract. A widget in the second map
+   * cannot render without a repository binding, and a widget in the first can never acquire one.
+   */
+  const plainWidgetLoaders: Record<string, () => Promise<{ default: PlainWidget }>> = {
     serverReady: () => import('./ServerReadyWidget.svelte'),
     testResult: () => import('./TestResultWidget.svelte'),
     compilationError: () => import('./CompilationErrorWidget.svelte'),
@@ -16,11 +34,6 @@
     stdinPrompt: () => import('./StdinPromptWidget.svelte'),
     progress: () => import('./ProgressWidget.svelte'),
     serviceStatus: () => import('./ServiceStatusWidget.svelte'),
-    gitStatus: () => import('./GitStatusWidget.svelte'),
-    gitDag: () => import('./GitDagWidget.svelte'),
-    gitBlame: () => import('./GitBlameWidget.svelte'),
-    gitBisect: () => import('./GitBisectWidget.svelte'),
-    gitConflict: () => import('./GitConflictWidget.svelte'),
     apiResponse: () => import('./ApiResponseWidget.svelte'),
     dbResultGrid: () => import('./DbResultGridWidget.svelte'),
     fileGrid: () => import('./FileGridWidget.svelte'),
@@ -31,30 +44,52 @@
     transferProgress: () => import('./TransferProgressWidget.svelte'),
   };
 
+  const sessionBoundWidgetLoaders: Record<string, () => Promise<{ default: SessionBoundWidget }>> = {
+    gitStatus: () => import('./GitStatusWidget.svelte'),
+    gitDag: () => import('./GitDagWidget.svelte'),
+    gitBlame: () => import('./GitBlameWidget.svelte'),
+    gitBisect: () => import('./GitBisectWidget.svelte'),
+    gitConflict: () => import('./GitConflictWidget.svelte'),
+  };
+
   /** Promise cache: each widget kind is imported at most once. */
-  const importCache = new Map<string, Promise<WidgetComponent>>();
+  const plainCache = new Map<string, Promise<PlainWidget>>();
+  const sessionBoundCache = new Map<string, Promise<SessionBoundWidget>>();
 
-  /**
-   * Load a widget component by kind. Returns the cached import promise
-   * if already in flight or resolved, otherwise starts the dynamic import.
-   */
-  function loadWidget(kind: string): Promise<WidgetComponent> {
-    const cached = importCache.get(kind);
+  function load<T>(
+    kind: string,
+    loaders: Record<string, () => Promise<{ default: T }>>,
+    cache: Map<string, Promise<T>>
+  ): Promise<T> | null {
+    const cached = cache.get(kind);
     if (cached) return cached;
-
-    const loader = widgetLoaders[kind];
-    if (!loader) return Promise.reject(new Error(`Unknown widget kind: ${kind}`));
-
+    const loader = loaders[kind];
+    if (!loader) return null;
     const promise = loader().then((mod) => mod.default);
-    importCache.set(kind, promise);
+    cache.set(kind, promise);
     return promise;
   }
 
   interface Props {
     widget: WidgetData;
+    /**
+     * Repository binding, supplied when this widget is hosted in a panel. Absent for the
+     * render-only hosts (background process output), where there is no repository to act on.
+     */
+    client?: GitClient;
+    /** False while the hosting panel is frozen: the widget must not issue or apply anything. */
+    connected?: boolean;
+    onData?: (data: Record<string, unknown>) => void;
   }
 
-  let { widget }: Props = $props();
+  let { widget, client, connected = true, onData }: Props = $props();
+
+  const plainComponent = $derived(load(widget.kind, plainWidgetLoaders, plainCache));
+  const sessionBoundComponent = $derived(
+    client ? load(widget.kind, sessionBoundWidgetLoaders, sessionBoundCache) : null
+  );
+  /** A session-bound kind rendered without a binding: it has no repository, so it cannot render. */
+  const unbound = $derived(!client && widget.kind in sessionBoundWidgetLoaders);
 
   const pluginWidget = $derived(pluginRegistry.getWidget(widget.kind));
   const pluginAPI = $derived(
@@ -68,10 +103,6 @@
     }
   });
 
-  /** Reactive promise/value that resolves to the widget component. */
-  const widgetComponent = $derived(
-    widgetLoaders[widget.kind] ? loadWidget(widget.kind) : null
-  );
 </script>
 
 <ErrorBoundary>
@@ -83,8 +114,22 @@
       <button type="button" class="error-retry" onclick={reset}>Retry</button>
     </div>
   {/snippet}
-  {#if widgetComponent}
-    {#await widgetComponent}
+  {#if sessionBoundComponent}
+    {#await sessionBoundComponent}
+      <div class="widget-loading">
+        <span class="loading-spinner"></span>
+        <span class="loading-label">Loading widget...</span>
+      </div>
+    {:then WidgetComp}
+      <WidgetComp data={widget.data} client={client!} {connected} {onData} />
+    {:catch err}
+      <div class="widget-load-error">
+        <span class="error-label">Failed to load widget ({widget.kind})</span>
+        <pre class="error-detail">{err.message}</pre>
+      </div>
+    {/await}
+  {:else if plainComponent}
+    {#await plainComponent}
       <div class="widget-loading">
         <span class="loading-spinner"></span>
         <span class="loading-label">Loading widget...</span>
@@ -97,6 +142,12 @@
         <pre class="error-detail">{err.message}</pre>
       </div>
     {/await}
+  {:else if unbound}
+    <!-- A repository view with no repository. Rendering the payload alone would look like a
+         working panel that silently does nothing when clicked. -->
+    <div class="unbound-widget">
+      <span class="unknown-label">{widget.kind} needs a repository — open it as a panel.</span>
+    </div>
   {:else if pluginWidget?.component && pluginAPI}
     <PluginWidgetWrapper
       data={widget.data}

@@ -46,6 +46,8 @@ src/BeagleTerm.SessionServer/SessionManagerInstance.cs::_connection.ProcessExite
 src/BeagleTerm.SessionServer/SessionRpcHandler.cs::session.Exited += OnSessionExited;  # session-scoped; paired -= on exit
 src/BeagleTerm.SessionServer/SessionServer.cs::_connection.ProcessExited += OnProcessExited;  # ManagedSession connection-scoped; paired -= in Dispose (owns + disposes _connection)
 src/BeagleTerm/App/AppHost.cs::_window.WindowClosing += OnWindowClosing;  # window lifetime; fires once at shutdown
+src/BeagleTerm/App/AppHost.cs::_window.WindowFocusIn += (_, _) => _attention.NoteFocused();  # window lifetime; AppHost owns _window and both die together
+src/BeagleTerm/App/AppHost.cs::_window.WindowFocusOut += (_, _) => _attention.WindowFocused = false;  # window lifetime; AppHost owns _window and both die together
 src/BeagleTerm/App/DiagnosticLog.cs::AppDomain.CurrentDomain.ProcessExit += (_, _) => FlushOnExit();  # AppDomain.ProcessExit; process lifetime, fires once at shutdown (drain log queue)
 src/BeagleTerm/App/MessageDispatcher.cs::_transport.MessageReceived += HandleMessage;  # transport lifetime; dispatcher owned by MessageRouter
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridge.Disconnected += OnBridgeDisconnected;  # context lifetime; paired -= in Dispose/finally

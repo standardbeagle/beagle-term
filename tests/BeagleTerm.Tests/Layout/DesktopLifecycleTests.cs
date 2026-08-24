@@ -1,0 +1,190 @@
+using BeagleTerm.Layout;
+using BeagleTerm.Store;
+using Xunit;
+
+namespace BeagleTerm.Tests.Layout;
+
+/// <summary>
+/// Detach, reattach, shut down.
+///
+/// <para>
+/// Closing a tab used to DELETE the desktop, which left its sessions running in the daemon with
+/// nothing pointing at them — work you could neither see nor stop. Closing now detaches: the
+/// desktop keeps everything and stops being a tab, so it can be brought back. Ending its work is
+/// shutdown, which is separate and deliberate.
+/// </para>
+/// </summary>
+public sealed class DesktopLifecycleTests : IDisposable
+{
+    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-life-{Guid.NewGuid():N}.db");
+    private readonly SessionStore _store;
+
+    public DesktopLifecycleTests() => _store = new SessionStore(_dbPath);
+
+    public void Dispose()
+    {
+        _store.Dispose();
+        try { File.Delete(_dbPath); } catch { /* best effort */ }
+    }
+
+    private static DesktopSnapshot? Find(LayoutSnapshot layout, string id)
+        => layout.Desktops.FirstOrDefault(d => d.Id == id);
+
+    private static IEnumerable<DesktopSnapshot> Attached(LayoutSnapshot layout)
+        => layout.Desktops.Where(d => d.DetachedAt is null);
+
+    [Fact]
+    public void Detach_KeepsTheDesktopAndEverythingOnIt()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("Second");
+        svc.AddProcess(second, new DesktopProcess
+        {
+            Id = "proc-1", DesktopId = second, Name = "PowerShell", Type = "powershell",
+        });
+        svc.RecordAttachment(second, "pty-1", DesktopAttachmentKinds.Pty, command: "top");
+
+        svc.DetachDesktop(second);
+
+        // Survives a GUI restart with its contents intact — that is what makes it reattachable.
+        var reloaded = Find(new LayoutService(_store).GetLayout(), second);
+        Assert.NotNull(reloaded);
+        Assert.NotNull(reloaded!.DetachedAt);
+        Assert.Equal("proc-1", Assert.Single(reloaded.Processes).Id);
+        Assert.Equal("pty-1", Assert.Single(reloaded.Attachments!).Id);
+        Assert.Equal(first, new LayoutService(_store).GetLayout().ActiveDesktopId);
+    }
+
+    [Fact]
+    public void Reattach_BringsItBackAsATabAndMakesItActive()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+        svc.RecordAttachment(second, "pty-1", DesktopAttachmentKinds.Pty, command: "top");
+        svc.DetachDesktop(second);
+
+        // A different instance reattaches it — the common case after a restart.
+        var other = new LayoutService(_store);
+        other.ReattachDesktop(second);
+
+        var layout = new LayoutService(_store).GetLayout();
+        Assert.Null(Find(layout, second)!.DetachedAt);
+        Assert.Equal(second, layout.ActiveDesktopId);
+        Assert.Equal("pty-1", Assert.Single(Find(layout, second)!.Attachments!).Id);
+    }
+
+    [Fact]
+    public void Shutdown_RemovesTheDesktopAndItsRecords()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var doomed = svc.CreateDesktop("Doomed");
+        svc.RecordAttachment(doomed, "pty-1", DesktopAttachmentKinds.Pty, command: "top");
+
+        svc.ShutdownDesktop(doomed);
+
+        Assert.Null(Find(new LayoutService(_store).GetLayout(), doomed));
+    }
+
+    /// <summary>
+    /// A detached desktop is not a tab, so it cannot be the one the GUI is showing. Making it
+    /// active would leave the window rendering nothing.
+    /// </summary>
+    [Fact]
+    public void ActiveNeverLandsOnADetachedDesktop()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("Second");
+        svc.SetActiveDesktop(second);
+
+        svc.DetachDesktop(second);
+
+        var layout = svc.GetLayout();
+        Assert.Equal(first, layout.ActiveDesktopId);
+        Assert.NotNull(Find(layout, second)!.DetachedAt);
+    }
+
+    /// <summary>
+    /// The GUI must always have something to render. The guarantee is on ATTACHED desktops, not on
+    /// rows — detaching the last tab leaves rows behind by design, and a row-count test would hand
+    /// the user an empty window with their desktops sitting invisibly in the database.
+    /// </summary>
+    [Fact]
+    public void DetachingTheLastTab_ProducesAFreshOne_WithoutLosingTheDetachedOne()
+    {
+        var svc = new LayoutService(_store);
+        var only = svc.GetLayout().Desktops[0].Id;
+
+        svc.DetachDesktop(only);
+
+        var layout = svc.GetLayout();
+        var attached = Attached(layout).ToList();
+        Assert.Single(attached);
+        Assert.NotEqual(only, attached[0].Id);
+        Assert.Equal(attached[0].Id, layout.ActiveDesktopId);
+
+        // The detached one is still there to reconnect to.
+        Assert.NotNull(Find(layout, only)!.DetachedAt);
+    }
+
+    [Fact]
+    public void ShuttingDownTheLastTab_AlsoProducesAFreshOne()
+    {
+        var svc = new LayoutService(_store);
+        var only = svc.GetLayout().Desktops[0].Id;
+
+        svc.ShutdownDesktop(only);
+
+        var layout = svc.GetLayout();
+        Assert.Single(Attached(layout));
+        Assert.Null(Find(layout, only));
+    }
+
+    [Fact]
+    public void DetachIsIdempotent_AndKeepsTheOriginalDetachTime()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var second = svc.CreateDesktop("Second");
+
+        svc.DetachDesktop(second);
+        var first = Find(svc.GetLayout(), second)!.DetachedAt;
+        svc.DetachDesktop(second);
+
+        Assert.Equal(first, Find(svc.GetLayout(), second)!.DetachedAt);
+    }
+
+    [Fact]
+    public void ReattachingSomethingThatWasNeverDetached_DoesNothing()
+    {
+        var svc = new LayoutService(_store);
+        var only = svc.GetLayout().Desktops[0].Id;
+
+        svc.ReattachDesktop(only);
+        svc.ReattachDesktop("no-such-desktop");
+
+        Assert.Single(Attached(svc.GetLayout()));
+    }
+
+    /// <summary>
+    /// Detached desktops still hold their sort order, so reattaching does not shuffle the strip.
+    /// </summary>
+    [Fact]
+    public void DetachedDesktopsAreStillReturned_SoTheGuiCanListThem()
+    {
+        var svc = new LayoutService(_store);
+        svc.GetLayout();
+        var a = svc.CreateDesktop("A");
+        var b = svc.CreateDesktop("B");
+        svc.DetachDesktop(a);
+        svc.DetachDesktop(b);
+
+        var layout = new LayoutService(_store).GetLayout();
+        Assert.Equal(2, layout.Desktops.Count(d => d.DetachedAt is not null));
+        Assert.Contains(layout.Desktops, d => d.Id == a);
+        Assert.Contains(layout.Desktops, d => d.Id == b);
+    }
+}

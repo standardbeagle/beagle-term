@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { onDestroy } from 'svelte';
+  import type { GitClient } from '$lib/stores/git';
   import {
     extractGitStatusData,
     formatRelativeTime,
@@ -8,6 +8,8 @@
     type GitBranchEntry,
     type GitLogEntry,
     type GitCommitDetail,
+    normalizeStatusReply,
+    type GitStatusReply,
   } from './git-status';
   import GitDiffViewer from './GitDiffViewer.svelte';
   import GitStagingPanel from './GitStagingPanel.svelte';
@@ -15,9 +17,15 @@
 
   interface Props {
     data: Record<string, unknown>;
+    /** Session-bound RPC surface. Every call carries the binding; frozen clients short-circuit. */
+    client: GitClient;
+    /** False while the hosting panel is frozen. */
+    connected?: boolean;
+    /** Push a refreshed status payload back to the panel, which owns `data`. */
+    onData?: (data: Record<string, unknown>) => void;
   }
 
-  let { data }: Props = $props();
+  let { data, client, connected = true, onData }: Props = $props();
 
   // Extract typed data
   const status = $derived(extractGitStatusData(data));
@@ -63,7 +71,40 @@
   let branchesLoading = $state(false);
   let showRemoteBranches = $state(false);
 
-  let unsubs: (() => void)[] = [];
+  /**
+   * Re-read the repository and hand the result to the panel.
+   *
+   * Every mutation goes through here rather than firing `git:statusRefresh` and hoping. The old
+   * code sent the refresh fire-and-forget and its only listener set `committing = false` — the
+   * status on screen was never actually replaced, so a stage or a commit left the panel showing
+   * the state from before the change.
+   */
+  async function refreshStatus(): Promise<void> {
+    const outcome = await client.call<GitStatusReply>('git:statusRefresh');
+    committing = false;
+    if (!outcome.ok) {
+      // An aborted call is the panel being frozen or closed, which is not a failure to report.
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+    // The RPC reply is camelCase with ordinal enums; `data` is the PowerShell object shape.
+    // Handing the reply straight through would blank every field the template reads.
+    onData?.(normalizeStatusReply(outcome.value));
+  }
+
+  /** Run a mutation, report its failure, and re-read the repository on success. */
+  async function mutate(method: string, params: Record<string, unknown>, failure: string): Promise<void> {
+    const outcome = await client.call<{ success?: boolean; error?: string }>(method, params);
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+    if (outcome.value.success === false) {
+      showFeedback(outcome.value.error ?? failure, 'error');
+      return;
+    }
+    await refreshStatus();
+  }
 
   function showFeedback(message: string, type: 'success' | 'error') {
     actionFeedback = { message, type };
@@ -71,105 +112,16 @@
     feedbackTimer = setTimeout(() => { actionFeedback = null; }, 4000);
   }
 
-  onMount(() => {
-    unsubs.push(on<{ files: Array<{ path: string; hunks: Array<{ header: string; lines: Array<{ type: string; content: string }> }> }>; stats: unknown }>('git:diff:result', (payload) => {
-      if (!selectedFile) return;
-      const fileDiff = payload.files?.find(f => f.path === selectedFile!.path);
-      if (fileDiff) {
-        const rawLines = fileDiff.hunks.flatMap(h => [h.header, ...h.lines.map(l => {
-          const prefix = l.type === 'added' ? '+' : l.type === 'deleted' ? '-' : ' ';
-          return prefix + l.content;
-        })]);
-        diffContent = rawLines.join('\n');
-        diffHunks = fileDiff.hunks.map(h => ({
-          header: h.header,
-          lines: h.lines.map(l => {
-            const prefix = l.type === 'added' ? '+' : l.type === 'deleted' ? '-' : ' ';
-            return prefix + l.content;
-          }),
-          selected: true,
-        }));
-      } else {
-        diffContent = '';
-        diffHunks = [];
-      }
-      diffLoading = false;
-    }));
 
-    unsubs.push(on<Record<string, unknown>>('git:statusRefresh:result', () => {
-      committing = false;
-    }));
-
-    // Push/Pull/Fetch results
-    unsubs.push(on<{ success: boolean; output?: string; error?: string }>('git:push:result', (p) => {
-      pushing = false;
-      if (p.success) {
-        showFeedback('Pushed successfully', 'success');
-        send('git:statusRefresh', {});
-      } else {
-        showFeedback(p.error ?? 'Push failed', 'error');
-      }
-    }));
-
-    unsubs.push(on<{ success: boolean; output?: string; error?: string }>('git:pull:result', (p) => {
-      pulling = false;
-      if (p.success) {
-        showFeedback('Pulled successfully', 'success');
-        send('git:statusRefresh', {});
-      } else {
-        showFeedback(p.error ?? 'Pull failed', 'error');
-      }
-    }));
-
-    unsubs.push(on<{ success: boolean; output?: string; error?: string }>('git:fetch:result', (p) => {
-      fetching = false;
-      if (p.success) {
-        showFeedback('Fetched successfully', 'success');
-        send('git:statusRefresh', {});
-      } else {
-        showFeedback(p.error ?? 'Fetch failed', 'error');
-      }
-    }));
-
-    // Log result
-    unsubs.push(on<{ commits: GitLogEntry[] }>('git:log:result', (p) => {
-      logEntries = p.commits ?? [];
-      logLoading = false;
-    }));
-
-    // Commit detail result
-    unsubs.push(on<GitCommitDetail & { error?: string }>('git:commitDetailData', (p) => {
-      commitDetailLoading = null;
-      if (p.error || !p.hash) return;
-      commitDetails = new Map(commitDetails).set(p.hash, p);
-    }));
-
-    // Branches result
-    unsubs.push(on<{ branches: GitBranchEntry[] }>('git:branches:result', (p) => {
-      branches = p.branches ?? [];
-      branchesLoading = false;
-    }));
-
-    // Merge state result
-    unsubs.push(on<Record<string, unknown>>('git:mergeState:result', (p) => {
-      mergeState = p;
-      mergeStateLoading = false;
-    }));
-
-    // Auto-load merge state when conflicts are present
-    if (hasConflicts) {
-      mergeStateLoading = true;
-      send('git:mergeState', {});
-    }
-  });
-
-  onDestroy(() => {
-    unsubs.forEach(u => u());
-    if (feedbackTimer) clearTimeout(feedbackTimer);
-  });
+  // ---- Repository actions -------------------------------------------------
+  //
+  // Each one goes through `client`, so every request carries the panel's sessionId + cwd and its
+  // reply is matched by correlation id. Previously these were bare `send()` calls with no session
+  // and no correlation: the backend resolved whatever session it defaulted to, and every reply was
+  // a broadcast that any other open git widget would also consume.
 
   // File selection / diff
-  function selectFile(path: string, zone: 'staged' | 'unstaged' | 'untracked') {
+  async function selectFile(path: string, zone: 'staged' | 'unstaged' | 'untracked') {
     if (selectedFile?.path === path && selectedFile?.zone === zone) {
       selectedFile = null;
       diffContent = '';
@@ -181,17 +133,41 @@
     diffHunks = [];
     if (zone === 'untracked') return;
     diffLoading = true;
-    send('git:diff', { path, staged: zone === 'staged' });
+
+    const outcome = await client.call<{
+      files?: Array<{ path: string; hunks: Array<{ header: string; lines: Array<{ type: string; content: string }> }> }>;
+    }>('git:diff', { path, staged: zone === 'staged' });
+
+    diffLoading = false;
+    // The selection may have moved on while the diff was in flight.
+    if (selectedFile?.path !== path || selectedFile?.zone !== zone) return;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+
+    const fileDiff = outcome.value.files?.find((f) => f.path === path);
+    if (!fileDiff) {
+      diffContent = '';
+      diffHunks = [];
+      return;
+    }
+    const prefixed = (l: { type: string; content: string }) =>
+      (l.type === 'added' ? '+' : l.type === 'deleted' ? '-' : ' ') + l.content;
+    diffContent = fileDiff.hunks.flatMap((h) => [h.header, ...h.lines.map(prefixed)]).join('\n');
+    diffHunks = fileDiff.hunks.map((h) => ({
+      header: h.header,
+      lines: h.lines.map(prefixed),
+      selected: true
+    }));
   }
 
   function stageFile(path: string) {
-    send('git:stage', { paths: [path] });
-    send('git:statusRefresh', {});
+    void mutate('git:stage', { paths: [path] }, 'Stage failed');
   }
 
   function unstageFile(path: string) {
-    send('git:unstage', { paths: [path] });
-    send('git:statusRefresh', {});
+    void mutate('git:unstage', { paths: [path] }, 'Unstage failed');
   }
 
   function stageAll() {
@@ -199,24 +175,17 @@
       ...files.unstaged.map(f => f.path),
       ...files.untracked.map(f => f.path),
     ];
-    if (allPaths.length > 0) {
-      send('git:stage', { paths: allPaths });
-      send('git:statusRefresh', {});
-    }
+    if (allPaths.length > 0) void mutate('git:stage', { paths: allPaths }, 'Stage failed');
   }
 
   function unstageAll() {
     const allPaths = files.staged.map(f => f.path);
-    if (allPaths.length > 0) {
-      send('git:unstage', { paths: allPaths });
-      send('git:statusRefresh', {});
-    }
+    if (allPaths.length > 0) void mutate('git:unstage', { paths: allPaths }, 'Unstage failed');
   }
 
   function stageHunk(hunk: DiffHunk) {
     const patch = hunk.header + '\n' + hunk.lines.join('\n');
-    send('git:stageHunk', { patch });
-    send('git:statusRefresh', {});
+    void mutate('git:stageHunk', { patch }, 'Stage hunk failed');
   }
 
   function toggleHunkSelection(index: number) {
@@ -228,64 +197,118 @@
   // Commit
   function handleCommit(message: string) {
     committing = true;
-    send('git:commit', { message, amend: false });
-    send('git:statusRefresh', {});
+    void mutate('git:commit', { message, amend: false }, 'Commit failed');
   }
 
-  // Actions
+  // Push / pull / fetch. Each reports its own outcome, then re-reads the repository so the
+  // ahead/behind counters reflect what just happened.
+  async function remoteAction(
+    method: string,
+    params: Record<string, unknown>,
+    verb: string,
+    setBusy: (busy: boolean) => void
+  ): Promise<void> {
+    setBusy(true);
+    const outcome = await client.call<{ success: boolean; error?: string }>(method, params);
+    setBusy(false);
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
+    }
+    if (!outcome.value.success) {
+      showFeedback(outcome.value.error ?? `${verb} failed`, 'error');
+      return;
+    }
+    showFeedback(`${verb} successfully`, 'success');
+    await refreshStatus();
+  }
+
   function handlePush() {
-    pushing = true;
-    send('git:push', {});
+    void remoteAction('git:push', {}, 'Pushed', (b) => (pushing = b));
   }
 
   function handlePull() {
-    pulling = true;
-    send('git:pull', {});
+    void remoteAction('git:pull', {}, 'Pulled', (b) => (pulling = b));
   }
 
   function handleFetch() {
-    fetching = true;
-    send('git:fetch', { prune: true });
+    void remoteAction('git:fetch', { prune: true }, 'Fetched', (b) => (fetching = b));
   }
 
   // Tab switching
   function switchTab(tab: PanelTab) {
     activeTab = tab;
-    if (tab === 'log' && logEntries.length === 0) {
-      logLoading = true;
-      send('git:log', { count: 15 });
+    if (tab === 'log' && logEntries.length === 0) void loadLog();
+    if (tab === 'branches' && branches.length === 0) void loadBranches(true);
+  }
+
+  async function loadLog(): Promise<void> {
+    logLoading = true;
+    const outcome = await client.call<{ commits?: GitLogEntry[] }>('git:log', { count: 15 });
+    logLoading = false;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
     }
-    if (tab === 'branches' && branches.length === 0) {
-      branchesLoading = true;
-      send('git:branches', { all: true });
-    }
+    logEntries = outcome.value.commits ?? [];
   }
 
   function refreshLog() {
-    logLoading = true;
     expandedCommit = null;
-    send('git:log', { count: 15 });
+    void loadLog();
   }
 
-  function toggleCommitDetail(hash: string) {
+  async function toggleCommitDetail(hash: string) {
     if (expandedCommit === hash) {
       expandedCommit = null;
       return;
     }
     expandedCommit = hash;
-    if (!commitDetails.has(hash)) {
-      commitDetailLoading = hash;
-      send('git:commitDetail', { hash });
+    if (commitDetails.has(hash)) return;
+
+    commitDetailLoading = hash;
+    const outcome = await client.call<GitCommitDetail>('git:commitDetail', { hash });
+    commitDetailLoading = null;
+    if (!outcome.ok || !outcome.value.hash) return;
+    commitDetails = new Map(commitDetails).set(outcome.value.hash, outcome.value);
+  }
+
+  async function loadBranches(all: boolean): Promise<void> {
+    branchesLoading = true;
+    const outcome = await client.call<{ branches?: GitBranchEntry[] }>('git:branches', { all });
+    branchesLoading = false;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
+      return;
     }
+    branches = outcome.value.branches ?? [];
   }
 
   function refreshBranches() {
-    branchesLoading = true;
-    send('git:branches', { all: showRemoteBranches });
+    void loadBranches(showRemoteBranches);
   }
+
+  async function loadMergeState(): Promise<void> {
+    mergeStateLoading = true;
+    const outcome = await client.call<Record<string, unknown>>('git:mergeState');
+    mergeStateLoading = false;
+    if (!outcome.ok) return;
+    mergeState = outcome.value;
+  }
+
+  // Conflicts are the one thing worth fetching unprompted: the banner that reports them is
+  // useless without the state behind it. Re-runs when the bound repo reports conflicts again.
+  $effect(() => {
+    if (hasConflicts && connected && mergeState === null && !mergeStateLoading) void loadMergeState();
+  });
+
+  onDestroy(() => {
+    if (feedbackTimer) clearTimeout(feedbackTimer);
+  });
 
   const localBranches = $derived(branches.filter(b => !b.isRemote));
   const remoteBranches = $derived(branches.filter(b => b.isRemote));
+
 </script>
 
 <div class="widget git-status-card">
@@ -312,7 +335,7 @@
         type="button"
         class="action-btn"
         onclick={handleFetch}
-        disabled={fetching}
+        disabled={fetching || !connected}
         title="Fetch (git fetch --prune)"
       >
         {fetching ? '...' : '&#x21BB;'} Fetch
@@ -321,7 +344,7 @@
         type="button"
         class="action-btn"
         onclick={handlePull}
-        disabled={pulling}
+        disabled={pulling || !connected}
         title="Pull (git pull)"
       >
         {pulling ? '...' : '&#x2193;'} Pull
@@ -330,7 +353,7 @@
         type="button"
         class="action-btn push-btn"
         onclick={handlePush}
-        disabled={pushing || branch.ahead === 0}
+        disabled={pushing || !connected || branch.ahead === 0}
         title={branch.ahead === 0 ? 'Nothing to push' : `Push ${branch.ahead} commit(s)`}
       >
         {pushing ? '...' : '&#x2191;'} Push
@@ -348,7 +371,14 @@
   <!-- Merge/Rebase conflict banner -->
   {#if hasConflicts && mergeState}
     {#await import('./GitConflictWidget.svelte') then { default: GitConflictWidget }}
-      <GitConflictWidget data={mergeState} />
+      <!-- Same repository, so the same bound client: the nested view must never resolve conflicts
+           in a different working tree from the status above it. -->
+      <GitConflictWidget
+        data={mergeState}
+        {client}
+        {connected}
+        onData={(next) => { mergeState = next; }}
+      />
     {/await}
   {:else if hasConflicts && mergeStateLoading}
     <div class="conflict-banner">Loading conflict state...</div>
@@ -356,7 +386,7 @@
     <div class="conflict-banner">
       <span class="conflict-banner-icon">&#x26A0;</span>
       Merge conflicts detected
-      <button type="button" class="conflict-banner-btn" onclick={() => { mergeStateLoading = true; send('git:mergeState', {}); }}>
+      <button type="button" class="conflict-banner-btn" onclick={() => { mergeState = null; void loadMergeState(); }}>
         View conflicts
       </button>
     </div>
@@ -399,6 +429,7 @@
       <GitCommitForm
         stagedCount={counts.staged}
         {committing}
+        disabled={!connected}
         onCommit={handleCommit}
       />
 
@@ -415,6 +446,7 @@
         onUnstageFile={unstageFile}
         onStageAll={stageAll}
         onUnstageAll={unstageAll}
+        disabled={!connected}
       />
 
       <GitDiffViewer
@@ -432,7 +464,7 @@
   {#if activeTab === 'log'}
     <div class="panel log-panel">
       <div class="panel-toolbar">
-        <button type="button" class="toolbar-btn" onclick={refreshLog} disabled={logLoading}>
+        <button type="button" class="toolbar-btn" onclick={refreshLog} disabled={logLoading || !connected}>
           &#x21BB; Refresh
         </button>
       </div>
@@ -514,7 +546,7 @@
   {#if activeTab === 'branches'}
     <div class="panel branches-panel">
       <div class="panel-toolbar">
-        <button type="button" class="toolbar-btn" onclick={refreshBranches} disabled={branchesLoading}>
+        <button type="button" class="toolbar-btn" onclick={refreshBranches} disabled={branchesLoading || !connected}>
           &#x21BB; Refresh
         </button>
         <label class="toolbar-toggle">

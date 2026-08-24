@@ -1,6 +1,14 @@
 import type { Terminal, ITheme } from '@xterm/xterm';
 import { THEME_SLOTS, type TokenMap } from './slots';
 import { THEMES, themeById, themeByAppearance, type Theme } from './registry';
+import { forEachLiveTerminal, onTerminalRegistered, registerLiveTerminal } from './live-terminals';
+
+/**
+ * How the colour scheme is chosen. `system` follows the OS and keeps following it; picking a
+ * theme explicitly pins it, because a user who chose "Light" at midnight did not mean "until the
+ * OS changes its mind".
+ */
+export type AppearanceMode = 'system' | string;
 
 /** Build an xterm ITheme from a token map. Pure — also used in tests. */
 export function tokensToXterm(tokens: TokenMap): ITheme {
@@ -44,7 +52,8 @@ export function detectAppearance(): 'dark' | 'light' {
 
 function createThemeStore() {
   let active = $state<Theme>(themeByAppearance(detectAppearance()));
-  const liveTerminals = new Set<Terminal>();
+  /** 'system', or the id of an explicitly chosen theme. */
+  let mode = $state<AppearanceMode>('system');
   // Listeners for non-terminal JS surfaces (e.g. CodeMirror) to react to changes.
   const changeListeners = new Set<(theme: Theme) => void>();
 
@@ -59,10 +68,11 @@ function createThemeStore() {
 
   function applyToTerminals(theme: Theme): void {
     const xterm = tokensToXterm(theme.tokens);
-    for (const term of liveTerminals) {
-      term.options.theme = xterm;
-    }
+    forEachLiveTerminal((term) => { term.options.theme = xterm; });
   }
+
+  // Terminals created later are themed on registration by the shared registry.
+  onTerminalRegistered((term) => { term.options.theme = tokensToXterm(active.tokens); });
 
   function setActive(theme: Theme): void {
     active = theme;
@@ -75,31 +85,47 @@ function createThemeStore() {
     get current(): Theme {
       return active;
     },
+    /** 'system', or the id of an explicitly chosen theme. */
+    get mode(): AppearanceMode {
+      return mode;
+    },
     /** Call once before mount(). Applies the OS-derived theme and starts the listener. */
     init(): void {
       setActive(themeByAppearance(detectAppearance()));
       if (typeof window !== 'undefined' && window.matchMedia) {
-        const onChange = () => setActive(themeByAppearance(detectAppearance()));
+        // Only follows the OS while nothing has been pinned — see AppearanceMode.
+        const onChange = () => { if (mode === 'system') setActive(themeByAppearance(detectAppearance())); };
         // Listen to both queries so any OS transition re-evaluates.
         window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', onChange);
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', onChange);
       }
     },
-    /** Future manual override hook (no UI in this effort). */
-    setTheme(id: string): void {
-      const t = themeById(id);
-      if (t) setActive(t);
+    /**
+     * Choose the colour scheme. 'system' resumes following the OS (and re-resolves immediately,
+     * so switching back to it is visible rather than waiting for the next OS change); any other
+     * value pins that theme. An unknown id is ignored rather than resetting the user's choice —
+     * it means a stored preference from a build that had a theme this one does not.
+     */
+    setMode(next: AppearanceMode): void {
+      if (next === 'system') {
+        mode = 'system';
+        setActive(themeByAppearance(detectAppearance()));
+        return;
+      }
+      const t = themeById(next);
+      if (!t) return;
+      mode = next;
+      setActive(t);
     },
     getXtermTheme(): ITheme {
       return tokensToXterm(active.tokens);
     },
-    /** Register a live terminal so it re-themes on change. Returns an unregister fn. */
+    /**
+     * Register a live terminal so it re-themes on change. Returns an unregister fn.
+     * Delegates to the shared registry so colours and fonts always reach the same terminals.
+     */
     registerTerminal(term: Terminal): () => void {
-      liveTerminals.add(term);
-      term.options.theme = tokensToXterm(active.tokens);
-      return () => {
-        liveTerminals.delete(term);
-      };
+      return registerLiveTerminal(term);
     },
     /** Subscribe a JS surface (CodeMirror) to theme changes. Returns unsubscribe. */
     onChange(fn: (theme: Theme) => void): () => void {

@@ -125,6 +125,16 @@ public class AcpServiceTests
     }
 
     [Fact]
+    public void ResolveAgentCommand_DefaultIsOpencodeInAcpMode()
+    {
+        // Pins the default itself, not just that the fallback path reaches it: the
+        // fallback test compares against DefaultAgentCommand, so it passes for any value.
+        var (cmd, args) = AcpService.ResolveAgentCommand(AcpService.DefaultAgentCommand);
+        Assert.Equal("opencode", cmd);
+        Assert.Equal(new[] { "acp" }, args);
+    }
+
+    [Fact]
     public void ResolveAgentCommand_FallsBackToDefaultWhenNullAndNoEnv()
     {
         var prior = Environment.GetEnvironmentVariable("BEAGLE_ACP_COMMAND");

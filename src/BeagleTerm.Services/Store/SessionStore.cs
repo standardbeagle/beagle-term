@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Store;
 
@@ -17,12 +18,19 @@ public sealed class SessionStore : IDisposable
     private bool _disposed;
 
     /// <summary>
-    /// Creates a SessionStore using the default path: ~/.config/beagleterm/sessions.db
+    /// Creates a SessionStore for THIS INSTANCE — <c>~/.config/beagleterm/sessions.db</c> by
+    /// default, or <c>~/.config/beagleterm/instances/&lt;name&gt;/sessions.db</c> when the process
+    /// was given an instance name. See <see cref="BeagleTermPaths"/>.
+    ///
+    /// <para>
+    /// Tests must NOT use this constructor: it opens the developer's real database and runs
+    /// migrations against it. That is not hypothetical — two `ServiceContainer` tests reached it
+    /// and quietly upgraded the live database on every gate run, which only became visible when a
+    /// migration first dropped a table. Pass an explicit path.
+    /// </para>
     /// </summary>
     public SessionStore()
-        : this(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".config", "beagleterm", "sessions.db"))
+        : this(BeagleTermPaths.SessionDatabasePath)
     {
     }
 
@@ -149,13 +157,14 @@ public sealed class SessionStore : IDisposable
     public void UpsertDesktop(Desktop desktop)
     {
         const string sql = """
-            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at)
-            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt)
+            INSERT INTO desktops (id, name, sort_order, is_active, created_at, updated_at, detached_at)
+            VALUES (@id, @name, @sortOrder, @isActive, @createdAt, @updatedAt, @detachedAt)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 sort_order = excluded.sort_order,
                 is_active = excluded.is_active,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                detached_at = excluded.detached_at
             """;
 
         lock (_connectionLock)
@@ -168,6 +177,8 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@isActive", desktop.IsActive ? 1 : 0);
             cmd.Parameters.AddWithValue("@createdAt", desktop.CreatedAt.ToString("o"));
             cmd.Parameters.AddWithValue("@updatedAt", desktop.UpdatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@detachedAt",
+                (object?)desktop.DetachedAt?.ToString("o") ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -347,86 +358,91 @@ public sealed class SessionStore : IDisposable
         }
     }
 
-    // -- Desktop PTY attachments ----------------------------------------------
+    // -- Desktop attachments ---------------------------------------------------
 
     /// <summary>
-    /// Records that <paramref name="attachment"/>'s PTY session is displayed on a
-    /// desktop, so restore can reattach it instead of dropping the tile. Keyed by
-    /// session id: re-recording the same session is an idempotent update.
+    /// Records that an attachment is displayed on a desktop, so restore can bring it back instead
+    /// of dropping it. Keyed by attachment id: re-recording the same one is an idempotent update.
     /// </summary>
-    public void UpsertDesktopPtySession(DesktopPtySession attachment)
+    public void UpsertDesktopAttachment(DesktopAttachment attachment)
     {
         const string sql = """
-            INSERT INTO desktop_pty_sessions
-                (session_id, desktop_id, owner_process_id, command, source_kind, source_uri, created_at, kind, daemon_instance_id)
+            INSERT INTO desktop_attachments
+                (attachment_id, desktop_id, kind, owner_process_id, command,
+                 source_kind, source_uri, daemon_instance_id, payload_json, created_at)
             VALUES
-                (@sessionId, @desktopId, @ownerProcessId, @command, @sourceKind, @sourceUri, @createdAt, @kind, @daemonInstanceId)
-            ON CONFLICT(session_id) DO UPDATE SET
+                (@attachmentId, @desktopId, @kind, @ownerProcessId, @command,
+                 @sourceKind, @sourceUri, @daemonInstanceId, @payloadJson, @createdAt)
+            ON CONFLICT(attachment_id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
+                kind = excluded.kind,
                 owner_process_id = excluded.owner_process_id,
                 command = excluded.command,
                 source_kind = excluded.source_kind,
                 source_uri = excluded.source_uri,
-                kind = excluded.kind,
-                daemon_instance_id = excluded.daemon_instance_id
+                daemon_instance_id = excluded.daemon_instance_id,
+                payload_json = excluded.payload_json
             """;
 
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
             cmd.CommandText = sql;
-            cmd.Parameters.AddWithValue("@sessionId", attachment.SessionId);
+            cmd.Parameters.AddWithValue("@attachmentId", attachment.AttachmentId);
             cmd.Parameters.AddWithValue("@desktopId", attachment.DesktopId);
+            cmd.Parameters.AddWithValue("@kind",
+                string.IsNullOrEmpty(attachment.Kind) ? DesktopAttachmentKinds.Pty : attachment.Kind);
             cmd.Parameters.AddWithValue("@ownerProcessId", (object?)attachment.OwnerProcessId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@command", attachment.Command);
+            cmd.Parameters.AddWithValue("@command", (object?)attachment.Command ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sourceKind", (object?)attachment.SourceKind ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sourceUri", (object?)attachment.SourceUri ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@createdAt", attachment.CreatedAt.ToString("o"));
-            cmd.Parameters.AddWithValue("@kind", string.IsNullOrEmpty(attachment.Kind) ? "pty" : attachment.Kind);
             cmd.Parameters.AddWithValue("@daemonInstanceId", (object?)attachment.DaemonInstanceId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@payloadJson", (object?)attachment.PayloadJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@createdAt", attachment.CreatedAt.ToString("o"));
             cmd.ExecuteNonQuery();
         }
     }
 
-    public List<DesktopPtySession> GetDesktopPtySessions(string desktopId)
+    public List<DesktopAttachment> GetDesktopAttachments(string desktopId)
     {
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
             cmd.CommandText =
-                "SELECT * FROM desktop_pty_sessions WHERE desktop_id = @desktopId ORDER BY created_at";
+                "SELECT * FROM desktop_attachments WHERE desktop_id = @desktopId ORDER BY created_at";
             cmd.Parameters.AddWithValue("@desktopId", desktopId);
 
-            var results = new List<DesktopPtySession>();
+            var results = new List<DesktopAttachment>();
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
-                results.Add(ReadDesktopPtySession(reader));
+                results.Add(ReadDesktopAttachment(reader));
             return results;
         }
     }
 
-    public bool DeleteDesktopPtySession(string sessionId)
+    public bool DeleteDesktopAttachment(string attachmentId)
     {
         lock (_connectionLock)
         {
             using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM desktop_pty_sessions WHERE session_id = @sessionId";
-            cmd.Parameters.AddWithValue("@sessionId", sessionId);
+            cmd.CommandText = "DELETE FROM desktop_attachments WHERE attachment_id = @attachmentId";
+            cmd.Parameters.AddWithValue("@attachmentId", attachmentId);
             return cmd.ExecuteNonQuery() > 0;
         }
     }
 
-    private static DesktopPtySession ReadDesktopPtySession(SqliteDataReader reader) => new()
+    private static DesktopAttachment ReadDesktopAttachment(SqliteDataReader reader) => new()
     {
-        SessionId = reader.GetString(reader.GetOrdinal("session_id")),
+        AttachmentId = reader.GetString(reader.GetOrdinal("attachment_id")),
         DesktopId = reader.GetString(reader.GetOrdinal("desktop_id")),
         OwnerProcessId = GetNullableString(reader, "owner_process_id"),
-        Command = reader.GetString(reader.GetOrdinal("command")),
+        Command = GetNullableString(reader, "command"),
         SourceKind = GetNullableString(reader, "source_kind"),
         SourceUri = GetNullableString(reader, "source_uri"),
         CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at"))),
-        Kind = GetNullableString(reader, "kind") ?? "pty",
+        Kind = GetNullableString(reader, "kind") ?? DesktopAttachmentKinds.Pty,
         DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
+        PayloadJson = GetNullableString(reader, "payload_json"),
     };
 
     // -- Connection History ---------------------------------------------------
@@ -786,6 +802,11 @@ public sealed class SessionStore : IDisposable
         };
     }
 
+    private static DateTime? ParseNullableUtc(string? value)
+        => string.IsNullOrEmpty(value)
+            ? null
+            : DateTime.Parse(value, null, System.Globalization.DateTimeStyles.RoundtripKind);
+
     private static Desktop ReadDesktop(SqliteDataReader reader)
     {
         return new Desktop
@@ -796,6 +817,7 @@ public sealed class SessionStore : IDisposable
             IsActive = reader.GetInt32(reader.GetOrdinal("is_active")) != 0,
             CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
             UpdatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("updated_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            DetachedAt = ParseNullableUtc(GetNullableString(reader, "detached_at")),
         };
     }
 
@@ -981,6 +1003,57 @@ public sealed class SessionStore : IDisposable
         // the old forget-on-missing behaviour for them rather than resurrecting stale tiles.
         (7, """
             ALTER TABLE desktop_pty_sessions ADD COLUMN daemon_instance_id TEXT;
+            """),
+
+        // The table had outgrown its name. It never held only PTY sessions — agent chats moved in
+        // at migration 6 — and the third tenant, widget panels, is not a session at all: it has no
+        // session id to key on, no command, and no daemon that owns it. It is a *binding* (which
+        // repository, on which host) that restore re-establishes.
+        //
+        // So the concept is renamed to what it always was: a desktop ATTACHMENT — something a
+        // desktop displays that restore must bring back. `attachment_id` replaces `session_id`
+        // because only some kinds have one, `command` becomes nullable for the same reason, and
+        // `payload_json` carries whatever a kind needs beyond the shared five.
+        //
+        // SQLite cannot relax NOT NULL or rename a primary key in place, so this is a rebuild.
+        // The copy is a straight column mapping — no JSON is constructed in SQL, which keeps the
+        // migration free of both a JSON1 dependency and any quoting hazard in `command`.
+        (8, """
+            CREATE TABLE desktop_attachments (
+                attachment_id TEXT PRIMARY KEY,
+                desktop_id TEXT NOT NULL REFERENCES desktops(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL DEFAULT 'pty',
+                owner_process_id TEXT,
+                command TEXT,
+                source_kind TEXT,
+                source_uri TEXT,
+                daemon_instance_id TEXT,
+                payload_json TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            INSERT INTO desktop_attachments
+                (attachment_id, desktop_id, kind, owner_process_id, command,
+                 source_kind, source_uri, daemon_instance_id, payload_json, created_at)
+            SELECT session_id, desktop_id, kind, owner_process_id, command,
+                   source_kind, source_uri, daemon_instance_id, NULL, created_at
+            FROM desktop_pty_sessions;
+
+            DROP TABLE desktop_pty_sessions;
+
+            CREATE INDEX idx_desktop_attachments_desktop ON desktop_attachments(desktop_id);
+            """),
+
+        // Detaching a desktop is not closing it. Closing a tab used to DELETE the desktop, which
+        // left its sessions running in the daemon with nothing left pointing at them — work you
+        // could neither see nor stop. A detached desktop keeps every row it had and simply stops
+        // being a tab, so it can be reattached; shutting one down is the separate, deliberate act
+        // that ends its work.
+        //
+        // A timestamp rather than a flag: the reconnect list wants to say how long ago, and
+        // "detached" is exactly "has a detach time".
+        (9, """
+            ALTER TABLE desktops ADD COLUMN detached_at TEXT;
             """),
     ];
 }

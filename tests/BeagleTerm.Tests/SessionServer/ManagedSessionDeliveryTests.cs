@@ -333,9 +333,22 @@ public class ManagedSessionDeliveryTests
             await PollAsync(() => string.Concat(DecodeOutputs(sink)).Count(c => c == ']') >= total, 8000);
 
             // Reconstruct the ordered index sequence delivered and assert 0,1,2,...,total-1.
-            var combined = string.Concat(DecodeOutputs(sink));
+            var outputs = DecodeOutputs(sink);
+            var combined = string.Concat(outputs);
             var indices = System.Text.RegularExpressions.Regex.Matches(combined, @"\[(\d+)\]")
                 .Select(m => int.Parse(m.Groups[1].Value)).ToList();
+            // Report the raw notifications, not just the concatenated indices. When this broke
+            // (a duplicated chunk spliced into the sequence) the concatenation could not say
+            // WHICH notification carried the duplicate — the attach-time screen paint, or a ring
+            // chunk the paint should have superseded — and those have opposite causes. Keeping
+            // the boundaries visible is the difference between a diagnosis and another guess.
+            if (!indices.SequenceEqual(Enumerable.Range(0, total)))
+            {
+                var head = string.Join("\n", outputs.Take(4)
+                    .Select((o, i) => $"  [{i}] {(o.Length > 120 ? o[..120] + "..." : o)}"));
+                Assert.Fail($"sequence broke; first {Math.Min(4, outputs.Count)} of {outputs.Count} " +
+                            $"output notifications:\n{head}\nindices: {string.Join(",", indices.Take(8))}");
+            }
             Assert.Equal(Enumerable.Range(0, total).ToList(), indices);
         }
         finally { session.Dispose(); }

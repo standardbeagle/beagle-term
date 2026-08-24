@@ -91,6 +91,9 @@
 
   /* === Non-color tokens (unchanged, not theme-dependent) === */
   --font-mono: 'Cascadia Code', 'Consolas', 'Monaco', 'Courier New', monospace;
+  /* Interface font. Defaults to the mono stack — see body below. Both are overwritten at runtime
+     by typographyStore from the stored preference. */
+  --font-ui: var(--font-mono);
   --font-size: 14px;
   --line-height: 1.5;
   --spacing-xs: 4px;
@@ -121,7 +124,10 @@ body {
 }
 
 body {
-  font-family: var(--font-mono);
+  /* Falls back to the mono stack so the app looks identical before any preference loads, and on
+     any surface that never sets a UI font. Components that REQUIRE monospace (terminal, command
+     input, code, diffs) set --font-mono explicitly rather than inheriting this. */
+  font-family: var(--font-ui, var(--font-mono));
   font-size: var(--font-size);
   line-height: var(--line-height);
   background-color: var(--bg-primary);

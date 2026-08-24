@@ -11,6 +11,7 @@ import {
   perfCommandComplete,
 } from '$lib/perf/perf';
 import { environmentStore } from '$lib/stores/environment.svelte';
+import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import type { OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
@@ -369,6 +370,39 @@ export function createExecutionActions(ctx: DesktopContext) {
     }));
   }
 
+  /**
+   * Spawn (or refresh) the widget panel for an object the backend marked as widget-renderable.
+   *
+   * The binding is taken from the object itself: `sessionId` is the session that produced it, and
+   * `RepoPath` is the working tree it describes at the moment it was produced. Neither is read from
+   * the active desktop or the session's *current* cwd — those move, and a panel that followed them
+   * would silently start reporting on a different repository under an unchanged title.
+   *
+   * So `git status`, `cd ../other`, `git status` yields two panels, not one that changed meaning.
+   */
+  function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData): void {
+    const kind = object.widget;
+    if (!kind) return;
+
+    const repoPath = object.properties?.RepoPath;
+    // Without a repo path there is nothing to pin the panel to, and pinning it to the session's
+    // live cwd is exactly the bug this avoids. Render it inline only.
+    if (typeof repoPath !== 'string' || repoPath.length === 0) return;
+
+    const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
+    if (!desktop) return;
+
+    widgetPanelStore.spawnOrRefresh(
+      desktop.id,
+      kind,
+      { sessionManagerId: sessionId, repoPath },
+      object.properties ?? {},
+      // The durable half of the binding: a session manager id is minted per connect, the process
+      // id is persisted by the layout, so restore re-derives the session from the process.
+      processId
+    );
+  }
+
   /** Subscribe to terminal:* message events. Returns unsub functions. */
   function subscribeTerminalEvents(): (() => void)[] {
     const unsubs: (() => void)[] = [];
@@ -656,6 +690,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         bufferOutput(processId, payload.executionId, [
           { type: 'object', data: payload.data }
         ]);
+        spawnWidgetPanel(payload.sessionId, processId, payload.data);
       })
     );
 

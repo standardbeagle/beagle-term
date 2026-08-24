@@ -25,9 +25,10 @@ public static class AcpAgentRegistry
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
             // `opencode acp` — https://opencode.ai/docs/acp/
+            // Matches AcpService.DefaultAgentCommand: this is what bare `/acp` launches.
             ["opencode"] = ["acp"],
 
-            // `gemini --experimental-acp` — matches AcpService.DefaultAgentCommand.
+            // `gemini --experimental-acp`
             ["gemini"] = ["--experimental-acp"],
             // `goose acp` — "Run Goose as an ACP agent server on stdio".
             ["goose"] = ["acp"],

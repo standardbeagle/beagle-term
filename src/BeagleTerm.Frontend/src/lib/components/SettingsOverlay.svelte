@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { settingsStore, type InputPosition, type PsbashrcMode } from '$lib/stores/settings.svelte';
+  import { THEMES } from '$lib/theme/theme.svelte';
+  import {
+    MONO_FONTS, UI_FONTS, isFontAvailable,
+    FONT_SIZE_MIN, FONT_SIZE_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX
+  } from '$lib/theme/typography';
 
   interface Props {
     onClose: () => void;
@@ -14,8 +19,26 @@
   type Category = { id: string; label: string; icon: string };
   const categories: Category[] = [
     { id: 'general', label: 'General', icon: '⚙' },
+    { id: 'appearance', label: 'Appearance', icon: '◐' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
   ];
+
+  // Probed once per open rather than per render: document.fonts.check is cheap but not free, and
+  // the installed font set does not change while a settings pane is on screen.
+  const monoFonts = MONO_FONTS.map((f) => ({ ...f, available: isFontAvailable(f.probe) }));
+  const uiFonts = UI_FONTS.map((f) => ({ ...f, available: isFontAvailable(f.probe) }));
+
+  const typography = $derived(settingsStore.typography);
+
+  /**
+   * Match the stored stack back to a listed choice. Stacks are compared, not families: two
+   * entries can name the same probe font (Segoe UI appears as both "System UI" and "Segoe UI")
+   * and only the full stack distinguishes them. No match means the user typed a custom stack,
+   * which the free-text field then shows.
+   */
+  function selectedFontId(stack: string, choices: { id: string; stack: string }[]): string {
+    return choices.find((c) => c.stack === stack)?.id ?? 'custom';
+  }
   let active = $state('general');
 
   onMount(() => {
@@ -81,6 +104,150 @@
                 onclick={() => setInputPosition('bottom')}
               >Bottom</button>
             </div>
+          </section>
+        {:else if active === 'appearance'}
+          <section class="field">
+            <div class="field-label">Colour scheme</div>
+            <div class="field-desc">
+              <strong>System</strong> follows the OS and keeps following it. Choosing a theme pins
+              it, so it stays put when the OS switches.
+            </div>
+            <div class="segmented">
+              <button
+                type="button"
+                class:selected={settingsStore.appearanceMode === 'system'}
+                onclick={() => settingsStore.setAppearanceMode('system')}
+              >System</button>
+              {#each THEMES as theme (theme.id)}
+                <button
+                  type="button"
+                  class:selected={settingsStore.appearanceMode === theme.id}
+                  onclick={() => settingsStore.setAppearanceMode(theme.id)}
+                >{theme.label}</button>
+              {/each}
+            </div>
+          </section>
+
+          <section class="field">
+            <div class="field-label">Terminal font</div>
+            <div class="field-desc">
+              Used for the terminal, the command input, code and diffs. Must be monospaced —
+              a proportional font here misaligns the caret and the column arithmetic, not just
+              the look.
+            </div>
+            <select
+              class="field-select"
+              value={selectedFontId(typography.monoFamily, monoFonts)}
+              onchange={(e) => {
+                const choice = monoFonts.find((f) => f.id === (e.currentTarget as HTMLSelectElement).value);
+                if (choice) settingsStore.setTypography({ monoFamily: choice.stack });
+              }}
+            >
+              {#each monoFonts as font (font.id)}
+                <option value={font.id}>{font.label}{font.available ? '' : ' (not installed)'}</option>
+              {/each}
+              {#if selectedFontId(typography.monoFamily, monoFonts) === 'custom'}
+                <option value="custom">Custom</option>
+              {/if}
+            </select>
+            <label class="field-inline">
+              <span>Custom stack</span>
+              <input
+                type="text"
+                class="field-input"
+                value={typography.monoFamily}
+                placeholder="'My Font', Consolas, monospace"
+                onchange={(e) => settingsStore.setTypography({
+                  monoFamily: (e.currentTarget as HTMLInputElement).value.trim() || typography.monoFamily
+                })}
+              />
+            </label>
+          </section>
+
+          <section class="field">
+            <div class="field-label">Interface font</div>
+            <div class="field-desc">Menus, labels and panels. No monospace requirement here.</div>
+            <select
+              class="field-select"
+              value={selectedFontId(typography.uiFamily, uiFonts)}
+              onchange={(e) => {
+                const choice = uiFonts.find((f) => f.id === (e.currentTarget as HTMLSelectElement).value);
+                if (choice) settingsStore.setTypography({ uiFamily: choice.stack });
+              }}
+            >
+              {#each uiFonts as font (font.id)}
+                <option value={font.id}>{font.label}{font.available ? '' : ' (not installed)'}</option>
+              {/each}
+              {#if selectedFontId(typography.uiFamily, uiFonts) === 'custom'}
+                <option value="custom">Custom</option>
+              {/if}
+            </select>
+          </section>
+
+          <section class="field">
+            <div class="field-label">Sizes</div>
+            <div class="field-desc">
+              The terminal is sized separately from the interface, so a dense terminal can sit
+              beside readable chrome.
+            </div>
+
+            <label class="field-inline">
+              <span>Interface</span>
+              <input
+                type="range"
+                min={FONT_SIZE_MIN}
+                max={FONT_SIZE_MAX}
+                value={typography.uiSize}
+                oninput={(e) => settingsStore.setTypography({
+                  uiSize: Number((e.currentTarget as HTMLInputElement).value)
+                })}
+              />
+              <output>{typography.uiSize}px</output>
+            </label>
+
+            <label class="field-inline">
+              <span>Terminal</span>
+              <input
+                type="range"
+                min={FONT_SIZE_MIN}
+                max={FONT_SIZE_MAX}
+                value={typography.terminalSize}
+                oninput={(e) => settingsStore.setTypography({
+                  terminalSize: Number((e.currentTarget as HTMLInputElement).value)
+                })}
+              />
+              <output>{typography.terminalSize}px</output>
+            </label>
+
+            <label class="field-inline">
+              <span>Line height</span>
+              <input
+                type="range"
+                min={LINE_HEIGHT_MIN}
+                max={LINE_HEIGHT_MAX}
+                step="0.05"
+                value={typography.terminalLineHeight}
+                oninput={(e) => settingsStore.setTypography({
+                  terminalLineHeight: Number((e.currentTarget as HTMLInputElement).value)
+                })}
+              />
+              <output>{typography.terminalLineHeight.toFixed(2)}</output>
+            </label>
+          </section>
+
+          <section class="field">
+            <div class="field-label">Preview</div>
+            <div class="font-preview">
+              <div class="preview-ui">Interface text — settings, panels and menus</div>
+              <!-- Braces are HTML entities: bare {} is a Svelte expression, not literal text.
+                   The sample is chosen to expose the things that actually differ between coding
+                   fonts — l/I/1 and O/0 confusion, and whether ligatures fire on => and !==. -->
+              <pre class="preview-mono">illOl1 0O &#123;&#125;[]() =&gt;= !== &lt;-&gt;
+ M src/BeagleTerm.Frontend/src/lib/theme/typography.ts</pre>
+            </div>
+            <button type="button" class="reset-btn" onclick={() => settingsStore.resetAppearance()}>
+              Reset appearance to defaults
+            </button>
           </section>
         {:else if active === 'shell'}
           <section class="field">
@@ -257,6 +424,77 @@
 
   .field {
     margin-bottom: 28px;
+  }
+
+  .field-select,
+  .field-input {
+    background-color: var(--surface-base);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: var(--border-radius);
+    padding: 6px 8px;
+    font-size: 0.95em;
+    min-width: 16rem;
+  }
+
+  .field-inline {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    margin-top: var(--spacing-sm);
+  }
+
+  .field-inline > span {
+    min-width: 7rem;
+    color: var(--text-muted);
+    font-size: 0.9em;
+  }
+
+  .field-inline output {
+    min-width: 3.5rem;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+  }
+
+  /* The preview reads the same tokens the rest of the app does, so it cannot drift from the
+     real thing — it IS the real thing, rendered small. */
+  .font-preview {
+    border: 1px solid var(--border);
+    border-radius: var(--border-radius);
+    padding: var(--spacing-sm);
+    background-color: var(--surface-base);
+  }
+
+  .preview-ui {
+    font-family: var(--font-ui, inherit);
+    font-size: var(--font-size);
+    color: var(--text-primary);
+    margin-bottom: var(--spacing-sm);
+  }
+
+  .preview-mono {
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    color: var(--text-primary);
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-x: auto;
+  }
+
+  .reset-btn {
+    margin-top: var(--spacing-sm);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: var(--border-radius);
+    color: var(--text-muted);
+    padding: 6px 10px;
+    cursor: pointer;
+  }
+
+  .reset-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
   }
 
   .field-label {

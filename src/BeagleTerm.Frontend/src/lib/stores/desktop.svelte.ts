@@ -20,11 +20,13 @@ import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop'
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
-  type RecordedAgentSession, type TabState } from './desktop-shared';
+  type RecordedAgentSession, type RecordedPtySession, type DesktopAttachmentWire,
+  type DetachedDesktop, type TabState } from './desktop-shared';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
 import { createHistoryStore } from './history-store.svelte';
+import { widgetPanelStore } from './widget-panels.svelte';
 
 const MAX_OUTPUTS = 10000;
 
@@ -45,6 +47,8 @@ let pendingAgentRestores = $state<Map<string, PendingAgentRestore>>(new Map());
 function createDesktopStore() {
   let desktops = $state<Desktop[]>([]);
   let activeDesktopId = $state<string | null>(null);
+  // Desktops that are detached rather than closed: still there, still running, just not tabs.
+  let detachedDesktops = $state<DetachedDesktop[]>([]);
 
   const activeDesktop = $derived(
     activeDesktopId ? desktops.find((d) => d.id === activeDesktopId) : undefined
@@ -241,6 +245,8 @@ function createDesktopStore() {
     getActiveDesktopId: () => activeDesktopId,
     setActiveDesktopId: (v) => { activeDesktopId = v; },
     getActiveDesktop: () => activeDesktop,
+    getDetachedDesktops: () => detachedDesktops,
+    setDetachedDesktops: (v) => { detachedDesktops = v; },
     updateDesktop,
     updateProcess,
     removeProcess,
@@ -318,6 +324,37 @@ function createDesktopStore() {
    * Dead/non-restorable processes (PTYs, exited) are filtered out AND removed from
    * the backend so its persisted membership converges to what we render.
    */
+  /**
+   * Ends everything a desktop is running, then forgets it. The irreversible counterpart to
+   * detaching.
+   *
+   * <p>Driven from here rather than the backend because halting needs live session ids, and the
+   * layout only persists process ids — it knows a desktop HAD a PowerShell process, not which
+   * session manager is currently behind it.</p>
+   *
+   * <p>A detached desktop can be shut down too, which is the point of the reconnect list: its
+   * processes are not loaded in this window, so there is nothing local to stop and the recorded
+   * rows go with the desktop. Its sessions are then reaped by the daemon as unowned.</p>
+   */
+  function shutdownDesktop(id: string) {
+    const desktop = desktops.find((d) => d.id === id);
+
+    if (desktop) {
+      // Order matters: stop the work before the layout forgets which work it was.
+      for (const process of desktop.processes) {
+        if (process.sessionId) send('closeSession', { sessionId: process.sessionId });
+        // Disconnecting the session manager is what actually ends the runspace and everything
+        // running under it; closing the session alone leaves the manager holding it.
+        if (process.sessionManagerId) {
+          send('sm:disconnect', { sessionManagerId: process.sessionManagerId });
+        }
+      }
+      widgetPanelStore.closeDesktop(id);
+    }
+
+    core.forgetDesktop(id);
+  }
+
   function renderRestoredLayout(restorePayload: { desktops: any[] }) {
     if (!restorePayload.desktops || restorePayload.desktops.length === 0) return;
 
@@ -326,11 +363,26 @@ function createDesktopStore() {
     const droppedProcessIds: string[] = [];
     let activeId: string | null = null;
 
-    const uniqueDesktops = restorePayload.desktops.filter((d: any) => {
+    const allDesktops = restorePayload.desktops.filter((d: any) => {
       if (seenDesktopIds.has(d.id)) return false;
       seenDesktopIds.add(d.id);
       return true;
     });
+
+    // Detached desktops are still returned by the layout — they keep every process, attachment
+    // and layout row they had — but they are not tabs. They are the reconnect list, and their
+    // sessions go on running in the daemon until someone shuts them down.
+    const uniqueDesktops = allDesktops.filter((d: any) => !d.detachedAt);
+    ctx.setDetachedDesktops(
+      allDesktops
+        .filter((d: any) => !!d.detachedAt)
+        .map((d: any) => ({
+          id: d.id,
+          name: d.name,
+          detachedAt: d.detachedAt as string,
+          processCount: Array.isArray(d.processes) ? d.processes.length : 0
+        }))
+    );
 
     // flushSync: renderRestoredLayout runs inside the `desktop:restored` WS handler, so the
     // restored layout + active-desktop selection must paint now rather than on next interaction.
@@ -393,29 +445,50 @@ function createDesktopStore() {
     for (const id of droppedProcessIds) send('desktop:removeProcess', { processId: id });
 
     // Inline PTY sessions the backend recorded for each desktop, keyed by desktop id.
-    const recordedPtys = new Map<
-      string,
-      Array<{
-        sessionId: string;
-        command: string;
-        ownerProcessId?: string | null;
-        daemonInstanceId?: string | null;
-      }>
-    >();
-    for (const d of uniqueDesktops) {
-      if (Array.isArray(d.ptySessions) && d.ptySessions.length > 0) {
-        recordedPtys.set(d.id, d.ptySessions);
-      }
-    }
-
-    // Agent chats (/acp) the backend recorded, same linkage. Held until the desktop's session
-    // manager resolves below, because reattaching needs the host the agent runs on — the chat
-    // has to be reopened against the same session it was started in, not the default one.
+    // The backend returns ONE attachment list per desktop, discriminated by kind. Partitioning it
+    // happens here, once, because each kind is brought back a different way: a PTY is reattached
+    // in the process id-space, an agent chat through acp:attach, a widget panel by re-binding it
+    // to whatever session its owning process ends up with. That dispatch is restore's job — the
+    // renderer never sees a kind.
+    const recordedPtys = new Map<string, RecordedPtySession[]>();
     const recordedAgents = new Map<string, RecordedAgentSession[]>();
+
     for (const d of uniqueDesktops) {
-      if (Array.isArray(d.agentSessions) && d.agentSessions.length > 0) {
-        recordedAgents.set(d.id, d.agentSessions);
-      }
+      const attachments: DesktopAttachmentWire[] = Array.isArray(d.attachments) ? d.attachments : [];
+      if (attachments.length === 0) continue;
+
+      const ptys = attachments
+        .filter((a) => (a.kind ?? 'pty') === 'pty')
+        .map((a) => ({
+          sessionId: a.id,
+          command: a.command ?? '',
+          ownerProcessId: a.ownerProcessId,
+          daemonInstanceId: a.daemonInstanceId
+        }));
+      if (ptys.length > 0) recordedPtys.set(d.id, ptys);
+
+      // Held until the desktop's session manager resolves below, because reattaching needs the
+      // host the agent runs on — the chat has to be reopened against the same session it was
+      // started in, not the default one.
+      const agents = attachments
+        .filter((a) => a.kind === 'acp' || a.kind === 'copilot')
+        .map((a) => ({
+          sessionId: a.id,
+          kind: a.kind,
+          command: a.command ?? '',
+          ownerProcessId: a.ownerProcessId,
+          daemonInstanceId: a.daemonInstanceId
+        })) as RecordedAgentSession[];
+      if (agents.length > 0) recordedAgents.set(d.id, agents);
+
+      // Widget panels need no liveness check — a binding cannot be "gone", only unresolvable —
+      // so they are restored immediately. Panels whose owning process has not reconnected yet
+      // come back frozen and are adopted by bindSession once it does.
+      widgetPanelStore.restore(d.id, attachments, (ownerProcessId) =>
+        ownerProcessId
+          ? desktops.flatMap((x) => x.processes).find((x) => x.id === ownerProcessId)?.sessionManagerId
+          : undefined
+      );
     }
 
     for (const desktop of desktops) {
@@ -439,6 +512,9 @@ function createDesktopStore() {
 
         if (existingSmId) {
           ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: existingSmId }));
+          // A widget panel restored against this process was created frozen if its session was
+          // not up yet. Now it is, so re-point and thaw it.
+          widgetPanelStore.bindSession(desktop.id, p.id, existingSmId);
           if (isRemote) {
             send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: existingSmId });
           } else {
@@ -459,6 +535,7 @@ function createDesktopStore() {
           const sessionKey = isRemote ? undefined : p.id;
           sessionManagerStore.createSessionManager(smKind, smUri, undefined, sessionKey).then((result) => {
             ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: result.sessionManagerId }));
+            widgetPanelStore.bindSession(desktop.id, p.id, result.sessionManagerId);
             if (isRemote) {
               send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
             } else {
@@ -555,7 +632,7 @@ function createDesktopStore() {
 
   /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */
   function forgetAgentSession(sessionId: string) {
-    send('desktop:forgetAgentSession', { sessionId });
+    send('desktop:forgetAttachment', { id: sessionId });
   }
 
   // --- Inline PTY reattach across reloads ---
@@ -589,9 +666,10 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(ownerSmId)?.daemonInstanceId
       : undefined;
 
-    send('desktop:recordPtySession', {
+    send('desktop:recordAttachment', {
       desktopId,
-      sessionId,
+      id: sessionId,
+      kind: 'pty',
       ownerProcessId: processId,
       command: execution?.command ?? '',
       sourceKind: owner?.source?.kind,
@@ -602,7 +680,7 @@ function createDesktopStore() {
 
   /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */
   function forgetInlinePtySession(sessionId: string) {
-    send('desktop:forgetPtySession', { sessionId });
+    send('desktop:forgetAttachment', { id: sessionId });
   }
 
   /**
@@ -1200,7 +1278,13 @@ function createDesktopStore() {
     cleanup,
     persistDesktops: core.persistDesktops,
     createDesktop: core.createDesktop,
+    /** Detaches: the tab closes, the work keeps running, the desktop joins the reconnect list. */
     closeDesktop: core.closeDesktop,
+    reattachDesktop: core.reattachDesktop,
+    shutdownDesktop,
+    get detachedDesktops() {
+      return detachedDesktops;
+    },
     setActiveDesktop: core.setActiveDesktop,
     cycleDesktop: core.cycleDesktop,
     setActiveDesktopByIndex: core.setActiveDesktopByIndex,

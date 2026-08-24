@@ -70,22 +70,77 @@ export function createDesktopCore(ctx: DesktopContext) {
     return desktop.id;
   }
 
+  /**
+   * Closing a desktop DETACHES it: the tab goes away, everything else stays. Its processes,
+   * attachments and layout are kept, its sessions go on running in the daemon, and it moves to
+   * the reconnect list so it can be brought back.
+   *
+   * This used to delete the desktop, which left its sessions running with nothing pointing at
+   * them — work you could neither see nor stop. Ending work is `shutdownDesktop`.
+   */
   function closeDesktop(id: string) {
     const desktops = ctx.getDesktops();
     const idx = desktops.findIndex((d) => d.id === id);
     if (idx === -1) return;
+    const detaching = desktops[idx];
 
     flushSync(() => {
-      let updated = desktops.filter((d) => d.id !== id);
+      const updated = desktops.filter((d) => d.id !== id);
       if (ctx.getActiveDesktopId() === id && updated.length > 0) {
         const newIdx = Math.min(idx, updated.length - 1);
         ctx.setActiveDesktopId(updated[newIdx].id);
         send('desktop:setActive', { id: updated[newIdx].id });
       }
       ctx.setDesktops(updated);
+      // Optimistic, like every other layout mutation here: the desktop:layout broadcast
+      // reconciles it. Without this the tab vanishes and nothing appears to have become of it.
+      ctx.setDetachedDesktops([
+        ...(ctx.getDetachedDesktops().some((d) => d.id === id) ? ctx.getDetachedDesktops() : [
+          ...ctx.getDetachedDesktops(),
+          {
+            id,
+            name: detaching.name,
+            detachedAt: new Date().toISOString(),
+            processCount: detaching.processes.length
+          }
+        ])
+      ]);
     });
 
     send('desktop:close', { id });
+  }
+
+  /** Brings a detached desktop back as a tab. The layout broadcast supplies its contents. */
+  function reattachDesktop(id: string) {
+    if (!ctx.getDetachedDesktops().some((d) => d.id === id)) return;
+    flushSync(() => {
+      ctx.setDetachedDesktops(ctx.getDetachedDesktops().filter((d) => d.id !== id));
+    });
+    send('desktop:reattach', { id });
+  }
+
+  /**
+   * Forgets a desktop for good. The CALLER halts its work first — this only removes it, because
+   * the store does not own the session ids that stopping requires. See `desktopStore.shutdownDesktop`.
+   */
+  function forgetDesktop(id: string) {
+    const desktops = ctx.getDesktops();
+    const idx = desktops.findIndex((d) => d.id === id);
+
+    flushSync(() => {
+      if (idx !== -1) {
+        const updated = desktops.filter((d) => d.id !== id);
+        if (ctx.getActiveDesktopId() === id && updated.length > 0) {
+          const newIdx = Math.min(idx, updated.length - 1);
+          ctx.setActiveDesktopId(updated[newIdx].id);
+          send('desktop:setActive', { id: updated[newIdx].id });
+        }
+        ctx.setDesktops(updated);
+      }
+      ctx.setDetachedDesktops(ctx.getDetachedDesktops().filter((d) => d.id !== id));
+    });
+
+    send('desktop:shutdown', { id });
   }
 
   function setActiveDesktop(id: string) {
@@ -185,6 +240,8 @@ export function createDesktopCore(ctx: DesktopContext) {
     persistDesktops,
     createDesktop,
     closeDesktop,
+    reattachDesktop,
+    forgetDesktop,
     setActiveDesktop,
     cycleDesktop,
     setActiveDesktopByIndex,

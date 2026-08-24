@@ -5,6 +5,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
+  import { attentionStore } from '$lib/stores/attention.svelte';
   import { send, on } from '$lib/stores/messages';
   import DesktopCard from './DesktopCard.svelte';
   import ContextMenu from './ContextMenu.svelte';
@@ -40,6 +41,41 @@
   let dragFromIndex = $state<number | null>(null);
   let dropTargetIndex = $state<number | null>(null);
   let dropPosition = $state<'above' | 'below' | null>(null);
+
+  // --- Detached desktops (the reconnect list) ------------------------------
+
+  const detached = $derived(desktopStore.detachedDesktops);
+  let detachedExpanded = $state(true);
+
+  /**
+   * How long ago a desktop was detached, at the coarsest useful precision. The list is scanned,
+   * not read: "2h ago" answers "is this the one I closed earlier" and a timestamp does not.
+   */
+  function describeAge(iso: string): string {
+    const then = Date.parse(iso);
+    if (Number.isNaN(then)) return 'unknown';
+    const minutes = Math.max(0, Math.round((Date.now() - then) / 60000));
+    if (minutes < 1) return 'just now';
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours}h ago`;
+    return `${Math.round(hours / 24)}d ago`;
+  }
+
+  /**
+   * Shutting down ends work that is still running and cannot be undone, so it asks first — and
+   * says how much is at stake, because "3 processes" is the difference between a stray shell and
+   * an afternoon of work.
+   */
+  function confirmShutdown(id: string, name: string, processCount: number) {
+    const running = processCount === 1 ? '1 process' : `${processCount} processes`;
+    const detail = processCount > 0
+      ? `\n\nThis ends ${running} still running on it. It cannot be undone.`
+      : '\n\nThis cannot be undone.';
+    if (!confirm(`Shut down "${name}"?${detail}`)) return;
+    desktopStore.shutdownDesktop(id);
+  }
+
 
   function handleCardDragStart(e: DragEvent, index: number) {
     dragFromIndex = index;
@@ -341,6 +377,7 @@
         {@const desktopHasError = desktopStore.hasDesktopError(desktop.id)}
         {@const sourceKind = desktopStore.getDesktopSourceKind(desktop.id)}
         {@const unreadCount = desktopStore.getDesktopUnreadCount(desktop.id)}
+        {@const needsInput = attentionStore.isWaiting(desktop.id)}
         {@const connInfo = getDesktopConnectionInfo(desktop)}
         {@const fgProc = isActive ? desktop.processes.find(p => p.id === desktop.foregroundProcessId) : null}
         {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
@@ -352,6 +389,7 @@
           {collapsed}
           {executing}
           hasError={desktopHasError}
+          {needsInput}
           {unreadCount}
           {sourceKind}
           canClose={desktopStore.desktops.length > 1}
@@ -367,7 +405,7 @@
               ) || undefined
             : undefined}
           renameRequested={renamingDesktopId === desktop.id}
-          onActivate={() => desktopStore.setActiveDesktop(desktop.id)}
+          onActivate={() => { desktopStore.setActiveDesktop(desktop.id); attentionStore.clearDesktop(desktop.id); }}
           onClose={() => desktopStore.closeDesktop(desktop.id)}
           onRename={(newName) => desktopStore.renameDesktop(desktop.id, newName)}
           onRenameHandled={() => { renamingDesktopId = null; }}
@@ -381,8 +419,64 @@
           onDragEnd={handleCardDragEnd}
         />
       {/each}
+
+      <!--
+        Detached desktops. Closing a tab does not end its work — the sessions go on running in
+        the daemon — so they have to be reachable, or that work is stranded where it can be
+        neither seen nor stopped. Reattach brings one back with everything it had; shut down is
+        the deliberate act that ends it.
+      -->
+      {#if detached.length > 0 && !collapsed}
+        <div class="detached-section">
+          <button
+            type="button"
+            class="detached-header"
+            aria-expanded={detachedExpanded}
+            onclick={() => (detachedExpanded = !detachedExpanded)}
+          >
+            <span class="detached-caret">{detachedExpanded ? '▾' : '▸'}</span>
+            <span>Detached</span>
+            <span class="detached-count">{detached.length}</span>
+          </button>
+
+          {#if detachedExpanded}
+            <ul class="detached-list">
+              {#each detached as d (d.id)}
+                <li class="detached-item">
+                  <button
+                    type="button"
+                    class="detached-name"
+                    title={`Reattach ${d.name}`}
+                    onclick={() => desktopStore.reattachDesktop(d.id)}
+                  >
+                    <span class="detached-title">{d.name}</span>
+                    <span class="detached-meta">
+                      {d.processCount} {d.processCount === 1 ? 'process' : 'processes'} · {describeAge(d.detachedAt)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="detached-action"
+                    title={`Reattach ${d.name}`}
+                    aria-label={`Reattach ${d.name}`}
+                    onclick={() => desktopStore.reattachDesktop(d.id)}
+                  >⟳</button>
+                  <button
+                    type="button"
+                    class="detached-action shutdown"
+                    title={`Shut down ${d.name} — ends everything still running on it`}
+                    aria-label={`Shut down ${d.name}`}
+                    onclick={() => confirmShutdown(d.id, d.name, d.processCount)}
+                  >⏻</button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
+      {/if}
     </div>
     <div class="sidebar-footer">
+
       <button
         type="button"
         class="sidebar-btn collapse-btn"
@@ -537,5 +631,110 @@
 
   .resizing .resize-handle {
     background-color: var(--accent-blue);
+  }
+
+  /* --- Detached desktops (the reconnect list) ---------------------------- */
+
+  .detached-section {
+    margin-top: 10px;
+    border-top: 1px solid var(--border-color, #333);
+    padding-top: 6px;
+  }
+
+  .detached-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    background: none;
+    border: none;
+    padding: 4px 8px;
+    cursor: pointer;
+    color: var(--text-muted, #999);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .detached-header:hover {
+    color: var(--text-primary, #eee);
+  }
+
+  .detached-caret {
+    font-size: 0.6rem;
+  }
+
+  .detached-count {
+    margin-left: auto;
+    opacity: 0.8;
+  }
+
+  .detached-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .detached-item {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 4px 2px 8px;
+    border-radius: 4px;
+  }
+
+  .detached-item:hover {
+    background: var(--bg-hover, #2a2a2a);
+  }
+
+  /* A detached desktop is deliberately quieter than a tab: it is still there, but it is not
+     where you are. */
+  .detached-name {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: none;
+    padding: 3px 2px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--text-secondary, #bbb);
+  }
+
+  .detached-title {
+    font-size: 0.82rem;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .detached-meta {
+    font-size: 0.68rem;
+    color: var(--text-muted, #888);
+  }
+
+  .detached-action {
+    background: none;
+    border: none;
+    color: var(--text-muted, #999);
+    cursor: pointer;
+    padding: 2px 5px;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+
+  .detached-action:hover {
+    background: var(--bg-active, #383838);
+    color: var(--intent-success, #6cc96c);
+  }
+
+  .detached-action.shutdown:hover {
+    color: var(--intent-error, #e06c6c);
   }
 </style>

@@ -204,12 +204,48 @@ public class LayoutHandlerTests : IDisposable
         Assert.Equal("Renamed", _layout.GetLayout().Desktops[0].Name);
     }
 
+    /// <summary>
+    /// Closing a tab DETACHES it. It used to delete the desktop, which left its sessions running
+    /// in the daemon with nothing pointing at them — work you could neither see nor stop.
+    /// </summary>
     [Fact]
-    public async Task Close_RemovesDesktop()
+    public async Task Close_DetachesRatherThanDeleting()
     {
         var first = _layout.GetLayout().Desktops[0].Id;
         var second = _layout.CreateDesktop("B");
+
         await Invoke("desktop:close", $$"""{ "id": "{{second}}" }""");
+
+        var layout = _layout.GetLayout();
+        // Still there, and still holding everything it had — just not a tab.
+        var detached = Assert.Single(layout.Desktops, d => d.Id == second);
+        Assert.NotNull(detached.DetachedAt);
+        Assert.Single(layout.Desktops, d => d.DetachedAt is null);
+        Assert.Equal(first, layout.ActiveDesktopId);
+    }
+
+    [Fact]
+    public async Task Reattach_BringsADetachedDesktopBack()
+    {
+        _layout.GetLayout();
+        var second = _layout.CreateDesktop("B");
+        await Invoke("desktop:close", $$"""{ "id": "{{second}}" }""");
+
+        await Invoke("desktop:reattach", $$"""{ "id": "{{second}}" }""");
+
+        var layout = _layout.GetLayout();
+        Assert.Null(Assert.Single(layout.Desktops, d => d.Id == second).DetachedAt);
+        Assert.Equal(second, layout.ActiveDesktopId);
+    }
+
+    [Fact]
+    public async Task Shutdown_RemovesTheDesktop()
+    {
+        var first = _layout.GetLayout().Desktops[0].Id;
+        var second = _layout.CreateDesktop("B");
+
+        await Invoke("desktop:shutdown", $$"""{ "id": "{{second}}" }""");
+
         var layout = _layout.GetLayout();
         Assert.Single(layout.Desktops);
         Assert.Equal(first, layout.Desktops[0].Id);

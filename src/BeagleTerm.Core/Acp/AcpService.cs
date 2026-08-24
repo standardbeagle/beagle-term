@@ -16,7 +16,12 @@ namespace BeagleTerm.Acp;
 public sealed class AcpService : IAsyncDisposable
 {
     /// <summary>Default agent command when neither the request nor BEAGLE_ACP_COMMAND overrides it.</summary>
-    public const string DefaultAgentCommand = "gemini --experimental-acp";
+    /// <summary>
+    /// What bare <c>/acp</c> launches. Named WITHOUT activation arguments so the flags come from
+    /// <see cref="AcpAgentRegistry"/> — one place decides how a given CLI is put into ACP mode,
+    /// and the default cannot drift from what <c>/acp opencode</c> does.
+    /// </summary>
+    public const string DefaultAgentCommand = "opencode";
 
     private readonly ConcurrentDictionary<string, AcpSession> _sessions = new();
     private readonly Action<string>? _logger;

@@ -22,11 +22,19 @@ public sealed class MessageRouter : IDisposable
     private readonly SessionManager _sessionManager;
     private readonly ConcurrentDictionary<string, string> _backgroundedExecutions = new();
     private readonly SessionTransportRegistry _sessionTransportRegistry;
+    private readonly WindowAttention? _attention;
     private bool _disposed;
 
-    public MessageRouter(IMessageTransport transport, SessionManager sessionManager)
+    /// <param name="attention">
+    /// OS-level attention signalling (taskbar flash + tray notification). Optional so a router
+    /// built without a window — tests, and any non-Photino host — still works; the handler is
+    /// simply not registered and the frontend's attention messages fall through harmlessly.
+    /// </param>
+    public MessageRouter(IMessageTransport transport, SessionManager sessionManager,
+        WindowAttention? attention = null)
     {
         _sessionManager = sessionManager;
+        _attention = attention;
         _dispatcher = new MessageDispatcher(transport);
         _services = new ServiceContainer(sessionManager);
 
@@ -136,7 +144,7 @@ public sealed class MessageRouter : IDisposable
                 _processHandler.WireIfNeeded(bridge);
             });
 
-        IMessageHandler[] domainHandlers =
+        IMessageHandler?[] domainHandlers =
         [
             _smHandler,
             _processHandler,
@@ -196,6 +204,9 @@ public sealed class MessageRouter : IDisposable
 
             new NotificationHandler(_dispatcher.Sender, _services.NotificationService),
 
+            // Null when the router has no window (tests / non-Photino hosts); filtered out below.
+            _attention is not null ? new AttentionMessageHandler(_attention) : null,
+
             new WatchRuleHandler(_dispatcher.Sender, _services.NotificationService),
 
             new PipeRouteHandler(_dispatcher.Sender, _services.NotificationService),
@@ -216,7 +227,7 @@ public sealed class MessageRouter : IDisposable
         ];
 
         foreach (var handler in domainHandlers)
-            handler.Register(_dispatcher.RegisterHandler);
+            handler?.Register(_dispatcher.RegisterHandler);
 
         _dispatcher.SetFallbackHandler((type, payload) =>
         {

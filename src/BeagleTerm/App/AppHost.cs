@@ -9,6 +9,7 @@ public sealed class AppHost : IDisposable
     private readonly PhotinoWindow _window;
     private readonly PhotinoTransport _transport;
     private readonly MessageRouter _router;
+    private readonly WindowAttention _attention;
     private readonly SessionManager _sessionManager;
     private bool _disposed;
 
@@ -38,7 +39,16 @@ public sealed class AppHost : IDisposable
         }
 
         _transport = new PhotinoTransport(_window);
-        _router = new MessageRouter(_transport, _sessionManager);
+
+        // OS-level attention signalling. Focus is tracked here because the host is the only
+        // place that knows it: a permission prompt raised while the user is in another app has
+        // to reach them outside the window, and one raised while they are already looking must
+        // not toast at them.
+        _attention = new WindowAttention(_window);
+        _window.WindowFocusIn += (_, _) => _attention.NoteFocused();
+        _window.WindowFocusOut += (_, _) => _attention.WindowFocused = false;
+
+        _router = new MessageRouter(_transport, _sessionManager, _attention);
 
         if (!string.IsNullOrEmpty(devUrl))
         {

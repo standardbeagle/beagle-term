@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { renderMarkdown, handleMarkdownClick } from '$lib/utils/markdown';
+  import { attentionStore } from '$lib/stores/attention.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import StateRing from '$lib/components/StateRing.svelte';
+  import {
+    resolveActivityState, demandsAttention, ACTIVITY_STATE_LABEL
+  } from '$lib/utils/activity-state';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import type { Snippet } from 'svelte';
 
@@ -34,6 +40,17 @@
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
+    /**
+     * Desktop this chat belongs to. Required for the attention indicators — the tab that flashes
+     * is a desktop, so a chat that does not know its desktop cannot ask for attention.
+     */
+    desktopId?: string;
+    /**
+     * Provider-specific "blocked on the user" state that the shared session cannot express:
+     * an ACP permission prompt. Copilot's input requests are read from
+     * `session.pendingInputRequest` directly, so Copilot does not pass this.
+     */
+    needsInput?: boolean;
     /** Extra content in header-left (model selector). */
     headerExtra?: Snippet;
     /** Extra content in header-right before background/close buttons (abort button). */
@@ -58,6 +75,7 @@
   let {
     session, provider, onSetup, onSendMessage, onAbortRequest,
     inputEnabledDuringProcessing = false, processingPlaceholder,
+    desktopId, needsInput = false,
     onClose, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays,
     slashCommands = []
@@ -92,6 +110,56 @@
   // alone cannot keep it in sync.
   $effect(() => {
     session.updateStatus(session.status, lastResponse);
+  });
+
+
+  /**
+   * Panel state, shown as a ring and escalated to the desktop tab when it needs the user.
+   *
+   * Lives HERE rather than in each provider because /acp, /claude and /copilot are three
+   * protocols behind one shell and one set of user-visible states. The shared session already
+   * carries what the states are made of — connectedness, whether a turn is in flight, the
+   * activity clock, and Copilot's outstanding input request — so a provider only declares the
+   * one thing the session cannot express: its own blocking prompt.
+   */
+  const blockedOnUser = $derived(needsInput || session.pendingInputRequest != null);
+
+  // Ticks only while a turn is in flight and producing, so an idle or blocked chat costs nothing.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!session.isProcessing || blockedOnUser) return;
+    const id = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(id);
+  });
+
+  const panelState = $derived(resolveActivityState({
+    connected: session.isConnected,
+    busy: session.isProcessing,
+    blockedOnUser,
+    lastActivityAt: session.lastActivityAt,
+    now
+  }));
+
+  /**
+   * Escalate to the desktop tab (and the OS) when the agent has stopped and cannot continue
+   * without the user. `idleAwaitsUser` is true because an idle AGENT is waiting for your next
+   * prompt — the turn ended and the ball is in your court — which is exactly as invisible from
+   * another tab as an unanswered permission prompt.
+   */
+  $effect(() => {
+    if (!desktopId) return;
+    const source = `chat:${session.sessionId ?? provider.title}`;
+
+    // Idle with no session yet is the empty panel the user just opened, not an agent that
+    // finished something. Nothing has happened, so there is nothing to be told about.
+    const wants = demandsAttention(panelState, { idleAwaitsUser: session.sessionId != null });
+
+    if (wants) {
+      attentionStore.request(desktopId, source, ACTIVITY_STATE_LABEL[panelState],
+        { visible: desktopId === desktopStore.activeDesktopId });
+    } else {
+      attentionStore.clear(desktopId, source);
+    }
   });
 
   async function sendMessage() {
@@ -235,6 +303,7 @@
 </script>
 
 <div class="ai-chat" style="--provider-accent: var(--{provider.accentColor})">
+  <StateRing state={panelState} />
   <div class="chat-header">
     <div class="header-left">
       <span class="provider-icon">{provider.icon}</span>

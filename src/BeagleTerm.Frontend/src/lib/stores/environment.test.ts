@@ -11,7 +11,8 @@ vi.mock('$lib/stores/messages', () => ({
     if (!handlers.has(type)) handlers.set(type, new Set());
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
-  })
+  }),
+  onConnectionChange: vi.fn(() => () => {})
 }));
 
 function emit(type: string, payload: unknown) {

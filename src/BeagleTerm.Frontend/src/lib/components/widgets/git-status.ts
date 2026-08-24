@@ -157,3 +157,72 @@ export function formatRelativeTime(isoDate: string): string {
   const diffMonths = Math.floor(diffDays / 30);
   return `${diffMonths}mo ago`;
 }
+
+/**
+ * The `git.status` RPC reply, as it arrives on `git:statusRefresh:result`.
+ *
+ * It is NOT the same shape as the widget's `data`. `data` comes from the PowerShell object
+ * (`BeagleGitStatus`), whose properties keep their PascalCase names because the GUI serializer
+ * applies a naming policy to POCO properties, not to dictionary keys. The RPC reply comes from
+ * `GitStatusResult` through `JsonRpcProtocol`, which camelCases it — and its `state` is a C# enum
+ * with no string converter, so it arrives as an ordinal.
+ *
+ * Two producers, one consumer: the widget reads one shape, so the other is normalised here.
+ */
+export interface GitStatusReply {
+  branch?: string;
+  trackingBranch?: string | null;
+  ahead?: number;
+  behind?: number;
+  staged?: Array<{ path?: string; state?: unknown; oldPath?: string | null }>;
+  unstaged?: Array<{ path?: string; state?: unknown; oldPath?: string | null }>;
+  untracked?: Array<{ path?: string; state?: unknown; oldPath?: string | null }>;
+  hasConflicts?: boolean;
+}
+
+/**
+ * `GitFileState`, in declaration order. The RPC serialises it as an ordinal, so the index IS the
+ * contract — appending to the C# enum is safe, reordering it is not.
+ */
+const GIT_FILE_STATES = [
+  'Added',
+  'Modified',
+  'Deleted',
+  'Renamed',
+  'Copied',
+  'Unmerged',
+  'Untracked',
+] as const;
+
+/** Renders a file state that may arrive as an ordinal, a name, or something unexpected. */
+export function fileStateName(state: unknown): string {
+  if (typeof state === 'number') return GIT_FILE_STATES[state] ?? String(state);
+  if (typeof state === 'string') return state;
+  return '';
+}
+
+function normalizeFiles(
+  entries: GitStatusReply['staged']
+): FileEntry[] {
+  return (entries ?? []).map((e) => ({
+    path: e.path ?? '',
+    state: fileStateName(e.state),
+  }));
+}
+
+/**
+ * Converts a `git.status` RPC reply into the shape the widget renders, so a panel refreshed over
+ * RPC shows the same thing as one populated by the PowerShell object that spawned it.
+ */
+export function normalizeStatusReply(reply: GitStatusReply): Record<string, unknown> {
+  return {
+    Branch: reply.branch ?? 'unknown',
+    TrackingBranch: reply.trackingBranch ?? '',
+    Ahead: reply.ahead ?? 0,
+    Behind: reply.behind ?? 0,
+    Staged: normalizeFiles(reply.staged),
+    Unstaged: normalizeFiles(reply.unstaged),
+    Untracked: normalizeFiles(reply.untracked),
+    HasConflicts: reply.hasConflicts ?? false,
+  };
+}

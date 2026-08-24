@@ -1,59 +1,160 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+
+const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  connectionListeners: new Set<(change: unknown) => void>()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => {
+      handlers.get(type)?.delete(handler);
+    };
+  }),
+  onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
+    connectionListeners.add(handler);
+    return () => connectionListeners.delete(handler);
+  })
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
 import { createDatabaseStore } from './database.svelte';
-import { on, send } from './messages';
+import { DEFAULT_RPC_TIMEOUT_MS } from './rpc';
 
-// Compile-time contract: database messages cannot escape through the generic bus overloads.
-if (false) {
-  // @ts-expect-error db:connect requires the complete typed request payload
-  send('db:connect', { sessionId: 'one' });
-  // @ts-expect-error unknown db:* message names are rejected
-  send('db:not-a-request', {});
-  // @ts-expect-error response handlers receive the correlated typed payload
-  on('db:connected', (payload: { handle: number }) => payload.handle);
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
 }
 
-function harness() {
-  const handlers = new Map<string, Set<(payload: any) => void>>();
-  const send = vi.fn();
-  const bridge = { send, on: (type: string, handler: (payload: any) => void) => {
-    const set = handlers.get(type) ?? new Set(); set.add(handler); handlers.set(type, set);
-    return () => set.delete(handler);
-  }} as any;
-  return { bridge, send, emit: (type: string, payload: unknown) => handlers.get(type)?.forEach((handler) => handler(payload)), listenerCount: (type: string) => handlers.get(type)?.size ?? 0 };
+/** The payload of the nth `db:*` message the stores sent. */
+function sentPayload(index: number): Record<string, string> {
+  return mockSend.mock.calls[index][1] as Record<string, string>;
 }
 
+beforeEach(() => {
+  mockSend.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+/**
+ * The message names and payload shapes asserted here are the ones `DbMessageHandler` actually
+ * registers and replies with. The previous version of this test mocked the bus with the store own
+ * invented vocabulary on both sides, so it passed while the feature could not have worked against
+ * a real backend at all.
+ */
 describe('database store', () => {
-  it('isolates correlated responses by session and clears disposable state', async () => {
-    const { bridge, send, emit, listenerCount } = harness();
-    const first = createDatabaseStore('one', bridge);
-    const second = createDatabaseStore('two', bridge);
-    first.connect('first'); second.connect('second');
-    expect(listenerCount('db:connected')).toBe(2);
-    const firstRequest = send.mock.calls[0][1];
-    const secondRequest = send.mock.calls[1][1];
-    expect(firstRequest.correlationId).toEqual(expect.any(String));
+  it('speaks the message names the backend registers', async () => {
+    const store = createDatabaseStore('sm-1');
+    const connecting = store.connect('/srv/data/app.db');
 
-    emit('db:connected', { sessionId: 'two', correlationId: firstRequest.correlationId, handle: 'wrong' });
-    expect(first.handle).toBeNull();
-    emit('db:connected', { sessionId: 'one', correlationId: firstRequest.correlationId, handle: 'opaque-one' });
-    emit('db:connected', { sessionId: 'two', correlationId: secondRequest.correlationId, handle: 'opaque-two' });
-    await Promise.resolve();
-    expect(first.handle).toBe('opaque-one'); expect(second.handle).toBe('opaque-two');
+    const [type, payload] = mockSend.mock.calls[0];
+    expect(type).toBe('db:connect');
+    expect(payload).toMatchObject({
+      sessionId: 'sm-1',
+      path: '/srv/data/app.db',
+      driver: 'sqlite',
+      accessMode: 'readOnly'
+    });
 
+    emit('db:connect:result', {
+      sessionId: 'sm-1',
+      correlationId: (payload as Record<string, string>).correlationId,
+      result: { connectionId: 'conn-7' },
+      error: null
+    });
+    await connecting;
+    expect(store.connectionId).toBe('conn-7');
+    expect(store.loading).toBeNull();
+    store.dispose();
+  });
+
+  it('keeps two stores independent when their replies interleave', async () => {
+    const first = createDatabaseStore('sm-1');
+    const second = createDatabaseStore('sm-2');
+    const a = first.connect('/a.db');
+    const b = second.connect('/b.db');
+
+    const firstId = sentPayload(0).correlationId;
+    const secondId = sentPayload(1).correlationId;
+
+    // Second answers first — order on the wire is not the order of issue.
+    emit('db:connect:result', {
+      sessionId: 'sm-2',
+      correlationId: secondId,
+      result: { connectionId: 'conn-second' },
+      error: null
+    });
+    await b;
+    expect(second.connectionId).toBe('conn-second');
+    expect(first.connectionId).toBeNull();
+
+    emit('db:connect:result', {
+      sessionId: 'sm-1',
+      correlationId: firstId,
+      result: { connectionId: 'conn-first' },
+      error: null
+    });
+    await a;
+    expect(first.connectionId).toBe('conn-first');
     first.dispose();
-    expect(first.handle).toBeNull(); expect(second.handle).toBe('opaque-two');
     second.dispose();
   });
 
-  it('surfaces CapabilityUnavailable distinctly and ignores unrelated errors', async () => {
-    const { bridge, send, emit } = harness();
-    const store = createDatabaseStore('one', bridge); store.connect('x');
-    const request = send.mock.calls[0][1];
-    emit('db:error', { sessionId: 'other', correlationId: request.correlationId, error: { code: 'DatabaseError', message: 'wrong' } });
-    expect(store.error).toBeNull();
-    emit('db:error', { sessionId: 'one', correlationId: request.correlationId, error: { code: 'CapabilityUnavailable', message: 'Database support unavailable' } });
-    await Promise.resolve();
-    expect(store.error?.code).toBe('CapabilityUnavailable');
+  it('reports a structured capability error instead of treating it as data', async () => {
+    const store = createDatabaseStore('sm-1');
+    const connecting = store.connect('/a.db');
+    emit('db:connect:result', {
+      sessionId: 'sm-1',
+      correlationId: sentPayload(0).correlationId,
+      result: null,
+      error: { kind: 'capabilityUnavailable', message: 'Database support unavailable' }
+    });
+    await connecting;
+
+    expect(store.error).toBe('Database support unavailable');
+    expect(store.connectionId).toBeNull();
+    expect(store.loading).toBeNull();
+    store.dispose();
+  });
+
+  it('stops loading when the backend goes silent, rather than spinning forever', async () => {
+    vi.useFakeTimers();
+    const store = createDatabaseStore('sm-1');
+    const connecting = store.connect('/a.db');
+    expect(store.loading).toBe('connect');
+
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS + 1);
+    await connecting;
+
+    expect(store.loading).toBeNull();
+    expect(store.error).toContain('no reply');
+    store.dispose();
+  });
+
+  it('never sends db:detach — there is no such capability', () => {
+    const store = createDatabaseStore('sm-1');
+    void store.connect('/a.db');
+    store.detach();
+    expect(mockSend.mock.calls.map(([type]) => type)).not.toContain('db:detach');
+    expect(store.connectionId).toBeNull();
+    store.dispose();
+  });
+
+  it('ignores a query or schema request before a connection exists', async () => {
+    const store = createDatabaseStore('sm-1');
+    await store.query('select 1');
+    await store.loadSchema();
+    expect(mockSend).not.toHaveBeenCalled();
     store.dispose();
   });
 });

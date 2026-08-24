@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ObjectData, ObjectActionDef, ChildrenResultPayload, ColumnDef } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { transferStore, formatBytes as transferFormatBytes, calculateSpeed, formatSpeed } from '$lib/stores/transfer.svelte';
@@ -27,7 +28,6 @@
   let infoExpandedRows = $state<Set<string>>(new Set());
   let loadingRows = $state<Set<string>>(new Set());
   let childrenCache = $state<Map<string, ObjectData[]>>(new Map());
-  let pendingRequests = $state<Map<string, string>>(new Map());
 
   // Keyboard tree navigation (roving tabindex over the flattened visible rows).
   let focusedId = $state<string | null>(null);
@@ -184,14 +184,9 @@
       }, 3000);
     }));
 
-    unsubs.push(on<ChildrenResultPayload>('children:result', (payload) => {
-      const objectId = pendingRequests.get(payload.requestId);
-      if (!objectId) return;
-
-      childrenCache = new Map(childrenCache).set(payload.path, payload.children);
-      loadingRows = new Set([...loadingRows].filter(id => id !== objectId));
-      pendingRequests = new Map([...pendingRequests].filter(([rid]) => rid !== payload.requestId));
-    }));
+    // `children:result` is awaited by toggleTreeExpand through the shared RPC layer — no
+    // broadcast subscription needed, and a request that never answers now clears its spinner
+    // instead of leaving the row loading forever.
 
     // Handle process updates
     unsubs.push(on<{
@@ -226,27 +221,41 @@
     };
   });
 
-  function toggleTreeExpand(obj: ObjectData) {
+  async function toggleTreeExpand(obj: ObjectData) {
     if (!obj.isExpandable || !obj.path) return;
 
     if (treeExpandedRows.has(obj.id)) {
       treeExpandedRows = new Set([...treeExpandedRows].filter(r => r !== obj.id));
-    } else {
-      treeExpandedRows = new Set([...treeExpandedRows, obj.id]);
-      if (!childrenCache.has(obj.path)) {
-        loadingRows = new Set([...loadingRows, obj.id]);
-        const requestId = crypto.randomUUID();
-        pendingRequests = new Map(pendingRequests).set(requestId, obj.id);
-        // Route children to the session that PRODUCED these objects, not the current
-        // foreground process. They diverge when the listing is in scrollback while a
-        // different (often local) session is foreground — which made a WSL/SSH listing's
-        // children get listed on the local host (wrong schema + wrong data). The backend
-        // defaults a missing sessionManagerId to the LOCAL session, so always send the
-        // producing id; fall back to the foreground only when it wasn't threaded through.
-        const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
-        send('sm:children', { path: obj.path, requestId, ...(smId ? { sessionManagerId: smId } : {}) });
-      }
+      return;
     }
+
+    treeExpandedRows = new Set([...treeExpandedRows, obj.id]);
+    if (childrenCache.has(obj.path)) return;
+
+    const path = obj.path;
+    loadingRows = new Set([...loadingRows, obj.id]);
+    // Route children to the session that PRODUCED these objects, not the current
+    // foreground process. They diverge when the listing is in scrollback while a
+    // different (often local) session is foreground — which made a WSL/SSH listing's
+    // children get listed on the local host (wrong schema + wrong data). The backend
+    // defaults a missing sessionManagerId to the LOCAL session, so always send the
+    // producing id; fall back to the foreground only when it wasn't threaded through.
+    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+
+    const outcome = await tryRequest<ChildrenResultPayload>(
+      'sm:children',
+      { path, ...(smId ? { sessionManagerId: smId } : {}) },
+      { resultTypes: ['children:result'] }
+    );
+
+    // The spinner clears on every route, including failure — a row that cannot be expanded
+    // must stop claiming it is loading.
+    loadingRows = new Set([...loadingRows].filter(id => id !== obj.id));
+    if (!outcome.ok) {
+      console.error(`[ObjectTable] sm:children("${path}") failed: ${outcome.error.message}`);
+      return;
+    }
+    childrenCache = new Map(childrenCache).set(outcome.value.path, outcome.value.children);
   }
 
   function toggleInfoExpand(obj: ObjectData) {

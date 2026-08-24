@@ -45,8 +45,10 @@ public sealed class LayoutService
         public string? ForegroundProcessId { get; set; }
         public List<DesktopProcess> Processes { get; } = new();
         public DesktopLayout? Layout { get; set; }
-        /// <summary>Inline PTY sessions displayed on this desktop, keyed by session id.</summary>
-        public Dictionary<string, DesktopPtySession> PtySessions { get; } = new();
+        /// <summary>When this desktop stopped being a tab, or null while it is one.</summary>
+        public DateTime? DetachedAt { get; set; }
+        /// <summary>Everything this desktop displays besides its processes, keyed by attachment id.</summary>
+        public Dictionary<string, DesktopAttachment> Attachments { get; } = new();
     }
 
     /// <summary>
@@ -127,7 +129,60 @@ public sealed class LayoutService
         }
     }
 
-    public void CloseDesktop(string id)
+    /// <summary>
+    /// Detaches a desktop: it stops being a tab and keeps everything else. Its processes,
+    /// attachments and layout stay exactly as they were, and its sessions keep running in the
+    /// daemon — this is the tmux detach, and <see cref="ReattachDesktop"/> undoes it.
+    ///
+    /// <para>
+    /// This is what closing a tab does now. It used to DELETE the desktop, which left its sessions
+    /// running with nothing pointing at them: work you could neither see nor stop. Ending work is
+    /// <see cref="ShutdownDesktop"/>, which is deliberate and separate.
+    /// </para>
+    /// </summary>
+    public void DetachDesktop(string id)
+    {
+        lock (_lock)
+        {
+            var idx = _desktops.FindIndex(d => d.Id == id);
+            if (idx < 0 || _desktops[idx].DetachedAt is not null) return;
+
+            _desktops[idx].DetachedAt = DateTime.UtcNow;
+            HandOverActiveLocked(id, idx);
+
+            // A desktop still exists here — it is only detached — so this creates one to show
+            // when the last VISIBLE desktop goes away, rather than when the last row does.
+            EnsureAtLeastOneAttachedDesktop();
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    /// <summary>Brings a detached desktop back as a tab, with everything it had.</summary>
+    public void ReattachDesktop(string id)
+    {
+        lock (_lock)
+        {
+            // Reload first: the desktop may have been detached by another connection, and this
+            // instance's in-memory model would not know it exists.
+            Load();
+            var entry = _desktops.FirstOrDefault(d => d.Id == id);
+            if (entry is null || entry.DetachedAt is null) return;
+
+            entry.DetachedAt = null;
+            _activeDesktopId = id;
+            PersistLocked();
+            RaiseLocked();
+        }
+    }
+
+    /// <summary>
+    /// Removes a desktop and everything recorded against it. The caller is responsible for having
+    /// ended the work first — the layout knows which processes and attachments a desktop had, but
+    /// not the live session ids needed to stop them, so halting is driven from the client and this
+    /// is the final step that forgets the desktop.
+    /// </summary>
+    public void ShutdownDesktop(string id)
     {
         lock (_lock)
         {
@@ -135,24 +190,31 @@ public sealed class LayoutService
             if (idx < 0) return;
 
             _desktops.RemoveAt(idx);
+            HandOverActiveLocked(id, idx);
 
-            if (_activeDesktopId == id)
-            {
-                if (_desktops.Count > 0)
-                {
-                    var newIdx = Math.Min(idx, _desktops.Count - 1);
-                    _activeDesktopId = _desktops[newIdx].Id;
-                }
-                else
-                {
-                    _activeDesktopId = null;
-                }
-            }
-
-            EnsureAtLeastOneDesktop();
+            EnsureAtLeastOneAttachedDesktop();
             PersistLocked();
             RaiseLocked();
         }
+    }
+
+    /// <summary>
+    /// Moves the active marker off a desktop that is going away, onto the nearest ATTACHED one.
+    /// Landing on a detached desktop would make it active without making it visible.
+    /// </summary>
+    private void HandOverActiveLocked(string id, int idx)
+    {
+        if (_activeDesktopId != id) return;
+
+        var attached = _desktops.Where(d => d.DetachedAt is null).ToList();
+        if (attached.Count == 0)
+        {
+            _activeDesktopId = null;
+            return;
+        }
+
+        var newIdx = Math.Min(idx, attached.Count - 1);
+        _activeDesktopId = attached[newIdx].Id;
     }
 
     public void RenameDesktop(string id, string name)
@@ -225,18 +287,14 @@ public sealed class LayoutService
     }
 
     /// <summary>
-    /// Records that a desktop displays a live session, so restore can reattach it. Idempotent
-    /// per session id — a re-record (e.g. after a reattach) just refreshes the owner/source.
+    /// Records that a desktop displays an attachment, so restore can bring it back. Idempotent per
+    /// attachment id — a re-record (after a reattach, or a panel changing state) refreshes it.
     ///
     /// <para>
-    /// Despite the name it covers both attachment kinds, selected by <paramref name="kind"/>:
-    /// <c>pty</c> for an inline PTY (the original case, and the default so every existing caller
-    /// and every pre-migration row keeps its meaning) and <c>acp</c> / <c>copilot</c> for an
-    /// agent chat. They share the table because they need exactly the same four facts — which
-    /// desktop, which owning process, which host, what it was started as. The name is kept
-    /// because renaming it would touch the store, the wire payload and the migration for no
-    /// behavioural gain; <see cref="LayoutService.SnapshotLocked"/> is where the two kinds part
-    /// company, into <c>PtySessions</c> and <c>AgentSessions</c>.
+    /// One method for every kind. The layout does not interpret <paramref name="kind"/> beyond
+    /// storing it, and does not interpret <paramref name="payload"/> at all: teaching it about one
+    /// kind's fields is what previously produced a <c>command</c> column that a widget panel has no
+    /// answer for, and a <c>daemon_instance_id</c> that only sessions can fill in.
     /// </para>
     /// <para>
     /// Written straight through to the store rather than folded into
@@ -245,19 +303,25 @@ public sealed class LayoutService
     /// </para>
     /// </summary>
     /// <param name="kind">
-    /// Which id-space this session belongs to. Never guess it: a row restored through the wrong
-    /// path is looked up in an id-space that does not contain it, comes back "not found", and is
-    /// silently forgotten — the exact failure this linkage exists to prevent.
+    /// Which restore path this attachment belongs to. Never guess it: a row restored through the
+    /// wrong path is looked up in an id-space that does not contain it, comes back "not found",
+    /// and is silently forgotten — the exact failure this linkage exists to prevent.
     /// </param>
     /// <param name="daemonInstanceId">
     /// The daemon that owns this session right now. Restore compares it against the daemon it is
     /// then talking to, which is the only way to tell a session that exited on its own from one
-    /// killed by a daemon restart — see <see cref="DesktopPtySession.DaemonInstanceId"/>.
+    /// killed by a daemon restart — see <see cref="DesktopAttachment.DaemonInstanceId"/>. Null for
+    /// kinds that own no daemon resource.
     /// </param>
-    public void RecordPtySession(
-        string desktopId, string sessionId, string command,
-        string? ownerProcessId, string? sourceKind, string? sourceUri,
-        string kind = "pty", string? daemonInstanceId = null)
+    /// <param name="payload">
+    /// Kind-specific state as a JSON object string, opaque here. A widget panel puts its
+    /// repository binding in it; a PTY needs nothing.
+    /// </param>
+    public void RecordAttachment(
+        string desktopId, string attachmentId, string kind,
+        string? command = null, string? ownerProcessId = null,
+        string? sourceKind = null, string? sourceUri = null,
+        string? daemonInstanceId = null, string? payload = null)
     {
         lock (_lock)
         {
@@ -267,52 +331,52 @@ public sealed class LayoutService
                 // The in-memory model goes stale whenever another WebSocket connection
                 // mutated the layout (the dev/Photino host shares one LayoutService
                 // across overlapping connections) — GetLayout reloads for exactly this
-                // reason. Without the reload a PTY on a desktop this instance had not
-                // seen yet was silently dropped and never restored.
+                // reason. Without the reload an attachment on a desktop this instance had
+                // not seen yet was silently dropped and never restored.
                 Load();
                 d = _desktops.FirstOrDefault(x => x.Id == desktopId);
                 if (d is null) return;
             }
 
-            var attachment = new DesktopPtySession
+            d.Attachments.TryGetValue(attachmentId, out var prior);
+
+            var attachment = new DesktopAttachment
             {
-                SessionId = sessionId,
+                AttachmentId = attachmentId,
                 DesktopId = desktopId,
                 OwnerProcessId = ownerProcessId,
                 Command = command,
                 SourceKind = sourceKind,
                 SourceUri = sourceUri,
-                Kind = string.IsNullOrEmpty(kind) ? "pty" : kind,
+                Kind = string.IsNullOrEmpty(kind) ? DesktopAttachmentKinds.Pty : kind,
                 // Never downgrade a known owner to null on a re-record: a later update that omits
                 // it would otherwise erase the evidence restore needs.
-                DaemonInstanceId = daemonInstanceId
-                    ?? (d.PtySessions.TryGetValue(sessionId, out var prior) ? prior.DaemonInstanceId : null),
-                CreatedAt = d.PtySessions.TryGetValue(sessionId, out var existing)
-                    ? existing.CreatedAt
-                    : DateTime.UtcNow,
+                DaemonInstanceId = daemonInstanceId ?? prior?.DaemonInstanceId,
+                // Same reasoning for the payload: a re-record that only means to refresh the
+                // owner must not blank out the binding a widget panel needs to come back.
+                PayloadJson = payload ?? prior?.PayloadJson,
+                CreatedAt = prior?.CreatedAt ?? DateTime.UtcNow,
             };
 
-            d.PtySessions[sessionId] = attachment;
-            _store.UpsertDesktopPtySession(attachment);
+            d.Attachments[attachmentId] = attachment;
+            _store.UpsertDesktopAttachment(attachment);
             RaiseLocked();
         }
     }
 
     /// <summary>
-    /// Drops a session's desktop linkage — it exited, was killed, or the reattach found it gone.
-    /// Kind-agnostic (session ids are unique across both), so it serves
-    /// <c>desktop:forgetPtySession</c> and <c>desktop:forgetAgentSession</c> alike. Safe to call
-    /// for an unknown session id.
+    /// Drops an attachment's desktop linkage — it exited, was closed, or a reattach found it gone.
+    /// Kind-agnostic (attachment ids are unique across kinds). Safe to call for an unknown id.
     /// </summary>
-    public void ForgetPtySession(string sessionId)
+    public void ForgetAttachment(string attachmentId)
     {
         lock (_lock)
         {
             var removed = false;
             foreach (var d in _desktops)
-                if (d.PtySessions.Remove(sessionId)) removed = true;
+                if (d.Attachments.Remove(attachmentId)) removed = true;
 
-            _store.DeleteDesktopPtySession(sessionId);
+            _store.DeleteDesktopAttachment(attachmentId);
             if (removed) RaiseLocked();
         }
     }
@@ -452,6 +516,7 @@ public sealed class LayoutService
                     Id = d.Id,
                     Name = d.Name,
                     CreatedAt = d.CreatedAt,
+                    DetachedAt = d.DetachedAt,
                 };
                 foreach (var p in _store.GetProcessesForDesktop(d.Id))
                 {
@@ -461,8 +526,8 @@ public sealed class LayoutService
                 if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
                     entry.ForegroundProcessId = entry.Processes[0].Id;
                 entry.Layout = LayoutJson.Deserialize(_store.GetDesktopLayoutJson(d.Id));
-                foreach (var pty in _store.GetDesktopPtySessions(d.Id))
-                    entry.PtySessions[pty.SessionId] = pty;
+                foreach (var attachment in _store.GetDesktopAttachments(d.Id))
+                    entry.Attachments[attachment.AttachmentId] = attachment;
                 _desktops.Add(entry);
 
                 if (d.IsActive) _activeDesktopId = d.Id;
@@ -473,12 +538,25 @@ public sealed class LayoutService
         }
     }
 
-    private void EnsureAtLeastOneDesktop()
+    private void EnsureAtLeastOneDesktop() => EnsureAtLeastOneAttachedDesktop();
+
+    /// <summary>
+    /// Guarantees the GUI always has a desktop to render.
+    ///
+    /// <para>
+    /// The test is on ATTACHED desktops, not on rows. Detaching the last tab leaves rows behind —
+    /// that is the whole point of detaching — so a row-count test would hand the user an empty
+    /// window with their desktops sitting invisibly in the database. It also refuses to make a
+    /// detached desktop active, which would be active-but-not-visible.
+    /// </para>
+    /// </summary>
+    private void EnsureAtLeastOneAttachedDesktop()
     {
-        if (_desktops.Count > 0)
+        var attached = _desktops.Where(d => d.DetachedAt is null).ToList();
+        if (attached.Count > 0)
         {
-            if (_activeDesktopId is null || _desktops.All(d => d.Id != _activeDesktopId))
-                _activeDesktopId = _desktops[0].Id;
+            if (_activeDesktopId is null || attached.All(d => d.Id != _activeDesktopId))
+                _activeDesktopId = attached[0].Id;
             return;
         }
 
@@ -486,7 +564,7 @@ public sealed class LayoutService
         _desktops.Add(new DesktopEntry
         {
             Id = id,
-            Name = "Desktop 1",
+            Name = NextDesktopName(),
             CreatedAt = DateTime.UtcNow,
         });
         _activeDesktopId = id;
@@ -516,27 +594,21 @@ public sealed class LayoutService
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j));
             }
-            // Split by kind here rather than in the renderer: the two lists are restored down
-            // different paths, and PtySessions must keep meaning "inline PTY" — an agent row
-            // leaking into it would be looked up in the process id-space, not found, and quietly
-            // forgotten, which is the failure this whole linkage exists to prevent.
-            var attachments = d.PtySessions.Values.OrderBy(a => a.CreatedAt).ToList();
-            var ptys = attachments
-                .Where(a => a.Kind is null or "" or "pty")
-                .Select(a => new PtyAttachmentSnapshot(
-                    a.SessionId, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri,
-                    a.DaemonInstanceId))
-                .ToList();
-            var agents = attachments
-                .Where(a => a.Kind is not (null or "" or "pty"))
-                .Select(a => new AgentAttachmentSnapshot(
-                    a.SessionId, a.Kind, a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri,
-                    a.DaemonInstanceId))
+            // One list, ordered by creation. The kind rides along so restore can dispatch; this
+            // is the only place the ordering is established, and the frontend relies on it (an
+            // agent restore picks the most recently created live chat).
+            var attachments = d.Attachments.Values
+                .OrderBy(a => a.CreatedAt)
+                .Select(a => new AttachmentSnapshot(
+                    a.AttachmentId,
+                    string.IsNullOrEmpty(a.Kind) ? DesktopAttachmentKinds.Pty : a.Kind,
+                    a.OwnerProcessId, a.Command, a.SourceKind, a.SourceUri,
+                    a.DaemonInstanceId, a.PayloadJson))
                 .ToList();
             desktops.Add(new DesktopSnapshot(
                 d.Id, d.Name, i, d.Id == _activeDesktopId,
                 d.ForegroundProcessId, d.CreatedAt, procs,
-                EnsureLayout(d), ptys, agents));
+                EnsureLayout(d), attachments, d.DetachedAt));
         }
         return new LayoutSnapshot(desktops, _activeDesktopId);
     }
@@ -563,6 +635,7 @@ public sealed class LayoutService
                 IsActive = d.Id == _activeDesktopId,
                 CreatedAt = d.CreatedAt,
                 UpdatedAt = DateTime.UtcNow,
+                DetachedAt = d.DetachedAt,
             });
             _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));
 

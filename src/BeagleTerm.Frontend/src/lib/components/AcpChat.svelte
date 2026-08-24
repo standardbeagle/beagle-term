@@ -30,7 +30,7 @@
     sessionManagerId?: string;
     /**
      * Desktop this chat belongs to. Recorded with the session so a reload knows which desktop
-     * to bring the agent back on — the same linkage inline PTYs use (desktop:recordPtySession).
+     * to bring the agent back on — the same linkage inline PTYs use (desktop:recordAttachment).
      */
     desktopId?: string;
     /**
@@ -102,6 +102,10 @@
       ? { sessionId: session.sessionId, requestId: pendingPermission.requestId, optionId }
       : { sessionId: session.sessionId, requestId: pendingPermission.requestId, cancelled: true });
     pendingPermission = null;
+    // The agent is unblocked as of now, so its silence clock starts here — not back when it
+    // asked. Without this the wait the user just spent deciding would be reported as the
+    // agent's own silence the instant they clicked.
+    activity.noteUserResponded();
     session.updateStatus('Responding...', session.lastResponse);
   }
 
@@ -118,9 +122,9 @@
       // queueAgentRestores) rather than from a value frozen here — which would go stale the
       // moment the desktop reconnects to a different host.
       if (desktopId) {
-        send('desktop:recordAgentSession', {
+        send('desktop:recordAttachment', {
           desktopId,
-          sessionId: payload.sessionId,
+          id: payload.sessionId,
           kind: 'acp',
           command: command ?? '',
           ownerProcessId: null,
@@ -188,6 +192,9 @@
       flushSync(() => {
         sess.isProcessing = false;
         helpers.setActiveTool(null);
+        // The turn is over, so any outstanding block is over with it. A stale flag would
+        // otherwise suppress the silence warning for the whole of the NEXT turn.
+        activity.noteUserResponded();
         reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
@@ -198,7 +205,7 @@
       if (payload.sessionId !== sess.sessionId) return;
       // The agent is gone, so there is nothing left to restore. Drop the desktop linkage now
       // rather than leaving a record a future reload would try (and fail) to reattach.
-      send('desktop:forgetAgentSession', { sessionId: payload.sessionId });
+      send('desktop:forgetAttachment', { id: payload.sessionId });
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -237,7 +244,7 @@
       // liveness check and this call. Drop the desktop linkage so the next reload does not try
       // it again; without this a dead record reopens a broken chat on every restart.
       if (attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId) {
-        send('desktop:forgetAgentSession', { sessionId: attachSessionId });
+        send('desktop:forgetAttachment', { id: attachSessionId });
       }
 
       // flushSync: appends an error message from a WS handler — paint now.
@@ -287,6 +294,12 @@
             options: req.options ?? [],
           };
           sess.updateStatus('Permission requested...', sess.lastResponse);
+          // Stop the silence clock: from here the agent is waiting on the human, and anything
+          // it "fails" to produce is the prompt's fault, not the agent's.
+          activity.noteAwaitingUser();
+          // Flash the tab (and the taskbar, if the window is not focused). The prompt lives
+          // inside one desktop's overlay, so on any other tab it is invisible — the agent just
+          // appears to have stopped.
         });
       } catch {
         /* malformed permission payload — ignore */
@@ -326,7 +339,7 @@
       // the host detaches on its own when the connection drops.
       if (sess.sessionId && !sess.active) {
         send('acp:close', { sessionId: sess.sessionId });
-        send('desktop:forgetAgentSession', { sessionId: sess.sessionId });
+        send('desktop:forgetAttachment', { id: sess.sessionId });
       }
     };
   }
@@ -339,6 +352,8 @@
 <AiChat
   slashCommands={activity.commands}
   {session}
+  {desktopId}
+  needsInput={pendingPermission !== null}
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}

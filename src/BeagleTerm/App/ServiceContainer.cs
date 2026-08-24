@@ -19,9 +19,15 @@ internal sealed class ServiceContainer : IDisposable
 {
     private readonly SessionManager _sessionManager;
     private readonly LocalSessionBridgeManager _localBridgeManager = new();
+    private readonly bool _ownsSessionStore;
     private bool _disposed;
 
-    public ServiceContainer(SessionManager sessionManager)
+    /// <param name="sessionStore">
+    /// The store to use. Defaults to this instance's real database. Tests MUST pass a temporary
+    /// one: two of them did not, and every gate run therefore opened the developer's live
+    /// database and migrated it — invisible until a migration first dropped a table.
+    /// </param>
+    public ServiceContainer(SessionManager sessionManager, SessionStore? sessionStore = null)
     {
         _sessionManager = sessionManager;
         BackgroundManager = new BackgroundProcessManager();
@@ -33,7 +39,9 @@ internal sealed class ServiceContainer : IDisposable
         PluginService = new PluginService();
         PluginService.ScanPlugins();
         ControlSocket = new ControlSocket();
-        SessionStore = new SessionStore();
+        SessionStore = sessionStore ?? new SessionStore();
+        // Only a store this container created is a store it may dispose.
+        _ownsSessionStore = sessionStore is null;
         SessionContextManager = new SessionContextManager(
             sessionManager,
             WorkspaceConnectionManager.Default,
@@ -104,6 +112,8 @@ internal sealed class ServiceContainer : IDisposable
         NotificationService.Dispose();
         SessionContextManager.Dispose();
         _localBridgeManager.Dispose();
-        SessionStore.Dispose();
+        // An injected store belongs to the caller — disposing it would close a connection the
+        // test still needs, and in production there is only ever one owner anyway.
+        if (_ownsSessionStore) SessionStore.Dispose();
     }
 }

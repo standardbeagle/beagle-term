@@ -22,7 +22,7 @@ public class EventBridgeDisposeTests
         var baseline = GetConnectionStateChangedSubscriberCount();
 
         using (var sm = new SessionManager())
-        using (var container = new ServiceContainer(sm))
+        using (var container = new ServiceContainer(sm, TempStore.Create()))
         {
             var sender = new MessageSender(new NullTransport(), new JsonSerializerOptions());
             var bridge = new EventBridge(sender, container);
@@ -45,8 +45,8 @@ public class EventBridgeDisposeTests
 
         using var sm1 = new SessionManager();
         using var sm2 = new SessionManager();
-        using var c1 = new ServiceContainer(sm1);
-        using var c2 = new ServiceContainer(sm2);
+        using var c1 = new ServiceContainer(sm1, TempStore.Create());
+        using var c2 = new ServiceContainer(sm2, TempStore.Create());
 
         var s1 = new MessageSender(new NullTransport(), new JsonSerializerOptions());
         var s2 = new MessageSender(new NullTransport(), new JsonSerializerOptions());
@@ -68,7 +68,7 @@ public class EventBridgeDisposeTests
     public void Dispose_IsIdempotent()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm);
+        using var container = new ServiceContainer(sm, TempStore.Create());
         var sender = new MessageSender(new NullTransport(), new JsonSerializerOptions());
         var bridge = new EventBridge(sender, container);
         bridge.WireAll();
@@ -83,7 +83,7 @@ public class EventBridgeDisposeTests
     public void Dispose_RemovesJobManagerHandlers()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm);
+        using var container = new ServiceContainer(sm, TempStore.Create());
         var jobManager = container.SessionManager.JobManager;
 
         var baselineCreated = GetSubscriberCount(jobManager, "JobCreated");

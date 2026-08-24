@@ -10,7 +10,7 @@ public class ServiceContainerTests
     public void Constructor_CreatesAllServices()
     {
         using var sessionManager = new SessionManager();
-        using var container = new ServiceContainer(sessionManager);
+        using var container = new ServiceContainer(sessionManager, TempStore.Create());
 
         Assert.NotNull(container.BackgroundManager);
         Assert.NotNull(container.PtySessionManager);
@@ -30,7 +30,7 @@ public class ServiceContainerTests
     public void Dispose_DoesNotThrow()
     {
         using var sessionManager = new SessionManager();
-        var container = new ServiceContainer(sessionManager);
+        var container = new ServiceContainer(sessionManager, TempStore.Create());
 
         var exception = Record.Exception(() => container.Dispose());
 

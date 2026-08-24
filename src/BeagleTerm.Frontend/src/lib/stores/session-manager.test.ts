@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { handlers, mockSend } = vi.hoisted(() => ({
+const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
-  mockSend: vi.fn()
+  mockSend: vi.fn(),
+  connectionListeners: new Set<(change: unknown) => void>()
 }));
 
 vi.mock('$lib/stores/messages', () => ({
@@ -11,6 +12,10 @@ vi.mock('$lib/stores/messages', () => ({
     if (!handlers.has(type)) handlers.set(type, new Set());
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
+  }),
+  onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
+    connectionListeners.add(handler);
+    return () => connectionListeners.delete(handler);
   })
 }));
 
@@ -92,6 +97,84 @@ describe('sessionManagerStore', () => {
       expect(sm!.env).toEqual({ HOME: '/home/user' });
       expect(sm!.shellPath).toBe('/bin/bash');
       expect(sm!.state).toBe('connected');
+    });
+  });
+
+  /**
+   * A connect used to be the one request that could never fail: its Promise had no rejection path
+   * at all, so a lost `sm:connected` left the caller awaiting a session forever and the UI stuck
+   * on "connecting". These cover the three ways it can now end.
+   */
+  describe('createSessionManager failure paths', () => {
+    it('rejects on sm:error rather than hanging', async () => {
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      emit('sm:error', { correlationId, error: 'Host key verification failed' });
+
+      await expect(promise).rejects.toThrow('Host key verification failed');
+      expect(sessionManagerStore.connectingMessage).toBeNull();
+    });
+
+    it('rejects when the backend goes silent', async () => {
+      vi.useFakeTimers();
+      try {
+        const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+        const rejects = expect(promise).rejects.toThrow(/no reply and no progress/);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await rejects;
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    /**
+     * A slow connect is not a dead one. SSH alone allows 120s, so the deadline has to budget
+     * silence and be restarted by each stage the backend reports.
+     */
+    it('survives a connect far longer than the silence budget while stages keep arriving', async () => {
+      vi.useFakeTimers();
+      try {
+        const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+        const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+        for (let i = 0; i < 6; i += 1) {
+          await vi.advanceTimersByTimeAsync(40_000);
+          emit('sm:connecting', { correlationId, stage: 'handshake', message: `stage ${i}` });
+        }
+
+        emit('sm:connected', {
+          correlationId,
+          sessionManagerId: 'sm-slow',
+          cwd: '/home/user',
+          env: {},
+          shell: '/bin/bash'
+        });
+
+        await expect(promise).resolves.toMatchObject({ sessionManagerId: 'sm-slow' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ignores a reply that belongs to a different connect', async () => {
+      const first = sessionManagerStore.createSessionManager('ssh', 'ssh://a');
+      const firstId = mockSend.mock.calls[0][1].correlationId;
+      const second = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const secondId = mockSend.mock.calls[1][1].correlationId;
+
+      emit('sm:error', { correlationId: secondId, error: 'distro not found' });
+      await expect(second).rejects.toThrow('distro not found');
+
+      emit('sm:connected', {
+        correlationId: firstId,
+        sessionManagerId: 'sm-a',
+        cwd: '/',
+        env: {},
+        shell: '/bin/sh'
+      });
+      await expect(first).resolves.toMatchObject({ sessionManagerId: 'sm-a' });
+      expect(sessionManagerStore.getSessionManager('sm-a')!.connectionKind).toBe('ssh');
     });
   });
 

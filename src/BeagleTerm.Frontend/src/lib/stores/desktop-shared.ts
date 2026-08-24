@@ -59,7 +59,34 @@ export function appendExecution(state: TabState, execution: Execution): void {
 }
 
 /**
- * An agent chat the backend recorded against a desktop, as it arrives in `desktop:restored`.
+ * One desktop attachment as it arrives in `desktop:restored` / `desktop:layout`.
+ *
+ * The backend sends a single list per desktop and restore partitions it by `kind` — see the
+ * partition in `restoreDesktops`. `payload` is kind-specific and opaque to everything except the
+ * code that owns that kind; `command` and `daemonInstanceId` are null for kinds that are not
+ * sessions.
+ */
+export interface DesktopAttachmentWire {
+  id: string;
+  kind: string;
+  ownerProcessId?: string | null;
+  command?: string | null;
+  sourceKind?: string | null;
+  sourceUri?: string | null;
+  daemonInstanceId?: string | null;
+  payload?: Record<string, unknown> | null;
+}
+
+/** An inline PTY the backend recorded against a desktop, after the partition. */
+export interface RecordedPtySession {
+  sessionId: string;
+  command: string;
+  ownerProcessId?: string | null;
+  daemonInstanceId?: string | null;
+}
+
+/**
+ * An agent chat the backend recorded against a desktop, after the partition.
  * `kind` names the RPC surface that owns the session (`acp` today) — restore must ask the right
  * one, since neither surface knows the other's ids.
  */
@@ -83,6 +110,19 @@ export interface PendingAgentRestore {
   sessionManagerId: string;
 }
 
+/**
+ * A desktop that is no longer a tab but still exists, with everything it owns and its sessions
+ * still running in the daemon. The reconnect list.
+ */
+export interface DetachedDesktop {
+  id: string;
+  name: string;
+  /** ISO-8601. The list says how long ago, which is why this is a time and not a flag. */
+  detachedAt: string;
+  /** How much is still running on it — what makes shutting it down a considered decision. */
+  processCount: number;
+}
+
 export interface DesktopContext {
   // Desktop state accessors
   getDesktops(): Desktop[];
@@ -90,6 +130,10 @@ export interface DesktopContext {
   getActiveDesktopId(): string | null;
   setActiveDesktopId(id: string | null): void;
   getActiveDesktop(): Desktop | undefined;
+
+  // Desktops that are detached rather than closed — see DetachedDesktop.
+  getDetachedDesktops(): DetachedDesktop[];
+  setDetachedDesktops(desktops: DetachedDesktop[]): void;
 
   // Desktop mutation helpers
   updateDesktop(id: string, updater: (d: Desktop) => Desktop): void;

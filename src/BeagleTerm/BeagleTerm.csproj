@@ -64,11 +64,19 @@
        pnpm and deleted the previous run's assets while they were still queued for copy into
        the dependent's output — intermittent MSB3030 "could not copy ... not found". The stamp
        lives in obj/ (shared across those invocations) so only the first run executes pnpm; the
-       rest are skipped and the assets stay put. -->
+       rest are skipped and the assets stay put.
+
+       wwwroot\index.html is listed as an output ALONGSIDE the stamp because the stamp alone
+       describes when the bundle was last built, not whether it still exists. Deleting wwwroot
+       (to clear accumulated bundles, or by hand) left the stamp newer than every input, so
+       this target was skipped, pnpm never ran, and the publish got as far as verification
+       before failing on "missing wwwroot\index.html". Naming the real artifact makes a
+       missing output regenerate itself, which is what an incremental target is supposed to
+       promise. -->
   <Target Name="BuildFrontend" BeforeTargets="Build"
           Condition="Exists('..\BeagleTerm.Frontend\package.json') AND '$(SkipFrontend)' != 'true'"
           Inputs="@(_FrontendInput)"
-          Outputs="$(IntermediateOutputPath)frontend.build.stamp">
+          Outputs="$(IntermediateOutputPath)frontend.build.stamp;wwwroot\index.html">
     <Exec Command="pnpm install" WorkingDirectory="..\BeagleTerm.Frontend" />
     <Exec Command="pnpm run build" WorkingDirectory="..\BeagleTerm.Frontend" />
     <MakeDir Directories="$(IntermediateOutputPath)" />

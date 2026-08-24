@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { onMount } from 'svelte';
+  import type { GitClient } from '$lib/stores/git';
   import {
     laneColor,
     classifyRef,
@@ -25,9 +25,13 @@
 
   interface Props {
     data: Record<string, unknown>;
+    /** Session-bound RPC surface. Carries the panel repository binding; frozen clients no-op. */
+    client: GitClient;
+    /** False while the hosting panel is frozen. */
+    connected?: boolean;
   }
 
-  let { data }: Props = $props();
+  let { data, client, connected = true }: Props = $props();
 
   interface CommitDetail {
     hash: string;
@@ -128,8 +132,23 @@
     rangeStart = null;
     rangeEnd = null;
     commitDetail = null;
+    void loadCommitDetail(node.Hash);
+  }
+
+  /**
+   * Fetch one commit against the panel repository. The reply is matched by correlation id, so two
+   * DAG panels on two repositories no longer answer each other: `git:commitDetailData` used to be
+   * a broadcast that every open widget consumed and filtered only by hash.
+   */
+  async function loadCommitDetail(hash: string): Promise<void> {
+    // A frozen panel still lets the user browse what it already has; it just stops fetching more.
+    if (!connected) return;
     detailLoading = true;
-    send('git:commitDetail', { hash: node.Hash });
+    const outcome = await client.call<CommitDetail>('git:commitDetail', { hash });
+    detailLoading = false;
+    // The selection may have moved on while the request was in flight.
+    if (!outcome.ok || selectedHash !== hash) return;
+    commitDetail = outcome.value;
   }
 
   function toggleCollapse(hash: string) {
@@ -166,25 +185,10 @@
     });
   });
 
-  let unsubs: (() => void)[] = [];
-
   onMount(() => {
     if (containerEl) {
       containerHeight = containerEl.clientHeight;
     }
-
-    unsubs.push(
-      on<CommitDetail>('git:commitDetailData', (payload) => {
-        if (selectedHash && payload.hash === selectedHash) {
-          commitDetail = payload;
-          detailLoading = false;
-        }
-      })
-    );
-  });
-
-  onDestroy(() => {
-    unsubs.forEach((u) => u());
   });
 
   // Track container resize

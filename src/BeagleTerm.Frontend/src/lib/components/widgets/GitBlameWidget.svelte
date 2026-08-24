@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { onMount } from 'svelte';
+  import type { GitClient } from '$lib/stores/git';
   import {
     type BlameLine,
     extractCommitDates,
@@ -20,9 +20,13 @@
 
   interface Props {
     data: Record<string, unknown>;
+    /** Session-bound RPC surface. Carries the panel repository binding; frozen clients no-op. */
+    client: GitClient;
+    /** False while the hosting panel is frozen. */
+    connected?: boolean;
   }
 
-  let { data }: Props = $props();
+  let { data, client, connected = true }: Props = $props();
 
   interface CommitDetail {
     hash: string;
@@ -83,8 +87,21 @@
     }
     selectedHash = line.Hash;
     commitDetail = null;
+    void loadCommitDetail(line.Hash);
+  }
+
+  /**
+   * Fetch one commit against the panel repository. Matched by correlation id, so a blame panel on
+   * one repo cannot be filled in by a reply meant for another that happens to share a hash prefix.
+   */
+  async function loadCommitDetail(hash: string): Promise<void> {
+    // A frozen panel still lets the user browse what it already has; it just stops fetching more.
+    if (!connected) return;
     detailLoading = true;
-    send('git:commitDetail', { hash: line.Hash });
+    const outcome = await client.call<CommitDetail>('git:commitDetail', { hash });
+    detailLoading = false;
+    if (!outcome.ok || selectedHash !== hash) return;
+    commitDetail = outcome.value;
   }
 
   function handleScroll() {
@@ -98,25 +115,10 @@
     commitDetail = null;
   }
 
-  let unsubs: (() => void)[] = [];
-
   onMount(() => {
     if (containerEl) {
       containerHeight = containerEl.clientHeight;
     }
-
-    unsubs.push(
-      on<CommitDetail>('git:commitDetailData', (payload) => {
-        if (selectedHash && payload.hash === selectedHash) {
-          commitDetail = payload;
-          detailLoading = false;
-        }
-      })
-    );
-  });
-
-  onDestroy(() => {
-    unsubs.forEach((u) => u());
   });
 
   // Track container resize

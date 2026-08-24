@@ -7,7 +7,7 @@
   import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, foldGutter, indentOnInput } from '@codemirror/language';
   import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete';
   import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-  import { send, on } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { editorThemeFor } from '$lib/theme/codemirror-theme';
 
@@ -39,6 +39,8 @@
   // Themeable editor theme: reconfigured live when the app theme changes.
   const themeCompartment = new Compartment();
   let unsubTheme: (() => void) | null = null;
+  // Aborted on destroy so an in-flight read/write settles with the component (cleanup-on-destroy).
+  const lifetime = new AbortController();
   let isLoading = $state(true);
   let isSaving = $state(false);
   let hasChanges = $state(false);
@@ -185,31 +187,6 @@
     isLoading = true;
     error = null;
 
-    const requestId = crypto.randomUUID();
-
-    // Set up listener for response
-    const unsubscribe = on<{ requestId: string; content?: string; error?: string }>('file:read:result', (payload) => {
-      if (payload.requestId !== requestId) return;
-
-      unsubscribe();
-      isLoading = false;
-
-      if (payload.error) {
-        error = payload.error;
-        return;
-      }
-
-      originalContent = payload.content || '';
-
-      // Restore unsaved buffer from store if available
-      if (savedContent != null && savedDirty) {
-        createEditor(savedContent);
-        hasChanges = true;
-      } else {
-        createEditor(originalContent);
-      }
-    });
-
     // The session id is the whole address. Reading a file must not depend on WHICH kind of
     // session it is — FileMessageHandler resolves the context from sessionId and the channel
     // implementation differs beneath a common interface.
@@ -218,16 +195,33 @@
     // `wslDistro` was the tell that the abstraction had stopped holding: it was derived by
     // stripping the scheme off ANY connection uri, so an SSH session passed `user@host` in a
     // field named for WSL. A transport's identity does not belong in the editor.
-    send('file:read', { path: filePath, requestId, sessionId: sessionId ?? undefined });
+    //
+    // Correlation and the deadline come from the shared RPC layer. The hand-rolled version here
+    // budgeted a fixed 10s of total duration, so opening a large file on a slow link reported
+    // "Timeout loading file" for a read that was progressing normally.
+    const outcome = await tryRequest<{ content?: string }>(
+      'file:read',
+      { path: filePath, sessionId: sessionId ?? undefined },
+      { signal: lifetime.signal }
+    );
 
-    // Timeout after 10 seconds
-    setTimeout(() => {
-      if (isLoading) {
-        unsubscribe();
-        isLoading = false;
-        error = 'Timeout loading file';
-      }
-    }, 10000);
+    if (lifetime.signal.aborted) return;
+    isLoading = false;
+
+    if (!outcome.ok) {
+      error = outcome.error.message;
+      return;
+    }
+
+    originalContent = outcome.value.content || '';
+
+    // Restore unsaved buffer from store if available
+    if (savedContent != null && savedDirty) {
+      createEditor(savedContent);
+      hasChanges = true;
+    } else {
+      createEditor(originalContent);
+    }
   }
 
   async function saveFile() {
@@ -237,39 +231,28 @@
     error = null;
 
     const content = editorView.state.doc.toString();
-    const requestId = crypto.randomUUID();
-
-    // Set up listener for response
-    const unsubscribe = on<{ requestId: string; success?: boolean; error?: string }>('file:write:result', (payload) => {
-      if (payload.requestId !== requestId) return;
-
-      unsubscribe();
-      isSaving = false;
-
-      if (payload.error) {
-        error = payload.error;
-        return;
-      }
-
-      if (payload.success) {
-        originalContent = content;
-        hasChanges = false;
-        onBufferChange?.(content, false);
-        onSave?.(filePath);
-      }
-    });
 
     // Same as the read above: the session id addresses the file, nothing else. See that comment.
-    send('file:write', { path: filePath, content, requestId, sessionId: sessionId ?? undefined });
+    const outcome = await tryRequest<{ success?: boolean }>(
+      'file:write',
+      { path: filePath, content, sessionId: sessionId ?? undefined },
+      { signal: lifetime.signal }
+    );
 
-    // Timeout after 10 seconds
-    setTimeout(() => {
-      if (isSaving) {
-        unsubscribe();
-        isSaving = false;
-        error = 'Timeout saving file';
-      }
-    }, 10000);
+    if (lifetime.signal.aborted) return;
+    isSaving = false;
+
+    if (!outcome.ok) {
+      error = outcome.error.message;
+      return;
+    }
+
+    if (outcome.value.success) {
+      originalContent = content;
+      hasChanges = false;
+      onBufferChange?.(content, false);
+      onSave?.(filePath);
+    }
   }
 
   function closeEditor() {
@@ -286,6 +269,9 @@
   });
 
   onDestroy(() => {
+    // Settles any in-flight read/write so a closed editor stops waiting on a reply it can no
+    // longer apply (cleanup-on-destroy rule).
+    lifetime.abort();
     unsubTheme?.();
     unsubTheme = null;
     editorView?.destroy();

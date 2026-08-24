@@ -1,27 +1,22 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import type { GitClient } from '$lib/stores/git';
 
   interface Props {
     data: Record<string, unknown>;
+    /** Session-bound RPC surface. Carries the panel repository binding; frozen clients no-op. */
+    client: GitClient;
+    /** False while the hosting panel is frozen. */
+    connected?: boolean;
+    /** Hand the post-action bisect state back to the panel, which owns `data`. */
+    onData?: (data: Record<string, unknown>) => void;
   }
 
-  let { data }: Props = $props();
+  let { data, client, connected = true, onData }: Props = $props();
 
   interface BisectLogEntry {
     hash: string | null;
     action: string;
     message: string;
-  }
-
-  interface BisectState {
-    isActive: boolean;
-    status: string;
-    current: string | null;
-    good: string[];
-    bad: string | null;
-    stepsRemaining: number | null;
-    firstBad: string | null;
   }
 
   // State from props
@@ -53,24 +48,55 @@
 
   // Loading state for actions
   let actionLoading = $state(false);
+  let actionError = $state<string | null>(null);
 
-  let unsubs: (() => void)[] = [];
-
-  onMount(() => {
-    unsubs.push(on<{ state?: BisectState; log?: BisectLogEntry[]; error?: string; success?: boolean }>('git:bisect:result', () => {
-      starting = false;
-      actionLoading = false;
-    }));
-  });
-
-  onDestroy(() => {
-    unsubs.forEach(u => u());
-  });
+  /**
+   * Every `git:bisect:*` call answers with the post-action bisect state (`{ state, log }`), which
+   * is the whole point of running one — so it is applied, not discarded. The previous version
+   * subscribed to the broadcast `git:bisect:result` and did nothing with the payload except clear
+   * its spinner, leaving the widget showing the state from before the step.
+   *
+   * The reply is camelCase (the RPC contract) while `data` is PascalCase (the PowerShell object),
+   * so it is normalised here rather than teaching the template two spellings of every field.
+   */
+  async function runBisect(method: string, params: Record<string, unknown> = {}): Promise<void> {
+    actionError = null;
+    const outcome = await client.call<{ state?: Record<string, unknown>; log?: Array<Record<string, unknown>>; error?: string }>(
+      method,
+      params
+    );
+    starting = false;
+    actionLoading = false;
+    if (!outcome.ok) {
+      if (outcome.error.code !== 'aborted') actionError = outcome.error.message;
+      return;
+    }
+    if (outcome.value.error) {
+      actionError = outcome.value.error;
+      return;
+    }
+    const s = outcome.value.state ?? {};
+    onData?.({
+      ...data,
+      IsActive: s.isActive ?? false,
+      Status: s.status ?? 'inactive',
+      Current: s.current ?? null,
+      Good: s.good ?? [],
+      Bad: s.bad ?? null,
+      StepsRemaining: s.stepsRemaining ?? null,
+      FirstBad: s.firstBad ?? null,
+      Log: (outcome.value.log ?? []).map((e) => ({
+        Hash: e.hash ?? null,
+        Action: e.action ?? '',
+        Message: e.message ?? ''
+      }))
+    });
+  }
 
   function handleStart() {
     if (!badRef.trim() || !goodRef.trim()) return;
     starting = true;
-    send('git:bisect:start', { bad: badRef.trim(), good: goodRef.trim() });
+    void runBisect('git:bisect:start', { bad: badRef.trim(), good: goodRef.trim() });
   }
 
   function handleStartKeydown(event: KeyboardEvent) {
@@ -82,22 +108,22 @@
 
   function handleGood() {
     actionLoading = true;
-    send('git:bisect:good', {});
+    void runBisect('git:bisect:good');
   }
 
   function handleBad() {
     actionLoading = true;
-    send('git:bisect:bad', {});
+    void runBisect('git:bisect:bad');
   }
 
   function handleSkip() {
     actionLoading = true;
-    send('git:bisect:skip', {});
+    void runBisect('git:bisect:skip');
   }
 
   function handleReset() {
     actionLoading = true;
-    send('git:bisect:reset', {});
+    void runBisect('git:bisect:reset');
   }
 
   function getActionClass(action: string): string {
@@ -109,6 +135,10 @@
 </script>
 
 <div class="widget git-bisect">
+  <!-- A bisect step that failed has to say so: the action buttons look identical either way. -->
+  {#if actionError}
+    <p class="bisect-error" role="alert">{actionError}</p>
+  {/if}
   {#if !isActive}
     <!-- Start bisect form -->
     <div class="start-form">
@@ -122,7 +152,7 @@
             bind:value={badRef}
             placeholder="HEAD"
             onkeydown={handleStartKeydown}
-            disabled={starting}
+            disabled={starting || !connected}
           />
         </label>
         <label class="form-field">
@@ -133,7 +163,7 @@
             bind:value={goodRef}
             placeholder="commit hash or tag"
             onkeydown={handleStartKeydown}
-            disabled={starting}
+            disabled={starting || !connected}
           />
         </label>
       </div>
@@ -141,7 +171,7 @@
         type="button"
         class="start-btn"
         onclick={handleStart}
-        disabled={!badRef.trim() || !goodRef.trim() || starting}
+        disabled={!badRef.trim() || !goodRef.trim() || starting || !connected}
       >
         {starting ? 'Starting...' : 'Start Bisect'}
       </button>
@@ -192,7 +222,7 @@
           type="button"
           class="action-btn good-btn"
           onclick={handleGood}
-          disabled={actionLoading}
+          disabled={actionLoading || !connected}
           title="Mark current commit as good"
         >
           Good
@@ -201,7 +231,7 @@
           type="button"
           class="action-btn bad-btn"
           onclick={handleBad}
-          disabled={actionLoading}
+          disabled={actionLoading || !connected}
           title="Mark current commit as bad"
         >
           Bad
@@ -210,7 +240,7 @@
           type="button"
           class="action-btn skip-btn"
           onclick={handleSkip}
-          disabled={actionLoading}
+          disabled={actionLoading || !connected}
           title="Skip current commit (untestable)"
         >
           Skip
@@ -241,7 +271,7 @@
         type="button"
         class="reset-btn"
         onclick={handleReset}
-        disabled={actionLoading}
+        disabled={actionLoading || !connected}
       >
         Reset Bisect
       </button>
@@ -556,5 +586,14 @@
   .reset-btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
+  }
+
+  .bisect-error {
+    margin: 0 0 8px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    color: var(--intent-error, #e06c6c);
+    background: color-mix(in srgb, var(--intent-error, #e06c6c) 10%, transparent);
   }
 </style>

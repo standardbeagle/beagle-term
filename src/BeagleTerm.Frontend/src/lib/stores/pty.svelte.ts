@@ -1,5 +1,6 @@
 import { SvelteMap } from 'svelte/reactivity';
-import { on, send, onConnectionChange } from './messages';
+import { on, send } from './messages';
+import { tryRequest } from './rpc';
 import type {
   TerminalMode,
   TerminalModeReason,
@@ -71,17 +72,9 @@ function createPtyStore() {
   const modeChangeCallbacks: Array<(sessionId: string, mode: TerminalMode, reason: TerminalModeReason) => void> = [];
   const richOutputCallbacks: Array<(sessionId: string, data: string) => void> = [];
 
-  // Track pending command type resolution promises
-  const pendingResolves = new Map<
-    string,
-    {
-      resolve: (outcome: PtyResolveOutcome) => void;
-      reject: (error: Error) => void;
-      timeoutId: ReturnType<typeof setTimeout>;
-      /** Restarts the silence deadline; called on every `pty:resolveCommand:progress`. */
-      restartDeadline: () => void;
-    }
-  >();
+  // Aborted by cleanup() so in-flight resolves settle with the store rather than outliving it.
+  // Recreated by initialize(), since an AbortSignal cannot be un-aborted.
+  let lifetime = new AbortController();
 
   // Workspace connection state (host -> connection info)
   let workspaceConnections = $state<Map<string, WorkspaceConnection>>(new Map());
@@ -130,40 +123,9 @@ function createPtyStore() {
       })
     );
 
-    // The backend heartbeats a resolve that is taking a while. Each tick restarts the deadline,
-    // which is what makes the timeout below a deadline on *silence* rather than on duration —
-    // a cold session legitimately takes seconds to become answerable, and failing the resolve
-    // means the command never runs at all.
-    unsubscribes.push(
-      on<{ requestId: string }>('pty:resolveCommand:progress', (payload) => {
-        pendingResolves.get(payload.requestId)?.restartDeadline();
-      })
-    );
-
-    // Subscribe to command type resolution results
-    unsubscribes.push(
-      on<PtyResolveCommandResultPayload>('pty:resolveCommand:result', (payload) => {
-        const pending = pendingResolves.get(payload.requestId);
-        if (pending) {
-          clearTimeout(pending.timeoutId);
-          pendingResolves.delete(payload.requestId);
-          // The backend attaches `error` only when it could not determine the
-          // command type. Report it as a failure so the caller can show it —
-          // launching a PTY here renders an empty terminal with no explanation.
-          if (payload.error) {
-            console.error(
-              `[pty] resolveCommand("${payload.command}") backend error: ${payload.error}`
-            );
-            pending.resolve({ recommendPty: false, failure: payload.error });
-          } else {
-            pending.resolve({
-              recommendPty: payload.recommendPty,
-              resolvedCommand: payload.resolvedCommand ?? undefined
-            });
-          }
-        }
-      })
-    );
+    // Command-type resolution — correlation, the silence deadline (restarted by
+    // `pty:resolveCommand:progress` and by the generic `rpc:progress`), and the fail-fast on a
+    // dropped link all live in `rpc.ts` now. See `resolveCommand`.
 
     // Subscribe to iframe request/release events
     unsubscribes.push(
@@ -228,21 +190,8 @@ function createPtyStore() {
       })
     );
 
-    // Fail-fast pending command-type resolutions when the backend link drops. Otherwise each
-    // await hangs the full 10s timeout during a blip before failing, freezing command entry.
-    // Resolving now reports the same failure outcome as the timeout, but without the stall.
-    unsubscribes.push(
-      onConnectionChange((change) => {
-        if (change.status !== 'disconnected') return;
-        const reason = 'The backend connection was lost before the command type was resolved.';
-        pendingResolves.forEach((pending) => {
-          clearTimeout(pending.timeoutId);
-          console.error(`[pty] resolveCommand: ${reason}`);
-          pending.resolve({ recommendPty: false, failure: reason }); // same contract as the timeout path
-        });
-        pendingResolves.clear();
-      })
-    );
+    // Fail-fast on a dropped link is the RPC layer's job now — it settles every in-flight request,
+    // not only this store's. Without it, each await hung the full silence budget during a blip.
   }
 
   /**
@@ -270,12 +219,9 @@ function createPtyStore() {
     iframeStates.clear();
     workspaceConnections.clear();
 
-    // Clear pending resolves
-    pendingResolves.forEach((pending) => {
-      clearTimeout(pending.timeoutId);
-      pending.reject(new Error('Store cleanup'));
-    });
-    pendingResolves.clear();
+    // Settle any in-flight resolve rather than leaving it attached to a store that is gone.
+    lifetime.abort();
+    lifetime = new AbortController();
   }
 
   /**
@@ -368,50 +314,36 @@ function createPtyStore() {
    * on anything else resolves against a freshly-created runspace that holds none of the
    * user's profile aliases or functions, so every one of them answers "unknown".
    */
-  function resolveCommand(
+  async function resolveCommand(
     command: string,
     sessionId?: string,
     sessionManagerId?: string
   ): Promise<PtyResolveOutcome> {
-    return new Promise((resolve) => {
-      const requestId = crypto.randomUUID();
+    // Budget for SILENCE, not for the whole resolve: `pty:resolveCommand:progress` and the generic
+    // `rpc:progress` both restart it. A fixed total-duration deadline could not tell a slow resolve
+    // from a dead backend, and reported one as the other — a cold session build took ~10s and every
+    // command issued in that window was failed here, which is what looked like `ls` doing nothing.
+    const timeoutMs = sessionId ? 10_000 : 3_000;
+    const fail = (reason: string): PtyResolveOutcome => {
+      console.error(`[pty] resolveCommand("${command}"): ${reason}`);
+      return { recommendPty: false, failure: reason };
+    };
 
-      // Budget for SILENCE, not for the whole resolve: `pty:resolveCommand:progress` restarts it.
-      // A fixed total-duration deadline could not tell a slow resolve from a dead backend, and
-      // reported one as the other — a cold session build took ~10s and every command issued in
-      // that window was failed here, which is what looked like `ls` doing nothing at all.
-      const timeoutMs = sessionId ? 10_000 : 3_000;
-      const fail = (reason: string): PtyResolveOutcome => {
-        console.error(`[pty] resolveCommand("${command}"): ${reason}`);
-        return { recommendPty: false, failure: reason };
-      };
+    // A failed resolve does not degrade the command, it cancels it — so every failure route
+    // (silence, dropped link, backend error, store cleanup) has to reach the caller as `failure`
+    // rather than as a rejection it might not be catching.
+    const outcome = await tryRequest<PtyResolveCommandResultPayload>(
+      'pty:resolveCommand',
+      { command, sessionId, sessionManagerId },
+      { timeoutMs, signal: lifetime.signal }
+    );
 
-      const onSilence = () => {
-        pendingResolves.delete(requestId);
-        resolve(
-          fail(
-            `No response for ${timeoutMs}ms (sessionId=${sessionId ?? 'local'}). ` +
-              `The session bridge may be disconnected or unavailable.`
-          )
-        );
-      };
+    if (!outcome.ok) return fail(outcome.error.message);
 
-      let timeoutId = setTimeout(onSilence, timeoutMs);
-
-      pendingResolves.set(requestId, {
-        resolve,
-        reject: () => resolve(fail('The session bridge rejected the request.')),
-        get timeoutId() {
-          return timeoutId;
-        },
-        restartDeadline: () => {
-          clearTimeout(timeoutId);
-          timeoutId = setTimeout(onSilence, timeoutMs);
-        }
-      });
-
-      send('pty:resolveCommand', { command, requestId, sessionId, sessionManagerId });
-    });
+    return {
+      recommendPty: outcome.value.recommendPty,
+      resolvedCommand: outcome.value.resolvedCommand ?? undefined
+    };
   }
 
   /**

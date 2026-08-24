@@ -21,46 +21,52 @@ public sealed record DesktopSnapshot(
     // and pre-migration consumers ignore it. Null only during the migration window;
     // LayoutService always populates it via EnsureLayout.
     DesktopLayout? Layout = null,
-    // Live PTY sessions this desktop displays inline (inside execution blocks
-    // rather than as desktop processes). Restore reattaches these; without them a
-    // reload dropped every inline terminal even though the session server still
-    // owned the session.
-    IReadOnlyList<PtyAttachmentSnapshot>? PtySessions = null,
-    // Agent chats (/acp, Copilot) this desktop displays as overlays. Same reason as PtySessions
-    // and deliberately a SEPARATE list: the two are restored down different paths (a PTY is
-    // reattached in the process id-space, an agent chat via acp:attach), and one list the
-    // frontend had to re-sort by kind would put that dispatch in the renderer.
-    IReadOnlyList<AgentAttachmentSnapshot>? AgentSessions = null);
+    // Everything this desktop displays that is not one of its Processes: inline PTYs, agent
+    // chats, widget panels. One list, discriminated by Kind.
+    //
+    // This was two lists (PtySessions, AgentSessions) on the argument that restoring them takes
+    // different paths and a single list would push that dispatch into the renderer. The dispatch
+    // is real, but it is one `switch (kind)` at the top of restore — not renderer work — and the
+    // split cost a parallel snapshot type, a parallel wire array, a parallel message pair and a
+    // parallel store call for each kind. The third kind is what made that arithmetic obvious.
+    IReadOnlyList<AttachmentSnapshot>? Attachments = null,
+    // When this desktop stopped being a tab, or null while it is one. The GUI renders attached
+    // desktops as tabs and detached ones in the reconnect list; the timestamp is what lets that
+    // list say how long ago.
+    DateTime? DetachedAt = null);
 
 /// <summary>
-/// A server-owned PTY session an inline execution block is attached to.
-/// <c>SessionId</c> is a <c>process:*</c> id (the session-manager process
-/// id-space), NOT a <c>pty:*</c> session id — see
-/// <c>reference_bridge_reconcile_two_id_spaces</c>.
+/// Something a desktop displays that is not one of its processes, projected for the wire.
+///
+/// <para>
+/// <c>Id</c> is the session id for kinds that name a session — for <c>pty</c> that is a
+/// <c>process:*</c> id (the session-manager process id-space), NOT a <c>pty:*</c> session id, see
+/// <c>reference_bridge_reconcile_two_id_spaces</c>; for an agent chat it is the id the agent RPC
+/// surface names the chat by. For kinds that are not sessions it is an opaque id the frontend
+/// minted.
+/// </para>
+///
+/// <para>
+/// <c>Kind</c> is what tells restore which path to take, and it is never inferred: a row sent down
+/// another kind's path is looked up in an id-space that does not contain it, comes back
+/// "not found", and is silently dropped.
+/// </para>
 /// </summary>
-public sealed record PtyAttachmentSnapshot(
-    string SessionId,
+public sealed record AttachmentSnapshot(
+    string Id,
+    string Kind,
     string? OwnerProcessId,
-    string Command,
+    string? Command,
     string? SourceKind,
     string? SourceUri,
     // Which daemon owned it. Restore compares this against the daemon it reaches to tell a
-    // session that exited on its own from one a daemon restart killed; null means unknown.
-    string? DaemonInstanceId = null);
-
-/// <summary>
-/// A server-owned agent chat session an overlay is attached to. <c>SessionId</c> is the id the
-/// agent RPC surface names the chat by (<c>acp.*</c> / <c>copilot.*</c>), and <c>Kind</c> says
-/// which surface — restore must ask the right one, since neither knows the other's ids.
-/// </summary>
-public sealed record AgentAttachmentSnapshot(
-    string SessionId,
-    string Kind,
-    string? OwnerProcessId,
-    string Command,
-    string? SourceKind,
-    string? SourceUri,
-    string? DaemonInstanceId = null);
+    // session that exited on its own from one a daemon restart killed; null means unknown, and
+    // is also the normal value for kinds that own no daemon resource.
+    string? DaemonInstanceId = null,
+    // Kind-specific state, as a raw JSON object string. Opaque here on purpose: the layout does
+    // not need to understand a kind to persist and return it, and every kind that has taught the
+    // layout about its own fields has left a column behind that is null for all the others.
+    string? Payload = null);
 
 public sealed record ProcessSnapshot(
     string Id,

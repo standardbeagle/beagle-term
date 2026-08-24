@@ -1,47 +1,140 @@
-export type DatabaseScalar =
-  | { type: 'null' }
-  | { type: 'integer'; value: string }
-  | { type: 'float'; value: number }
-  | { type: 'text'; value: string }
-  | { type: 'blob'; base64: string; size: number; truncated: boolean };
+/**
+ * Wire types for the `db:*` capability.
+ *
+ * These now mirror `BeagleTerm.Capabilities/DbContracts.cs` field for field. They did not: the
+ * store described a protocol (`db:connected`, `db:result`, `db:detached`, `db:error`, a
+ * `connection` string, a `handle`, `columns: string[]`) that **no backend has ever spoken**. The
+ * real handler registers `db:connect` / `db:query` / `db:schema` only, replies on
+ * `{method}:result` with `{ result, error, sessionId, correlationId }`, and there is no
+ * `db.detach` capability at all. Nothing caught it because the only consumer was a unit test that
+ * mocked the bus with the store own vocabulary on both sides.
+ */
 
-export interface DatabaseQueryResult {
-  columns: string[];
-  rows: DatabaseScalar[][];
-  truncated?: boolean;
+/** Mirrors `DbBlob`. `byteLength` is the real size; `base64` may be a truncated prefix. */
+export interface DatabaseBlob {
+  base64: string;
+  byteLength: number;
+  truncated: boolean;
 }
 
+/**
+ * A single cell. Mirrors `DbScalar`, which is a flat record with a `kind` tag and one populated
+ * typed field — not a discriminated union with per-kind field names.
+ *
+ * `kind` is typed as a plain string because `DbScalarKind` carries its own
+ * `JsonStringEnumConverter` with no naming policy, so the exact casing on the wire depends on a
+ * serializer detail rather than on this contract. Read it through {@link scalarKind}.
+ */
+export interface DatabaseScalar {
+  kind: string;
+  textValue?: string | null;
+  realValue?: number | null;
+  integerValue?: string | null;
+  blobValue?: DatabaseBlob | null;
+}
+
+export type DatabaseScalarKind = 'null' | 'text' | 'real' | 'integer' | 'blob';
+
+/** Case-insensitive read of a cell tag. Unknown tags fall back to `null` (rendered as NULL). */
+export function scalarKind(value: DatabaseScalar): DatabaseScalarKind {
+  switch (value.kind?.toLowerCase()) {
+    case 'text':
+      return 'text';
+    case 'real':
+      return 'real';
+    case 'integer':
+      return 'integer';
+    case 'blob':
+      return 'blob';
+    default:
+      return 'null';
+  }
+}
+
+/** Mirrors `DbColumn`. */
+export interface DatabaseColumn {
+  name: string;
+  declaredType?: string | null;
+}
+
+/** Mirrors `DbRow`. */
+export interface DatabaseRow {
+  values: DatabaseScalar[];
+}
+
+/** Mirrors `DbQueryResult`. */
+export interface DatabaseQueryResult {
+  columns: DatabaseColumn[];
+  rows: DatabaseRow[];
+  truncated: boolean;
+}
+
+/** Mirrors `DbSchemaColumn`. */
 export interface DatabaseColumnSchema {
   name: string;
-  dataType: string;
+  declaredType?: string | null;
   nullable: boolean;
-  primaryKey?: boolean;
+  primaryKey: boolean;
+  /** Explicitly nullable: the contract distinguishes "no default" from a defaulted column. */
+  defaultValue?: string | null;
 }
 
-export interface DatabaseObjectSchema {
+/** Mirrors `DbTable`. */
+export interface DatabaseTableSchema {
   name: string;
-  kind: 'table' | 'view';
   columns: DatabaseColumnSchema[];
 }
 
-export interface DatabaseSchema { objects: DatabaseObjectSchema[] }
+/** Mirrors `DbSchemaResult`. */
+export interface DatabaseSchema {
+  tables: DatabaseTableSchema[];
+  truncated: boolean;
+}
 
-export type DatabaseErrorCode = 'CapabilityUnavailable' | 'DatabaseError';
-export interface DatabaseFailure { code: DatabaseErrorCode; message: string }
+/** Mirrors `DbConnectResult`. The server names it a connectionId, so we do too. */
+export interface DatabaseConnectResult {
+  connectionId: string;
+}
+
+/**
+ * Mirrors `DbProxyError`. `kind` is one of the `DbProxyErrorKinds` constants; it is deliberately
+ * typed as a string rather than a union so a new server-side kind degrades to "some failure"
+ * instead of a type error at the boundary.
+ */
+export interface DatabaseFailure {
+  kind: string;
+  message: string;
+  rpcCode?: number | null;
+}
+
+/** Only read-only sqlite is supported server-side; both are validated in `DbConnectRequest`. */
+export const DATABASE_DRIVER_SQLITE = 'sqlite';
+export const DATABASE_ACCESS_READ_ONLY = 'readOnly';
 
 export interface DatabaseRequestMap {
-  'db:connect': { sessionId: string; correlationId: string; connection: string };
-  'db:query': { sessionId: string; correlationId: string; handle: string; sql: string };
-  'db:schema': { sessionId: string; correlationId: string; handle: string };
-  'db:detach': { sessionId: string; correlationId: string; handle: string };
+  'db:connect': {
+    sessionId: string;
+    /** Absolute host path. `DbConnectRequest` rejects a relative one. */
+    path: string;
+    driver?: string;
+    accessMode?: string;
+  };
+  'db:query': { sessionId: string; connectionId: string; sql: string; maxRows?: number };
+  'db:schema': { sessionId: string; connectionId: string };
+}
+
+/** Every reply shares this envelope; `result` is null exactly when `error` is set. */
+export interface DatabaseReply<TResult> {
+  sessionId: string;
+  correlationId: string;
+  result: TResult | null;
+  error: DatabaseFailure | null;
 }
 
 export interface DatabaseResponseMap {
-  'db:connected': { sessionId: string; correlationId: string; handle: string };
-  'db:result': { sessionId: string; correlationId: string; result: DatabaseQueryResult };
-  'db:schema:result': { sessionId: string; correlationId: string; schema: DatabaseSchema };
-  'db:detached': { sessionId: string; correlationId: string };
-  'db:error': { sessionId: string; correlationId: string; error: DatabaseFailure };
+  'db:connect:result': DatabaseReply<DatabaseConnectResult>;
+  'db:query:result': DatabaseReply<DatabaseQueryResult>;
+  'db:schema:result': DatabaseReply<DatabaseSchema>;
 }
 
 export type DatabaseRequestType = keyof DatabaseRequestMap;

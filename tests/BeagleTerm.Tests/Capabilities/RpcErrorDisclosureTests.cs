@@ -177,7 +177,7 @@ public sealed class RpcErrorDisclosureTests
             """{"jsonrpc":"2.0","id":1,"method":"health"}""")!;
         await server.DispatchAsync(client, request, CancellationToken.None);
 
-        var response = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement;
+        var response = ResponseFor(output, id: 1);
         var error = response.GetProperty("error");
         Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
         Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
@@ -185,6 +185,47 @@ public sealed class RpcErrorDisclosureTests
     }
 
     // --- harness ------------------------------------------------------------
+
+    /// <summary>
+    /// Reads the client stream the way a real client does — line-framed — and returns the
+    /// response carrying <paramref name="id"/>.
+    ///
+    /// <para>
+    /// Parsing the whole buffer as ONE JSON value is what made
+    /// <c>Dispatcher_TopLevelCatch_DoesNotDiscloseExceptionDetail</c> flaky. Dispatching through
+    /// the real <see cref="BeagleTerm.SessionServer.SessionServer.DispatchAsync"/> starts a
+    /// <c>RequestProgress</c> heartbeat for any request with an id, whose first tick is one
+    /// second out. Normally the request finishes long before that and the stream holds a single
+    /// value; under gate load the tick lands too and the buffer holds a <c>$/progress</c>
+    /// notification as well, so <c>JsonDocument.Parse</c> threw
+    /// "'{' is invalid after a single JSON value" roughly one run in three. The daemon was
+    /// behaving correctly — heartbeating a slow request is the point — so the framing is what had
+    /// to change.
+    /// </para>
+    /// </summary>
+    private static JsonElement ResponseFor(MemoryStream output, int id)
+    {
+        var lines = Encoding.UTF8.GetString(output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0) continue;
+
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            // Notifications ($/progress) carry no id; skip them rather than asserting they are
+            // absent — their presence depends on how long the dispatch happened to take.
+            if (!root.TryGetProperty("id", out var idEl)) continue;
+            if (idEl.ValueKind != JsonValueKind.Number || idEl.GetInt32() != id) continue;
+            return root.Clone();
+        }
+
+        Assert.Fail($"No response with id {id} in client stream:\n" +
+                    Encoding.UTF8.GetString(output.ToArray()));
+        return default; // unreachable
+    }
 
     private static async Task<JsonElement> DispatchAsync(IRpcHandler handler, string method,
         string rawParams, Func<Task>? afterDispatch = null)
@@ -200,6 +241,9 @@ public sealed class RpcErrorDisclosureTests
         await handler.HandleAsync(method, client, request, CancellationToken.None);
         if (afterDispatch is not null) await afterDispatch();
 
-        return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement.Clone();
+        // Same framing as ResponseFor: these go straight to a handler rather than through
+        // DispatchAsync, so no heartbeat is running today — but `afterDispatch` exists precisely
+        // to let extra traffic onto the stream, so single-value parsing is a trap here too.
+        return ResponseFor(output, id: 1);
     }
 }

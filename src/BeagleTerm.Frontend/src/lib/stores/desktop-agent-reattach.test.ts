@@ -62,10 +62,15 @@ function sent(type: string) {
 
 import { desktopStore } from './desktop.svelte';
 
-/** Restores one local desktop that had `agentSessions` recorded against it. */
+/** Restores one local desktop that had agent-chat attachments recorded against it. */
 function restoreDesktopWithAgents(
   agentSessions: Array<{ sessionId: string; kind?: string; command?: string }>
 ) {
+  const attachments = agentSessions.map((a) => ({
+    id: a.sessionId,
+    kind: a.kind ?? 'acp',
+    command: a.command,
+  }));
   emit('desktop:restored', {
     desktops: [{
       id: 'd1',
@@ -81,8 +86,7 @@ function restoreDesktopWithAgents(
         isForeground: true,
         sourceKind: 'local',
       }],
-      ptySessions: [],
-      agentSessions,
+      attachments,
     }]
   });
 }
@@ -144,7 +148,7 @@ describe('agent chat reattach on restore', () => {
       sessions: [{ sessionId: 'a-dead', exited: true }]
     });
 
-    expect(sent('desktop:forgetAgentSession')).toContainEqual({ sessionId: 'a-dead' });
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-dead' });
     expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
   });
 
@@ -154,7 +158,7 @@ describe('agent chat reattach on restore', () => {
 
     emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [] });
 
-    expect(sent('desktop:forgetAgentSession')).toContainEqual({ sessionId: 'a-gone' });
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-gone' });
   });
 
   it('ignores an answer from a different host', async () => {
@@ -168,7 +172,7 @@ describe('agent chat reattach on restore', () => {
 
     // Neither restored nor forgotten: this reply is about someone else's sessions.
     expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
-    expect(sent('desktop:forgetAgentSession')).toHaveLength(0);
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
   });
 
   it('does not ask when the desktop had no agent chats', async () => {

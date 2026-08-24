@@ -1,5 +1,6 @@
+import { on } from '$lib/stores/messages';
+import { tryRequest, RpcError } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
-import { send, on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type {
@@ -9,12 +10,25 @@ import type {
   ProfileCreatedPayload,
   ProfileUpdatedPayload,
   ProfileDeletedPayload,
-  ProfileErrorPayload,
   ProfileConnectingPayload,
   ProfileWslResultPayload,
   ProfileDockerResultPayload,
   HistoryRecentResultPayload
 } from '$lib/types';
+
+/**
+ * Every profile request replies on its own result type and, on failure, on the shared
+ * `profile:error`. Both now echo the request correlationId (see `ProfileMessageHandler`), which is
+ * what lets these go through the generic RPC layer instead of the "first matching broadcast wins"
+ * listeners they used to be: two concurrent detects no longer answer each other, and a failed
+ * delete no longer rolls back because some unrelated profile operation errored.
+ */
+const PROFILE_ERROR = ['profile:error'] as const;
+
+/** Fire-and-forget call sites stay fire-and-forget; the failure surfaces here instead of nowhere. */
+function reportFailure(what: string, error: RpcError): void {
+  console.error(`[profiles] ${what} failed (${error.code}): ${error.message}`);
+}
 
 function createSessionStore() {
   let profiles = $state<ConnectionProfile[]>([]);
@@ -30,94 +44,154 @@ function createSessionStore() {
     }, {})
   );
 
-  function loadProfiles(): void {
-    send('profile:list', {});
+  async function loadProfiles(): Promise<void> {
+    const outcome = await tryRequest<ProfileListResultPayload>('profile:list', {}, {
+      resultTypes: ['profile:list:result'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) return reportFailure('profile:list', outcome.error);
+    flushSync(() => {
+      profiles = outcome.value.profiles;
+    });
   }
 
-  function createProfile(profile: Partial<ConnectionProfile>): void {
-    send('profile:create', { profile });
+  /**
+   * Resolves when the backend confirms the create. The list itself is maintained by the
+   * `profile:created` subscription below — one writer, so an awaited create and a create made
+   * elsewhere both land exactly once.
+   */
+  async function createProfile(profile: Partial<ConnectionProfile>): Promise<void> {
+    const outcome = await tryRequest('profile:create', { profile }, {
+      resultTypes: ['profile:created'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) reportFailure('profile:create', outcome.error);
   }
 
-  function updateProfile(id: string, profile: Partial<ConnectionProfile>): void {
-    send('profile:update', { id, profile });
+  async function updateProfile(id: string, profile: Partial<ConnectionProfile>): Promise<void> {
+    const outcome = await tryRequest('profile:update', { id, profile }, {
+      resultTypes: ['profile:updated'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) reportFailure('profile:update', outcome.error);
   }
 
-  function deleteProfile(id: string): void {
-    // Optimistic removal
+  /**
+   * Optimistic removal with a rollback tied to THIS delete. The previous version subscribed to
+   * `profile:error` for five seconds and rolled back on anything that arrived — so an unrelated
+   * failure resurrected a profile the user had deleted, and a delete that failed after the window
+   * closed left the UI claiming success.
+   */
+  async function deleteProfile(id: string): Promise<void> {
     const previous = profiles;
     flushSync(() => {
       profiles = profiles.filter((p) => p.id !== id);
     });
 
-    send('profile:delete', { id });
-
-    // Rollback handler registered once per delete; if error arrives we restore.
-    const unsub = on<ProfileErrorPayload>('profile:error', () => {
-      unsub();
-      flushSync(() => {
-        profiles = previous;
-      });
+    const outcome = await tryRequest('profile:delete', { id }, {
+      resultTypes: ['profile:deleted'],
+      errorTypes: PROFILE_ERROR
     });
+    if (outcome.ok) return;
 
-    // Auto-cleanup the rollback listener after 5 seconds (success path)
-    setTimeout(() => unsub(), 5000);
-  }
-
-  function importSshConfig(): void {
-    send('profile:import-ssh', {});
-  }
-
-  function detectWslDistros(): Promise<string[]> {
-    return new Promise((resolve) => {
-      const unsub = on<ProfileWslResultPayload>('profile:wsl:result', (payload) => {
-        unsub();
-        resolve(payload.distros);
-      });
-      send('profile:detect-wsl', {});
+    reportFailure('profile:delete', outcome.error);
+    flushSync(() => {
+      profiles = previous;
     });
   }
 
-  function detectDockerContainers(): Promise<string[]> {
-    return new Promise((resolve) => {
-      const unsub = on<ProfileDockerResultPayload>('profile:docker:result', (payload) => {
-        unsub();
-        resolve(payload.containers);
-      });
-      send('profile:detect-docker', {});
+  async function importSshConfig(): Promise<void> {
+    const outcome = await tryRequest<ProfileListResultPayload>('profile:import-ssh', {}, {
+      resultTypes: ['profile:list:result'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) return reportFailure('profile:import-ssh', outcome.error);
+    flushSync(() => {
+      profiles = outcome.value.profiles;
     });
   }
 
-  function connectProfile(id: string, desktopId?: string): void {
+  /**
+   * WSL enumeration shells out on the host and is routinely slow on a cold distro, which is why
+   * this leans on the deadline-on-silence budget rather than a fixed one.
+   */
+  async function detectWslDistros(): Promise<string[]> {
+    const outcome = await tryRequest<ProfileWslResultPayload>('profile:detect-wsl', {}, {
+      resultTypes: ['profile:wsl:result'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) {
+      reportFailure('profile:detect-wsl', outcome.error);
+      return [];
+    }
+    return outcome.value.distros;
+  }
+
+  async function detectDockerContainers(): Promise<string[]> {
+    const outcome = await tryRequest<ProfileDockerResultPayload>('profile:detect-docker', {}, {
+      resultTypes: ['profile:docker:result'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) {
+      reportFailure('profile:detect-docker', outcome.error);
+      return [];
+    }
+    return outcome.value.containers;
+  }
+
+  /**
+   * The reply (`profile:connecting`) is what actually starts the session, and it is handled by the
+   * subscription below rather than here: a connect can also be initiated from elsewhere (the
+   * control socket, a restored desktop) and must take the same path.
+   */
+  async function connectProfile(id: string, desktopId?: string): Promise<void> {
     const targetDesktopId = desktopId ?? desktopStore.activeDesktopId;
-    send('profile:connect', { id, desktopId: targetDesktopId });
+    const outcome = await tryRequest('profile:connect', { id, desktopId: targetDesktopId }, {
+      resultTypes: ['profile:connecting'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (!outcome.ok) reportFailure('profile:connect', outcome.error);
   }
 
-  function loadRecentConnections(limit?: number): void {
-    send('history:recent', { limit: limit ?? 50 });
+  async function loadRecentConnections(limit?: number): Promise<void> {
+    const outcome = await tryRequest<HistoryRecentResultPayload>(
+      'history:recent',
+      { limit: limit ?? 50 },
+      { resultTypes: ['history:recent:result'], errorTypes: PROFILE_ERROR }
+    );
+    if (!outcome.ok) return reportFailure('history:recent', outcome.error);
+    flushSync(() => {
+      recentConnections = outcome.value.entries;
+    });
   }
 
-  function clearHistory(): void {
+  async function clearHistory(): Promise<void> {
+    const previous = recentConnections;
     flushSync(() => {
       recentConnections = [];
     });
-    send('history:clear', {});
+    const outcome = await tryRequest('history:clear', {}, {
+      resultTypes: ['history:cleared'],
+      errorTypes: PROFILE_ERROR
+    });
+    if (outcome.ok) return;
+    reportFailure('history:clear', outcome.error);
+    flushSync(() => {
+      recentConnections = previous;
+    });
   }
 
   function initialize(): void {
     cleanup();
 
-    unsubscribes.push(
-      on<ProfileListResultPayload>('profile:list:result', (payload) => {
-        flushSync(() => {
-          profiles = payload.profiles;
-        });
-      })
-    );
-
+    // The list is maintained here and only here, so a profile created/updated/deleted by any
+    // actor — this window own request, the control socket, another view — lands exactly once.
     unsubscribes.push(
       on<ProfileCreatedPayload>('profile:created', (payload) => {
         flushSync(() => {
-          profiles = [...profiles, payload.profile];
+          profiles = profiles.some((p) => p.id === payload.profile.id)
+            ? profiles
+            : [...profiles, payload.profile];
         });
       })
     );
@@ -125,9 +199,7 @@ function createSessionStore() {
     unsubscribes.push(
       on<ProfileUpdatedPayload>('profile:updated', (payload) => {
         flushSync(() => {
-          profiles = profiles.map((p) =>
-            p.id === payload.profile.id ? payload.profile : p
-          );
+          profiles = profiles.map((p) => (p.id === payload.profile.id ? payload.profile : p));
         });
       })
     );
@@ -145,23 +217,23 @@ function createSessionStore() {
         const targetDesktopId = payload.desktopId ?? desktopStore.activeDesktopId;
         if (!targetDesktopId) return;
 
-        sessionManagerStore.createSessionManager(payload.transportKind, payload.host).then((result) => {
-          desktopStore.createPowerShellProcess(targetDesktopId, result.sessionManagerId);
-        });
+        sessionManagerStore
+          .createSessionManager(payload.transportKind, payload.host)
+          .then((result) => {
+            desktopStore.createPowerShellProcess(targetDesktopId, result.sessionManagerId);
+          })
+          .catch((error: unknown) => {
+            console.error(
+              `[profiles] session for '${payload.name}' could not be created:`,
+              error instanceof Error ? error.message : error
+            );
+          });
       })
     );
 
-    unsubscribes.push(
-      on<HistoryRecentResultPayload>('history:recent:result', (payload) => {
-        flushSync(() => {
-          recentConnections = payload.entries;
-        });
-      })
-    );
-
-    // Load initial data
-    loadProfiles();
-    loadRecentConnections();
+    // Load initial data. Failures are reported by the calls themselves.
+    void loadProfiles();
+    void loadRecentConnections();
   }
 
   function cleanup(): void {

@@ -72,6 +72,15 @@ export interface AiChatSession {
   pendingQuestion: ClaudeQuestion | null;
   /** Pending Copilot input request (Copilot-specific). */
   pendingInputRequest: { question: string } | null;
+  /**
+   * When the agent last produced ANYTHING, of any kind. Shared across /acp, /claude and
+   * /copilot so "has this gone quiet?" is one question with one answer, rather than three
+   * providers each inventing their own clock. Advanced by updateStatus (which every provider
+   * already calls on output) and by noteActivity for anything that does not change status.
+   */
+  readonly lastActivityAt: number;
+  /** Records agent output that did not change the status text. */
+  noteActivity(): void;
 
   /** Bridge failure info when remote session creation failed (user can choose local fallback). */
   bridgeFailure: { provider: string; reason: string } | null;
@@ -131,6 +140,7 @@ export function createAiChatSession(
   let _pendingPermission: ClaudePermissionRequest | null = $state(null);
   let _pendingQuestion: ClaudeQuestion | null = $state(null);
   let _pendingInputRequest: { question: string } | null = $state(null);
+  let _lastActivityAt = $state(Date.now());
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
 
   function reset() {
@@ -149,6 +159,7 @@ export function createAiChatSession(
     _pendingPermission = null;
     _pendingQuestion = null;
     _pendingInputRequest = null;
+    _lastActivityAt = Date.now();
     _bridgeFailure = null;
   }
 
@@ -183,6 +194,7 @@ export function createAiChatSession(
     get pendingQuestion() { return _pendingQuestion; },
     set pendingQuestion(v) { _pendingQuestion = v; },
     get pendingInputRequest() { return _pendingInputRequest; },
+    get lastActivityAt() { return _lastActivityAt; },
     set pendingInputRequest(v) { _pendingInputRequest = v; },
 
     get bridgeFailure() { return _bridgeFailure; },
@@ -227,6 +239,11 @@ export function createAiChatSession(
     updateStatus(status: string, lastResponse: string) {
       _status = status;
       _lastResponse = lastResponse;
+      _lastActivityAt = Date.now();
+    },
+
+    noteActivity() {
+      _lastActivityAt = Date.now();
     },
 
     sessionCreated(_sessionId: string) {

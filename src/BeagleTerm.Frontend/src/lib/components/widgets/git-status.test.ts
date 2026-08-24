@@ -4,6 +4,8 @@ import {
   extractFileLists,
   extractGitStatusData,
   getDiffLineClass,
+  normalizeStatusReply,
+  fileStateName,
   type FileEntry,
 } from './git-status';
 
@@ -229,5 +231,74 @@ describe('git status workflow integration', () => {
 
     const files = extractFileLists(data);
     expect(files.untracked).toHaveLength(1);
+  });
+});
+
+/**
+ * The panel is fed by two producers that disagree: the PowerShell object it was spawned from
+ * (PascalCase, string states) and the `git.status` RPC it refreshes with (camelCase, ordinal
+ * enums). The widget renders one shape, so the reply is normalised into it — without this, a
+ * stage or a commit refreshed the panel into blank fields.
+ */
+describe('normalizeStatusReply', () => {
+  it('converts an RPC reply into the shape the widget renders', () => {
+    const normalized = normalizeStatusReply({
+      branch: 'main',
+      trackingBranch: 'origin/main',
+      ahead: 2,
+      behind: 1,
+      staged: [{ path: 'src/app.ts', state: 1 }],
+      unstaged: [{ path: 'README.md', state: 1 }],
+      untracked: [{ path: 'notes.md', state: 6 }],
+      hasConflicts: false,
+    });
+
+    expect(normalized.Branch).toBe('main');
+    expect(normalized.TrackingBranch).toBe('origin/main');
+    expect(normalized.Ahead).toBe(2);
+    expect(normalized.Behind).toBe(1);
+    expect(normalized.Staged).toEqual([{ path: 'src/app.ts', state: 'Modified' }]);
+    expect(normalized.Untracked).toEqual([{ path: 'notes.md', state: 'Untracked' }]);
+    expect(normalized.HasConflicts).toBe(false);
+  });
+
+  it('round-trips through the widget extractor', () => {
+    const normalized = normalizeStatusReply({
+      branch: 'dev',
+      staged: [{ path: 'a.ts', state: 0 }],
+      unstaged: [],
+      untracked: [],
+    });
+
+    const extracted = extractGitStatusData(normalized);
+    expect(extracted.branch.branch).toBe('dev');
+    expect(extracted.files.staged).toEqual([{ path: 'a.ts', state: 'Added' }]);
+    expect(extracted.counts.staged).toBe(1);
+  });
+
+  it('fills safe defaults for an empty reply, rather than producing undefined fields', () => {
+    const normalized = normalizeStatusReply({});
+    expect(normalized.Branch).toBe('unknown');
+    expect(normalized.Staged).toEqual([]);
+    expect(normalized.HasConflicts).toBe(false);
+  });
+});
+
+/** The ordinal IS the contract — the C# enum has no string converter on this path. */
+describe('fileStateName', () => {
+  it('maps the ordinal the RPC actually sends', () => {
+    expect(fileStateName(0)).toBe('Added');
+    expect(fileStateName(2)).toBe('Deleted');
+    expect(fileStateName(6)).toBe('Untracked');
+  });
+
+  it('passes a name through, so a future string converter needs no change here', () => {
+    expect(fileStateName('Modified')).toBe('Modified');
+  });
+
+  it('degrades instead of throwing on something unexpected', () => {
+    expect(fileStateName(99)).toBe('99');
+    expect(fileStateName(null)).toBe('');
+    expect(fileStateName(undefined)).toBe('');
   });
 });

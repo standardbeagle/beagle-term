@@ -4,11 +4,15 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import { themeStore } from '$lib/theme/theme.svelte';
+import { typographyStore } from '$lib/theme/typography.svelte';
 
 // Re-exported, not defined here: the shrink math is pure and lives in its own module so its unit
 // test does not have to import this file — and with it xterm and four addons. See pty-shrink.ts.
 export { computeShrinkHeight, type ShrinkBuffer } from './pty-shrink';
 
+// Fallbacks only. The live values come from typographyStore, which is what the Settings screen
+// writes to; these are what a terminal gets before any preference has loaded, and they are kept
+// exported because the E2E geometry tests pin against them.
 export const PTY_FONT_SIZE = 14;
 export const PTY_LINE_HEIGHT = 1.0;
 export const PTY_FONT_FAMILY = 'Cascadia Mono, Consolas, Menlo, Monaco, monospace';
@@ -43,9 +47,9 @@ export function createPtyInstance(
   const terminal = new Terminal({
     cursorBlink: true,
     cursorStyle: 'block',
-    fontFamily: PTY_FONT_FAMILY,
-    fontSize: PTY_FONT_SIZE,
-    lineHeight: PTY_LINE_HEIGHT,
+    fontFamily: typographyStore.current.monoFamily,
+    fontSize: typographyStore.current.terminalSize,
+    lineHeight: typographyStore.current.terminalLineHeight,
     convertEol: true,
     rescaleOverlappingGlyphs: true,
     theme: themeStore.getXtermTheme(),

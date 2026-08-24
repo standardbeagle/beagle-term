@@ -35,7 +35,11 @@ const nullAiChatSession: AiChatSession = {
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   bridgeFailure: null,
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
-  updateStatus: () => {}, sessionCreated: () => {}
+  // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
+  // the present would claim an agent had just produced something. Nothing reads it before a real
+  // session replaces it, and a stale-looking clock is the safer of the two lies.
+  lastActivityAt: 0,
+  updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}
 };
 
 export interface OverlayManager {

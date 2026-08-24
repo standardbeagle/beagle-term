@@ -1,4 +1,5 @@
 import { flushSync } from 'svelte';
+import { request } from '$lib/stores/rpc';
 import { send, on } from '$lib/stores/messages';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
@@ -48,31 +49,31 @@ export interface CreateSessionManagerResult {
   warning?: string;
 }
 
-interface PendingCreate {
-  connectionKind: ConnectionKind;
-  connectionUri: string | null;
-  resolve: (result: CreateSessionManagerResult) => void;
-  reject: (error: Error) => void;
-}
+/**
+ * Silence budget for a connect. Generous because connecting is legitimately slow — an SSH
+ * connect alone allows 120s, and a cold local daemon spends seconds building its first
+ * PowerShell host — but it is still a budget on *silence*: the backend heartbeats `rpc:progress`
+ * for the whole dispatch and `sm:connecting` at every stage, and either restarts it. Before this,
+ * the create Promise had no rejection path at all, so a lost reply left the caller awaiting a
+ * session that would never arrive, with nothing on screen to say so.
+ */
+const CONNECT_SILENCE_MS = 45_000;
 
 function createSessionManagerStore() {
   let managers = $state<Map<string, SessionManagerModel>>(new Map());
   let connectingMessage = $state<string | null>(null);
   let unsubscribes: (() => void)[] = [];
-  const pendingCreates = new Map<string, PendingCreate>();
 
   function getSessionManager(id: string): SessionManagerModel | undefined {
     return managers.get(id);
   }
 
-  function createSessionManager(
+  async function createSessionManager(
     kind: ConnectionKind,
     uri: string | null,
     requestedCwd?: string,
     sessionKey?: string
   ): Promise<CreateSessionManagerResult> {
-    const correlationId = crypto.randomUUID();
-
     // Local sessions all share the canonical local://localhost URI, so without a
     // distinguishing key the server reattaches every desktop to one shared runspace
     // (cwd + variables leak across desktops). Each local desktop passes its stable
@@ -82,10 +83,46 @@ function createSessionManagerStore() {
     // isolated, just not reattachable. Remote keeps URI-based reattach (no key).
     const key = sessionKey ?? (kind === 'local' ? crypto.randomUUID() : undefined);
 
-    return new Promise<CreateSessionManagerResult>((resolve, reject) => {
-      pendingCreates.set(correlationId, { connectionKind: kind, connectionUri: uri, resolve, reject });
-      send('sm:connect', { connectionKind: kind, connectionUri: uri, correlationId, requestedCwd, sessionKey: key });
-    });
+    try {
+      const payload = await request<SmConnectedPayload>(
+        'sm:connect',
+        { connectionKind: kind, connectionUri: uri, requestedCwd, sessionKey: key },
+        {
+          resultTypes: ['sm:connected'],
+          errorTypes: ['sm:error'],
+          // Each stage the backend reports is also proof of life for the deadline.
+          progressTypes: ['sm:connecting'],
+          timeoutMs: CONNECT_SILENCE_MS
+        }
+      );
+
+      // The connection kind and URI are known only here — the reply does not echo them — which is
+      // why registration lives at the call site rather than in a broadcast subscription.
+      const model: SessionManagerModel = {
+        id: payload.sessionManagerId,
+        connectionKind: kind,
+        connectionUri: uri,
+        cwd: payload.cwd,
+        env: payload.env,
+        shellPath: payload.shell,
+        state: 'connected',
+        daemonInstanceId: payload.daemonInstanceId
+      };
+
+      flushSync(() => {
+        connectingMessage = null;
+        const next = new Map(managers);
+        next.set(payload.sessionManagerId, model);
+        managers = next;
+      });
+
+      return { sessionManagerId: payload.sessionManagerId, warning: payload.warning };
+    } catch (error) {
+      flushSync(() => {
+        connectingMessage = null;
+      });
+      throw error instanceof Error ? error : new Error(String(error));
+    }
   }
 
   function reconnect(sessionManagerId: string): void {
@@ -103,20 +140,9 @@ function createSessionManagerStore() {
   function initialize(): void {
     cleanup();
 
-    unsubscribes.push(
-      on<{ error: string; correlationId?: string }>('sm:error', (payload) => {
-        if (!payload.correlationId) {
-          console.error('[sm:error] unrouted (no correlationId):', payload.error);
-          return;
-        }
-        const pending = pendingCreates.get(payload.correlationId);
-        if (!pending) return;
-        pendingCreates.delete(payload.correlationId);
-        flushSync(() => { connectingMessage = null; });
-        pending.reject(new Error(payload.error));
-      })
-    );
-
+    // Progress text only. Routing a connect to its caller is `createSessionManager`'s job now;
+    // an unrouted `sm:error` no longer needs a special case here because the RPC layer already
+    // refuses to match a reply that carries no correlation id.
     unsubscribes.push(
       on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string }>(
         'sm:connecting',
@@ -124,37 +150,6 @@ function createSessionManagerStore() {
           flushSync(() => { connectingMessage = payload.message; });
         }
       )
-    );
-
-    unsubscribes.push(
-      on<SmConnectedPayload>('sm:connected', (payload) => {
-        const pending = pendingCreates.get(payload.correlationId);
-        if (!pending) return;
-        pendingCreates.delete(payload.correlationId);
-
-        const model: SessionManagerModel = {
-          id: payload.sessionManagerId,
-          connectionKind: pending.connectionKind,
-          connectionUri: pending.connectionUri,
-          cwd: payload.cwd,
-          env: payload.env,
-          shellPath: payload.shell,
-          state: 'connected',
-          daemonInstanceId: payload.daemonInstanceId
-        };
-
-        flushSync(() => {
-          connectingMessage = null;
-          const next = new Map(managers);
-          next.set(payload.sessionManagerId, model);
-          managers = next;
-        });
-
-        pending.resolve({
-          sessionManagerId: payload.sessionManagerId,
-          warning: payload.warning
-        });
-      })
     );
 
     unsubscribes.push(
@@ -218,7 +213,6 @@ function createSessionManagerStore() {
     unsubscribes = [];
     managers = new Map();
     connectingMessage = null;
-    pendingCreates.clear();
   }
 
   /**

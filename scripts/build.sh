@@ -60,8 +60,16 @@ write_payload_hash() {
 
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
-# Build frontend once upfront, then skip per-RID with SkipFrontend
+# Build frontend once upfront, then skip per-RID with SkipFrontend.
+#
+# Clear the outDir first. vite.config.ts sets emptyOutDir:false on purpose — concurrent
+# MSBuild copy passes still enumerate the previous run's content-hashed filenames, and
+# deleting those mid-copy is the MSB3030 race — so nothing prunes wwwroot during ordinary
+# builds and it accumulates every bundle ever produced (53 generations / 474 MB before anyone
+# measured it), all of which then ship. A publish is serial with no concurrent copy pass, so
+# it is the one safe place to start from empty.
 echo "==> Building frontend..."
+rm -rf "$REPO_ROOT/src/BeagleTerm/wwwroot"
 (cd "$REPO_ROOT/src/BeagleTerm.Frontend" && pnpm install --frozen-lockfile && pnpm run build)
 
 # Restore once for all RIDs

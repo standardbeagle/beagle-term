@@ -1,0 +1,278 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  connectionListeners: new Set<(change: unknown) => void>()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => {
+      handlers.get(type)?.delete(handler);
+    };
+  }),
+  onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
+    connectionListeners.add(handler);
+    return () => connectionListeners.delete(handler);
+  })
+}));
+
+import {
+  request,
+  tryRequest,
+  correlationOf,
+  matchesCorrelation,
+  inFlightCount,
+  RpcError,
+  DEFAULT_RPC_TIMEOUT_MS
+} from './rpc';
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+function drop() {
+  connectionListeners.forEach((l) => l({ status: 'disconnected', reconnected: false }));
+}
+
+/** The correlationId the module minted for the most recent send of `method`. */
+function lastCorrelationId(method: string): string {
+  const call = mockSend.mock.calls.findLast(([type]) => type === method);
+  return (call![1] as { correlationId: string }).correlationId;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  mockSend.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('correlation matching', () => {
+  it('never matches an id-less payload — a missing id must not equal a missing id', () => {
+    expect(correlationOf({})).toBeNull();
+    expect(correlationOf({ correlationId: '' })).toBeNull();
+    expect(correlationOf({ correlationId: '   ' })).toBeNull();
+    expect(correlationOf(null)).toBeNull();
+    expect(correlationOf('nope')).toBeNull();
+  });
+
+  it('accepts requestId as an inbound alias for correlationId', () => {
+    expect(correlationOf({ requestId: 'abc' })).toBe('abc');
+    expect(matchesCorrelation({ requestId: 'abc' }, 'abc')).toBe(true);
+    expect(matchesCorrelation({ requestId: 'abc' }, 'other')).toBe(false);
+  });
+
+  it('prefers correlationId when both spellings are present', () => {
+    expect(correlationOf({ correlationId: 'canonical', requestId: 'legacy' })).toBe('canonical');
+  });
+});
+
+describe('request', () => {
+  it('sends both id spellings so handlers reading either one still match', async () => {
+    const promise = tryRequest('demo:thing', { path: '/tmp' });
+    const [type, payload] = mockSend.mock.calls.at(-1)!;
+    expect(type).toBe('demo:thing');
+    const sent = payload as Record<string, string>;
+    expect(sent.path).toBe('/tmp');
+    expect(sent.correlationId).toBeTruthy();
+    expect(sent.requestId).toBe(sent.correlationId);
+
+    emit('demo:thing:result', { correlationId: sent.correlationId, value: 1 });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+
+  it('resolves only the request whose id matches', async () => {
+    const first = tryRequest('demo:thing', {});
+    const firstId = lastCorrelationId('demo:thing');
+    const second = tryRequest('demo:thing', {});
+    const secondId = lastCorrelationId('demo:thing');
+    expect(firstId).not.toBe(secondId);
+
+    emit('demo:thing:result', { correlationId: secondId, which: 'second' });
+    await expect(second).resolves.toEqual({ ok: true, value: { correlationId: secondId, which: 'second' } });
+
+    // The first is still outstanding — it was not settled by the other request's reply.
+    expect(inFlightCount()).toBe(1);
+    emit('demo:thing:result', { correlationId: firstId, which: 'first' });
+    await expect(first).resolves.toMatchObject({ ok: true });
+  });
+
+  it('ignores a reply that carries no correlation id', async () => {
+    const promise = tryRequest('demo:thing', {});
+    emit('demo:thing:result', { value: 'broadcast' });
+    expect(inFlightCount()).toBe(1);
+
+    emit('demo:thing:result', { correlationId: lastCorrelationId('demo:thing'), value: 'mine' });
+    await expect(promise).resolves.toEqual({
+      ok: true,
+      value: { correlationId: expect.any(String), value: 'mine' }
+    });
+  });
+
+  it('fails on an error field carried by a result-typed reply', async () => {
+    const promise = tryRequest('demo:thing', {});
+    emit('demo:thing:result', {
+      correlationId: lastCorrelationId('demo:thing'),
+      error: 'Session not found'
+    });
+    const outcome = await promise;
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: RpcError }).error.code).toBe('backend');
+    expect((outcome as { error: RpcError }).error.message).toBe('Session not found');
+  });
+
+  it('routes the dispatcher generic error only when it echoes our id', async () => {
+    const promise = tryRequest('demo:thing', {});
+    emit('error', { message: 'unrelated failure' });
+    expect(inFlightCount()).toBe(1);
+
+    emit('error', {
+      requestId: lastCorrelationId('demo:thing'),
+      message: 'Unknown message type: demo:thing'
+    });
+    const outcome = await promise;
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: RpcError }).error.message).toBe('Unknown message type: demo:thing');
+  });
+
+  it('throws RpcError from request() while tryRequest() returns an outcome', async () => {
+    const throwing = request('demo:thing', {});
+    emit('demo:thing:error', {
+      correlationId: lastCorrelationId('demo:thing'),
+      error: 'nope'
+    });
+    await expect(throwing).rejects.toBeInstanceOf(RpcError);
+  });
+});
+
+/**
+ * The deadline budgets SILENCE, not duration. A fixed total-duration deadline cannot tell a slow
+ * backend from a dead one, and reported one as the other — a cold session build takes many
+ * seconds, and under a duration deadline every request issued in that window failed.
+ */
+describe('deadline on silence', () => {
+  it('times out when nothing is heard', async () => {
+    const promise = tryRequest('demo:thing', {});
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS + 1);
+    const outcome = await promise;
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: RpcError }).error.code).toBe('timeout');
+    expect(inFlightCount()).toBe(0);
+  });
+
+  it('survives arbitrarily long work as long as progress keeps ticking', async () => {
+    const promise = tryRequest('demo:thing', {});
+    const id = lastCorrelationId('demo:thing');
+
+    for (let i = 0; i < 10; i += 1) {
+      vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS - 1000);
+      emit('rpc:progress', { correlationId: id, type: 'demo:thing', elapsedMs: i * 9000 });
+    }
+    expect(inFlightCount()).toBe(1);
+
+    emit('demo:thing:result', { correlationId: id, done: true });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+
+  it('is not kept alive by another request progress tick', async () => {
+    const promise = tryRequest('demo:thing', {});
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS - 500);
+    emit('rpc:progress', { correlationId: 'some-other-request' });
+    vi.advanceTimersByTime(1000);
+    expect((await promise).ok).toBe(false);
+  });
+
+  it('accepts a per-method progress type as well as the generic one', async () => {
+    const promise = tryRequest('pty:resolveCommand', {});
+    const id = lastCorrelationId('pty:resolveCommand');
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS - 500);
+    emit('pty:resolveCommand:progress', { requestId: id });
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS - 500);
+    expect(inFlightCount()).toBe(1);
+
+    emit('pty:resolveCommand:result', { requestId: id, recommendPty: true });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('transport loss', () => {
+  it('fails every in-flight request instead of leaving them hanging', async () => {
+    const a = tryRequest('demo:a', {});
+    const b = tryRequest('demo:b', {});
+    expect(inFlightCount()).toBe(2);
+
+    drop();
+
+    for (const outcome of [await a, await b]) {
+      expect(outcome.ok).toBe(false);
+      expect((outcome as { error: RpcError }).error.code).toBe('disconnected');
+    }
+    expect(inFlightCount()).toBe(0);
+  });
+});
+
+describe('subscription lifetime', () => {
+  it('unsubscribes from the bus once no request needs a type', async () => {
+    const promise = tryRequest('demo:thing', {});
+    expect(handlers.get('demo:thing:result')!.size).toBe(1);
+
+    emit('demo:thing:result', { correlationId: lastCorrelationId('demo:thing') });
+    await promise;
+
+    expect(handlers.get('demo:thing:result')?.size ?? 0).toBe(0);
+    expect(inFlightCount()).toBe(0);
+  });
+
+  it('leaves no listener behind when concurrent requests settle out of order', async () => {
+    const a = tryRequest('demo:thing', {});
+    const idA = lastCorrelationId('demo:thing');
+    const b = tryRequest('demo:thing', {});
+    const idB = lastCorrelationId('demo:thing');
+
+    expect(handlers.get('demo:thing:result')!.size).toBe(2);
+
+    emit('demo:thing:result', { correlationId: idB });
+    await b;
+    expect(handlers.get('demo:thing:result')!.size).toBe(1);
+
+    emit('demo:thing:result', { correlationId: idA });
+    await a;
+    expect(handlers.get('demo:thing:result')?.size ?? 0).toBe(0);
+  });
+
+  /**
+   * Each request subscribes for itself, so a harness that resets the bus between tests cannot
+   * leave the module believing it is still listening.
+   */
+  it('re-subscribes after the bus registry is reset', async () => {
+    handlers.clear();
+    const promise = tryRequest('demo:thing', {});
+    expect(handlers.get('demo:thing:result')!.size).toBe(1);
+    emit('demo:thing:result', { correlationId: lastCorrelationId('demo:thing') });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+});
+
+describe('abort', () => {
+  it('settles as aborted and stops listening', async () => {
+    const controller = new AbortController();
+    const promise = tryRequest('demo:thing', {}, { signal: controller.signal });
+    controller.abort();
+    const outcome = await promise;
+    expect((outcome as { error: RpcError }).error.code).toBe('aborted');
+    expect(inFlightCount()).toBe(0);
+  });
+
+  it('settles immediately when the signal is already aborted', async () => {
+    const outcome = await tryRequest('demo:thing', {}, { signal: AbortSignal.abort() });
+    expect((outcome as { error: RpcError }).error.code).toBe('aborted');
+    expect(mockSend).not.toHaveBeenCalledWith('demo:thing', expect.anything());
+  });
+});

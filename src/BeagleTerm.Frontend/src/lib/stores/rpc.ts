@@ -1,0 +1,352 @@
+/**
+ * The one request/response layer over the frontend↔GUI message bus.
+ *
+ * The bus itself (`messages.ts`) is deliberately a fire-and-forget pub/sub: `send` a type, `on` a
+ * type. That is the right primitive for output streams, but most features are not streams — they
+ * are requests that expect exactly one answer. Every one of them used to re-implement the
+ * matching itself, and they disagreed in ways that were bugs rather than style:
+ *
+ *   - `db:*` matched on a `pending` record with **no deadline at all** — a dropped reply hangs the
+ *     widget in `loading` forever.
+ *   - `sm:connect` resolved a Promise that **can never reject on silence**; a lost `sm:connected`
+ *     leaves the caller awaiting a session that will never arrive.
+ *   - `profile:detect-wsl` resolved on *any* `profile:wsl:result`, so two concurrent calls swap
+ *     answers; `profile:delete` rolled back on *any* `profile:error` for five seconds.
+ *   - `filetree:*` had a deadline, but a fixed one on total duration.
+ *   - `pty:resolveCommand` had the only correct deadline in the codebase — on *silence*, restarted
+ *     by a progress tick — and it was reachable from exactly one call site.
+ *   - Nothing failed fast when the transport dropped: a reconnect left every in-flight request
+ *     waiting for a reply from a backend that had already forgotten the request.
+ *
+ * This module is `pty:resolveCommand`'s semantics, generalised, with the backend heartbeat made
+ * generic to match (`GuiRequestProgress` ticks `rpc:progress` for every correlated message type,
+ * so a slow handler is never mistaken for a dead one).
+ *
+ * ## Correlation
+ *
+ * Every request mints a `correlationId` before sending, per the `correlation-ids` rule. Replies
+ * are matched on that id and nothing else — an id-less reply is *never* matched, because a
+ * missing id compares equal to a missing id and would deliver one widget's answer to all of them.
+ * `requestId` is accepted as an inbound alias while the older call sites migrate; both are sent.
+ */
+
+import { send, on, onConnectionChange } from '$lib/stores/messages';
+
+/** Silence budget before a request is declared dead. Restarted by every progress tick. */
+export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
+
+/** Emitted by the GUI for every correlated request that is still being handled. */
+const GENERIC_PROGRESS_TYPE = 'rpc:progress';
+
+/** The dispatcher's structured failure message. Only routed when it carries our correlation id. */
+const GENERIC_ERROR_TYPE = 'error';
+
+export type RpcFailureCode =
+  /** No reply and no progress tick within the silence budget. */
+  | 'timeout'
+  /** The transport link dropped while the request was in flight. */
+  | 'disconnected'
+  /** The backend answered with an error. */
+  | 'backend'
+  /** The caller aborted via `AbortSignal`. */
+  | 'aborted';
+
+export class RpcError extends Error {
+  readonly code: RpcFailureCode;
+  readonly method: string;
+  readonly correlationId: string;
+
+  constructor(code: RpcFailureCode, method: string, correlationId: string, message: string) {
+    super(message);
+    this.name = 'RpcError';
+    this.code = code;
+    this.method = method;
+    this.correlationId = correlationId;
+  }
+}
+
+export interface RpcOptions {
+  /**
+   * Deadline on **silence**, not on duration — every progress tick restarts it. A fixed
+   * total-duration deadline cannot tell a slow backend from a dead one and reports one as the
+   * other, which is how a ~10s cold `sm.connect` surfaced as commands that did nothing.
+   */
+  timeoutMs?: number;
+  /** Message types that resolve the request. Defaults to `${method}:result`. */
+  resultTypes?: readonly string[];
+  /** Message types that reject the request. Defaults to `${method}:error`. */
+  errorTypes?: readonly string[];
+  /** Extra message types that restart the deadline. `rpc:progress` is always included. */
+  progressTypes?: readonly string[];
+  /** Rejects the request with code `aborted` when signalled. */
+  signal?: AbortSignal;
+  /**
+   * Treat a reply carrying a non-empty `error` field as a failure even when it arrived on a
+   * result type. Most handlers report failures that way rather than on a separate type.
+   * Defaults to true.
+   */
+  errorField?: boolean;
+}
+
+/** A settled request, for callers that would rather branch than catch. */
+export type RpcOutcome<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: RpcError };
+
+interface Pending {
+  readonly method: string;
+  readonly correlationId: string;
+  readonly settle: (outcome: RpcOutcome<unknown>) => void;
+}
+
+/**
+ * In-flight requests, for the disconnect sweep and for diagnostics. Routing itself does not go
+ * through this map — each request owns its own bus subscriptions, so a settled request stops
+ * listening immediately and no shared cache can outlive it. An earlier refcounted
+ * one-subscription-per-type cache saved a handful of handler slots on cold message types and
+ * bought a lifetime coupling to the bus in exchange; not worth it.
+ */
+const pending = new Map<string, Pending>();
+
+/**
+ * Reads the correlation id off an inbound payload. Returns null for blank/absent — a blank id
+ * must never match a blank id.
+ */
+export function correlationOf(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  for (const field of ['correlationId', 'requestId'] as const) {
+    const value = record[field];
+    if (typeof value === 'string' && value.trim() !== '') return value;
+  }
+  return null;
+}
+
+/**
+ * True when `payload` belongs to the request identified by `correlationId`. Exported for the
+ * create-then-stream call sites (PTY, agent chats) that own their own event loop but must apply
+ * the same strict matching.
+ */
+export function matchesCorrelation(payload: unknown, correlationId: string): boolean {
+  return correlationOf(payload) === correlationId;
+}
+
+/**
+ * The failure text on a reply, if it carries one.
+ *
+ * `error` is a bare string on most handlers and a structured object on the capability proxies
+ * (`{ kind, message, rpcCode }`). Reading only the string spelling silently treated a structured
+ * failure as a success, which is worse than either — the caller gets a result payload whose
+ * `result` is null.
+ */
+function errorTextOf(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  for (const candidate of [record.error, record.message]) {
+    if (typeof candidate === 'string' && candidate.trim() !== '') return candidate;
+    if (candidate && typeof candidate === 'object') {
+      const nested = (candidate as Record<string, unknown>).message;
+      if (typeof nested === 'string' && nested.trim() !== '') return nested;
+      // A structured error with no message still means failure — do not report success.
+      return 'request failed';
+    }
+  }
+  return null;
+}
+
+
+// A dropped link means every in-flight request is waiting on a backend that no longer holds it.
+// Failing them here is what turns a reconnect into a retryable error instead of a permanent hang.
+onConnectionChange((change) => {
+  if (change.status !== 'disconnected') return;
+  for (const entry of [...pending.values()]) {
+    entry.settle({
+      ok: false,
+      error: new RpcError(
+        'disconnected',
+        entry.method,
+        entry.correlationId,
+        `${entry.method}: the connection to the backend dropped before a reply arrived`
+      )
+    });
+  }
+});
+
+/**
+ * Issue a correlated request and resolve with its reply payload.
+ *
+ * The `correlationId` is minted here and merged into `payload` — callers must not supply one.
+ * Rejects with {@link RpcError} on backend error, silence, transport loss, or abort.
+ */
+export async function request<TResult = unknown>(
+  method: string,
+  payload: Record<string, unknown> = {},
+  options: RpcOptions = {}
+): Promise<TResult> {
+  const outcome = await tryRequest<TResult>(method, payload, options);
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+}
+
+/** As {@link request}, but returns a discriminated outcome instead of throwing. */
+export function tryRequest<TResult = unknown>(
+  method: string,
+  payload: Record<string, unknown> = {},
+  options: RpcOptions = {}
+): Promise<RpcOutcome<TResult>> {
+  const correlationId = crypto.randomUUID();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
+  const resultTypes = new Set(options.resultTypes ?? [`${method}:result`]);
+  const errorTypes = new Set(options.errorTypes ?? [`${method}:error`]);
+  const progressTypes = new Set([
+    GENERIC_PROGRESS_TYPE,
+    `${method}:progress`,
+    ...(options.progressTypes ?? [])
+  ]);
+  // The dispatcher's generic `error` reply is routed only when it echoes our id, so it can never
+  // fail an unrelated request. Cheap to listen for, and it is the only reply some failures get.
+  errorTypes.add(GENERIC_ERROR_TYPE);
+
+  const errorField = options.errorField ?? true;
+
+  return new Promise<RpcOutcome<TResult>>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const unsubscribes: Array<() => void> = [];
+
+    const onAbort = () => {
+      settle({
+        ok: false,
+        error: new RpcError('aborted', method, correlationId, `${method}: aborted by caller`)
+      });
+    };
+
+    function settle(outcome: RpcOutcome<unknown>): void {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pending.delete(correlationId);
+      for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
+      options.signal?.removeEventListener('abort', onAbort);
+      resolve(outcome as RpcOutcome<TResult>);
+    }
+
+    const onSilence = () =>
+      settle({
+        ok: false,
+        error: new RpcError(
+          'timeout',
+          method,
+          correlationId,
+          `${method}: no reply and no progress for ${timeoutMs}ms — the backend or session ` +
+            `bridge may be disconnected`
+        )
+      });
+
+    const restartDeadline = () => {
+      if (settled) return;
+      clearTimeout(timer);
+      timer = setTimeout(onSilence, timeoutMs);
+    };
+
+    /** Subscribes to `type`, delivering only payloads that carry THIS request's id. */
+    const listen = (type: string, handle: (payload: unknown) => void) => {
+      unsubscribes.push(
+        on<unknown>(type, (payload) => {
+          // Unroutable by construction — a reply without an id is never guessed at.
+          if (correlationOf(payload) !== correlationId) return;
+          handle(payload);
+        })
+      );
+    };
+
+    // Progress first: a type used for both progress and results would otherwise settle the
+    // request on its first heartbeat.
+    for (const type of progressTypes) listen(type, restartDeadline);
+
+    for (const type of errorTypes) {
+      if (progressTypes.has(type)) continue;
+      listen(type, (payload) =>
+        settle({
+          ok: false,
+          error: new RpcError(
+            'backend',
+            method,
+            correlationId,
+            errorTextOf(payload) ?? `${method} failed`
+          )
+        })
+      );
+    }
+
+    for (const type of resultTypes) {
+      if (progressTypes.has(type) || errorTypes.has(type)) continue;
+      listen(type, (payload) => {
+        const error = errorField ? errorTextOf(payload) : null;
+        if (error !== null) {
+          settle({ ok: false, error: new RpcError('backend', method, correlationId, error) });
+          return;
+        }
+        settle({ ok: true, value: payload });
+      });
+    }
+
+    pending.set(correlationId, { method, correlationId, settle });
+    timer = setTimeout(onSilence, timeoutMs);
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    // Sent under both spellings so handlers that still read `requestId` keep working unchanged.
+    send(method, { ...payload, correlationId, requestId: correlationId });
+  });
+}
+
+/** In-flight request count. Test/diagnostic use — a non-zero idle value is a leak. */
+export function inFlightCount(): number {
+  return pending.size;
+}
+
+/**
+ * A deadline that budgets **silence** for one correlated request, for call sites that keep their
+ * own pending bookkeeping and so cannot use {@link request}.
+ *
+ * Two such call sites exist and both have a good reason: the file tree keys pending requests by
+ * (session, path) so it can cancel a listing whose directory was collapsed mid-flight, and PTY
+ * creation binds a long-lived event stream rather than a single reply. Neither should have to
+ * hand-roll the heartbeat handling to get the same timeout semantics as everything else.
+ *
+ * Returns a disposer; call it exactly once when the request settles, by any route.
+ */
+export function silenceDeadline(
+  correlationId: string,
+  timeoutMs: number,
+  onSilence: () => void,
+  extraProgressTypes: readonly string[] = []
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(onSilence, timeoutMs);
+
+  const restart = () => {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = setTimeout(onSilence, timeoutMs);
+  };
+
+  const unsubscribes = [GENERIC_PROGRESS_TYPE, ...extraProgressTypes].map((type) =>
+    on<unknown>(type, (payload) => {
+      if (correlationOf(payload) !== correlationId) return;
+      restart();
+    })
+  );
+
+  return () => {
+    clearTimeout(timer);
+    timer = undefined;
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}

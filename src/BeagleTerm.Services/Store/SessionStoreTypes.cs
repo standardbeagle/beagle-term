@@ -34,6 +34,20 @@ public sealed record Desktop
     public bool IsActive { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime UpdatedAt { get; init; }
+    /// <summary>
+    /// When this desktop stopped being a tab, or null while it is one.
+    ///
+    /// <para>
+    /// Detached is not closed. Everything the desktop owns — processes, attachments, layout — is
+    /// still here and still running in the daemon; it is simply not on screen, and can be brought
+    /// back. Ending its work is <c>shutdown</c>, a separate and deliberate act.
+    /// </para>
+    /// <para>
+    /// A timestamp rather than a bool because the reconnect list wants to say how long ago, and
+    /// "detached" is exactly "has a detach time".
+    /// </para>
+    /// </summary>
+    public DateTime? DetachedAt { get; init; }
 }
 
 /// <summary>
@@ -58,36 +72,63 @@ public sealed record DesktopProcess
 }
 
 /// <summary>
-/// Links a live session to the desktop that displays it — an inline PTY, or an agent chat.
-///
-/// Neither is a <see cref="DesktopProcess"/>: a PTY started from the command line renders inline
-/// inside an execution block, and an agent chat renders as an overlay. Without this link a reload
-/// had no way to know which desktop owned a surviving server-side session, and dropped the tile
-/// instead of reattaching.
+/// Something a desktop displays that is not one of its <see cref="DesktopProcess"/>es, and that a
+/// reload therefore has to be told about: an inline PTY, an agent chat, a widget panel.
 ///
 /// <para>
-/// Agent chats share the table rather than getting their own because they need exactly the same
-/// four facts — which desktop, which owning process, which host, and what it was started as — and
-/// the restore path that reads them is the same walk over one desktop's attachments.
-/// <see cref="Kind"/> is what keeps the two from being restored down each other's path.
+/// A PTY started from the command line renders inline inside an execution block, an agent chat and
+/// a widget panel render beside it. None is a desktop process, so without this link a reload had no
+/// way to know which desktop owned them and dropped them.
+/// </para>
+///
+/// <para>
+/// One table for all of them because they need the same shared facts — which desktop, which owning
+/// process, which host, when — and restore is the same walk over one desktop's attachments.
+/// <see cref="Kind"/> is what keeps each from being restored down another's path, and
+/// <see cref="PayloadJson"/> is where a kind puts what only it needs.
+/// </para>
+///
+/// <para>
+/// <b>Not every attachment is a session.</b> A widget panel has no session id, no command, and no
+/// daemon that owns it — it is a binding (which repository, on which host) that restore
+/// re-establishes rather than reattaches. That distinction is what forced this type to stop being
+/// called <c>DesktopPtySession</c>; see <see cref="DesktopAttachmentKinds.IsSession"/>.
 /// </para>
 /// </summary>
-public sealed record DesktopPtySession
+public sealed record DesktopAttachment
 {
-    public required string SessionId { get; init; }
+    /// <summary>
+    /// Identity of the attachment. For session kinds this IS the session id, so re-recording a
+    /// session is idempotent. For kinds that are not sessions (<c>widget</c>) it is an id the
+    /// frontend mints and keeps stable across a reload.
+    /// </summary>
+    public required string AttachmentId { get; init; }
     public required string DesktopId { get; init; }
-    /// <summary>The desktop process whose execution stream hosts this PTY, when known.</summary>
+    /// <summary>The desktop process this attachment belongs to, when known.</summary>
     public string? OwnerProcessId { get; init; }
-    public required string Command { get; init; }
+    /// <summary>
+    /// What the session was started as. Null for kinds that are not sessions — a widget panel was
+    /// not started by a command, and inventing one for it would be a field that reads as data.
+    /// </summary>
+    public string? Command { get; init; }
     public string? SourceKind { get; init; }
     public string? SourceUri { get; init; }
     public DateTime CreatedAt { get; init; }
 
     /// <summary>
-    /// What kind of session this row names: <c>pty</c> (the original and the default, so every
-    /// pre-existing row keeps its meaning), or an agent surface — <c>acp</c>, <c>copilot</c>.
-    /// Restore dispatches on it; a row of the wrong kind sent down the PTY path would be looked
-    /// up in the process id-space, not found, and silently forgotten.
+    /// Kind-specific state, as a JSON object. Everything a kind needs beyond the shared columns
+    /// lives here rather than as a column that is null for every other kind — which is how this
+    /// table accumulated <c>command</c> and <c>daemon_instance_id</c> in the first place.
+    /// Null when the kind needs nothing extra.
+    /// </summary>
+    public string? PayloadJson { get; init; }
+
+    /// <summary>
+    /// What kind of thing this row names: <c>pty</c> (the original and the default, so every
+    /// pre-existing row keeps its meaning), an agent surface — <c>acp</c>, <c>copilot</c> — or
+    /// <c>widget</c> for a panel binding. Restore dispatches on it; a row sent down the wrong
+    /// path is looked up in an id-space that does not contain it, comes back "not found", and is
+    /// silently forgotten.
     /// </summary>
     public string Kind { get; init; } = "pty";
 
@@ -103,8 +144,31 @@ public sealed record DesktopPtySession
     /// was treated as the first, so a restart silently DELETED every linkage row and the desktop's
     /// contents eroded to nothing across restarts.
     /// </para>
+    /// <para>
+    /// Meaningless for kinds that own no daemon resource (<c>widget</c>), which leave it null.
+    /// </para>
     /// </summary>
     public string? DaemonInstanceId { get; init; }
+}
+
+/// <summary>Well-known <see cref="DesktopAttachment.Kind"/> values.</summary>
+public static class DesktopAttachmentKinds
+{
+    /// <summary>An inline PTY, restored in the <c>process:*</c> id-space.</summary>
+    public const string Pty = "pty";
+    /// <summary>An ACP agent chat, restored through <c>acp:attach</c>.</summary>
+    public const string Acp = "acp";
+    /// <summary>A Copilot chat, restored through the Copilot surface.</summary>
+    public const string Copilot = "copilot";
+    /// <summary>A widget panel binding. Not a session: nothing to reattach, only to re-bind.</summary>
+    public const string Widget = "widget";
+
+    /// <summary>
+    /// True for kinds that name a live server-side session, and so must be verified against the
+    /// daemon before being restored. A widget panel has nothing to verify — it is a binding, and
+    /// re-establishing it cannot fail in a way that means "this is gone".
+    /// </summary>
+    public static bool IsSession(string kind) => kind is Pty or Acp or Copilot;
 }
 
 /// <summary>

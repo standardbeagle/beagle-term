@@ -89,6 +89,20 @@ export function createAcpActivity() {
   let lastEventAt = $state<number>(Date.now());
 
   /**
+   * Whether the turn is blocked on the HUMAN — a permission prompt is on screen and the agent
+   * cannot proceed until it is answered.
+   *
+   * Silence is only evidence of a problem when the agent owes output. Time spent reading a
+   * permission request, thinking about it, and typing an answer is the user's time, and charging
+   * it to the agent produced the exact claim this component exists to avoid: "No output from the
+   * agent for 4m" while the agent was sitting on a question the user had not answered yet.
+   *
+   * The same reasoning as deadlines-on-silence elsewhere in the app: slow is not dead, and
+   * blocked-on-someone-else is not silent at all.
+   */
+  let awaitingUser = $state<boolean>(false);
+
+  /**
    * The call the agent is working on right now — what a status line should name.
    *
    * Computed in the getter rather than with $derived: this store is also constructed outside a
@@ -155,6 +169,10 @@ export function createAcpActivity() {
   /** Applies one raw session/update. Unknown kinds are ignored, not an error. */
   function apply(kind: string, update: Record<string, unknown>) {
     lastEventAt = Date.now();
+    // The agent spoke, so it is demonstrably not blocked on us any more. Clearing here as well
+    // as on the answer keeps the flag self-healing: a permission response that is lost, an
+    // aborted turn, or an agent that proceeds without waiting cannot strand the clock.
+    awaitingUser = false;
     switch (kind) {
       case 'tool_call':
         upsertToolCall(update, true);
@@ -190,11 +208,34 @@ export function createAcpActivity() {
     modes = [];
     currentModeId = null;
     lastEventAt = Date.now();
+    awaitingUser = false;
   }
 
   /** Anything at all from the agent — deltas and reasoning included, not just session updates. */
   function noteActivity() {
     lastEventAt = Date.now();
+    awaitingUser = false;
+  }
+
+  /** A permission prompt went up: the agent is blocked on the user, so the silence clock stops. */
+  function noteAwaitingUser() {
+    awaitingUser = true;
+  }
+
+  /**
+   * The user answered (or cancelled). The agent is unblocked, so the clock restarts FROM NOW.
+   *
+   * Restarting matters as much as stopping. Without it, answering a prompt you had left up for
+   * five minutes would immediately accuse the agent of five minutes of silence — the stopwatch
+   * would simply reveal the wait it had been accumulating all along. In-progress tool calls get
+   * the same treatment for the same reason: their per-row quiet time is measured from when the
+   * agent could actually work again, not from before the question was asked.
+   */
+  function noteUserResponded() {
+    awaitingUser = false;
+    const now = Date.now();
+    lastEventAt = now;
+    toolCalls = toolCalls.map((c) => (c.status === 'in_progress' ? { ...c, updatedAt: now } : c));
   }
 
   return {
@@ -206,7 +247,10 @@ export function createAcpActivity() {
     get currentModeId() { return currentModeId; },
     get activeCall() { return computeActiveCall(); },
     get lastEventAt() { return lastEventAt; },
+    get awaitingUser() { return awaitingUser; },
     noteActivity,
+    noteAwaitingUser,
+    noteUserResponded,
     apply,
     setModes,
     reset

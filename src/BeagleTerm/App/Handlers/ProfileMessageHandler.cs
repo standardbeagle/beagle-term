@@ -8,6 +8,15 @@ namespace BeagleTerm.App.Handlers;
 /// Handles profile:*, desktop:save/restore, and history:* messages for the
 /// SQLite-backed session store. Exposes connection profile CRUD, desktop
 /// layout persistence, and connection history to the frontend.
+///
+/// <para>
+/// Every reply — success and error alike — echoes the request ids via
+/// <see cref="RequestIds"/>. Without that, <c>profile:error</c> was a broadcast: the frontend
+/// could not tell whose request had failed, so a delete rolled itself back on any unrelated
+/// profile error, and two concurrent <c>profile:detect-wsl</c> calls resolved with each other's
+/// answers. The ids are additive on the wire, so listeners that still subscribe broadly are
+/// unaffected.
+/// </para>
 /// </summary>
 internal sealed class ProfileMessageHandler : IMessageHandler
 {
@@ -27,27 +36,28 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("profile:list", p => { HandleProfileList(); return Task.CompletedTask; });
+        register("profile:list", p => { HandleProfileList(p); return Task.CompletedTask; });
         register("profile:get", p => { HandleProfileGet(p); return Task.CompletedTask; });
         register("profile:create", p => { HandleProfileCreate(p); return Task.CompletedTask; });
         register("profile:update", p => { HandleProfileUpdate(p); return Task.CompletedTask; });
         register("profile:delete", p => { HandleProfileDelete(p); return Task.CompletedTask; });
-        register("profile:import-ssh", p => { HandleProfileImportSsh(); return Task.CompletedTask; });
-        register("profile:detect-wsl", _ => HandleDetectWslAsync());
-        register("profile:detect-docker", p => { HandleDetectDocker(); return Task.CompletedTask; });
+        register("profile:import-ssh", p => { HandleProfileImportSsh(p); return Task.CompletedTask; });
+        register("profile:detect-wsl", HandleDetectWslAsync);
+        register("profile:detect-docker", p => { HandleDetectDocker(p); return Task.CompletedTask; });
         register("profile:connect", HandleProfileConnect);
 
         // desktop:* layout persistence moved to LayoutHandler / LayoutService
         // (authoritative backend ownership of desktop layout).
 
         register("history:recent", p => { HandleHistoryRecent(p); return Task.CompletedTask; });
-        register("history:clear", p => { HandleHistoryClear(); return Task.CompletedTask; });
+        register("history:clear", p => { HandleHistoryClear(p); return Task.CompletedTask; });
     }
 
     // -- Profile CRUD ---------------------------------------------------------
 
-    private void HandleProfileList()
+    private void HandleProfileList(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             var profiles = _profileService.GetAll();
@@ -55,21 +65,22 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 .GroupBy(p => p.TransportKind, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.ToList());
 
-            _sender.Send("profile:list:result", new { profiles, grouped });
+            _sender.ReplyAs("profile:list:result", ids, new Dictionary<string, object?> { ["profiles"] = profiles, ["grouped"] = grouped });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
     private void HandleProfileGet(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
 
         if (string.IsNullOrEmpty(id))
         {
-            _sender.Send("profile:error", new { error = "profile:get requires an id" });
+            _sender.ReplyErrorAs("profile:error", ids, "profile:get requires an id");
             return;
         }
 
@@ -78,49 +89,51 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             var profile = _profileService.Get(id);
             if (profile is null)
             {
-                _sender.Send("profile:error", new { error = $"Profile '{id}' not found" });
+                _sender.ReplyErrorAs("profile:error", ids, $"Profile '{id}' not found");
                 return;
             }
 
-            _sender.Send("profile:get:result", new { profile });
+            _sender.ReplyAs("profile:get:result", ids, new Dictionary<string, object?> { ["profile"] = profile });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
     private void HandleProfileCreate(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             var profile = DeserializeProfile(payload, "profile");
             if (profile is null)
             {
-                _sender.Send("profile:error", new { error = "profile:create requires a profile object" });
+                _sender.ReplyErrorAs("profile:error", ids, "profile:create requires a profile object");
                 return;
             }
 
             var created = _profileService.Create(profile);
-            _sender.Send("profile:created", new { profile = created });
+            _sender.ReplyAs("profile:created", ids, new Dictionary<string, object?> { ["profile"] = created });
         }
         catch (ArgumentException ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
     private void HandleProfileUpdate(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
 
         if (string.IsNullOrEmpty(id))
         {
-            _sender.Send("profile:error", new { error = "profile:update requires an id" });
+            _sender.ReplyErrorAs("profile:error", ids, "profile:update requires an id");
             return;
         }
 
@@ -129,39 +142,40 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             var profile = DeserializeProfile(payload, "profile");
             if (profile is null)
             {
-                _sender.Send("profile:error", new { error = "profile:update requires a profile object" });
+                _sender.ReplyErrorAs("profile:error", ids, "profile:update requires a profile object");
                 return;
             }
 
             var withId = profile with { Id = id };
             var updated = _profileService.Update(withId);
-            _sender.Send("profile:updated", new { profile = updated });
+            _sender.ReplyAs("profile:updated", ids, new Dictionary<string, object?> { ["profile"] = updated });
         }
         catch (KeyNotFoundException ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
         catch (InvalidOperationException ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
         catch (ArgumentException ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
     private void HandleProfileDelete(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
 
         if (string.IsNullOrEmpty(id))
         {
-            _sender.Send("profile:error", new { error = "profile:delete requires an id" });
+            _sender.ReplyErrorAs("profile:error", ids, "profile:delete requires an id");
             return;
         }
 
@@ -170,24 +184,25 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             var deleted = _profileService.Delete(id);
             if (!deleted)
             {
-                _sender.Send("profile:error", new { error = $"Profile '{id}' not found" });
+                _sender.ReplyErrorAs("profile:error", ids, $"Profile '{id}' not found");
                 return;
             }
 
-            _sender.Send("profile:deleted", new { id });
+            _sender.ReplyAs("profile:deleted", ids, new Dictionary<string, object?> { ["id"] = id });
         }
         catch (InvalidOperationException ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
-    private void HandleProfileImportSsh()
+    private void HandleProfileImportSsh(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             _profileService.SyncSshConfigProfiles();
@@ -196,48 +211,51 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 .GroupBy(p => p.TransportKind, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.ToList());
 
-            _sender.Send("profile:list:result", new { profiles, grouped });
+            _sender.ReplyAs("profile:list:result", ids, new Dictionary<string, object?> { ["profiles"] = profiles, ["grouped"] = grouped });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
-    private async Task HandleDetectWslAsync()
+    private async Task HandleDetectWslAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             var distros = await ConnectionProfileService.DetectWslDistrosAsync();
-            _sender.Send("profile:wsl:result", new { distros });
+            _sender.ReplyAs("profile:wsl:result", ids, new Dictionary<string, object?> { ["distros"] = distros });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
-    private void HandleDetectDocker()
+    private void HandleDetectDocker(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             var containers = ConnectionProfileService.DetectDockerContainers();
-            _sender.Send("profile:docker:result", new { containers });
+            _sender.ReplyAs("profile:docker:result", ids, new Dictionary<string, object?> { ["containers"] = containers });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
     private async Task HandleProfileConnect(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
         var desktopId = payload.TryGetProperty("desktopId", out var dEl) ? dEl.GetString() : null;
 
         if (string.IsNullOrEmpty(id))
         {
-            _sender.Send("profile:error", new { error = "profile:connect requires an id" });
+            _sender.ReplyErrorAs("profile:error", ids, "profile:connect requires an id");
             return;
         }
 
@@ -246,7 +264,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
             var profile = _profileService.Get(id);
             if (profile is null)
             {
-                _sender.Send("profile:error", new { error = $"Profile '{id}' not found" });
+                _sender.ReplyErrorAs("profile:error", ids, $"Profile '{id}' not found");
                 return;
             }
 
@@ -260,22 +278,22 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 UsedAt = DateTime.UtcNow,
             });
 
-            _sender.Send("profile:connecting", new
+            _sender.ReplyAs("profile:connecting", ids, new Dictionary<string, object?>
             {
-                profileId = profile.Id,
-                name = profile.Name,
-                transportKind = profile.TransportKind,
-                host = BuildSourceUri(profile),
-                desktopId,
+                ["profileId"] = profile.Id,
+                ["name"] = profile.Name,
+                ["transportKind"] = profile.TransportKind,
+                ["host"] = BuildSourceUri(profile),
+                ["desktopId"] = desktopId,
             });
         }
         catch (ArgumentException ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
@@ -283,28 +301,30 @@ internal sealed class ProfileMessageHandler : IMessageHandler
 
     private void HandleHistoryRecent(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             var limit = payload.TryGetProperty("limit", out var limEl) ? limEl.GetInt32() : 50;
             var entries = _store.GetRecentHistory(limit);
-            _sender.Send("history:recent:result", new { entries });
+            _sender.ReplyAs("history:recent:result", ids, new Dictionary<string, object?> { ["entries"] = entries });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 
-    private void HandleHistoryClear()
+    private void HandleHistoryClear(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
             _store.ClearHistory();
-            _sender.Send("history:cleared", new { success = true });
+            _sender.ReplyAs("history:cleared", ids, new Dictionary<string, object?> { ["success"] = true });
         }
         catch (Exception ex)
         {
-            _sender.Send("profile:error", new { error = ex.Message });
+            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
         }
     }
 

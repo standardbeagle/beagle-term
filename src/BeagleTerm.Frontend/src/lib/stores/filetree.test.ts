@@ -13,7 +13,8 @@ vi.mock('$lib/stores/messages', () => ({
     return () => {
       handlers.get(type)?.delete(handler);
     };
-  })
+  }),
+  onConnectionChange: vi.fn(() => () => {})
 }));
 
 vi.mock('svelte', async () => {

@@ -184,7 +184,9 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var session = new ManagedSession(
             sessionId, name, command, cwd, ptyConnection, cols.Value, rows.Value);
         session.Exited += OnSessionExited;
-        session.Attach(client);
+        // expectPaint: false — a brand-new session has nothing on its screen to paint, and no
+        // ReplayBufferedOutputAsync call follows this one to release the hold.
+        session.Attach(client, expectPaint: false);
         ServerLog.Log($"Client {client.Id[..8]} attached to session {sessionId}");
 
         if (!_sessions.TryAdd(sessionId, session))

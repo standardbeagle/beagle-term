@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const handlers = new Map<string, Set<(payload: unknown) => void>>();
 
@@ -8,7 +8,8 @@ vi.mock('$lib/stores/messages', () => ({
     if (!handlers.has(type)) handlers.set(type, new Set());
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
-  })
+  }),
+  onConnectionChange: vi.fn(() => () => {})
 }));
 
 vi.mock('svelte', async () => {
@@ -41,6 +42,7 @@ function emit(type: string, payload: unknown) {
 
 import { send } from '$lib/stores/messages';
 import { createExecutionActions } from './execution-actions.svelte';
+import { widgetPanelStore } from './widget-panels.svelte';
 import type { DesktopContext, TabState } from './desktop-shared';
 import { createDefaultTabState } from './desktop-shared';
 import type { Execution } from '$lib/types';
@@ -99,7 +101,9 @@ function createMockContext(): DesktopContext & { processStates: Map<string, TabS
     findProcessBySessionId: () => undefined,
     findProcessBySessionManagerId: () => undefined,
     setPendingAgentRestore: () => {},
-    takePendingAgentRestore: () => undefined
+    takePendingAgentRestore: () => undefined,
+    getDetachedDesktops: () => [],
+    setDetachedDesktops: () => {}
   };
 }
 
@@ -819,5 +823,137 @@ describe('createPtyExecution passes sessionManagerId', () => {
       expect(ptyOutput.psSessionId).toBe('ps-1');
       expect(ptyOutput.sessionManagerId).toBe('sm-1');
     }
+  });
+});
+
+/**
+ * Widget panels are spawned from the object that carries a `widget` kind, and bound to the
+ * (session, RepoPath) that object reports — not to the active desktop or the session's live cwd.
+ * That is what makes `git status; cd ../web; git status` produce two panels instead of one panel
+ * that quietly changed which repository it describes.
+ */
+describe('widget panel spawning', () => {
+  let ctx: ReturnType<typeof createMockContext>;
+  let unsubs: (() => void)[];
+  const processId = 'proc-1';
+  const desktopId = 'desk-1';
+
+  beforeEach(() => {
+    handlers.clear();
+    animationFrameQueue.clear();
+    widgetPanelStore.reset();
+
+    ctx = createMockContext();
+    ctx.processStates.set(processId, createDefaultTabState());
+    ctx.setDesktops([
+      { id: desktopId, name: 'one', processes: [{ id: processId } as never], outputStream: [] } as never
+    ]);
+
+    const actions = createExecutionActions(ctx);
+    unsubs = actions.subscribeTerminalEvents();
+  });
+
+  afterEach(() => {
+    unsubs.forEach((u) => u());
+    widgetPanelStore.reset();
+  });
+
+  function emitGitStatus(repoPath: string, branch: string, sessionId = 'sm-1'): void {
+    const executionId = `exec-${repoPath}-${branch}`;
+    ctx.executionProcessMap.set(executionId, processId);
+    const state = ctx.processStates.get(processId)!;
+    state.executions.push({
+      id: executionId,
+      command: 'git status',
+      sessionId,
+      startTime: new Date(),
+      outputs: []
+    } as Execution);
+
+    emit('sm:object', {
+      sessionId,
+      executionId,
+      data: {
+        id: 'obj-1',
+        typeName: 'BeagleGitStatus',
+        displayName: `Status: ${branch}`,
+        kind: 'gitStatus',
+        widget: 'gitStatus',
+        properties: { RepoPath: repoPath, Branch: branch }
+      }
+    });
+    pumpAnimationFrame();
+  }
+
+  it('spawns a panel bound to the repo the object reports', () => {
+    emitGitStatus('/home/andy/api', 'main');
+
+    const panels = widgetPanelStore.panelsFor(desktopId);
+    expect(panels).toHaveLength(1);
+    expect(panels[0].target).toEqual({ sessionManagerId: 'sm-1', repoPath: '/home/andy/api' });
+    expect(panels[0].data.Branch).toBe('main');
+  });
+
+  it('spawns a second panel after a cd rather than re-pointing the first', () => {
+    emitGitStatus('/home/andy/api', 'main');
+    emitGitStatus('/home/andy/web', 'dev');
+
+    const panels = widgetPanelStore.panelsFor(desktopId);
+    expect(panels).toHaveLength(2);
+    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/andy/api', '/home/andy/web']);
+    // The first panel still describes the repository it was spawned from.
+    expect(panels[0].data.Branch).toBe('main');
+  });
+
+  it('refreshes in place when the same repo reports again', () => {
+    emitGitStatus('/home/andy/api', 'main');
+    emitGitStatus('/home/andy/api', 'feature');
+
+    const panels = widgetPanelStore.panelsFor(desktopId);
+    expect(panels).toHaveLength(1);
+    expect(panels[0].data.Branch).toBe('feature');
+  });
+
+  it('does not spawn for objects with no widget kind', () => {
+    const executionId = 'exec-plain';
+    ctx.executionProcessMap.set(executionId, processId);
+    ctx.processStates.get(processId)!.executions.push({
+      id: executionId, command: 'ls', sessionId: 'sm-1', startTime: new Date(), outputs: []
+    } as Execution);
+
+    emit('sm:object', {
+      sessionId: 'sm-1',
+      executionId,
+      data: { id: 'o', typeName: 'FileInfo', displayName: 'a.txt', kind: 'fileInfo', properties: {} }
+    });
+    pumpAnimationFrame();
+
+    expect(widgetPanelStore.panelsFor(desktopId)).toHaveLength(0);
+  });
+
+  /**
+   * Without a RepoPath there is nothing to pin the panel to, and pinning it to the session's live
+   * cwd is exactly the failure the binding exists to prevent. The object still renders inline.
+   */
+  it('does not spawn when the object reports no repo path', () => {
+    const executionId = 'exec-norepo';
+    ctx.executionProcessMap.set(executionId, processId);
+    ctx.processStates.get(processId)!.executions.push({
+      id: executionId, command: 'git status', sessionId: 'sm-1', startTime: new Date(), outputs: []
+    } as Execution);
+
+    emit('sm:object', {
+      sessionId: 'sm-1',
+      executionId,
+      data: {
+        id: 'o', typeName: 'BeagleGitStatus', displayName: 'Status',
+        kind: 'gitStatus', widget: 'gitStatus', properties: { Branch: 'main' }
+      }
+    });
+    pumpAnimationFrame();
+
+    expect(widgetPanelStore.panelsFor(desktopId)).toHaveLength(0);
+    const exec = ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId);
+    expect(exec!.outputs).toHaveLength(1);
   });
 });

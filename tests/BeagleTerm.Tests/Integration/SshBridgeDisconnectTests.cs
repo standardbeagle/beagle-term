@@ -489,16 +489,25 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
     [Fact]
     public void WorkspaceConnection_Source_VerifyBridgeUsesShortDelay()
     {
+        // The verify itself now lives in RemoteConnectionBase, shared with WSL — SSH keeps only
+        // its BUDGET, deliberately tighter than WSL's 15s (see AGENTS.md § Transports). This test
+        // used to grep WorkspaceConnection.cs for `Task.Delay(500` and a literal error string;
+        // both moved into the base during that consolidation and the assertion was never updated,
+        // so it failed against unmodified committed source. It is the standard failure mode of a
+        // source-text assertion: it pins where code lives, not what it does.
         var source = ReadSourceFileOrSkip("WorkspaceConnection.cs");
 
-        // VerifyBridgeAliveAsync should use Task.Delay with a short timeout (500ms)
-        // not a multi-second wait
-        Assert.True(source.Contains("Task.Delay(500"),
-            "VerifyBridgeAliveAsync must use a short delay (500ms) for quick dead-bridge detection. " +
-            "Long delays would slow down the retry path unnecessarily.");
+        Assert.True(source.Contains("BridgeVerifyTimeoutMs => 5_000"),
+            "SSH must keep its own short bridge-verify budget (5s) so a dead bridge is detected " +
+            "quickly; the base defaults encode the leaner WSL behaviour.");
 
-        Assert.True(source.Contains("Bridge --attach exited immediately"),
-            "VerifyBridgeAliveAsync must throw a clear error message when the bridge is dead.");
+        var baseSource = ReadSourceFileOrSkip("RemoteConnectionBase.cs");
+
+        Assert.True(baseSource.Contains("BridgeVerifyTimeoutMs"),
+            "The shared verify must honour the per-transport budget rather than a fixed wait.");
+
+        Assert.True(baseSource.Contains("Bridge health probe timed out after"),
+            "The shared verify must throw a clear, budget-naming error when the bridge is dead.");
     }
 
     /// <summary>

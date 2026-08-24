@@ -2,10 +2,12 @@
   interface Props {
     stagedCount: number;
     committing: boolean;
+    /** True while the hosting panel is frozen: the repository must not be written to. */
+    disabled?: boolean;
     onCommit: (message: string) => void;
   }
 
-  let { stagedCount, committing, onCommit }: Props = $props();
+  let { stagedCount, committing, disabled = false, onCommit }: Props = $props();
 
   let commitMessage = $state('');
 
@@ -31,13 +33,13 @@
       placeholder="Commit message..."
       rows="2"
       onkeydown={handleKeydown}
-      disabled={committing}
+      disabled={committing || disabled}
     ></textarea>
     <button
       type="button"
       class="commit-btn"
       onclick={handleCommit}
-      disabled={!commitMessage.trim() || committing || stagedCount === 0}
+      disabled={!commitMessage.trim() || committing || disabled || stagedCount === 0}
     >
       {committing ? '...' : 'Commit'}
     </button>

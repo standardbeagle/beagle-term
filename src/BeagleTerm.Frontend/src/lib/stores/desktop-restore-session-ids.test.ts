@@ -84,7 +84,7 @@ function restoreLocalDesktop() {
         sourceKind: 'local',
         sourceUri: null,
       }],
-      ptySessions: [],
+      attachments: [],
     }]
   });
 }

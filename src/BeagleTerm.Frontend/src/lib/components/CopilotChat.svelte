@@ -24,12 +24,17 @@
     initialPrompt?: string;
     model?: string;
     sessionManagerId?: string;
+    /**
+     * Desktop this chat belongs to. Forwarded to AiChat, which owns the panel state ring and
+     * escalates to the desktop tab when the agent stops and needs the user.
+     */
+    desktopId?: string;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, initialPrompt, model, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, initialPrompt, model, sessionManagerId, desktopId, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Copilot',
@@ -276,6 +281,7 @@
 
 <AiChat
   {session}
+  {desktopId}
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}

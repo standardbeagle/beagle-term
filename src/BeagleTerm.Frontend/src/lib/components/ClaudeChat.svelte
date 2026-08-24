@@ -30,12 +30,17 @@
     cwd?: string;
     terminalSessionId?: string | null;
     sessionManagerId?: string;
+    /**
+     * Desktop this chat belongs to. Forwarded to AiChat, which owns the panel state ring and
+     * escalates to the desktop tab when the agent stops and needs the user.
+     */
+    desktopId?: string;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, args = [], initialPrompt, sessionManagerId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, args = [], initialPrompt, sessionManagerId, desktopId, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Claude Chat',
@@ -277,6 +282,7 @@
 
 <AiChat
   {session}
+  {desktopId}
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}

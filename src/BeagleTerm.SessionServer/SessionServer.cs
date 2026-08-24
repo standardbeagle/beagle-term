@@ -925,6 +925,10 @@ internal sealed class ManagedSession : IDisposable
     // Serializes the two drainers (attach-time replay and post-append live delivery) so buffered
     // output always precedes live output and no chunk is sent twice or stranded.
     private readonly SemaphoreSlim _deliverGate = new(1, 1);
+    // Set by Attach(expectPaint: true), cleared once the paint has been attempted. While set, the
+    // live drain holds everything in the ring: a screen paint is only correct if the client has
+    // seen nothing yet, and Attach and the paint are separated by an await. See Attach.
+    private bool _paintPending;
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
     private volatile ServerClient? _attachedClient;
@@ -994,7 +998,26 @@ internal sealed class ManagedSession : IDisposable
             _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
-    public void Attach(ServerClient client)
+    /// <summary>
+    /// Publishes <paramref name="client"/> as the attached client.
+    /// </summary>
+    /// <param name="expectPaint">
+    /// Whether a <see cref="ReplayBufferedOutputAsync"/> paint follows. When true, live delivery
+    /// is held back until that paint has been sent.
+    /// <para>
+    /// This is not an optimisation, it is a correctness requirement. Attaching and painting are
+    /// two calls with an <c>await</c> between them (the attach RESPONSE is written in the gap), so
+    /// live chunks could reach the client first — and then the paint, which reflects the same
+    /// screen, delivered them a second time. The observable symptom was a duplicated chunk spliced
+    /// into an otherwise contiguous stream. A screen paint is only correct if the client has seen
+    /// nothing yet, so nothing may be sent until it lands.
+    /// </para>
+    /// <para>
+    /// Pass false only when there is nothing to paint (a brand-new session). A caller that passes
+    /// true and never calls <see cref="ReplayBufferedOutputAsync"/> stalls this session's output.
+    /// </para>
+    /// </param>
+    public void Attach(ServerClient client, bool expectPaint = true)
     {
         // Publish the client under the same lock that guards the buffer, so a live append racing
         // the attach cannot observe a half-published state (fixes the out-of-order / stranded-chunk
@@ -1004,6 +1027,7 @@ internal sealed class ManagedSession : IDisposable
             _attachedClient = client;
             OwnerClientId = client.Id;
             LastAttached = DateTime.UtcNow;
+            _paintPending = expectPaint;
         }
     }
 
@@ -1022,28 +1046,52 @@ internal sealed class ManagedSession : IDisposable
     /// </summary>
     public async Task ReplayBufferedOutputAsync()
     {
-        ServerClient? client;
-        string? snapshot;
-        lock (_bufferLock)
+        // Hold the SAME gate the live drain uses. The snapshot is a delivery, and a delivery that
+        // is not ordered against the drain can land after live output it was meant to precede:
+        // the paint was previously sent outside the gate, so on a busy session the client could
+        // receive live chunks first and then the catch-up screen spliced in behind them. That is
+        // both a duplicate and a reordering, and it is what the gate's own comment already
+        // promised would not happen.
+        await _deliverGate.WaitAsync();
+        try
         {
-            client = _attachedClient;
-            snapshot = client is null ? null : _screen.TrySerialize();
-        }
-
-        if (client is not null && snapshot is not null)
-        {
-            if (await TrySendOutputAsync(client, snapshot))
+            ServerClient? client;
+            string? snapshot;
+            long watermark;
+            lock (_bufferLock)
             {
-                // The screen already reflects everything buffered, so drop it — otherwise the
-                // client is shown the same output twice, painted and then as the transcript.
-                lock (_bufferLock)
-                    _outputBuffer.Clear();
-                return;
+                client = _attachedClient;
+                snapshot = client is null ? null : _screen.TrySerialize();
+                // Captured with the snapshot, under the lock that also guards Append and
+                // _screen.Feed: it names exactly the chunks this snapshot reflects.
+                watermark = _outputBuffer.NewestSeq;
             }
 
-            // Send failed: leave the ring intact so the next attempt can still deliver it.
+            if (client is not null && snapshot is not null && await TrySendOutputAsync(client, snapshot))
+            {
+                // Drop only what the snapshot actually covers. Clearing the whole ring here used
+                // to discard chunks appended DURING the send — the screen never showed them and
+                // the transcript no longer held them, so they were simply lost.
+                lock (_bufferLock)
+                    _outputBuffer.DropThrough(watermark);
+            }
+
+            // Send failed: nothing is discarded, so the next attempt can still deliver the ring.
+        }
+        finally
+        {
+            // Cleared whether or not the paint landed. On failure the ring still holds everything
+            // and the drain below is the fallback delivery — leaving the flag set would stall the
+            // session's output permanently rather than degrading to a replay.
+            lock (_bufferLock)
+                _paintPending = false;
+            _deliverGate.Release();
         }
 
+        // Outside the gate, because DeliverBufferedOutputAsync takes it itself. Unconditional:
+        // after a successful paint the ring holds whatever arrived DURING it, and after a failed
+        // one it still holds everything — either way the remainder has to go out, and either way
+        // it goes out after the paint rather than racing it.
         await DeliverBufferedOutputAsync();
     }
 
@@ -1063,6 +1111,8 @@ internal sealed class ManagedSession : IDisposable
                 {
                     if (_attachedClient is not { } attached)
                         return; // detached (or never attached): leave the buffer intact for next attach
+                    if (_paintPending)
+                        return; // attached but not yet painted: the paint must land first
                     client = attached;
 
                     // Emit a truncation marker first if output was dropped since the last one, so it
@@ -1137,7 +1187,14 @@ internal sealed class ManagedSession : IDisposable
     public void Detach()
     {
         lock (_bufferLock)
+        {
             _attachedClient = null;
+            // "Waiting for a paint" is meaningless with nobody attached, and the next Attach sets
+            // it afresh. Harmless to leave set (the drain also requires a client) but it would be
+            // a live hold with no owner, which is exactly the shape of state that later confuses
+            // someone reading the drain.
+            _paintPending = false;
+        }
     }
 
     /// <summary>
@@ -1155,6 +1212,7 @@ internal sealed class ManagedSession : IDisposable
             if (_attachedClient?.Id == clientId)
             {
                 _attachedClient = null;
+                _paintPending = false;
                 return true;
             }
             return false;

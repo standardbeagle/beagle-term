@@ -3,8 +3,10 @@
   import { onMount, tick, flushSync, getContext } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { send, on } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
   import { getPlaceholder } from '$lib/utils/placeholder';
+  import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -77,8 +79,19 @@
   }
 
   let inputElement: HTMLTextAreaElement;
+  let overlayElement = $state<HTMLDivElement | undefined>(undefined);
+  let rootElement = $state<HTMLDivElement | undefined>(undefined);
   let wasExecuting = $state(false);
   let inputFocused = $state(false);
+
+  // Past ten rows the textarea scrolls; the mirror behind it does not, so it has to be
+  // scrolled by hand or the phantom suffix stops tracking the caret on long input.
+  function syncOverlayScroll() {
+    if (overlayElement && inputElement) {
+      overlayElement.scrollTop = inputElement.scrollTop;
+      overlayElement.scrollLeft = inputElement.scrollLeft;
+    }
+  }
 
   // Completion state
   let completions = $state<CompletionItem[]>([]);
@@ -86,7 +99,10 @@
   let selectedIndex = $state(-1);
   let showDropdown = $state(false);
   let phantomText = $state('');
-  let pendingRequestId = $state<string | null>(null);
+  // The completion request currently in flight. Superseded on every keystroke: a request the
+  // user has already typed past is not merely stale, it is wrong, so it is aborted rather than
+  // left to race the new one.
+  let inFlightCompletion: AbortController | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   // PsBash runtime module status — queried per session
@@ -123,41 +139,37 @@
     wasSessionReady = ready;
   });
 
-  // Listen for completion results
-  onMount(() => {
-    const unsubscribe = on<CompletionsResultPayload>('completions:result', (payload) => {
-      // Only process if this is the response we're waiting for
-      if (payload.requestId !== pendingRequestId) return;
-      pendingRequestId = null;
+  /** Applies a completion reply. Split out so the await in `requestCompletions` stays readable. */
+  function applyCompletions(result: CompletionsResultPayload['result']): void {
+    if (!result || result.completions.length === 0) {
+      flushSync(() => clearCompletions());
+      return;
+    }
 
-      if (payload.result && payload.result.completions.length > 0) {
-        const currentInput = desktopStore.inputBuffer;
-        const { replacementIndex, replacementLength } = payload.result;
+    const currentInput = desktopStore.inputBuffer;
+    const { replacementIndex, replacementLength } = result;
 
-        // Validate replacement range against current input — the user may have
-        // typed more since the request was sent, making the offsets stale.
-        if (isStaleReplacement(replacementIndex, replacementLength, currentInput)) {
-          flushSync(() => clearCompletions());
-          return;
-        }
+    // Validate replacement range against current input — the user may have
+    // typed more since the request was sent, making the offsets stale.
+    if (isStaleReplacement(replacementIndex, replacementLength, currentInput)) {
+      flushSync(() => clearCompletions());
+      return;
+    }
 
-        // flushSync required: this callback fires from a WebSocket message
-        // handler (outside Svelte's event system), so $state updates won't
-        // propagate to the DOM without an explicit flush.
-        flushSync(() => {
-          completionResult = payload.result;
-          completions = payload.result!.completions;
-          selectedIndex = -1;
-          updatePhantomText();
-          if (payload.result!.completions.length > 1) {
-            showDropdown = true;
-          }
-        });
-      } else {
-        flushSync(() => clearCompletions());
+    // flushSync required: this runs from a message-bus callback (outside Svelte's event
+    // system), so $state updates won't propagate to the DOM without an explicit flush.
+    flushSync(() => {
+      completionResult = result;
+      completions = result.completions;
+      selectedIndex = -1;
+      updatePhantomText();
+      if (result.completions.length > 1) {
+        showDropdown = true;
       }
     });
+  }
 
+  onMount(() => {
     const unsubBashStatus = on<{ loaded: boolean; error?: string | null }>('bashMode:status', (payload) => {
       flushSync(() => {
         psBashLoaded = payload.loaded;
@@ -173,9 +185,11 @@
     inputElement?.focus();
 
     return () => {
-      unsubscribe();
       unsubBashStatus();
       if (debounceTimer) clearTimeout(debounceTimer);
+      // Settle an in-flight completion rather than leaving it attached to a destroyed input.
+      inFlightCompletion?.abort();
+      inFlightCompletion = null;
     };
   });
 
@@ -215,11 +229,12 @@
     selectedIndex = -1;
     showDropdown = false;
     phantomText = '';
-    // Cancel any pending request so stale results don't appear
-    pendingRequestId = null;
+    // Abort any in-flight request so a late reply cannot repopulate what we just cleared.
+    inFlightCompletion?.abort();
+    inFlightCompletion = null;
   }
 
-  function requestCompletions() {
+  async function requestCompletions() {
     const input = desktopStore.inputBuffer;
     const cursorPos = inputElement?.selectionStart ?? input.length;
 
@@ -257,18 +272,35 @@
       return;
     }
 
-    const requestId = crypto.randomUUID();
-    pendingRequestId = requestId;
+    // Supersede the previous request. Completions are keystroke-rate, so an outstanding one is
+    // answering a question the user has already moved past.
+    inFlightCompletion?.abort();
+    const request = new AbortController();
+    inFlightCompletion = request;
 
-    send('sm:completions', {
-      input,
-      cursorPosition: cursorPos,
-      requestId,
-      // sm:* calls route through the bridge registry keyed by sessionManagerId.
-      // activeSessionId is the process .sessionId (a different id space on remote
-      // channels) and would miss the registry → fall back to the local bridge.
-      sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId
-    });
+    const outcome = await tryRequest<CompletionsResultPayload>(
+      'sm:completions',
+      {
+        input,
+        cursorPosition: cursorPos,
+        // sm:* calls route through the bridge registry keyed by sessionManagerId.
+        // activeSessionId is the process .sessionId (a different id space on remote
+        // channels) and would miss the registry → fall back to the local bridge.
+        sessionManagerId: desktopStore.activeForegroundProcess?.sessionManagerId
+      },
+      { resultTypes: ['completions:result'], signal: request.signal }
+    );
+
+    if (request.signal.aborted) return;
+    inFlightCompletion = null;
+
+    if (!outcome.ok) {
+      // A failed completion must not look like "no matches" forever, but it is also not worth
+      // interrupting typing over — clear the popup and let the next keystroke retry.
+      if (outcome.error.code !== 'aborted') flushSync(() => clearCompletions());
+      return;
+    }
+    applyCompletions(outcome.value.result);
   }
 
   function applyCompletion(index: number = selectedIndex >= 0 ? selectedIndex : 0) {
@@ -440,6 +472,46 @@
     }
   }
 
+  // Dropdown placement. Placement is a measurement, not a constant: it is taken when the
+  // list opens and re-taken whenever the row could have moved. The arithmetic lives in
+  // `resolveDropdownPlacement` so it can be tested without a layout.
+  let dropdownPlacement = $state<'above' | 'below'>('above');
+  let dropdownMaxHeight = $state(DEFAULT_PLACEMENT_LIMITS.maxHeight);
+
+  function updateDropdownPlacement() {
+    if (!rootElement) return;
+    const rect = rootElement.getBoundingClientRect();
+    const resolved = resolveDropdownPlacement({
+      top: rect.top,
+      bottom: rect.bottom,
+      viewportHeight: window.innerHeight,
+    });
+    dropdownPlacement = resolved.placement;
+    dropdownMaxHeight = resolved.maxHeight;
+  }
+
+  $effect(() => {
+    // Re-measure while the list is open. Reading both here is what subscribes the effect.
+    if (!showDropdown || completions.length <= 1 || !rootElement) return;
+
+    updateDropdownPlacement();
+
+    const remeasure = () => updateDropdownPlacement();
+    window.addEventListener('resize', remeasure);
+    // Capture phase: the row can be moved by any scrolling ancestor, not just the window.
+    window.addEventListener('scroll', remeasure, true);
+    // The input itself grows with wrapped lines, and panes resize without a window resize.
+    const observer = new ResizeObserver(remeasure);
+    observer.observe(rootElement);
+    observer.observe(document.documentElement);
+
+    return () => {
+      window.removeEventListener('resize', remeasure);
+      window.removeEventListener('scroll', remeasure, true);
+      observer.disconnect();
+    };
+  });
+
   function scrollSelectedIntoView() {
     tick().then(() => {
       const dropdown = document.querySelector('.completion-dropdown');
@@ -452,6 +524,7 @@
     const target = event.target as HTMLTextAreaElement;
     const value = target.value;
     desktopStore.setInput(value);
+    syncOverlayScroll();
 
     // Clear existing completions on input change
     clearCompletions();
@@ -565,7 +638,7 @@
   }
 </script>
 
-<div class="command-input" data-ready={desktopStore.activeSessionId ? '' : undefined}>
+<div class="command-input" bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
   <button
     class="mode-toggle"
     class:bash-active={bashMode}
@@ -589,7 +662,7 @@
     <span class="prompt">$</span>
   {/if}
   <div class="input-wrapper">
-    <div class="input-overlay" aria-hidden="true">
+    <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
       <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
     <textarea
@@ -598,6 +671,7 @@
       rows="1"
       value={desktopStore.inputBuffer}
       oninput={handleInput}
+      onscroll={syncOverlayScroll}
       onkeydown={handleKeyDown}
       onfocus={() => { inputFocused = true; }}
       onblur={() => { inputFocused = false; setTimeout(() => showDropdown = false, 150); }}
@@ -624,7 +698,12 @@
 
   {#if showDropdown && completions.length > 1}
     {@const grouped = getGroupedCompletions()}
-    <div class="completion-dropdown" role="listbox">
+    <div
+      class="completion-dropdown"
+      class:placement-below={dropdownPlacement === 'below'}
+      style:max-height="{dropdownMaxHeight}px"
+      role="listbox"
+    >
       {#if grouped.smartGroup}
         <div class="completion-group-header">
           <span class="group-type-badge">{grouped.smartGroup.typeName}</span>
@@ -815,34 +894,39 @@
     align-items: flex-start;
   }
 
+  /* The overlay must be a pixel-exact mirror of the textarea's TEXT BOX, not merely
+     of its font. Every box-level property — padding, line-height, wrapping, the
+     scrollbar gutter — lives here, on the same kind of block the textarea is, so the
+     phantom suffix continues the caret's line instead of floating above it. Padding
+     and line-height used to sit on the inner <span>s, where vertical padding on an
+     inline box contributes nothing to layout: the mirrored text sat one --spacing-xs
+     higher than the real text, and the phantom span (which set neither) sat on a third
+     baseline again. */
   .input-overlay {
     position: absolute;
-    left: 0;
-    top: 0;
-    right: 0;
+    inset: 0;
     pointer-events: none;
     overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    line-height: 1.4;
+    padding: var(--spacing-xs) 0;
     white-space: pre-wrap;
-    word-wrap: break-word;
+    overflow-wrap: break-word;
+    /* Reserve the gutter unconditionally on both boxes. The textarea grows to 10 rows
+       and then scrolls; without a stable gutter its content width shrinks the moment
+       the scrollbar appears, and the mirror — which has no scrollbar — wraps a
+       character later than the real text from that line on. */
+    scrollbar-gutter: stable;
   }
 
   .input-mirror {
     color: transparent;
-    font-family: var(--font-mono);
-    font-size: var(--font-size);
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    padding: var(--spacing-xs) 0;
-    line-height: 1.4;
   }
 
   .phantom-text {
     color: var(--fg-muted);
     opacity: 0.5;
-    font-family: var(--font-mono);
-    font-size: var(--font-size);
-    white-space: pre-wrap;
-    word-wrap: break-word;
   }
 
   .input {
@@ -861,6 +945,7 @@
     field-sizing: content;
     max-height: calc(1.4em * 10);
     overflow-y: auto;
+    scrollbar-gutter: stable;
     scrollbar-width: thin;
     scrollbar-color: var(--fg-muted) transparent;
   }
@@ -918,7 +1003,6 @@
     bottom: 100%;
     left: 0;
     right: 0;
-    max-height: 200px;
     overflow-y: auto;
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
@@ -926,6 +1010,17 @@
     box-shadow: 0 -4px 12px var(--scrim-overlay);
     z-index: 100;
     margin-bottom: 4px;
+  }
+
+  /* Flipped: the input row is near the top of the window, so the list hangs below it.
+     The shadow flips with it — a shadow cast upward under a list that opens downward
+     reads as the panel belonging to whatever is above it. */
+  .completion-dropdown.placement-below {
+    bottom: auto;
+    top: 100%;
+    margin-bottom: 0;
+    margin-top: 4px;
+    box-shadow: 0 4px 12px var(--scrim-overlay);
   }
 
   .completion-item {

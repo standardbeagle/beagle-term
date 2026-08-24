@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, flushSync } from 'svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
+  import { attentionStore } from '$lib/stores/attention.svelte';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
   import BackgroundSidebar from '$lib/components/BackgroundSidebar.svelte';
@@ -262,6 +263,19 @@
         handleKeybindingAction(action);
       }
     }
+    // Window focus drives the attention indicators: an agent that stops for input while the user
+    // is in another application has to reach them outside the window, and coming back has to put
+    // the signal down again. The active desktop is passed at call time rather than read by the
+    // store so the store keeps no view of the desktop list.
+    function handleWindowFocus() {
+      attentionStore.noteWindowFocus(true, desktopStore.activeDesktopId);
+    }
+    function handleWindowBlur() {
+      attentionStore.noteWindowFocus(false, null);
+    }
+    window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('blur', handleWindowBlur);
+
     window.addEventListener('keydown', globalKeyDown, { capture: true });
 
     function handleFocusIn(event: FocusEvent) {
@@ -322,6 +336,8 @@
 
     return () => {
       window.removeEventListener('keydown', globalKeyDown, { capture: true });
+      window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('blur', handleWindowBlur);
       document.removeEventListener('focusin', handleFocusIn);
       unsubs.forEach((u) => u());
       ptyStore.cleanup();

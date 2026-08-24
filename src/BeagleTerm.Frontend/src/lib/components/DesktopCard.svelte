@@ -10,6 +10,12 @@
     collapsed: boolean;
     executing: boolean;
     hasError?: boolean;
+    /**
+     * An agent on this desktop is blocked waiting for the user. Distinct from `executing`
+     * (work in flight, nothing wanted from you) and from `hasError` (already went wrong):
+     * this is work that has STOPPED and will not resume until you look.
+     */
+    needsInput?: boolean;
     unreadCount?: number;
     sourceKind?: ConnectionKind;
     connectionIndicator?: SessionManagerState;
@@ -39,6 +45,7 @@
     collapsed,
     executing,
     hasError = false,
+    needsInput = false,
     unreadCount = 0,
     sourceKind = 'local',
     connectionIndicator,
@@ -124,6 +131,7 @@
 <div
   class="card tab"
   class:active={isActive}
+  class:needs-input={needsInput}
   class:collapsed={collapsed}
   class:dragging={dragging}
   class:drop-above={dropPosition === 'above'}
@@ -131,6 +139,7 @@
   role="tab"
   tabindex="0"
   aria-selected={isActive}
+  aria-live={needsInput ? 'polite' : undefined}
   draggable={!renaming}
   style:border-left-color={isActive && profileColor ? profileColor : undefined}
   onclick={onActivate}
@@ -276,6 +285,44 @@
 
   .card.dragging {
     opacity: 0.4;
+  }
+
+  /*
+   * A desktop whose agent is blocked on the user. Pulses the left edge and the background
+   * rather than the text, so a collapsed sidebar (initials only) flashes just as visibly as
+   * an expanded one — the indicator must not depend on how much of the card is rendered.
+   *
+   * Deliberately louder than `executing`: running work needs nothing from the user, whereas
+   * this has STOPPED until they act. It stops when they look at the tab, not when they answer
+   * (see attentionStore.clearDesktop) — an indicator that outlives the look is one you learn
+   * to ignore.
+   */
+  .card.needs-input {
+    animation: needs-input-pulse 1.4s ease-in-out infinite;
+    border-left-color: var(--accent-orange);
+  }
+
+  @keyframes needs-input-pulse {
+    0%, 100% {
+      background-color: transparent;
+      border-left-color: color-mix(in srgb, var(--accent-orange) 45%, transparent);
+    }
+    50% {
+      background-color: color-mix(in srgb, var(--accent-orange) 16%, transparent);
+      border-left-color: var(--accent-orange);
+    }
+  }
+
+  /*
+   * Reduced motion still needs the signal, just not the movement: hold the lit state instead
+   * of dropping the indicator, which would leave those users with no way to tell at all.
+   */
+  @media (prefers-reduced-motion: reduce) {
+    .card.needs-input {
+      animation: none;
+      background-color: color-mix(in srgb, var(--accent-orange) 16%, transparent);
+      border-left-color: var(--accent-orange);
+    }
   }
 
   .card.drop-above {

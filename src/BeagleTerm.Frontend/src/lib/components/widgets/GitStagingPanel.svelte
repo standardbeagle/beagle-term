@@ -14,6 +14,8 @@
     onUnstageFile: (path: string) => void;
     onStageAll: () => void;
     onUnstageAll: () => void;
+    /** True while the hosting panel is frozen: staging must not touch the repository. */
+    disabled?: boolean;
   }
 
   let {
@@ -29,6 +31,7 @@
     onUnstageFile,
     onStageAll,
     onUnstageAll,
+    disabled = false,
   }: Props = $props();
 
   let stagedExpanded = $state(true);
@@ -38,6 +41,8 @@
 
 <!-- Staged zone -->
 <div class="zone staged-zone">
+    <!-- Only the mutating controls are disabled while frozen. Selecting a file and expanding a
+         zone still work, because a frozen panel is meant to stay browsable. -->
   <div class="zone-header-row">
     <button type="button" class="zone-header" onclick={() => stagedExpanded = !stagedExpanded}>
       <span class="zone-chevron">{stagedExpanded ? '\u25BC' : '\u25B6'}</span>
@@ -45,7 +50,7 @@
       <span class="zone-badge staged-badge">{stagedCount}</span>
     </button>
     {#if stagedCount > 0}
-      <button type="button" class="zone-action" onclick={() => onUnstageAll()} title="Unstage all">
+      <button type="button" class="zone-action" {disabled} onclick={() => onUnstageAll()} title="Unstage all">
         &minus; all
       </button>
     {/if}
@@ -61,7 +66,7 @@
             <span class="file-state">{file.state}</span>
             <span class="file-path">{file.path}</span>
           </button>
-          <button type="button" class="file-action unstage-btn" onclick={() => onUnstageFile(file.path)} title="Unstage">
+          <button type="button" class="file-action unstage-btn" {disabled} onclick={() => onUnstageFile(file.path)} title="Unstage">
             &minus;
           </button>
         </div>
@@ -79,7 +84,7 @@
       <span class="zone-badge unstaged-badge">{unstagedCount}</span>
     </button>
     {#if unstagedCount + untrackedCount > 0}
-      <button type="button" class="zone-action" onclick={() => onStageAll()} title="Stage all changes">
+      <button type="button" class="zone-action" {disabled} onclick={() => onStageAll()} title="Stage all changes">
         + all
       </button>
     {/if}
@@ -95,7 +100,7 @@
             <span class="file-state">{file.state}</span>
             <span class="file-path">{file.path}</span>
           </button>
-          <button type="button" class="file-action stage-btn" onclick={() => onStageFile(file.path)} title="Stage">
+          <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage">
             +
           </button>
         </div>
@@ -122,7 +127,7 @@
             <span class="file-state">?</span>
             <span class="file-path">{file.path}</span>
           </button>
-          <button type="button" class="file-action stage-btn" onclick={() => onStageFile(file.path)} title="Stage">
+          <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage">
             +
           </button>
         </div>

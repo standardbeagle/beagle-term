@@ -1,0 +1,403 @@
+import { flushSync } from 'svelte';
+import { send } from '$lib/stores/messages';
+import type { WidgetKind } from '$lib/types';
+import { createGitClient, sameGitTarget, type GitClient, type GitTarget } from '$lib/stores/git';
+import { normalizeStatusReply, type GitStatusReply } from '$lib/components/widgets/git-status';
+
+/** Attachment kind for a widget panel. Mirrors `DesktopAttachmentKinds.Widget`. */
+const WIDGET_ATTACHMENT_KIND = 'widget';
+
+/**
+ * Panel kinds that can re-derive their own contents from the repository, and the method that does
+ * it. Only these are persisted.
+ *
+ * A restored panel starts with no data — the contents were never worth storing, since they are a
+ * snapshot of a repository that has moved on. A kind that can refresh itself comes back correct;
+ * one that cannot would come back permanently blank, which is worse than not restoring it at all.
+ * `gitDag` and `gitBlame` are in the second group: their contents come from a command with
+ * arguments (which file, how many commits) that the binding does not carry, and there is no
+ * `git:*` method that reproduces them.
+ */
+const SELF_REFRESHING: Partial<Record<WidgetKind, string>> = {
+  gitStatus: 'git:statusRefresh',
+  gitBisect: 'git:bisect:status',
+  gitConflict: 'git:mergeState'
+};
+
+/** True when a panel of this kind survives a restart. */
+export function isPersistablePanelKind(kind: WidgetKind): boolean {
+  return kind in SELF_REFRESHING;
+}
+
+/** The shape stored in the attachment payload. Read back by `restore`. */
+interface WidgetPanelPayload {
+  widgetKind: WidgetKind;
+  repoPath: string;
+  /** Frozen panels come back frozen: Disconnect is a decision, not a transient UI state. */
+  connected: boolean;
+}
+
+/** One attachment as the layout returns it. */
+export interface WidgetAttachment {
+  id: string;
+  kind: string;
+  ownerProcessId?: string | null;
+  payload?: Partial<WidgetPanelPayload> | null;
+}
+
+/**
+ * Widget panels: rich views (git status, DAG, bisect, conflicts) that live beside the terminals on
+ * a desktop rather than inside one execution's output.
+ *
+ * ## Identity is (session, repo, kind)
+ *
+ * A panel is bound to the repository it was **spawned from**, and stays there. Running the same
+ * command again in the same working tree refreshes the panel that already exists; running it after
+ * a `cd` — or on another host — spawns a second panel next to the first. Binding to "the active
+ * desktop's session" instead would make a panel silently change repository underneath the user
+ * while still showing the old title, which is the failure this identity rule exists to prevent.
+ *
+ * ## Frozen is not closed
+ *
+ * `disconnect()` stops the panel querying and marks its contents stale; the data stays on screen
+ * and `reconnect()` resumes against the same target. `close()` removes it. They are separate
+ * controls because they answer different questions — "stop this talking to my repo" and "I am done
+ * looking at this" — and collapsing them means the only way to stop the traffic is to lose the view.
+ *
+ * ## Lifetime
+ *
+ * Per desktop, and persisted by the server-owned layout as a desktop ATTACHMENT — the same
+ * mechanism inline PTYs and agent chats use. What is stored is the BINDING, never the contents:
+ * a panel's data is a snapshot of a repository that will have moved on, so it is re-derived on
+ * restore instead. Only kinds that can re-derive their own contents are persisted at all.
+ */
+export interface WidgetPanel {
+  /**
+   * Stable per panel: the keyed-each key, the close/disconnect handle, AND the attachment id the
+   * layout stores it under, so a panel keeps its identity across a restart.
+   */
+  readonly id: string;
+  readonly kind: WidgetKind;
+  /**
+   * Live binding. `sessionManagerId` is re-derived on restore from {@link ownerProcessId} — a
+   * session manager id is minted per connect and means nothing after a restart, whereas the
+   * process id is persisted by the layout and survives.
+   */
+  target: GitTarget;
+  /**
+   * The desktop process whose session spawned this panel. The durable half of the binding.
+   */
+  readonly ownerProcessId: string | null;
+  /** The most recent payload for this panel. Retained while frozen so the view survives. */
+  data: Record<string, unknown>;
+  /** False once disconnected. The data on screen is then a snapshot, not live. */
+  connected: boolean;
+  /** True when a refresh arrived for a frozen panel and was not applied. */
+  stale: boolean;
+  /**
+   * Bound to `target`, shared with the widget so its own calls are frozen too. Replaced (not
+   * mutated) when a restored panel is re-bound to a new session — the client captures its target.
+   */
+  client: GitClient;
+}
+
+/** Short repo label for a panel title: the last path segment, or the whole path if there is none. */
+export function repoLabel(repoPath: string): string {
+  const trimmed = repoPath.replace(/[/\\]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return idx >= 0 ? trimmed.slice(idx + 1) || trimmed : trimmed;
+}
+
+function createWidgetPanelStore() {
+  // desktopId -> panels, in spawn order.
+  let byDesktop = $state<Map<string, WidgetPanel[]>>(new Map());
+
+  function panelsFor(desktopId: string | null): WidgetPanel[] {
+    if (!desktopId) return [];
+    return byDesktop.get(desktopId) ?? [];
+  }
+
+  function replace(desktopId: string, panels: WidgetPanel[]): void {
+    const next = new Map(byDesktop);
+    if (panels.length === 0) next.delete(desktopId);
+    else next.set(desktopId, panels);
+    byDesktop = next;
+  }
+
+  /**
+   * Tell the layout this panel exists, so a restart brings it back. Only the binding is stored;
+   * the contents are not, because they are a snapshot of a repository that will have moved on by
+   * the time anyone sees them again.
+   *
+   * `ownerProcessId` is the durable half of the binding. A `sessionManagerId` is minted per
+   * connect and is meaningless after a restart, so persisting it would restore a panel pointing at
+   * a session that no longer exists; the process id is persisted by the layout and is re-resolved
+   * to whatever session manager that process ends up with.
+   */
+  function persist(desktopId: string, panel: WidgetPanel): void {
+    if (!isPersistablePanelKind(panel.kind)) return;
+    send('desktop:recordAttachment', {
+      desktopId,
+      id: panel.id,
+      kind: WIDGET_ATTACHMENT_KIND,
+      ownerProcessId: panel.ownerProcessId ?? undefined,
+      payload: {
+        widgetKind: panel.kind,
+        repoPath: panel.target.repoPath,
+        connected: panel.connected
+      } satisfies WidgetPanelPayload
+    });
+  }
+
+  function forget(panel: WidgetPanel): void {
+    if (!isPersistablePanelKind(panel.kind)) return;
+    send('desktop:forgetAttachment', { id: panel.id });
+  }
+
+  /**
+   * Spawn a panel, or refresh the one already showing this (session, repo, kind).
+   *
+   * A refresh that arrives while the panel is frozen is **not** applied — it is recorded as
+   * staleness. Overwriting frozen contents would make Disconnect mean nothing: the user asked the
+   * panel to stop changing.
+   */
+  function spawnOrRefresh(
+    desktopId: string,
+    kind: WidgetKind,
+    target: GitTarget,
+    data: Record<string, unknown>,
+    ownerProcessId: string | null = null
+  ): WidgetPanel {
+    const existing = panelsFor(desktopId).find(
+      (p) => p.kind === kind && sameGitTarget(p.target, target)
+    );
+
+    if (existing) {
+      flushSync(() => {
+        if (existing.connected) {
+          existing.data = data;
+          existing.stale = false;
+        } else {
+          existing.stale = true;
+        }
+      });
+      return existing;
+    }
+
+    const panel: WidgetPanel = $state({
+      id: crypto.randomUUID(),
+      kind,
+      target,
+      ownerProcessId,
+      data,
+      connected: true,
+      stale: false,
+      client: createGitClient(target)
+    });
+
+    flushSync(() => replace(desktopId, [...panelsFor(desktopId), panel]));
+    persist(desktopId, panel);
+    return panel;
+  }
+
+  /**
+   * Rebuild this desktop's panels from the attachments the layout returned.
+   *
+   * `resolveSessionManagerId` maps a persisted process id to the session manager that process now
+   * has. A panel whose owner is gone — or whose session has not connected — comes back **frozen**
+   * rather than being dropped: a binding we cannot resolve right now is not proof the repository
+   * is gone, and deleting layout state on a failed restore is what eroded desktops to nothing
+   * before. The user can close it, or reconnect once the session is back.
+   */
+  function restore(
+    desktopId: string,
+    attachments: readonly WidgetAttachment[],
+    resolveSessionManagerId: (ownerProcessId: string | null) => string | undefined
+  ): void {
+    const restored: WidgetPanel[] = [];
+
+    for (const attachment of attachments) {
+      if (attachment.kind !== WIDGET_ATTACHMENT_KIND) continue;
+      const payload = attachment.payload;
+      const widgetKind = payload?.widgetKind;
+      const repoPath = payload?.repoPath;
+      // A binding with no repository cannot be re-established, and guessing one from the session
+      // cwd is the exact failure the binding exists to prevent.
+      if (!widgetKind || !repoPath) continue;
+      if (!isPersistablePanelKind(widgetKind)) continue;
+
+      const ownerProcessId = attachment.ownerProcessId ?? null;
+      const sessionManagerId = resolveSessionManagerId(ownerProcessId);
+      const target: GitTarget = { sessionManagerId: sessionManagerId ?? '', repoPath };
+
+      const client = createGitClient(target);
+      // Frozen if the user froze it, and also if we could not resolve its session — a panel with
+      // no session must not sit there issuing requests that cannot be routed.
+      const connected = (payload?.connected ?? true) && !!sessionManagerId;
+      if (!connected) client.disconnect();
+
+      const panel: WidgetPanel = $state({
+        id: attachment.id,
+        kind: widgetKind,
+        target,
+        ownerProcessId,
+        // Contents are re-derived, never restored — see SELF_REFRESHING.
+        data: {},
+        connected,
+        // Nothing on screen yet, so there is nothing to have gone stale.
+        stale: false,
+        client
+      });
+      restored.push(panel);
+    }
+
+    if (restored.length === 0) return;
+
+    // Restored panels replace rather than append: restore runs once per desktop, and a second run
+    // (a reconnect that re-reads the layout) must not double them.
+    const existing = panelsFor(desktopId).filter(
+      (p) => !restored.some((r) => r.id === p.id)
+    );
+    flushSync(() => replace(desktopId, [...existing, ...restored]));
+
+    for (const panel of restored) {
+      if (panel.connected) void refill(desktopId, panel);
+    }
+  }
+
+  /**
+   * Fetch a restored panel's contents. Failure leaves it empty rather than closing it: the panel
+   * is a binding the user asked for, and one failed read does not mean the repository is gone.
+   */
+  async function refill(desktopId: string, panel: WidgetPanel): Promise<void> {
+    const method = SELF_REFRESHING[panel.kind];
+    if (!method) return;
+    const outcome = await panel.client.call<Record<string, unknown>>(method);
+    if (!outcome.ok) return;
+    applyData(desktopId, panel.id, normalizeRefill(panel.kind, outcome.value));
+  }
+
+  /**
+   * The refresh RPCs answer in the capability's own shape, which is not the shape the widgets read
+   * (they were written against the PowerShell object). `gitStatus` is the one that actually
+   * differs; the others already match.
+   */
+  function normalizeRefill(kind: WidgetKind, value: Record<string, unknown>): Record<string, unknown> {
+    return kind === 'gitStatus' ? normalizeStatusReply(value as GitStatusReply) : value;
+  }
+
+  function find(desktopId: string, panelId: string): WidgetPanel | undefined {
+    return panelsFor(desktopId).find((p) => p.id === panelId);
+  }
+
+  /**
+   * Re-point a restored panel at the session its owning process ended up with. Restore runs before
+   * sessions finish connecting, so a panel can be created frozen and adopted a moment later.
+   */
+  function bindSession(desktopId: string, ownerProcessId: string, sessionManagerId: string): void {
+    for (const panel of panelsFor(desktopId)) {
+      if (panel.ownerProcessId !== ownerProcessId) continue;
+      if (panel.target.sessionManagerId === sessionManagerId) continue;
+
+      flushSync(() => {
+        panel.target = { ...panel.target, sessionManagerId };
+      });
+      // The client captured the old target, so it is replaced rather than mutated.
+      panel.client.dispose();
+      const client = createGitClient(panel.target);
+      if (!panel.connected) client.disconnect();
+      flushSync(() => {
+        panel.client = client;
+      });
+      if (panel.connected) void refill(desktopId, panel);
+      persist(desktopId, panel);
+    }
+  }
+
+  /**
+   * Apply a payload the panel's own widget just fetched (a refresh after staging, say). The panel
+   * owns `data`; a widget that kept its own copy would drift from the one a later `git status` in
+   * the terminal writes here.
+   */
+  function applyData(desktopId: string, panelId: string, data: Record<string, unknown>): void {
+    const panel = find(desktopId, panelId);
+    if (!panel) return;
+    flushSync(() => {
+      if (panel.connected) {
+        panel.data = data;
+        panel.stale = false;
+      } else {
+        panel.stale = true;
+      }
+    });
+  }
+
+  /** Freeze: stop querying, keep what is on screen. Persisted, so it survives a restart. */
+  function disconnect(desktopId: string, panelId: string): void {
+    const panel = find(desktopId, panelId);
+    if (!panel || !panel.connected) return;
+    panel.client.disconnect();
+    flushSync(() => {
+      panel.connected = false;
+    });
+    persist(desktopId, panel);
+  }
+
+  /** Resume against the same target. Staleness clears when fresh data actually arrives. */
+  function reconnect(desktopId: string, panelId: string): void {
+    const panel = find(desktopId, panelId);
+    if (!panel || panel.connected) return;
+    panel.client.connect();
+    flushSync(() => {
+      panel.connected = true;
+    });
+    persist(desktopId, panel);
+    void refill(desktopId, panel);
+  }
+
+  /** Remove the panel and release its client. Disposal is what stops a late reply landing. */
+  function close(desktopId: string, panelId: string): void {
+    const panel = find(desktopId, panelId);
+    if (!panel) return;
+    panel.client.dispose();
+    flushSync(() => replace(desktopId, panelsFor(desktopId).filter((p) => p.id !== panelId)));
+    forget(panel);
+  }
+
+  /**
+   * Drop every panel on a desktop — used when the desktop itself is removed. The layout cascades
+   * its attachments when the desktop row goes, so this does not forget them one by one.
+   */
+  function closeDesktop(desktopId: string): void {
+    for (const panel of panelsFor(desktopId)) panel.client.dispose();
+    flushSync(() => replace(desktopId, []));
+  }
+
+  /**
+   * Drop all in-memory panels without touching what is persisted. This is teardown, not closing:
+   * a reload must not be able to erase the layout on its way out.
+   */
+  function reset(): void {
+    for (const panels of byDesktop.values()) {
+      for (const panel of panels) panel.client.dispose();
+    }
+    flushSync(() => {
+      byDesktop = new Map();
+    });
+  }
+
+  return {
+    panelsFor,
+    spawnOrRefresh,
+    restore,
+    bindSession,
+    applyData,
+    disconnect,
+    reconnect,
+    close,
+    closeDesktop,
+    reset
+  };
+}
+
+export const widgetPanelStore = createWidgetPanelStore();

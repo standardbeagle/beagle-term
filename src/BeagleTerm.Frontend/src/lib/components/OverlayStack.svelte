@@ -7,6 +7,8 @@
   import AcpChat from '$lib/components/AcpChat.svelte';
   import IframeView from '$lib/components/IframeView.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
+  import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
+  import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
   import { untrack } from 'svelte';
   import { onMount } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
@@ -60,6 +62,9 @@
   }: Props = $props();
 
   const overlayManager = getOverlayManager();
+
+  // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
+  const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
 
 
   // Doctor results by connectionKey — populated by workspace:doctor-result events
@@ -251,6 +256,25 @@
       onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
       onViewRequest={(filePath) => overlayManager.openViewer(overlay, filePath)}
     />
+
+    <!--
+      Widget panels sit beside the terminal rather than inside its output, because they outlive the
+      execution that spawned them: a panel keeps reporting on its repository while further commands
+      run. Keyed by id so Svelte never reuses one panel's DOM for another repository.
+    -->
+    {#if desktopId && widgetPanels.length > 0}
+      <div class="widget-panels">
+        {#each widgetPanels as panel (panel.id)}
+          <WidgetPanel
+            {panel}
+            onDisconnect={(id) => widgetPanelStore.disconnect(desktopId!, id)}
+            onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
+            onClose={(id) => widgetPanelStore.close(desktopId!, id)}
+            onData={(id, data) => widgetPanelStore.applyData(desktopId!, id, data)}
+          />
+        {/each}
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -290,6 +314,7 @@
       cwd={activeCwd}
       terminalSessionId={desktopStore.activeSessionId}
       sessionManagerId={overlay.claude.init?.sessionManagerId as string | undefined}
+      {desktopId}
       onClose={() => overlay.claude.close()}
       onBackground={() => overlay.claude.background(() => overlay.terminalRef?.focusInput())}
     />
@@ -304,6 +329,7 @@
       initialPrompt={overlay.copilot.init?.initialPrompt}
       model={overlay.copilot.init?.model as string | undefined}
       sessionManagerId={overlay.copilot.init?.sessionManagerId as string | undefined}
+      {desktopId}
       onClose={() => overlay.copilot.close()}
       onBackground={() => overlay.copilot.background(() => overlay.terminalRef?.focusInput())}
       onInsertCommand={onCopilotInsertCommand}
@@ -572,5 +598,24 @@
     grid-column: 2;
     color: var(--fg-secondary);
     font-style: italic;
+  }
+
+  /* Panels flow beside the terminal and wrap; each keeps a workable minimum width so two
+     repositories side by side stay readable rather than squeezing each other out. */
+  .widget-panels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px;
+    align-content: flex-start;
+    overflow: auto;
+    max-height: 45%;
+    flex-shrink: 0;
+  }
+
+  .widget-panels > :global(*) {
+    flex: 1 1 320px;
+    min-width: 280px;
+    max-height: 100%;
   }
 </style>

@@ -43,5 +43,36 @@ agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅�
 - 成：PTY 會話居伺。附離之。
 - 成：agent 談（`/acp`、Copilot）越斷線而存。經 `AgentSessionJournal` 附離之。
 - 成：本地 `/acp` 與 Copilot 經 LocalSessionBridge。與遠同壽。
-- 成：桌 → agent 會話之繫（`desktop_pty_sessions.kind`）。重載可復。
+- 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。
+- 成：桌 → widget panel 之繫（同表。kind 為 `widget`）。存者乃繫。非其內容。
+  panel 之內容乃庫之一瞥。庫必已動。故重載時重取。非復其舊。
 - 阻：桌布局、執行史（候 LocalSessionBridge）。
+
+## 閉非殺 — Detach is not shutdown
+
+閉一桌之籤。乃離也。非殺也。其程、其繫、其布局皆存。其會話於伺中續行。
+故可復。見側欄之「Detached」。
+
+昔則不然。閉即刪其桌。而伺上會話猶行。無一物指之。
+用者既不能見。亦不能止。此最劣之境 — 功未止而不可及。
+
+- `desktop:close` → 置 `detached_at`。存其全。
+- `desktop:reattach` → 復為籤。攜其舊物。
+- `desktop:shutdown` → 先止其功（`closeSession` + `sm:disconnect`）。後令布局忘之。
+  序不可倒。先止而後忘。若先忘。則無從知所當止者為何。
+
+`sm:disconnect` 不可省。徒 `closeSession` 者。其 manager 猶持 runspace。功未止也。
+
+**戒**：保「至少一桌」之數。當數**已附**者。非數其列。
+離末籤則列中猶有其行。此正離之所以為離。若數其列。則用者得一空窗。
+而其諸桌隱於庫中。不可見矣。
+
+## 實例之隔 — Instance isolation
+
+二本並行。或共其全。或共其無。`BeagleTermPaths` 決之。
+
+- 默（`default`）→ 共庫共伺。第二窗接既行之功。此 tmux 之本意。
+- 命名（`BEAGLETERM_INSTANCE=work`）→ 自有其庫。自有其 socket 域。互不相見。
+
+**必二者俱隔。** 隔庫而共伺 → 一本猶可由所知之 id 及他本之 PTY。
+隔 socket 而共庫 → 二伺同寫一桌之行。故實例之名唯一。不可分設二旗而致其歧。

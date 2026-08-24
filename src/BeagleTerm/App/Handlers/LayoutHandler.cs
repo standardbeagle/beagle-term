@@ -32,7 +32,12 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:requestLayout", p => { HandleRequestLayout(); return Task.CompletedTask; });
 
         register("desktop:create", p => { HandleCreate(p); return Task.CompletedTask; });
-        register("desktop:close", p => { HandleClose(p); return Task.CompletedTask; });
+        // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running
+        // with nothing pointing at them. `desktop:close` keeps its name because it is what the
+        // close affordance does; `desktop:shutdown` is the deliberate act that ends the work.
+        register("desktop:close", p => { HandleDetach(p); return Task.CompletedTask; });
+        register("desktop:reattach", p => { HandleReattach(p); return Task.CompletedTask; });
+        register("desktop:shutdown", p => { HandleShutdown(p); return Task.CompletedTask; });
         register("desktop:rename", p => { HandleRename(p); return Task.CompletedTask; });
         register("desktop:reorder", p => { HandleReorder(p); return Task.CompletedTask; });
         register("desktop:setActive", p => { HandleSetActive(p); return Task.CompletedTask; });
@@ -42,14 +47,12 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:setForeground", p => { HandleSetForeground(p); return Task.CompletedTask; });
         register("desktop:updateProcess", p => { HandleUpdateProcess(p); return Task.CompletedTask; });
 
-        register("desktop:recordPtySession", p => { HandleRecordPtySession(p); return Task.CompletedTask; });
-        register("desktop:forgetPtySession", p => { HandleForgetPtySession(p); return Task.CompletedTask; });
-
-        // Agent chats use the same desktop linkage as inline PTYs (one table, distinguished by
-        // kind) but their own messages, because the restore paths differ: a PTY is reattached in
-        // the process id-space, an agent chat through acp:attach.
-        register("desktop:recordAgentSession", p => { HandleRecordAgentSession(p); return Task.CompletedTask; });
-        register("desktop:forgetAgentSession", p => { HandleForgetPtySession(p); return Task.CompletedTask; });
+        // One command pair for every kind of thing a desktop displays but does not own as a
+        // process — inline PTYs, agent chats, widget panels. It replaced four messages
+        // (recordPtySession/forgetPtySession/recordAgentSession/forgetAgentSession) of which two
+        // were already aliases of one handler, and which would have become six for widget panels.
+        register("desktop:recordAttachment", p => { HandleRecordAttachment(p); return Task.CompletedTask; });
+        register("desktop:forgetAttachment", p => { HandleForgetAttachment(p); return Task.CompletedTask; });
 
         // Compatibility: bulk snapshot push from the legacy frontend persist path.
         register("desktop:layout-changed", p => { HandleLayoutChanged(p); return Task.CompletedTask; });
@@ -72,10 +75,27 @@ internal sealed class LayoutHandler : IMessageHandler
         _layout.CreateDesktop(name, id);
     }
 
-    private void HandleClose(JsonElement p)
+    private void HandleDetach(JsonElement p)
     {
         var id = Str(p, "id");
-        if (id is not null) _layout.CloseDesktop(id);
+        if (id is not null) _layout.DetachDesktop(id);
+    }
+
+    private void HandleReattach(JsonElement p)
+    {
+        var id = Str(p, "id");
+        if (id is not null) _layout.ReattachDesktop(id);
+    }
+
+    /// <summary>
+    /// Forgets a desktop. The client ends its work first — the layout knows which processes a
+    /// desktop had but not the live session ids needed to stop them — so this is the last step,
+    /// not the whole operation.
+    /// </summary>
+    private void HandleShutdown(JsonElement p)
+    {
+        var id = Str(p, "id");
+        if (id is not null) _layout.ShutdownDesktop(id);
     }
 
     private void HandleRename(JsonElement p)
@@ -127,47 +147,35 @@ internal sealed class LayoutHandler : IMessageHandler
         _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"));
     }
 
-    private void HandleRecordPtySession(JsonElement p)
+    /// <summary>
+    /// Records an attachment. <c>kind</c> is required and never inferred: a row whose kind was
+    /// guessed is restored through the wrong path, which cannot find it and silently drops it.
+    /// </summary>
+    private void HandleRecordAttachment(JsonElement p)
     {
         var desktopId = Str(p, "desktopId");
-        var sessionId = Str(p, "sessionId");
-        if (desktopId is null || sessionId is null) return;
+        var id = Str(p, "id");
+        var kind = Str(p, "kind");
+        if (desktopId is null || id is null || kind is null) return;
 
-        _layout.RecordPtySession(
+        _layout.RecordAttachment(
             desktopId,
-            sessionId,
-            Str(p, "command") ?? "",
-            Str(p, "ownerProcessId"),
-            Str(p, "sourceKind"),
-            Str(p, "sourceUri"),
-            daemonInstanceId: Str(p, "daemonInstanceId"));
-    }
-
-    private void HandleRecordAgentSession(JsonElement p)
-    {
-        var desktopId = Str(p, "desktopId");
-        var sessionId = Str(p, "sessionId");
-        if (desktopId is null || sessionId is null) return;
-
-        // Defaulted, never inferred: a row whose kind we guessed would be restored through the
-        // wrong RPC surface, which cannot find the session and silently drops the chat.
-        var kind = Str(p, "kind") ?? "acp";
-
-        _layout.RecordPtySession(
-            desktopId,
-            sessionId,
-            Str(p, "command") ?? "",
-            Str(p, "ownerProcessId"),
-            Str(p, "sourceKind"),
-            Str(p, "sourceUri"),
+            id,
             kind,
-            Str(p, "daemonInstanceId"));
+            command: Str(p, "command"),
+            ownerProcessId: Str(p, "ownerProcessId"),
+            sourceKind: Str(p, "sourceKind"),
+            sourceUri: Str(p, "sourceUri"),
+            daemonInstanceId: Str(p, "daemonInstanceId"),
+            // Stored verbatim. The layout does not interpret a kind's own fields — see
+            // LayoutService.RecordAttachment.
+            payload: RawObject(p, "payload"));
     }
 
-    private void HandleForgetPtySession(JsonElement p)
+    private void HandleForgetAttachment(JsonElement p)
     {
-        var sessionId = Str(p, "sessionId");
-        if (sessionId is not null) _layout.ForgetPtySession(sessionId);
+        var id = Str(p, "id");
+        if (id is not null) _layout.ForgetAttachment(id);
     }
 
     // -- Compatibility bulk push ----------------------------------------------
@@ -233,6 +241,16 @@ internal sealed class LayoutHandler : IMessageHandler
 
     private static string? Str(JsonElement el, string name)
         => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    /// <summary>
+    /// The raw JSON text of an object property, for payloads the layout stores without reading.
+    /// Only objects are accepted: a scalar or array would round-trip fine but signals that a caller
+    /// meant something else, and storing it would push the surprise out to restore.
+    /// </summary>
+    private static string? RawObject(JsonElement el, string name)
+        => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Object
+            ? v.GetRawText()
+            : null;
 
     private static int? Int(JsonElement el, string name)
         => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : null;

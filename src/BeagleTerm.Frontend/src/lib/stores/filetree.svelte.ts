@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
+import { silenceDeadline } from './rpc';
 
 /**
  * One node in a file-tree listing or stat result. Mirrors the server-side
@@ -72,10 +73,12 @@ export interface FileTreeStatResult {
 const KEY_SEP = '\0';
 
 /**
- * Safety timeout for a single filetree.list / filetree.stat. This app runs over VPNs that drop
- * mid-request; without a timeout a `list()`/`stat()` promise settles only when the server answers,
- * so a VPN blip leaves a directory node stuck loading forever. On timeout the request settles with
+ * Silence budget for a single filetree.list / filetree.stat. This app runs over VPNs that drop
+ * mid-request; without a deadline a `list()`/`stat()` promise settles only when the server answers,
+ * so a VPN blip leaves a directory node stuck loading forever. On expiry the request settles with
  * an error so the UI clears its loading state.
+ *
+ * It budgets silence rather than duration — see `trackPending`.
  */
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -256,9 +259,14 @@ function createFileTreeStore() {
   }
 
   /**
-   * Registers a pending request under a correlationId with an idempotent settle() that clears its
-   * own timeout and removes itself from the map, so the awaiter resolves exactly once no matter
-   * which of {server response, timeout, disconnect, cleanup} fires first. Returns the promise.
+   * Registers a pending request under a correlationId with an idempotent settle() that disposes
+   * its own deadline and removes itself from the map, so the awaiter resolves exactly once no
+   * matter which of {server response, silence, disconnect, cleanup} fires first.
+   *
+   * The deadline budgets SILENCE, not duration: enumerating a large or cold directory over SSH
+   * legitimately takes longer than any fixed budget worth setting, and the backend heartbeats
+   * `rpc:progress` throughout. Under the previous fixed deadline a slow listing was reported as a
+   * timed-out one, and the tree showed "query failed" for a directory that was merely far away.
    */
   function trackPending<T>(
     map: Map<string, Pending<T>>,
@@ -268,11 +276,13 @@ function createFileTreeStore() {
     timeoutResult: T
   ): Promise<T> {
     return new Promise<T>((resolve) => {
-      const timer = setTimeout(() => settle(timeoutResult), REQUEST_TIMEOUT_MS);
+      const disposeDeadline = silenceDeadline(correlationId, REQUEST_TIMEOUT_MS, () =>
+        settle(timeoutResult)
+      );
       function settle(result: T): void {
         if (!map.has(correlationId)) return; // already settled
         map.delete(correlationId);
-        clearTimeout(timer);
+        disposeDeadline();
         resolve(result);
       }
       map.set(correlationId, { smId, path, settle });

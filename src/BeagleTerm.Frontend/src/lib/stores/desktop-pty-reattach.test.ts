@@ -69,7 +69,7 @@ function sent(type: string) {
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 
-/** Restores one WSL desktop that had `ptySessions` recorded against it. */
+/** Restores one WSL desktop that had inline-PTY attachments recorded against it. */
 function restoreWslDesktopWithPtys(
   ptySessions: Array<{
     sessionId: string;
@@ -78,6 +78,14 @@ function restoreWslDesktopWithPtys(
     daemonInstanceId?: string | null;
   }>
 ) {
+  // One list, discriminated by kind — see the partition in restoreDesktops.
+  const attachments = ptySessions.map((p) => ({
+    id: p.sessionId,
+    kind: 'pty',
+    command: p.command,
+    ownerProcessId: p.ownerProcessId,
+    daemonInstanceId: p.daemonInstanceId,
+  }));
   emit('desktop:restored', {
     desktops: [{
       id: 'd1',
@@ -94,7 +102,7 @@ function restoreWslDesktopWithPtys(
         sourceKind: 'wsl',
         sourceUri: 'wsl://Ubuntu-24.04',
       }],
-      ptySessions,
+      attachments,
     }]
   });
 }
@@ -150,7 +158,7 @@ describe('inline PTY reattach on restore', () => {
 
     emit('sm:processes', { sessionManagerId: 'sm-wsl', processes: [] });
 
-    expect(sent('desktop:forgetPtySession')).toContainEqual({ sessionId: 'p-gone' });
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-gone' });
     expect(mockAdoptProcess).not.toHaveBeenCalled();
     const executions = desktopStore.executionsForDesktop('d1');
     expect(executions.flatMap((e) => e.outputs).some((o: any) => o.type === 'pty')).toBe(false);
@@ -170,7 +178,7 @@ describe('inline PTY reattach on restore', () => {
     });
 
     expect(mockAdoptProcess).not.toHaveBeenCalled();
-    expect(sent('desktop:forgetPtySession')).toHaveLength(0);
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
   });
 
   it('forgets a session that exited under the SAME daemon', async () => {
@@ -185,7 +193,7 @@ describe('inline PTY reattach on restore', () => {
 
     // Same daemon, session absent => it really exited. Forgetting is correct; otherwise dead
     // tiles accumulate on every restore.
-    expect(sent('desktop:forgetPtySession')).toContainEqual({ sessionId: 'p-exited' });
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-exited' });
     expect(interruptions.interruptions).toHaveLength(0);
   });
 
@@ -201,7 +209,7 @@ describe('inline PTY reattach on restore', () => {
 
     // Different daemon => every session died with the old one. Deleting the linkage here is what
     // silently eroded a desktop's contents to nothing across restarts.
-    expect(sent('desktop:forgetPtySession')).toHaveLength(0);
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
     expect(interruptions.reasonFor('p-lost')).toBe('daemon-restarted');
 
     const reported = interruptions.interruptions;
@@ -231,7 +239,7 @@ describe('inline PTY reattach on restore', () => {
 
     emit('sm:processes', { sessionManagerId: 'sm-wsl', processes: [] });
 
-    expect(sent('desktop:forgetPtySession')).toEqual([{ sessionId: 'p-exited' }]);
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'p-exited' }]);
     expect(interruptions.reasonFor('p-lost')).toBe('daemon-restarted');
     expect(interruptions.reasonFor('p-exited')).toBeUndefined();
   });
@@ -262,10 +270,11 @@ describe('inline PTY reattach on restore', () => {
     mockSend.mockClear();
     desktopStore.recordInlinePtySession(executionId, 'p-top');
 
-    const recorded = sent('desktop:recordPtySession');
+    const recorded = sent('desktop:recordAttachment');
     expect(recorded).toHaveLength(1);
     expect(recorded[0]).toMatchObject({
-      sessionId: 'p-top',
+      id: 'p-top',
+      kind: 'pty',
       daemonInstanceId: 'daemon-A'
     });
   });

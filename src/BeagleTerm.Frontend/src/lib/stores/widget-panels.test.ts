@@ -1,0 +1,412 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  connectionListeners: new Set<(change: unknown) => void>()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => {
+      handlers.get(type)?.delete(handler);
+    };
+  }),
+  onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
+    connectionListeners.add(handler);
+    return () => connectionListeners.delete(handler);
+  })
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+import { widgetPanelStore, repoLabel, isPersistablePanelKind } from './widget-panels.svelte';
+import { gitResultEvent, createGitClient, GIT_DISCONNECTED } from './git';
+
+const DESKTOP = 'desktop-1';
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+/** The payload of the most recent send of `method`. */
+function lastSent(method: string): Record<string, unknown> {
+  const call = mockSend.mock.calls.findLast(([type]) => type === method);
+  return call![1] as Record<string, unknown>;
+}
+
+beforeEach(() => {
+  mockSend.mockClear();
+  widgetPanelStore.reset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('repoLabel', () => {
+  it('names a panel by its last path segment, on either separator', () => {
+    expect(repoLabel('/home/andy/api')).toBe('api');
+    expect(repoLabel('C:\\src\\web')).toBe('web');
+    expect(repoLabel('/home/andy/api/')).toBe('api');
+    expect(repoLabel('api')).toBe('api');
+  });
+});
+
+/**
+ * A panel is bound to the repository it was spawned from and stays there. The alternative —
+ * following the session's current cwd — makes an open panel silently change repository after a
+ * `cd` while still showing the old title.
+ */
+describe('panel identity', () => {
+  it('refreshes in place when the same repo reports again', () => {
+    const target = { sessionManagerId: 'sm-1', repoPath: '/home/andy/api' };
+    const first = widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus', target, { Branch: 'main' });
+    const again = widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus', { ...target }, { Branch: 'dev' });
+
+    expect(again.id).toBe(first.id);
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(first.data.Branch).toBe('dev');
+  });
+
+  it('spawns a second panel after a cd, rather than re-pointing the first', () => {
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
+      { sessionManagerId: 'sm-1', repoPath: '/home/andy/api' }, { Branch: 'main' });
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
+      { sessionManagerId: 'sm-1', repoPath: '/home/andy/web' }, { Branch: 'dev' });
+
+    const panels = widgetPanelStore.panelsFor(DESKTOP);
+    expect(panels).toHaveLength(2);
+    expect(panels.map((p) => p.target.repoPath)).toEqual(['/home/andy/api', '/home/andy/web']);
+    expect(panels[0].data.Branch).toBe('main');
+  });
+
+  it('keeps same-path repos on different hosts apart', () => {
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
+      { sessionManagerId: 'sm-local', repoPath: '/src/app' }, {});
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
+      { sessionManagerId: 'sm-wsl', repoPath: '/src/app' }, {});
+
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(2);
+  });
+
+  it('keeps different widget kinds on the same repo apart', () => {
+    const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus', target, {});
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitDag', target, {});
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(2);
+  });
+
+  it('scopes panels to their desktop', () => {
+    const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus', target, {});
+    widgetPanelStore.spawnOrRefresh('desktop-2', 'gitStatus', target, {});
+
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(widgetPanelStore.panelsFor('desktop-2')).toHaveLength(1);
+    expect(widgetPanelStore.panelsFor(null)).toEqual([]);
+  });
+});
+
+/**
+ * Disconnect and Close are separate controls answering different questions. Folding them together
+ * would mean the only way to stop a panel querying a repository is to lose the view of it.
+ */
+describe('disconnect is not close', () => {
+  function spawn() {
+    return widgetPanelStore.spawnOrRefresh(
+      DESKTOP,
+      'gitStatus',
+      { sessionManagerId: 'sm-1', repoPath: '/src/app' },
+      { Branch: 'main' }
+    );
+  }
+
+  it('keeps the panel and its data when disconnected', () => {
+    const panel = spawn();
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(panel.connected).toBe(false);
+    expect(panel.data.Branch).toBe('main');
+    expect(panel.client.connected).toBe(false);
+  });
+
+  it('does not overwrite frozen contents, but records that they went stale', () => {
+    const panel = spawn();
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitStatus',
+      { sessionManagerId: 'sm-1', repoPath: '/src/app' }, { Branch: 'feature' });
+
+    expect(panel.data.Branch).toBe('main');
+    expect(panel.stale).toBe(true);
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+  });
+
+  it('resumes against the same repository on reconnect', () => {
+    const panel = spawn();
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+    widgetPanelStore.reconnect(DESKTOP, panel.id);
+
+    expect(panel.connected).toBe(true);
+    expect(panel.client.connected).toBe(true);
+    expect(panel.target.repoPath).toBe('/src/app');
+
+    widgetPanelStore.applyData(DESKTOP, panel.id, { Branch: 'feature' });
+    expect(panel.data.Branch).toBe('feature');
+    expect(panel.stale).toBe(false);
+  });
+
+  it('removes the panel on close', () => {
+    const panel = spawn();
+    widgetPanelStore.close(DESKTOP, panel.id);
+
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(0);
+    // A closed panel's client is permanently released, so a late reply cannot resurrect it.
+    expect(panel.client.connected).toBe(false);
+    panel.client.connect();
+    expect(panel.client.connected).toBe(false);
+  });
+});
+
+describe('git client', () => {
+  it('stamps every call with the panel session and repository', async () => {
+    const client = createGitClient({ sessionManagerId: 'sm-1', repoPath: '/src/app' });
+    const call = client.call('git:statusRefresh');
+
+    const sent = lastSent('git:statusRefresh');
+    expect(sent.sessionId).toBe('sm-1');
+    expect(sent.cwd).toBe('/src/app');
+    expect(sent.correlationId).toBeTruthy();
+
+    emit('git:statusRefresh:result', { correlationId: sent.correlationId, Branch: 'main' });
+    await expect(call).resolves.toMatchObject({ ok: true });
+  });
+
+  it('short-circuits while disconnected instead of reaching the wire', async () => {
+    const client = createGitClient({ sessionManagerId: 'sm-1', repoPath: '/src/app' });
+    client.disconnect();
+
+    const outcome = await client.call('git:statusRefresh');
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: Error }).error.message).toBe(GIT_DISCONNECTED);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('settles an in-flight call when the panel is frozen mid-request', async () => {
+    const client = createGitClient({ sessionManagerId: 'sm-1', repoPath: '/src/app' });
+    const call = client.call('git:log', { count: 15 });
+    client.disconnect();
+
+    const outcome = await call;
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: { code: string } }).error.code).toBe('aborted');
+  });
+
+  /** Mirrors `GitMessageHandler.ResultEvent` — the two historical exceptions included. */
+  it('derives reply event names, exceptions and all', () => {
+    expect(gitResultEvent('git:statusRefresh')).toBe('git:statusRefresh:result');
+    expect(gitResultEvent('git:commitDetail')).toBe('git:commitDetailData');
+    expect(gitResultEvent('git:bisect:good')).toBe('git:bisect:result');
+    expect(gitResultEvent('git:bisect:start')).toBe('git:bisect:result');
+  });
+
+  it('does not deliver one repository reply to another panel', async () => {
+    const api = createGitClient({ sessionManagerId: 'sm-1', repoPath: '/src/api' });
+    const web = createGitClient({ sessionManagerId: 'sm-1', repoPath: '/src/web' });
+
+    const apiCall = api.call<{ Branch?: string }>('git:statusRefresh');
+    const apiId = lastSent('git:statusRefresh').correlationId;
+    const webCall = web.call<{ Branch?: string }>('git:statusRefresh');
+    const webId = lastSent('git:statusRefresh').correlationId;
+    expect(apiId).not.toBe(webId);
+
+    emit('git:statusRefresh:result', { correlationId: webId, Branch: 'web-branch' });
+    const webOutcome = await webCall;
+    expect((webOutcome as { value: { Branch: string } }).value.Branch).toBe('web-branch');
+
+    emit('git:statusRefresh:result', { correlationId: apiId, Branch: 'api-branch' });
+    const apiOutcome = await apiCall;
+    expect((apiOutcome as { value: { Branch: string } }).value.Branch).toBe('api-branch');
+  });
+});
+
+/**
+ * Panels are persisted through the server-owned layout as desktop attachments. What is stored is
+ * the BINDING, never the contents: a panel's data is a snapshot of a repository that will have
+ * moved on, so it is re-derived on restore.
+ */
+describe('persistence', () => {
+  function spawn(repoPath = '/src/app', owner: string | null = 'proc-1') {
+    return widgetPanelStore.spawnOrRefresh(
+      DESKTOP,
+      'gitStatus',
+      { sessionManagerId: 'sm-1', repoPath },
+      { Branch: 'main' },
+      owner
+    );
+  }
+
+  it('records the binding, and the owning PROCESS rather than the session', () => {
+    const panel = spawn();
+
+    const call = mockSend.mock.calls.find(([type]) => type === 'desktop:recordAttachment');
+    expect(call).toBeDefined();
+    const payload = call![1] as Record<string, unknown>;
+    expect(payload.id).toBe(panel.id);
+    expect(payload.kind).toBe('widget');
+    // A session manager id is minted per connect and means nothing after a restart.
+    expect(payload.ownerProcessId).toBe('proc-1');
+    expect(payload.payload).toEqual({
+      widgetKind: 'gitStatus',
+      repoPath: '/src/app',
+      connected: true
+    });
+    // The contents are not stored.
+    expect(JSON.stringify(payload)).not.toContain('Branch');
+  });
+
+  it('persists the frozen state, so Disconnect survives a restart', () => {
+    const panel = spawn();
+    mockSend.mockClear();
+
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+
+    const call = mockSend.mock.calls.findLast(([type]) => type === 'desktop:recordAttachment');
+    expect((call![1] as { payload: { connected: boolean } }).payload.connected).toBe(false);
+  });
+
+  it('forgets the attachment on close, but not on teardown', () => {
+    const panel = spawn();
+    mockSend.mockClear();
+
+    widgetPanelStore.close(DESKTOP, panel.id);
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: panel.id });
+
+    // reset() is a reload tearing the store down. It must not be able to erase the layout.
+    const other = spawn('/src/other');
+    mockSend.mockClear();
+    widgetPanelStore.reset();
+    expect(mockSend.mock.calls.filter(([t]) => t === 'desktop:forgetAttachment')).toHaveLength(0);
+    expect(other.id).toBeTruthy();
+  });
+
+  /**
+   * A kind that cannot re-derive its own contents would come back permanently blank, which is
+   * worse than not restoring it. `gitDag` needs arguments the binding does not carry.
+   */
+  it('does not persist a kind that cannot refresh itself', () => {
+    mockSend.mockClear();
+    widgetPanelStore.spawnOrRefresh(
+      DESKTOP, 'gitDag', { sessionManagerId: 'sm-1', repoPath: '/src/app' }, {}, 'proc-1'
+    );
+    expect(mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment')).toHaveLength(0);
+    expect(isPersistablePanelKind('gitStatus')).toBe(true);
+    expect(isPersistablePanelKind('gitDag')).toBe(false);
+  });
+});
+
+describe('restore', () => {
+  const attachment = (over: Record<string, unknown> = {}) => ({
+    id: 'panel-1',
+    kind: 'widget',
+    ownerProcessId: 'proc-1',
+    payload: { widgetKind: 'gitStatus', repoPath: '/src/app', connected: true },
+    ...over
+  });
+
+  it('rebuilds the panel and refills it from the repository', async () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-new');
+
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(panel.id).toBe('panel-1');
+    expect(panel.target).toEqual({ sessionManagerId: 'sm-new', repoPath: '/src/app' });
+    expect(panel.connected).toBe(true);
+    // Contents were not restored — they are fetched.
+    expect(panel.data).toEqual({});
+
+    const sent = lastSent('git:statusRefresh');
+    expect(sent.cwd).toBe('/src/app');
+    expect(sent.sessionId).toBe('sm-new');
+
+    emit('git:statusRefresh:result', {
+      correlationId: sent.correlationId,
+      branch: 'main',
+      staged: [],
+      unstaged: [],
+      untracked: []
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Normalised into the shape the widget reads, not the RPC shape.
+    expect(panel.data.Branch).toBe('main');
+  });
+
+  it('comes back frozen when it was frozen', () => {
+    widgetPanelStore.restore(
+      DESKTOP,
+      [attachment({ payload: { widgetKind: 'gitStatus', repoPath: '/src/app', connected: false } })],
+      () => 'sm-new'
+    );
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(panel.connected).toBe(false);
+    expect(mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh')).toHaveLength(0);
+  });
+
+  /**
+   * A binding we cannot resolve right now is not proof the repository is gone. Deleting layout
+   * state on a failed restore is what eroded desktops to nothing before.
+   */
+  it('keeps a panel whose session has not connected yet, frozen, then adopts it', async () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
+
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(panel.connected).toBe(false);
+    expect(panel.target.sessionManagerId).toBe('');
+    expect(mockSend.mock.calls.filter(([t]) => t === 'desktop:forgetAttachment')).toHaveLength(0);
+
+    widgetPanelStore.bindSession(DESKTOP, 'proc-1', 'sm-late');
+    expect(panel.target.sessionManagerId).toBe('sm-late');
+    // Still frozen: it was frozen because we could not resolve it, and binding does not decide
+    // for the user. It is the payload `connected` that governs, and that was false at restore.
+    expect(panel.connected).toBe(false);
+  });
+
+  it('rebinds a connected panel to its new session and refetches', () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-old');
+    mockSend.mockClear();
+
+    widgetPanelStore.bindSession(DESKTOP, 'proc-1', 'sm-new');
+
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(panel.target.sessionManagerId).toBe('sm-new');
+    expect(lastSent('git:statusRefresh').sessionId).toBe('sm-new');
+  });
+
+  it('ignores attachments of other kinds and malformed payloads', () => {
+    widgetPanelStore.restore(
+      DESKTOP,
+      [
+        { id: 'a', kind: 'pty', payload: null },
+        { id: 'b', kind: 'widget', payload: { widgetKind: 'gitStatus' } },
+        { id: 'c', kind: 'widget', payload: { repoPath: '/src/app' } },
+        { id: 'd', kind: 'widget', payload: null }
+      ],
+      () => 'sm-1'
+    );
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(0);
+  });
+
+  it('is idempotent, so a second layout does not double the panels', () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-1');
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-1');
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+  });
+});

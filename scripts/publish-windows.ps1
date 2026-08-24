@@ -71,6 +71,23 @@ if (-not $NoClean -and (Test-Path $publishDir)) {
     Remove-Item -Recurse -Force $publishDir
 }
 
+# --- clear previously built bundles ------------------------------------------------
+# The frontend's outDir is deliberately NOT emptied per build (vite.config.ts sets
+# emptyOutDir:false): concurrent MSBuild copy passes still enumerate the previous run's
+# content-hashed filenames, and deleting those mid-copy is the MSB3030 race the csproj
+# comment describes. The cost is that src\BeagleTerm\wwwroot keeps every bundle ever built
+# — 53 generations totalling 474 MB before anyone measured it — and the /MIR below faithfully
+# ships all of them, so a 356 MB package weighed 820 MB.
+#
+# A publish is serial and has no concurrent copy pass, so it is the one place where starting
+# from empty is safe. BuildFrontend lists wwwroot\index.html among its outputs, so removing
+# the directory is enough to make the frontend rebuild; the stamp needs no special handling.
+$srcWwwroot = Join-Path $repo 'src\BeagleTerm\wwwroot'
+if (-not $NoClean -and (Test-Path $srcWwwroot)) {
+    Write-Host "==> Clearing previously built bundles ($srcWwwroot)" -ForegroundColor Cyan
+    Remove-Item -Recurse -Force $srcWwwroot
+}
+
 Write-Host "==> Publishing $rid ($Configuration)" -ForegroundColor Cyan
 dotnet publish $project -c $Configuration -r $rid -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
@@ -85,9 +102,8 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed ($LASTEXITCODE)" }
 # The window is only open when frontend code changed, since the asset hash is content
 # derived — which is why this survived every publish that touched C# alone.
 #
-# Mirroring after the build closes it. /MIR also removes stale assets, which had
-# accumulated into the thousands because nothing ever pruned them.
-$srcWwwroot = Join-Path $repo 'src\BeagleTerm\wwwroot'
+# Mirroring after the build closes it. /MIR also removes stale assets from the publish dir —
+# though the source is what actually needed pruning, which the clean step above now does.
 $dstWwwroot = Join-Path $publishDir 'wwwroot'
 if (Test-Path $srcWwwroot) {
     Write-Host "==> Syncing wwwroot" -ForegroundColor Cyan

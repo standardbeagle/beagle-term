@@ -51,6 +51,21 @@ WSL/SSH hosts, not the local daemon.
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
 
+**Every test failure is recorded, permanently.** `tman gate` / `test` / `testf` / `vitest` all run
+through `scripts/run-tests.ps1`, which writes two things under `test-results/` (gitignored):
+`failures.jsonl`, an append-only record of every failed test across every run forever, and
+`runs/<runId>.{trx,vitest.json}` holding the runner's own full messages and stack traces. Retention
+is by OUTCOME, not age — a green run's artifacts are deleted immediately, a failing run's are kept
+indefinitely — so growth is bounded by how many failures you actually have and no detail is ever
+aged out from under an investigation. A nonzero exit with no parsed failures (build error, crashed
+host, empty filter) is recorded too, which is precisely the case where console scrollback used to
+be the only evidence.
+
+This exists because a single failure in one gate run out of five could not be attributed
+afterwards: the scrollback had already been truncated and the run was gone. `Select-String
+<TestName> test-results/failures.jsonl` now answers "has this ever failed, and how often" — the
+question you cannot answer from a green run.
+
 **The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
 `.Acp.`). A criterion "proven" by a filter that excludes its own tests is false assurance —
 run the specific filter too and confirm a nonzero count.
@@ -58,12 +73,28 @@ run the specific filter too and confirm a nonzero count.
 **SSH E2E needs `backend-e2e`, not `backend`.** It supplies two things a plain dev backend
 lacks. `-SshTestState` points at `tests/playwright/.ssh-test-state/` so `beagle-test-ssh*`
 resolves — `playwright.config.ts` injects those vars only for the backend *it* starts (CI
-webServer) — and never touches user/system SSH files. `-IsolatedRuntime` gives the local
-daemon its own socket namespace: `SocketPathBuilder` falls back to
-`{Temp}/beagle-term-{UID|UserName}`, so by default the dev backend, an **installed app**, and
-any other checkout all share one discovery file and therefore one daemon. Symptom when they
-collide: a different E2E test fails on each run, because the tests are sometimes driving a
-daemon spawned by the installed Release build instead of the dev tree.
+webServer) — and never touches user/system SSH files. `-IsolatedRuntime` gives the run its own
+**instance** (`BEAGLETERM_INSTANCE=e2e`), which is both its own socket namespace and its own
+database. By default the dev backend, an **installed app**, and any other checkout share one
+discovery file — and therefore one daemon — and one `sessions.db`. Symptom when they collide: a
+different E2E test fails on each run, because the tests are sometimes driving a daemon spawned by
+the installed Release build instead of the dev tree.
+
+**Instance isolation is both halves or neither.** `BeagleTermPaths` scopes the database AND the
+socket namespace off one instance name, because isolating either alone leaves a hole: separate
+databases but a shared daemon means one instance can still reach the other's PTY sessions through
+ids it happened to learn; a separate socket but a shared database means two daemons writing the
+same desktop rows. Default (`default`) keeps the historical paths so an upgrade orphans nobody;
+naming an instance moves it to `~/.config/beagleterm/instances/<name>/` and suffixes the socket
+directory. Names are normalised before they become a path component — they also land in a Unix
+socket path, and `sun_path` is a hard 108 bytes that fails `bind()` rather than truncating.
+
+**Tests must never construct `SessionStore()` or `ServiceContainer(sm)` without a store.** The
+parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessions.db` and runs
+migrations against it. `ServiceContainerTests` and `EventBridgeDisposeTests` did exactly that, so
+every `tman gate` silently migrated the live database. It hid for seven migrations because none of
+them removed anything; the eighth rebuilt a table and the installed build could no longer read it.
+Use `TempStore.Create()`.
 
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
@@ -154,7 +185,7 @@ record of which desktop held which session (`~/.config/beagleterm/sessions.db`, 
 missing from the live list means one of two opposite things: it exited while the GUI was away
 (forget it, or dead tiles accumulate), or the daemon that owned it is gone (keep it, and say so).
 `SessionServer.InstanceId` — a fresh GUID per daemon process, returned by `health` and `sm.connect`
-— is what separates them; it is stamped onto each `desktop_pty_sessions` row as
+— is what separates them; it is stamped onto each `desktop_attachments` row as
 `daemon_instance_id`. Unknown on either side means "cannot prove a restart", which keeps the old
 forget-on-missing behaviour for pre-migration rows rather than resurrecting stale tiles.
 
@@ -167,16 +198,147 @@ right ("could not VERIFY is not the same as dead") and the restart path now matc
 
 **Deadlines are on silence, not duration.** A request that is slow must never be reported as a
 request that is dead. The daemon heartbeats `$/progress` for every in-flight request
-(`RequestProgress`, wrapping `SessionServer.DispatchAsync` — generic, so it covers every method),
-`SessionBridge` restarts that request's deadline on each tick, and the same shape repeats on the
-GUI→frontend hop for command resolution (`pty:resolveCommand:progress` → `restartDeadline`). Both
-hops are needed: they are separate wires with separate deadlines, and the frontend would otherwise
-fail a resolve underneath a bridge that was waiting patiently.
+(`RequestProgress`, wrapping `SessionServer.DispatchAsync` — generic, so it covers every method) and
+`SessionBridge` restarts that request's deadline on each tick. The GUI→frontend hop is the same
+shape and equally generic: `GuiRequestProgress`, wrapping `MessageDispatcher.HandleMessageAsync`,
+ticks `rpc:progress` for every message that carries a correlation id, and `lib/stores/rpc.ts`
+restarts on it. Both hops are needed: they are separate wires with separate deadlines, and the
+frontend would otherwise fail a request underneath a bridge that was waiting patiently.
 
 Dispatch is **sequential per client**, so one slow handler stalls everything behind it — which is
 why a ~10s cold `sm.connect` surfaced as a timed-out `htop`, an empty command history, and an `ls`
 that appeared to do nothing. Raising a fixed deadline only moves that cliff. If you add a
 long-running RPC, it is already covered; if you add a *new wire*, carry the heartbeat across it.
+
+**The frontend↔GUI hop has one request/response layer: `lib/stores/rpc.ts`.** The bus underneath it
+(`messages.ts`) is fire-and-forget pub/sub, which is right for output streams and wrong for the
+majority of traffic, which is requests expecting exactly one answer. Every feature used to
+re-implement the matching, and the versions disagreed in ways that were defects rather than style:
+`db:*` had no deadline at all, `sm:connect`'s Promise had **no rejection path** so a lost reply hung
+the caller forever, `profile:detect-wsl` resolved on any reply so two concurrent calls swapped
+answers, `profile:delete` rolled back on any unrelated `profile:error`, and nothing failed fast when
+the transport dropped. `request()` / `tryRequest()` mint the correlation id, budget silence, settle
+on disconnect, and honour an `AbortSignal`; `silenceDeadline()` gives the same deadline semantics to
+the two call sites that legitimately keep their own pending bookkeeping (the file tree keys requests
+by path so it can cancel a collapsed directory's listing; PTY creation binds a stream, not a reply).
+Backend replies go through `RequestIds` + `MessageSender.Reply/ReplyError`, so every reply echoes
+every id the request carried. See `.claude/rules/correlation-ids`.
+
+**Closing a desktop detaches it; shutting one down ends its work.** They are separate acts, for the
+same reason Disconnect and Close are separate on a widget panel. Closing a tab used to DELETE the
+desktop while its sessions kept running in the daemon — work you could then neither see nor stop.
+Now `desktop:close` sets `detached_at`: the desktop keeps its processes, attachments and layout,
+stops being a tab, and appears in the sidebar's Detached list, from which `desktop:reattach` brings
+it back whole. `desktop:shutdown` is the deliberate, confirmed one: the client stops each session
+(`closeSession` + `sm:disconnect` — closing the session alone leaves the manager holding the
+runspace) and only then tells the layout to forget the desktop. Order matters: stop the work before
+forgetting what it was.
+
+`EnsureAtLeastOneAttachedDesktop` tests **attached** desktops, not rows. Detaching the last tab
+leaves rows behind by design, so a row-count test would hand the user an empty window with their
+desktops sitting invisibly in the database. The active desktop is likewise never allowed to land on
+a detached one, which would be active-but-not-visible.
+
+**A desktop attachment is anything a desktop displays that is not one of its processes** — an
+inline PTY, an agent chat, a widget panel. One table (`desktop_attachments`), one model
+(`DesktopAttachment`), one service pair (`LayoutService.RecordAttachment`/`ForgetAttachment`), one
+message pair (`desktop:recordAttachment`/`desktop:forgetAttachment`), one wire array
+(`attachments`), discriminated by `kind`. Restore partitions it once, at the top of
+`restoreDesktops`; the renderer never sees a kind.
+
+This replaced a per-kind split — `PtySessions` + `AgentSessions`, two snapshot types, two wire
+arrays, four messages of which two were already aliases of one handler — that was justified on the
+grounds that restore paths differ. They do, but that is one `switch (kind)`, not a reason to
+duplicate the whole pipeline per kind. The third kind is what made the arithmetic obvious.
+
+**Not every attachment is a session.** A widget panel has no session id, no command, and no daemon
+that owns it. `DesktopAttachmentKinds.IsSession` is the split: session kinds must be verified
+against the daemon before restore, a widget panel has nothing to verify — it is a binding, and
+re-establishing it cannot fail in a way that means "gone". That is why `command` is nullable, why
+`attachment_id` replaced `session_id`, and why kind-specific state goes in `payload_json` rather
+than as a column that is null for every other kind (which is how `command` and `daemon_instance_id`
+got there).
+
+**Activity state is one vocabulary, shared.** Every long-running surface answers the same five
+questions about itself — connected, working, gone quiet, stuck waiting on me, idle — and each one
+used to answer them differently: three agent chats with their own status strings, widget panels
+with a separate stale/frozen notion. `lib/utils/activity-state.ts` owns the vocabulary
+(`disconnected` / `needs-input` / `stalled` / `working` / `ready`) and the one function that
+decides it; `lib/components/StateRing.svelte` renders it as a ring; `lib/stores/attention.svelte.ts`
+escalates it to the desktop tab and the OS. The states are about the USER's decision ("must I do
+something?"), not about protocol internals, which is why one set covers agents, widgets and
+transports alike.
+
+Priority within `resolveActivityState` is load-bearing: `disconnected` outranks everything, and
+blocked-on-user outranks busy — a turn is still technically open while a permission prompt is up,
+and reporting that as "working" is what let prompts sit unanswered behind a spinner. `stalled` is
+measured from the last OUTPUT, never from when the request began (deadlines are on silence).
+`demandsAttention` takes `idleAwaitsUser` rather than assuming: an idle AGENT is waiting for your
+next prompt, an idle widget panel is just a panel.
+
+**The agent chats are one shell, so the state lives in the shell.** `/acp`, `/claude` and
+`/copilot` are three protocols behind `AiChat.svelte`, which owns the ring and the attention
+escalation for all three. The shared `AiChatSession` carries what the states are made of —
+`isConnected`, `isProcessing`, `pendingInputRequest`, and `lastActivityAt` (advanced by
+`updateStatus`, which every provider already calls on output). A provider declares only what the
+session cannot express: ACP passes `needsInput` for its permission prompt. Adding a fourth agent
+gets the indicators for free; putting this in a provider instead is how the three drifted apart
+the first time.
+
+Attention clears when the user LOOKS, not when they answer — activating the tab, or refocusing the
+window onto an already-active desktop. Nothing is raised at all when the desktop is the open tab
+and the window has focus: flashing what someone is staring at is how an indicator gets trained out
+of a user's attention, and it could never clear, since clearing is keyed on activating a tab that
+is already active.
+
+**Widget panels bind to the repository they were spawned from, not to whatever is focused.** Rich
+git views live beside the terminals on a desktop (`widget-panels.svelte.ts` + `WidgetPanel.svelte`),
+and each is identified by **(sessionManagerId, repoPath, kind)**. Both halves come from the object
+that spawned it — `sm:object`'s `sessionId`, and the `RepoPath` the git PowerShell functions now
+emit — so a panel keeps reporting on one working tree while the session it came from moves on.
+`git status`, `cd ../web`, `git status` therefore yields two panels, not one that silently changed
+meaning while keeping its title. Binding to the session's *live* cwd is the failure mode this exists
+to prevent, and `GitMessageHandler` has always taken `cwd` as an explicit override for exactly this
+(`GetString(payload,"cwd") ?? session?.Cwd`).
+
+**What persists is the binding, never the contents.** A panel's data is a snapshot of a repository
+that will have moved on, so restore re-derives it. The durable half of the binding is
+`ownerProcessId`, not `sessionManagerId`: a session-manager id is minted per connect and means
+nothing after a restart, while the process id is layout-persisted, so restore resolves the process
+to whatever session it ends up with (`widgetPanelStore.bindSession`). A panel whose owner has not
+reconnected comes back **frozen**, never dropped — an unresolvable binding is not proof the
+repository is gone, and deleting layout state on a failed restore is what eroded desktops before.
+Only kinds that can re-derive their own contents are persisted at all (`SELF_REFRESHING`):
+`gitDag`/`gitBlame` need arguments the binding does not carry, so they would come back permanently
+blank, which is worse than not restoring them.
+
+**Two producers feed a git panel and they disagree.** The PowerShell object it was spawned from is
+PascalCase with string file states; the `git.status` RPC it refreshes with is camelCase with ordinal
+enums (`JsonRpcProtocol` camelCases and has no string enum converter). `normalizeStatusReply`
+converts the second into the first — without it, staging or committing refreshed the panel into
+blank fields.
+
+**Disconnect and Close are separate panel controls, deliberately.** Disconnect freezes: the client
+short-circuits, in-flight calls abort, the last data stays on screen marked stale, and Reconnect
+resumes against the same binding. Close removes the panel and disposes its client. Collapsing them
+would mean the only way to stop a panel querying a repository is to lose the view of it. A refresh
+arriving for a frozen panel is recorded as staleness, never applied — otherwise Disconnect would
+mean nothing.
+
+Widgets never choose a session. `WidgetRenderer` keeps two loader maps: plain widgets get `data`
+alone and can never acquire a binding, session-bound ones require a `GitClient` and cannot render
+without one. Before this the five git widgets sent all 47 `git:*` methods with neither a session id
+nor a correlation id, so every request ran against whatever session the handler defaulted to and
+every reply was a broadcast any other open git widget also consumed — and they were unreachable
+anyway: nothing constructed a `{type:'widget'}` output and `ObjectData.widget` was read by no one.
+
+**Two ids named alike, meaning opposite things.** `correlationId` identifies one in-flight request
+and dies with its reply. `CorrelationTuple` (`sessionId` + `executionId`) identifies the *origin* of
+an unsolicited notification and has a lifetime. Do not merge them. Separately, `sessionId` and
+`sessionManagerId` are genuinely confused on the wire — `git:*`, `db:*` and `file:*` call a
+session-manager id `sessionId` — which is why `RequestIds.RoutingSessionId` exists: a handler that
+reads one field and ignores the other silently runs a request that named its session against the
+local default.
 
 **Session construction is the daemon's slowest operation, and it is warmed, not fast.**
 Almost all of it is one-time-per-process, not per-runspace. Measured cold (Windows, Debug):

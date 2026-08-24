@@ -50,9 +50,13 @@ if ($SshTestState) {
 }
 
 if ($IsolatedRuntime) {
+    # A named instance isolates BOTH halves: its own socket namespace AND its own database.
+    # Setting only $env:UID isolated the sockets and left E2E writing the developer's real
+    # desktops — the same half-measure that let the test suite migrate a live database.
     # Stable (not per-pid) so a restart reattaches to the same daemon rather than orphaning it.
+    $env:BEAGLETERM_INSTANCE = 'e2e'
     $env:UID = 'beagle-e2e'
-    Write-Host "Runtime namespace: beagle-e2e (isolated from installed/dev daemons)" -ForegroundColor Gray
+    Write-Host "Instance: e2e (own daemon namespace AND own database)" -ForegroundColor Gray
 }
 
 if ($ClaudeMock) {

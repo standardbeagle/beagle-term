@@ -77,6 +77,10 @@ function Get-GitStatus {
 
     [PSCustomObject]@{
         PSTypeName = 'BeagleGitStatus'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         Branch = $status.Branch
         TrackingBranch = $status.TrackingBranch
         Ahead = $status.Ahead
@@ -478,6 +482,10 @@ function Show-GitDag {
 
     $obj = [PSCustomObject]@{
         PSTypeName = 'BeagleGitDag'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         Nodes = @(foreach ($n in $dag.Nodes) {
             [PSCustomObject]@{
                 Hash = $n.Hash
@@ -526,6 +534,10 @@ function Get-GitBlame {
 
     [PSCustomObject]@{
         PSTypeName = 'BeagleGitBlame'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         Path = $blame.Path
         Lines = @(foreach ($l in $blame.Lines) {
             [PSCustomObject]@{
@@ -792,6 +804,10 @@ function Start-GitBisect {
 
     [PSCustomObject]@{
         PSTypeName = 'BeagleGitBisect'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         IsActive = $state.IsActive
         Status = $state.Status
         Current = $state.Current
@@ -844,6 +860,10 @@ function Step-GitBisect {
 
     [PSCustomObject]@{
         PSTypeName = 'BeagleGitBisect'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         IsActive = $state.IsActive
         Status = $state.Status
         Current = $state.Current
@@ -886,6 +906,10 @@ function Get-GitBisectStatus {
 
     [PSCustomObject]@{
         PSTypeName = 'BeagleGitBisect'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         IsActive = $state.IsActive
         Status = $state.Status
         Current = $state.Current
@@ -945,6 +969,10 @@ function Get-GitMergeState {
 
     [PSCustomObject]@{
         PSTypeName = 'BeagleGitConflict'
+        # The repository this object describes. A widget panel binds to (session, RepoPath) at
+        # spawn time and stays on THAT repo: a later cd in the same session must not silently
+        # re-point an open panel at a different working tree.
+        RepoPath = $dir
         IsMerging = $state.IsMerging
         IsRebasing = $state.IsRebasing
         IsCherryPicking = $state.IsCherryPicking

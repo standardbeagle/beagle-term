@@ -65,24 +65,24 @@ alias "build" {
 // Run them deliberately:
 //   dotnet test tests/BeagleTerm.Tests/ --filter "Category=Perf" -l "console;verbosity=detailed"
 alias "gate" {
-    command "dotnet"
-    args "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
         "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     max-time "15m"
 }
 
 // Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
 alias "test" {
-    command "dotnet"
-    args "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
     max-time "15m"
 }
 
 // Focused run — append the filter expression after `--`:
 //   tman testf -- "FullyQualifiedName~FileTree&Category!=Live"
 alias "testf" {
-    command "dotnet"
-    args "test" "tests/BeagleTerm.Tests/" "--filter"
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
     max-time "15m"
 }
 
@@ -97,7 +97,7 @@ alias "testf" {
 // ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL.
 alias "vitest" {
     command "pwsh"
-    args "-NoProfile" "-Command" "pnpm --dir src/BeagleTerm.Frontend exec vitest run"
+    args "-NoProfile" "-File" "scripts/run-tests.ps1" "vitest" "vitest" "--dir" "src/BeagleTerm.Frontend" "exec" "vitest" "run"
     max-time "10m"
 }
 

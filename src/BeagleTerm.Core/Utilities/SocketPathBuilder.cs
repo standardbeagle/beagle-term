@@ -48,7 +48,14 @@ public static class SocketPathBuilder
 
         var uid = Environment.GetEnvironmentVariable("UID")
             ?? Environment.UserName;
-        return Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}");
+
+        // A named instance gets its own socket namespace, so its daemon is not merely a different
+        // process but an unreachable one: discovery cannot find the other instance's socket, so
+        // there is no id by which one could attach to, or shut down, the other's sessions. The
+        // default instance keeps the historical directory, or every existing daemon is orphaned.
+        var instance = BeagleTermPaths.InstanceName;
+        var suffix = BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{instance}";
+        return Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}{suffix}");
     }
 
     /// <summary>

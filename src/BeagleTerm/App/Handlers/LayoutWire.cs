@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.Layout;
 
 namespace BeagleTerm.App.Handlers;
@@ -34,6 +35,9 @@ internal static class LayoutWire
         isActive = d.IsActive,
         foregroundProcessId = d.ForegroundProcessId,
         createdAt = d.CreatedAt.ToString("O"),
+        // Null while the desktop is a tab. The GUI splits on this: attached desktops are tabs,
+        // detached ones are the reconnect list.
+        detachedAt = d.DetachedAt?.ToString("O"),
         processes = d.Processes.Select(p => new
         {
             id = p.Id,
@@ -48,24 +52,38 @@ internal static class LayoutWire
             isForeground = p.IsForeground,
             sortOrder = p.SortOrder,
         }).ToArray(),
-        ptySessions = (d.PtySessions ?? []).Select(a => new
+        // One array for every attachment kind. It replaced `ptySessions` + `agentSessions`, which
+        // were the same rows split by kind here and re-joined by the frontend — a split that cost
+        // a parallel type, array, message pair and store call per kind, and would have cost a
+        // third set for widget panels.
+        attachments = (d.Attachments ?? []).Select(a => new
         {
-            sessionId = a.SessionId,
-            ownerProcessId = a.OwnerProcessId,
-            command = a.Command,
-            sourceKind = a.SourceKind,
-            sourceUri = a.SourceUri,
-            daemonInstanceId = a.DaemonInstanceId,
-        }).ToArray(),
-        agentSessions = (d.AgentSessions ?? []).Select(a => new
-        {
-            sessionId = a.SessionId,
+            id = a.Id,
             kind = a.Kind,
             ownerProcessId = a.OwnerProcessId,
             command = a.Command,
             sourceKind = a.SourceKind,
             sourceUri = a.SourceUri,
             daemonInstanceId = a.DaemonInstanceId,
+            // Forwarded as parsed JSON rather than a string, so the frontend reads
+            // `attachment.payload.repoPath` instead of parsing at every call site. Malformed
+            // payloads are dropped rather than failing the whole layout: one bad attachment must
+            // not cost the user every desktop.
+            payload = ParsePayload(a.Payload),
         }).ToArray(),
     };
+
+    private static JsonElement? ParsePayload(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.Clone();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }
