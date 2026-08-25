@@ -141,6 +141,23 @@
   }));
 
   /**
+   * The user is demonstrably here: they focused the composer of this very chat. That is a
+   * stronger "seen it" signal than the two that already clear attention (activating the tab,
+   * refocusing the window), and neither of those fires when the desktop is ALREADY the open tab
+   * in an ALREADY-focused window — which is exactly the case where the indicator kept pulsing at
+   * someone who was looking straight at it and typing a reply.
+   */
+  function noteSeen() {
+    if (!desktopId) return;
+    // noteWindowFocus, not clearDesktop: clearing alone would be undone on the very next run of
+    // the effect below. Suppression depends on the store's `windowFocused`, and that is only
+    // maintained by window focus/blur events — which an embedded WebView does not reliably
+    // deliver. A focused element inside the window is direct proof the window has focus, so this
+    // corrects the flag as well as dropping the signal.
+    attentionStore.noteWindowFocus(true, desktopId);
+  }
+
+  /**
    * Escalate to the desktop tab (and the OS) when the agent has stopped and cannot continue
    * without the user. `idleAwaitsUser` is true because an idle AGENT is waiting for your next
    * prompt — the turn ended and the ball is in your court — which is exactly as invisible from
@@ -417,6 +434,7 @@
       bind:this={inputRef}
       bind:value={session.inputValue}
       oninput={handleInput}
+      onfocus={noteSeen}
       onkeydown={(e) => { if (!handleSlashKey(e)) handleKeyDownInner(e); }}
       placeholder={placeholder}
       disabled={inputDisabled}

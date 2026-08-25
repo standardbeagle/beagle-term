@@ -69,6 +69,41 @@
       .join('\n');
   }
 
+  /**
+   * Finished vs still-running. A completed call has already told its story; what is still in
+   * flight is the part with an uncertain outcome, and the reason this component exists.
+   */
+  const doneCalls = $derived(
+    activity.toolCalls.filter((c) => c.status === 'completed' || c.status === 'failed')
+  );
+  const liveCalls = $derived(
+    activity.toolCalls.filter((c) => c.status === 'in_progress' || c.status === 'pending')
+  );
+
+  const failedCount = $derived(doneCalls.filter((c) => c.status === 'failed').length);
+
+  /** One icon per distinct kind, in first-seen order — a glance at what the turn did. */
+  const doneKinds = $derived([...new Set(doneCalls.map((c) => c.kind))].slice(0, 6));
+
+  /**
+   * Wall-clock span of the finished work, not the sum of the calls: agents run tools
+   * concurrently, and adding those up reports a turn as taking far longer than it did.
+   */
+  const doneTotalMs = $derived.by(() => {
+    if (doneCalls.length === 0) return 0;
+    const start = Math.min(...doneCalls.map((c) => c.startedAt));
+    const end = Math.max(...doneCalls.map((c) => c.endedAt ?? c.updatedAt));
+    return Math.max(0, end - start);
+  });
+
+  let showDone = $state(false);
+
+  // A new turn re-collapses the bar: the previous turn's tools are history the moment the agent
+  // starts producing again, and leaving it open re-creates the wall of rows this replaced.
+  $effect(() => {
+    if (processing) showDone = false;
+  });
+
   /** Expanded while running so detail is visible exactly when the outcome is uncertain. */
   let collapsed = $state<Record<string, boolean>>({});
   function isOpen(call: ToolCall): boolean {
@@ -107,45 +142,81 @@
   </section>
 {/if}
 
+{#snippet callRow(call: ToolCall)}
+  {@const body = textOf(call)}
+  {@const quiet = silence(call)}
+  <article class={'call call-' + call.status}>
+    <button
+      type="button"
+      class="call-head"
+      onclick={() => (collapsed[call.id] = !isOpen(call))}
+      aria-expanded={isOpen(call)}
+    >
+      <span class="call-kind" title={call.kind}>{KIND_ICON[call.kind] ?? KIND_ICON.other}</span>
+      <span class="call-title">{call.title}</span>
+      <span class="call-time">
+        {#if call.status === 'in_progress'}
+          {elapsed(call)}
+          <!-- The honest signal: producing, or silent and for how long. -->
+          {#if quiet > 15000}<span class="call-quiet">· quiet {duration(quiet)}</span>{/if}
+        {:else if call.status === 'failed'}
+          failed after {elapsed(call)}
+        {:else if call.status === 'completed'}
+          {elapsed(call)}
+        {:else}
+          queued
+        {/if}
+      </span>
+    </button>
+
+    {#if isOpen(call) && (body || call.locations.length > 0)}
+      <div class="call-body">
+        {#each call.locations as loc (loc.path)}
+          <div class="call-loc">{loc.path}{#if loc.line}:{loc.line}{/if}</div>
+        {/each}
+        {#if body}<pre class="call-out">{body}</pre>{/if}
+      </div>
+    {/if}
+  </article>
+{/snippet}
+
 {#if activity.toolCalls.length > 0}
   <section class="calls" aria-label="Tool activity">
-    {#each activity.toolCalls as call (call.id)}
-      {@const body = textOf(call)}
-      {@const quiet = silence(call)}
-      <article class={'call call-' + call.status}>
-        <button
-          type="button"
-          class="call-head"
-          onclick={() => (collapsed[call.id] = !isOpen(call))}
-          aria-expanded={isOpen(call)}
-        >
-          <span class="call-kind" title={call.kind}>{KIND_ICON[call.kind] ?? KIND_ICON.other}</span>
-          <span class="call-title">{call.title}</span>
-          <span class="call-time">
-            {#if call.status === 'in_progress'}
-              {elapsed(call)}
-              <!-- The honest signal: producing, or silent and for how long. -->
-              {#if quiet > 15000}<span class="call-quiet">· quiet {duration(quiet)}</span>{/if}
-            {:else if call.status === 'failed'}
-              failed after {elapsed(call)}
-            {:else if call.status === 'completed'}
-              {elapsed(call)}
-            {:else}
-              queued
-            {/if}
-          </span>
-        </button>
-
-        {#if isOpen(call) && (body || call.locations.length > 0)}
-          <div class="call-body">
-            {#each call.locations as loc (loc.path)}
-              <div class="call-loc">{loc.path}{#if loc.line}:{loc.line}{/if}</div>
-            {/each}
-            {#if body}<pre class="call-out">{body}</pre>{/if}
-          </div>
+    <!--
+      Finished calls collapse into one bar; running ones stay expanded.
+      A completed call has already told its story, and a turn that used a dozen tools pushed the
+      answer off the screen behind a wall of them. What is still RUNNING is the part with an
+      uncertain outcome, so that is the part worth the space.
+    -->
+    {#if doneCalls.length > 0}
+      <button
+        type="button"
+        class="done-bar"
+        class:open={showDone}
+        onclick={() => (showDone = !showDone)}
+        aria-expanded={showDone}
+      >
+        <span class="done-caret">{showDone ? '▾' : '▸'}</span>
+        <span class="done-count">
+          {doneCalls.length} tool {doneCalls.length === 1 ? 'call' : 'calls'}
+        </span>
+        {#if failedCount > 0}
+          <span class="done-failed">{failedCount} failed</span>
         {/if}
-      </article>
-    {/each}
+        <span class="done-kinds">
+          {#each doneKinds as kind (kind)}<span class="done-kind" title={kind}>{KIND_ICON[kind] ?? KIND_ICON.other}</span>{/each}
+        </span>
+        <span class="done-time">{duration(doneTotalMs)}</span>
+      </button>
+
+      {#if showDone}
+        <div class="done-list">
+          {#each doneCalls as call (call.id)}{@render callRow(call)}{/each}
+        </div>
+      {/if}
+    {/if}
+
+    {#each liveCalls as call (call.id)}{@render callRow(call)}{/each}
   </section>
 {/if}
 
@@ -182,6 +253,49 @@
   .plan-in_progress .plan-text { font-weight: 600; }
 
   .calls { display: grid; gap: 0.2rem; }
+
+  /*
+   * The collapsed bar for finished work. Rendered directly beneath the transcript, so the rail
+   * on its left reads as a continuation of the answer above rather than as a separate widget —
+   * "these are the tools that produced what you just read".
+   */
+  .done-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: 100%;
+    padding: 0.2rem 0.4rem;
+    border: none;
+    border-left: 2px solid var(--border-strong, var(--border));
+    border-radius: 0 3px 3px 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.72rem;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .done-bar:hover { background: var(--surface-hover, rgba(127, 127, 127, 0.08)); }
+  .done-bar.open { border-left-color: var(--accent, var(--border-strong)); }
+
+  .done-caret { width: 0.8em; flex-shrink: 0; }
+  .done-count { flex-shrink: 0; }
+  .done-failed { color: var(--intent-error); flex-shrink: 0; }
+
+  /* Kind icons are the cheap part of the summary: what a turn DID, without opening it. */
+  .done-kinds { display: inline-flex; gap: 0.15rem; overflow: hidden; flex: 1; min-width: 0; }
+  .done-kind { opacity: 0.65; }
+  .done-time { flex-shrink: 0; opacity: 0.8; font-variant-numeric: tabular-nums; }
+
+  /* Indented under the bar so an expanded list still reads as belonging to it. */
+  .done-list {
+    display: grid;
+    gap: 0.2rem;
+    margin-left: 0.5rem;
+    padding-left: 0.3rem;
+    border-left: 1px solid var(--border);
+  }
   .call { border-left: 2px solid var(--border, #3a3a3a); }
   .call-in_progress { border-left-color: var(--accent, #4a9eff); }
   .call-failed { border-left-color: var(--error, #e05561); }
