@@ -14,8 +14,15 @@
     activity: AcpActivity;
     /** Whether a turn is in flight — silence only means something while the agent owes a reply. */
     processing?: boolean;
+    /**
+     * Render ONE batch of tool calls, inline in the transcript, instead of the whole activity
+     * panel. A turn's tools belong beside the text they produced — collected at the bottom they
+     * were detached from it, and a long turn's answer sat above a wall of unrelated rows.
+     * Without this the component renders the session-level view: plan and the silence warning.
+     */
+    batchId?: string;
   }
-  let { activity, processing = false }: Props = $props();
+  let { activity, processing = false, batchId }: Props = $props();
 
   /**
    * Ticks only while something is running, so an idle chat costs nothing — and not at all while
@@ -73,11 +80,12 @@
    * Finished vs still-running. A completed call has already told its story; what is still in
    * flight is the part with an uncertain outcome, and the reason this component exists.
    */
+  const batchCalls = $derived(batchId ? activity.callsInBatch(batchId) : []);
   const doneCalls = $derived(
-    activity.toolCalls.filter((c) => c.status === 'completed' || c.status === 'failed')
+    batchCalls.filter((c) => c.status === 'completed' || c.status === 'failed')
   );
   const liveCalls = $derived(
-    activity.toolCalls.filter((c) => c.status === 'in_progress' || c.status === 'pending')
+    batchCalls.filter((c) => c.status === 'in_progress' || c.status === 'pending')
   );
 
   const failedCount = $derived(doneCalls.filter((c) => c.status === 'failed').length);
@@ -111,7 +119,7 @@
   }
 </script>
 
-{#if processing && sessionQuiet > 20000}
+{#if !batchId && processing && sessionQuiet > 20000}
   <div class="session-quiet" role="status">
     <span class="sq-dot"></span>
     No output from the agent for {duration(sessionQuiet)}
@@ -123,7 +131,7 @@
   </div>
 {/if}
 
-{#if activity.plan.length > 0}
+{#if !batchId && activity.plan.length > 0}
   <section class="plan" aria-label="Agent plan">
     <header>
       <span class="plan-title">Plan</span>
@@ -180,7 +188,7 @@
   </article>
 {/snippet}
 
-{#if activity.toolCalls.length > 0}
+{#if batchCalls.length > 0}
   <section class="calls" aria-label="Tool activity">
     <!--
       Finished calls collapse into one bar; running ones stay expanded.

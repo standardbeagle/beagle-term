@@ -22,10 +22,18 @@ export interface AiChatInit {
 /** Chat message stored in the session state. */
 export interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant' | 'system';
+  /**
+   * `tools` is a marker, not text: it holds the place in the transcript where a run of tool
+   * calls happened, and the provider renders it through AiChat's `toolBatch` snippet. Keeping
+   * it in the message list is what makes tools interleave with the prose they produced instead
+   * of collecting in a panel underneath it.
+   */
+  role: 'user' | 'assistant' | 'system' | 'tools';
   content: string;
   timestamp: Date;
   isStreaming?: boolean;
+  /** Set on `tools` messages: which batch to render at this point in the transcript. */
+  toolBatchId?: string;
   usage?: {
     inputTokens?: number;
     outputTokens?: number;

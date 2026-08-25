@@ -51,6 +51,11 @@
      * `session.pendingInputRequest` directly, so Copilot does not pass this.
      */
     needsInput?: boolean;
+    /**
+     * Renders a run of tool calls inline in the transcript, for messages with role `tools`.
+     * Providers that do not report tool calls simply never create such messages.
+     */
+    toolBatch?: Snippet<[string]>;
     /** Extra content in header-left (model selector). */
     headerExtra?: Snippet;
     /** Extra content in header-right before background/close buttons (abort button). */
@@ -77,7 +82,7 @@
     inputEnabledDuringProcessing = false, processingPlaceholder,
     desktopId, needsInput = false,
     onClose, onBackground, onInsertCommand,
-    headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays,
+    headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays, toolBatch,
     slashCommands = []
   }: Props = $props();
 
@@ -348,6 +353,13 @@
 
   <div class="messages" bind:this={messagesRef}>
     {#each session.messages as message (message.id)}
+      {#if message.role === 'tools'}
+        <!-- A place-holder in the timeline, rendered by the provider. No header or bubble:
+             it is part of the flow between two passages of text, not a message of its own. -->
+        {#if toolBatch && message.toolBatchId}
+          <div class="message tool-batch">{@render toolBatch(message.toolBatchId)}</div>
+        {/if}
+      {:else}
       <div class="message {message.role}" class:streaming={message.isStreaming}>
         <div class="message-header">
           <span class="role">
@@ -379,6 +391,7 @@
           </div>
         {/if}
       </div>
+      {/if}
     {/each}
 
     {#if activeTool}
@@ -897,6 +910,14 @@
     border-width: 1.5px;
     border-color: color-mix(in srgb, var(--intent-warning) 30%, transparent);
     border-top-color: var(--intent-warning);
+  }
+
+  /* A batch marker is part of the flow, not a message: no bubble, no avatar column, and the
+     provider's own rail supplies the visual link to the text above it. */
+  .message.tool-batch {
+    background: none;
+    padding: 0;
+    margin: 0.15rem 0;
   }
 
   .message-usage {

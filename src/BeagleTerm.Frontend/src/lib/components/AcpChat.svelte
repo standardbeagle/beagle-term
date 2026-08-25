@@ -83,6 +83,30 @@
   // Live view of the agent's work, built from the raw acp:update stream.
   const activity = createAcpActivity();
 
+  /**
+   * Puts a marker in the transcript the first time a batch produces a tool call, so the run
+   * renders where it happened — between the text before it and the text after.
+   *
+   * The position is approximate on purpose. Agents run tools concurrently, a backgrounded
+   * command lands whenever it lands, and a file read early in a turn can shape prose written
+   * much later; the protocol reports none of that. What it does report is order of arrival, and
+   * "the tools that ran between these two passages" is a general timeline rather than a claim
+   * about causality.
+   */
+  function placeBatchMarker(sess: AiChatSession) {
+    const batchId = activity.currentBatchId;
+    if (!batchId) return;
+    if (sess.messages.some((m) => m.toolBatchId === batchId)) return;
+
+    sess.messages = [...sess.messages, {
+      id: crypto.randomUUID(),
+      role: 'tools',
+      content: '',
+      timestamp: new Date(),
+      toolBatchId: batchId
+    }];
+  }
+
   function setConfigOption(optionId: string, value: string) {
     if (!session.sessionId) return;
     send('acp:setConfigOption', { sessionId: session.sessionId, optionId, value });
@@ -233,7 +257,10 @@
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
         // flushSync: activity state mutated from a WS handler — paint now.
-        flushSync(() => activity.apply(payload.kind, payload.update ?? {}));
+        flushSync(() => {
+          activity.apply(payload.kind, payload.update ?? {});
+          placeBatchMarker(sess);
+        });
       }
     );
 
@@ -406,8 +433,13 @@
     {/if}
   {/snippet}
 
+  {#snippet toolBatch(batchId: string)}
+    <AcpActivity {activity} {batchId} processing={session.isProcessing} />
+  {/snippet}
+
   {#snippet belowMessages()}
-    <!-- Plan and tool activity: what is happening now, above the reasoning toggle. -->
+    <!-- Session-level only: the plan and the silence warning. The tool calls themselves are
+         inline in the transcript above, beside the text they produced. -->
     <AcpActivity {activity} processing={session.isProcessing} />
 
     {#if reasoningContent}

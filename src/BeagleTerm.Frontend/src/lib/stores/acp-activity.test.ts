@@ -233,4 +233,62 @@ describe('against real opencode payloads', () => {
       expect(a.awaitingUser).toBe(false);
     });
   });
+
+  /**
+   * Batches are how tool calls interleave with the prose. Deliberately coarse: agents run tools
+   * concurrently, a backgrounded command lands whenever it lands, and an early read can shape
+   * text written much later — so "the tools that ran between these two passages" is the honest
+   * granularity, not a per-call position in the text.
+   */
+  describe('batching', () => {
+    it('opens a batch at the first tool call and keeps later calls in it', () => {
+      const a = createAcpActivity();
+
+      a.apply('tool_call', { toolCallId: 't1', title: 'read', kind: 'read' });
+      const batch = a.currentBatchId;
+      expect(batch).toBeTruthy();
+
+      a.apply('tool_call', { toolCallId: 't2', title: 'grep', kind: 'search' });
+      expect(a.currentBatchId).toBe(batch);
+      expect(a.callsInBatch(batch!).map((c) => c.id)).toEqual(['t1', 't2']);
+    });
+
+    it('closes the batch when the agent produces text, so the next run is separate', () => {
+      const a = createAcpActivity();
+
+      a.apply('tool_call', { toolCallId: 't1', title: 'read', kind: 'read' });
+      const first = a.currentBatchId!;
+
+      a.noteActivity();                 // a delta of assistant text
+      expect(a.currentBatchId).toBeNull();
+
+      a.apply('tool_call', { toolCallId: 't2', title: 'edit', kind: 'edit' });
+      const second = a.currentBatchId!;
+
+      expect(second).not.toBe(first);
+      expect(a.callsInBatch(first).map((c) => c.id)).toEqual(['t1']);
+      expect(a.callsInBatch(second).map((c) => c.id)).toEqual(['t2']);
+    });
+
+    it('keeps updates with the batch the call started in', () => {
+      // A tool that finishes after the agent has moved on must not jump into the later batch —
+      // it belongs where it was launched.
+      const a = createAcpActivity();
+
+      a.apply('tool_call', { toolCallId: 't1', title: 'build', kind: 'execute' });
+      const first = a.currentBatchId!;
+      a.noteActivity();
+      a.apply('tool_call_update', { toolCallId: 't1', status: 'completed' });
+
+      expect(a.callsInBatch(first).map((c) => c.id)).toEqual(['t1']);
+      expect(a.toolCalls[0].status).toBe('completed');
+    });
+
+    it('forgets batches on reset', () => {
+      const a = createAcpActivity();
+      a.apply('tool_call', { toolCallId: 't1', title: 'read', kind: 'read' });
+      a.reset();
+      expect(a.currentBatchId).toBeNull();
+    });
+  });
 });

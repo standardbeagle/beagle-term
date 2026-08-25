@@ -38,6 +38,12 @@ export interface ToolCall {
   startedAt: number;
   /** Last time ANY update touched this call — the input for "no output for 2m". */
   updatedAt: number;
+  /**
+   * Which run of tools this call belongs to. A batch opens at the first tool call and closes
+   * when the agent next produces text, so batches interleave with the transcript the way the
+   * turn actually unfolded: text, tools, text, tools.
+   */
+  batchId: string;
   endedAt?: number;
 }
 
@@ -103,6 +109,24 @@ export function createAcpActivity() {
   let awaitingUser = $state<boolean>(false);
 
   /**
+   * The batch currently accepting tool calls, or null when the next one should start a new batch.
+   *
+   * Ordering here is APPROXIMATE by nature and deliberately so: an agent runs tools concurrently,
+   * a backgrounded command finishes whenever it finishes, and a read issued early can shape text
+   * written much later. Pinning each call to an exact position in the prose would be inventing a
+   * causality the protocol does not report. Grouping by "which run of tools happened between
+   * these two pieces of text" is the honest granularity — a general timeline, not a claim.
+   */
+  let currentBatchId = $state<string | null>(null);
+
+  function newBatchId(): string {
+    return typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'batch-' + (batchCounter++);
+  }
+  let batchCounter = 0;
+
+  /**
    * The call the agent is working on right now — what a status line should name.
    *
    * Computed in the getter rather than with $derived: this store is also constructed outside a
@@ -124,6 +148,10 @@ export function createAcpActivity() {
     const id = str(update.toolCallId);
     if (!id) return;
 
+    // A tool call with no open batch starts one. The caller notices the new id and places a
+    // marker in the transcript at the point the run began.
+    if (currentBatchId === null) currentBatchId = newBatchId();
+
     const now = Date.now();
     const existing = toolCalls.find((c) => c.id === id);
 
@@ -139,7 +167,8 @@ export function createAcpActivity() {
         locations: Array.isArray(update.locations) ? (update.locations as ToolCall['locations']) : [],
         rawInput: update.rawInput,
         startedAt: now,
-        updatedAt: now
+        updatedAt: now,
+        batchId: currentBatchId
       }];
       return;
     }
@@ -209,12 +238,16 @@ export function createAcpActivity() {
     currentModeId = null;
     lastEventAt = Date.now();
     awaitingUser = false;
+    currentBatchId = null;
   }
 
   /** Anything at all from the agent — deltas and reasoning included, not just session updates. */
   function noteActivity() {
     lastEventAt = Date.now();
     awaitingUser = false;
+    // The agent is writing again, so the run of tools before this text is finished. The next
+    // tool call belongs after this passage, not with the ones that preceded it.
+    currentBatchId = null;
   }
 
   /** A permission prompt went up: the agent is blocked on the user, so the silence clock stops. */
@@ -248,6 +281,9 @@ export function createAcpActivity() {
     get activeCall() { return computeActiveCall(); },
     get lastEventAt() { return lastEventAt; },
     get awaitingUser() { return awaitingUser; },
+    get currentBatchId() { return currentBatchId; },
+    /** The calls belonging to one batch, in the order they were first seen. */
+    callsInBatch: (batchId: string) => toolCalls.filter((c) => c.batchId === batchId),
     noteActivity,
     noteAwaitingUser,
     noteUserResponded,
