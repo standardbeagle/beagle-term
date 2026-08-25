@@ -20,8 +20,17 @@ describe('claude-pty', () => {
         '--input-format', 'stream-json',
         '--output-format', 'stream-json',
         '--verbose',
-        '--print', '-',
+        '--print',
       ]);
+    });
+
+    it('passes --print as a bare flag, never with a value', () => {
+      // `-p, --print` is boolean. A value after it is taken as the positional PROMPT, so
+      // `--print -` made every chat open by asking Claude to answer "-" — which it did:
+      // "I received only a '-' with no task." The prompt belongs on stdin as stream-json.
+      const args = buildClaudeSpawnArgs();
+      const afterPrint = args[args.indexOf('--print') + 1];
+      expect(afterPrint).toBeUndefined();
     });
 
     it('appends user flags after the protocol flags', () => {

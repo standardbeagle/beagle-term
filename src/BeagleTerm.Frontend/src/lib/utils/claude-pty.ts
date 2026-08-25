@@ -22,14 +22,17 @@ export function shouldUseProcessProtocol(sessionManagerId: string | undefined): 
  * CLI starts its interactive TUI, never emits the `system/init` line that marks the chat
  * connected, and the panel sits on "Starting..." forever.
  *
- * With `--input-format stream-json` the CLI ignores the `--print` value and reads prompts
- * from stdin as JSON, so `--print -` is the placeholder that keeps it non-interactive.
+ * `--print` takes NO value. It is a boolean flag ("-p, --print  Print response and exit"),
+ * so a value after it is parsed as the positional PROMPT — `--print -` opened every chat by
+ * asking Claude to answer "-", which it replied to with "I received only a '-' with no task."
+ * The prompt arrives on stdin as JSON under `--input-format stream-json`; nothing belongs on
+ * the command line.
  */
 export const CLAUDE_STREAM_JSON_ARGS = [
   '--input-format', 'stream-json',
   '--output-format', 'stream-json',
   '--verbose',
-  '--print', '-',
+  '--print',
 ] as const;
 
 /**

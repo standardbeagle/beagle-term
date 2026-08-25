@@ -58,16 +58,32 @@ export function scoreChoice(choice: ProviderModelChoice, rawQuery: string): numb
   return subsequence(value.replace(/[^a-z0-9]/g, ''), q.replace(/[^a-z0-9]/g, '')) ? 4 : null;
 }
 
-/** Ranked matches, best first, stable within a rank. */
+/**
+ * Ranked matches, best first, stable within a rank.
+ *
+ * Deduplicated by value: an agent that advertises the same model twice is describing one
+ * choice, and rendering it twice would give the picker's keyed list duplicate keys — the same
+ * fault that made the group headings crash. The first occurrence wins, so the better-ranked
+ * copy is the one kept.
+ */
 export function filterChoices<T extends ProviderModelChoice>(choices: T[], query: string): T[] {
+  const seen = new Set<string>();
   return choices
     .map((choice) => ({ choice, rank: scoreChoice(choice, query) }))
     .filter((r): r is { choice: T; rank: number } => r.rank !== null)
     .sort((a, b) => a.rank - b.rank)
-    .map((r) => r.choice);
+    .map((r) => r.choice)
+    .filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
 }
 
-/** Consecutive runs of the same provider, for headings. */
+/**
+ * Consecutive runs of the same provider, for headings.
+ *
+ * Runs, NOT a grouping: the input is rank-ordered, and merging a provider's later matches into
+ * its first heading would drag worse matches above better ones from another provider. The cost
+ * is that one provider can legitimately appear more than once, so anything keying off these
+ * groups must include the position — see the each block in ProviderModelSelect.
+ */
 export function groupByProvider<T extends ProviderModelChoice>(choices: T[]): { provider: string; items: T[] }[] {
   const out: { provider: string; items: T[] }[] = [];
   for (const choice of choices) {

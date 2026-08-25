@@ -98,3 +98,51 @@ describe('provider/model matching', () => {
     });
   });
 });
+
+/**
+ * The picker renders these groups in a KEYED each block, so anything that can make two groups
+ * look alike is a crash, not a cosmetic problem: duplicate keys corrupt Svelte's effect linked
+ * list and surface as "Cannot read properties of undefined (reading 'prev')" — which is exactly
+ * what typing in the ACP model filter used to do.
+ */
+describe('group identity under filtering', () => {
+  it('puts one provider in several runs once ranking interleaves them', () => {
+    // This is the shape that broke it: two providers tie at rank 0, and the first provider also
+    // has a rank-1 match, so it appears again after the other provider.
+    const choices = [
+      { value: 'anthropic/gpt-a' },  // model starts with 'g' -> rank 0
+      { value: 'openai/gpt-b' },     // model starts with 'g' -> rank 0
+      { value: 'anthropic/xg' },     // model merely contains 'g' -> rank 1
+    ];
+
+    const groups = groupByProvider(filterChoices(choices, 'g'));
+
+    expect(groups.map((g) => g.provider)).toEqual(['anthropic', 'openai', 'anthropic']);
+    // Provider alone is therefore NOT a unique key — the each block must include the position.
+    expect(new Set(groups.map((g) => g.provider)).size).toBeLessThan(groups.length);
+  });
+
+  it('keeps rank order rather than merging a provider back together', () => {
+    // Merging the trailing run into the first heading would drag a worse match above a better
+    // one from another provider, which is the opposite of what the ranking is for.
+    const choices = [
+      { value: 'anthropic/gpt-a' },
+      { value: 'openai/gpt-b' },
+      { value: 'anthropic/xg' },
+    ];
+    expect(filterChoices(choices, 'g').map((c) => c.value))
+      .toEqual(['anthropic/gpt-a', 'openai/gpt-b', 'anthropic/xg']);
+  });
+
+  it('drops duplicate values, keeping the better-ranked copy', () => {
+    // An agent advertising the same model twice would give the inner keyed each duplicate keys
+    // and crash it the same way.
+    const choices = [
+      { value: 'anthropic/claude', name: 'first' },
+      { value: 'anthropic/claude', name: 'second' },
+    ];
+    const filtered = filterChoices(choices, 'claude');
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].name).toBe('first');
+  });
+});
