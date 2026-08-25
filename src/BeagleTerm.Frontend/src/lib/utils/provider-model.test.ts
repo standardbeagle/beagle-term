@@ -4,7 +4,8 @@ import {
   scoreChoice,
   filterChoices,
   groupByProvider,
-  isTwoStageSetting
+  isTwoStageSetting,
+  isSameChoice
 } from './provider-model';
 
 /** A realistic opencode-shaped list: several providers, similar model names across them. */
@@ -144,5 +145,69 @@ describe('group identity under filtering', () => {
     const filtered = filterChoices(choices, 'claude');
     expect(filtered).toHaveLength(1);
     expect(filtered[0].name).toBe('first');
+  });
+});
+
+/**
+ * Typing a provider's own name must surface that provider, not bury it under another provider
+ * whose MODEL names happen to contain the same letters.
+ */
+describe('provider-name queries', () => {
+  const mixed = [
+    { value: 'openrouter/anthropic-claude' },
+    { value: 'openrouter/openai-gpt-5' },
+    { value: 'OpenAI/gpt-5' },
+    { value: 'OpenAI/gpt-5-codex' },
+    { value: 'anthropic/claude-opus' },
+  ];
+
+  it('matches both halves but ranks the named provider first', () => {
+    // Reported: "I entered openai and openrouter matched but the OpenAI/ entries were down at
+    // the bottom." Ranking the model half ahead of the provider half did that.
+    const order = filterChoices(mixed, 'openai').map((c) => c.value);
+    expect(order.slice(0, 2)).toEqual(['OpenAI/gpt-5', 'OpenAI/gpt-5-codex']);
+    expect(order).toContain('openrouter/openai-gpt-5');
+  });
+
+  it('ranks starts-with above contains', () => {
+    const choices = [
+      { value: 'a/xx-gpt' },   // model contains
+      { value: 'b/gpt-xx' },   // model starts with
+    ];
+    expect(filterChoices(choices, 'gpt').map((c) => c.value)).toEqual(['b/gpt-xx', 'a/xx-gpt']);
+  });
+
+  it('keeps the loose subsequence match, but last', () => {
+    // "openai" IS a subsequence of "openrouter/anthropic-claude"; it must not outrank a real
+    // match, and it must not be dropped either — the same fallback is what finds glm-4.7.
+    const order = filterChoices(mixed, 'openai').map((c) => c.value);
+    expect(order[order.length - 1]).toBe('openrouter/anthropic-claude');
+  });
+
+  it('is case-insensitive in both directions', () => {
+    for (const q of ['openai', 'OPENAI', 'OpenAI']) {
+      expect(filterChoices(mixed, q)[0].value).toBe('OpenAI/gpt-5');
+    }
+  });
+});
+
+describe('isSameChoice', () => {
+  it('treats a case difference as the same model', () => {
+    // The agent's reported current value and its own advertised list disagree about case, and
+    // an exact compare then loses the tick, the highlight, and re-sends the value on select.
+    expect(isSameChoice('OpenAI/GPT-5', 'openai/gpt-5')).toBe(true);
+  });
+
+  it('is false for genuinely different ids and for missing ones', () => {
+    expect(isSameChoice('openai/gpt-5', 'openai/gpt-4')).toBe(false);
+    expect(isSameChoice(null, 'openai/gpt-5')).toBe(false);
+    expect(isSameChoice('openai/gpt-5', undefined)).toBe(false);
+  });
+});
+
+describe('deduping', () => {
+  it('folds case, so one model cannot appear twice', () => {
+    const dupes = [{ value: 'OpenAI/gpt-5' }, { value: 'openai/GPT-5' }];
+    expect(filterChoices(dupes, 'gpt')).toHaveLength(1);
   });
 });

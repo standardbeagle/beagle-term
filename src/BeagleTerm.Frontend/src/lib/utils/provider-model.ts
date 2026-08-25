@@ -11,6 +11,20 @@ export interface ProviderModelChoice {
   name?: string | null;
 }
 
+/**
+ * Whether two ids name the same model.
+ *
+ * Case-insensitive, because the agent is not consistent about it: the value it reports as the
+ * CURRENT setting can differ in case from the same entry in the list it advertised, and an
+ * exact comparison then fails to recognise the user's own selection — no tick beside it, not
+ * highlighted when the picker opens, and re-sent as a change when picked. Matching already
+ * ignores case; identity has to agree with matching or the control contradicts itself.
+ */
+export function isSameChoice(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (a == null || b == null) return false;
+  return a.toLowerCase() === b.toLowerCase();
+}
+
 /** Splits at the FIRST slash: a model id may contain further slashes, a provider may not. */
 export function splitProviderModel(value: string): { provider: string; model: string } {
   const i = value.indexOf('/');
@@ -51,11 +65,23 @@ export function scoreChoice(choice: ProviderModelChoice, rawQuery: string): numb
     return subsequence(model, qModel) ? (model.startsWith(qModel) ? 0 : 1) : null;
   }
 
-  if (model.startsWith(q)) return 0;
-  if (model.includes(q)) return 1;
-  if (provider.includes(q)) return 2;
+  // Tiers are STARTS-WITH before CONTAINS, across both halves — not model-half before
+  // provider-half. Ranking the model half first meant that typing a provider's own name put its
+  // models below another provider's: "openai" scored `openrouter/openai-gpt-5` at the top (model
+  // prefix) and `OpenAI/gpt-5` near the bottom (provider substring). Both should match; the
+  // question is only which is the better match.
+  if (provider === q) return 0;                        // the whole provider name, exactly
+  if (provider.startsWith(q) || model.startsWith(q)) return 1;
+  if (provider.includes(q) || model.includes(q)) return 2;
   if (display.includes(q)) return 3;
-  return subsequence(value.replace(/[^a-z0-9]/g, ''), q.replace(/[^a-z0-9]/g, '')) ? 4 : null;
+
+  // Loose fallbacks, model half first: they exist so "glm47" finds "glm-4.7", not so that any
+  // scattering of letters matches. Whole-value last, because that is where the noise lives —
+  // "openai" is a subsequence of "openrouter/anthropic-claude".
+  const squash = (t: string) => t.replace(/[^a-z0-9]/g, '');
+  const sq = squash(q);
+  if (subsequence(squash(model), sq)) return 4;
+  return subsequence(squash(value), sq) ? 5 : null;
 }
 
 /**
@@ -73,7 +99,10 @@ export function filterChoices<T extends ProviderModelChoice>(choices: T[], query
     .filter((r): r is { choice: T; rank: number } => r.rank !== null)
     .sort((a, b) => a.rank - b.rank)
     .map((r) => r.choice)
-    .filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
+    .filter((choice) => {
+      const key = choice.value.toLowerCase();
+      return !seen.has(key) && seen.add(key);
+    });
 }
 
 /**
