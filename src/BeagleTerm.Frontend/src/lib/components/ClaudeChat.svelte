@@ -208,7 +208,11 @@
       'claude',
       80,
       24,
-      buildClaudeSpawnArgs(args)
+      buildClaudeSpawnArgs(args),
+      // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
+      // correctness: under one it cannot see piped input and refuses to start, and satisfying
+      // that with a command-line prompt makes it answer once and exit rather than hold a chat.
+      false
     );
 
     let unsubProcessOutput: (() => void) | null = null;

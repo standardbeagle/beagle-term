@@ -46,16 +46,20 @@ export function buildClaudeSpawnArgs(userArgs: readonly string[] = []): string[]
 /**
  * Line terminator for input written to the CLI.
  *
- * The session server runs the CLI under a PTY, and a PTY's line discipline completes a line
- * on carriage return — that is what a terminal sends for Enter. A bare "\n" leaves the line
- * sitting unterminated in the driver forever: the message is never delivered, the CLI never
- * answers, and the chat stays stuck on "Waiting for response...". (The pre-PTY implementation
- * wrote to a pipe, where "\n" was correct — this is what the transport change invalidated.)
+ * A bare newline, because the CLI is spawned on PIPES, not a PTY (see PipeProcessConnection):
+ * there is no line discipline in the way, so "
+" terminates the line exactly as the
+ * newline-delimited JSON protocol specifies.
  *
- * CRLF is deliberate: if the driver maps CR to NL the CLI sees one blank line after the
- * payload, and if it does not the payload line still terminates. Both CLIs ignore blank lines.
+ * This was "
+" while the CLI ran under a PTY, whose discipline completes a line on carriage
+ * return — a bare "
+" left the message sitting unterminated in the driver, so it was never
+ * delivered and the chat waited forever. On a pipe that reasoning inverts: CR is not a
+ * terminator, it is a stray byte on the end of every JSON line, tolerated only because parsers
+ * skip trailing whitespace.
  */
-export const CLAUDE_INPUT_EOL = '\r\n';
+export const CLAUDE_INPUT_EOL = '\n';
 
 /**
  * Wraps outgoing chat text in the stream-json user envelope the CLI expects on stdin.

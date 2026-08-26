@@ -1,0 +1,95 @@
+using System.Text;
+using BeagleTerm.SessionServer;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// The pipe transport for children that speak a line protocol rather than draw a screen.
+///
+/// These drive a REAL child process, because every property that matters here is a property of
+/// the OS plumbing: whether stdin reaches the child, whether stdout comes back, whether the exit
+/// event carries the code. A fake would assert only that the class calls itself correctly.
+/// </summary>
+public class PipeProcessConnectionTests
+{
+    /// <summary>A tiny cross-platform echo loop: reads a line, writes it back, repeats.</summary>
+    private static (string command, string[] args) EchoLoop()
+        => OperatingSystem.IsWindows()
+            ? ("powershell.exe", ["-NoProfile", "-Command",
+                "while (($line = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine($line); [Console]::Out.Flush() }"])
+            : ("/bin/sh", ["-c", "while IFS= read -r line; do printf '%s\\n' \"$line\"; done"]);
+
+    private static (string command, string[] args) ExitWith(int code)
+        => OperatingSystem.IsWindows()
+            ? ("powershell.exe", ["-NoProfile", "-Command", $"exit {code}"])
+            : ("/bin/sh", ["-c", $"exit {code}"]);
+
+    [Fact]
+    public async Task RoundTripsALineOverStdioWhileStayingAlive()
+    {
+        // The whole point of the pipe path: the child keeps running between messages, which is
+        // what a PTY-hosted `claude --print` could not do — it answered once and exited.
+        var (command, args) = EchoLoop();
+        using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
+
+        var writer = new StreamWriter(connection.WriterStream, new UTF8Encoding(false)) { AutoFlush = true };
+        var reader = new StreamReader(connection.ReaderStream, Encoding.UTF8);
+
+        await writer.WriteLineAsync("first");
+        var first = await ReadLineWithTimeoutAsync(reader);
+        Assert.Equal("first", first?.Trim());
+
+        // A second message on the SAME process: no respawn, no lost session.
+        await writer.WriteLineAsync("second");
+        var second = await ReadLineWithTimeoutAsync(reader);
+        Assert.Equal("second", second?.Trim());
+    }
+
+    [Fact]
+    public async Task RaisesProcessExitedWithTheExitCode()
+    {
+        // ManagedProcess.OnProcessExited reads e.ExitCode to record how a process ended. The
+        // library's event args have only an internal constructor, so this also covers the
+        // reflection that builds them — a signature change would surface here.
+        var (command, args) = ExitWith(3);
+        using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
+
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.ProcessExited += (_, e) => exited.TrySetResult(e.ExitCode);
+
+        var completed = await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(20)));
+        Assert.True(completed == exited.Task, "ProcessExited never fired");
+        Assert.Equal(3, await exited.Task);
+        Assert.Equal(3, connection.ExitCode);
+    }
+
+    [Fact]
+    public void ResizeIsANoOpRatherThanAFailure()
+    {
+        // Callers hold an IPtyConnection without knowing which kind it is; a pipe has no geometry,
+        // and refusing the call would make every generic resize path branch on transport.
+        var (command, args) = EchoLoop();
+        using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
+
+        connection.Resize(120, 40);
+        connection.Resize(0, 0);
+    }
+
+    [Fact]
+    public void ReportsARealPid()
+    {
+        var (command, args) = EchoLoop();
+        using var connection = PipeProcessConnection.Spawn(command, args, cwd: null, environment: null);
+
+        Assert.True(connection.Pid > 0, $"expected a real pid, got {connection.Pid}");
+    }
+
+    private static async Task<string?> ReadLineWithTimeoutAsync(StreamReader reader)
+    {
+        var read = reader.ReadLineAsync();
+        var completed = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(20)));
+        Assert.True(completed == read, "timed out waiting for a line from the child");
+        return await read;
+    }
+}

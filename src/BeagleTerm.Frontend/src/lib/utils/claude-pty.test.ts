@@ -106,11 +106,14 @@ describe('claude-pty', () => {
   });
 
   describe('buildClaudeUserMessage', () => {
-    // The CLI runs under a PTY, whose line discipline completes a line on carriage return.
-    // A bare "\n" left the message unterminated in the driver: it was never delivered, no
-    // reply came, and the chat sat on "Waiting for response..." indefinitely.
-    it('terminates the line with CR so a PTY line discipline delivers it', () => {
-      expect(buildClaudeUserMessage('hi').endsWith('\r\n')).toBe(true);
+    // The CLI is spawned on pipes now, so there is no line discipline to satisfy and "\n" is the
+    // protocol's own terminator. Under the old PTY transport this had to be "\r\n": a bare "\n"
+    // left the message unterminated in the driver, so it was never delivered and the chat waited
+    // forever. On a pipe the CR is not a terminator at all, just a stray byte on every JSON line.
+    it('terminates the line with a bare newline, as the pipe protocol specifies', () => {
+      const line = buildClaudeUserMessage('hi');
+      expect(line.endsWith('\n')).toBe(true);
+      expect(line.endsWith('\r\n')).toBe(false);
     });
 
     it('wraps content in the stream-json user envelope with a trailing newline', () => {

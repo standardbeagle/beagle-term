@@ -85,10 +85,16 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                 .ToArray();
         }
 
+        // Default TRUE: every existing caller spawns something that draws (/x, shells), and a
+        // client that predates this parameter must keep getting a terminal.
+        var usePty = request.GetParam("usePty") is { } ptyEl && ptyEl.ValueKind == JsonValueKind.False
+            ? false
+            : true;
+
         try
         {
             var managed = await sm.SpawnProcessAsync(command, args, cols, rows,
-                OnProcessExited, cancellationToken);
+                OnProcessExited, cancellationToken, usePty);
 
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);

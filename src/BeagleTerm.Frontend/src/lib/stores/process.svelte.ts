@@ -84,12 +84,20 @@ function createProcessStore() {
     return result;
   }
 
+  /**
+   * @param usePty Whether the child gets a terminal. True (the default) for anything that DRAWS
+   * — `/x`, shells, htop — which needs a window size and a line discipline. False for a child
+   * that speaks a line PROTOCOL over stdio: a terminal echoes its input back, rewrites its line
+   * endings and wraps it to a width, and the Claude CLI refuses to start under one at all,
+   * because a tty stdin is how it decides nothing is being piped in.
+   */
   function spawnProcess(
     sessionManagerId: string,
     command: string,
     cols: number,
     rows: number,
-    args?: string[]
+    args?: string[],
+    usePty: boolean = true
   ): string {
     const correlationId = crypto.randomUUID();
     pendingSpawns.set(correlationId, {
@@ -100,7 +108,7 @@ function createProcessStore() {
       cols,
       rows
     });
-    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId });
+    send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty });
     return correlationId;
   }
 

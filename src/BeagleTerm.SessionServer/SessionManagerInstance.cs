@@ -423,10 +423,19 @@ internal sealed class SessionManagerInstance : IDisposable
     /// Spawns a PTY process owned by this session manager.
     /// The process inherits the session manager's CWD and environment snapshot.
     /// </summary>
+    /// <param name="usePty">
+    /// Whether the child gets a terminal. True for anything that DRAWS — <c>/x</c>, a shell, htop
+    /// — which needs a window size, a line discipline and an alternate screen. False for anything
+    /// that speaks a line PROTOCOL over stdio, where a terminal is not merely unnecessary but
+    /// corrupting: it echoes input back, translates line endings, and wraps to a width. The Claude
+    /// CLI in stream-json mode also refuses to start under one, because a tty stdin is how it
+    /// decides nothing is being piped to it.
+    /// </param>
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool usePty = true)
     {
         var cwd = Cwd;
         var env = BuildProcessEnvironment(cols, rows);
@@ -435,19 +444,28 @@ internal sealed class SessionManagerInstance : IDisposable
         (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
 
         var processId = Guid.NewGuid().ToString("N");
-        var ptyConnection = await PtyProvider.SpawnAsync(new PtyOptions
+
+        IPtyConnection ptyConnection;
+        if (usePty)
         {
-            App = resolvedCommand,
-            CommandLine = resolvedArgs,
-            Cols = cols,
-            Rows = rows,
-            Cwd = cwd,
-            Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
-            Environment = env
-        }, cancellationToken);
-        // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
-        // for other sessions (Porta.Pty omits this — see PtyCloexec).
-        BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
+            ptyConnection = await PtyProvider.SpawnAsync(new PtyOptions
+            {
+                App = resolvedCommand,
+                CommandLine = resolvedArgs,
+                Cols = cols,
+                Rows = rows,
+                Cwd = cwd,
+                Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
+                Environment = env
+            }, cancellationToken);
+            // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
+            // for other sessions (Porta.Pty omits this — see PtyCloexec).
+            BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
+        }
+        else
+        {
+            ptyConnection = PipeProcessConnection.Spawn(resolvedCommand, resolvedArgs, cwd, env);
+        }
 
         var model = new ProcessModel
         {
