@@ -105,6 +105,26 @@
               >Bottom</button>
             </div>
           </section>
+          <section class="field">
+            <div class="field-label">Agent diagnostics</div>
+            <div class="field-desc">
+              Report how long an agent has been silent while it owes a reply — "No output from
+              the agent for 42s". Useful when a turn looks stuck and you need to tell thinking
+              from wedged; noise the rest of the time, so it is off unless you ask for it.
+            </div>
+            <div class="segmented">
+              <button
+                type="button"
+                class:selected={!settingsStore.debugDiagnostics}
+                onclick={() => settingsStore.setDebugDiagnostics(false)}
+              >Off</button>
+              <button
+                type="button"
+                class:selected={settingsStore.debugDiagnostics}
+                onclick={() => settingsStore.setDebugDiagnostics(true)}
+              >On</button>
+            </div>
+          </section>
         {:else if active === 'appearance'}
           <section class="field">
             <div class="field-label">Colour scheme</div>

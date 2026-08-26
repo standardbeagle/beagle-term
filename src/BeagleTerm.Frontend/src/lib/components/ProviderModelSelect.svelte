@@ -70,6 +70,7 @@
     query = '';
     await tick();
     highlighted = Math.max(0, flat.findIndex((c) => isSameChoice(c.value, value)));
+    highlightedValue = flat[highlighted]?.value ?? null;
     inputEl?.focus();
   }
 
@@ -86,6 +87,9 @@
   async function move(delta: number) {
     if (flat.length === 0) return;
     highlighted = (highlighted + delta + flat.length) % flat.length;
+    // Record WHICH row, not just where it sat: the list is re-ranked as the query changes and
+    // re-derived when the agent refreshes its options, and an index alone does not survive that.
+    highlightedValue = flat[highlighted]?.value ?? null;
     await tick();
     listEl?.querySelector('[data-highlighted="true"]')?.scrollIntoView({ block: 'nearest' });
   }
@@ -117,8 +121,45 @@
     }
   }
 
-  // Reset the highlight whenever the query changes, so Enter never picks a stale row.
-  $effect(() => { void query; highlighted = 0; });
+  /**
+   * Keep the highlight on the row the user is actually on.
+   *
+   * This used to be `$effect(() => { void query; highlighted = 0 })` — reset to the top whenever
+   * the effect ran. It was meant to fire only on a new query, but any re-run (the agent
+   * refreshing its config options, the list being re-derived) snapped the highlight back to the
+   * first row mid-keyboard-navigation, so arrowing down through a long list kept throwing the
+   * user back to the top.
+   *
+   * Now the reset is tied to the query CHANGING, compared explicitly rather than inferred from
+   * when an effect happens to run. Anything else re-anchors on the same item — by value, since
+   * its index moves as the list is re-ranked — and failing that, clamps into range rather than
+   * jumping.
+   */
+  let lastQuery = $state<string | null>(null);
+  let highlightedValue = $state<string | null>(null);
+
+  $effect(() => {
+    const flatNow = flat;
+
+    if (query !== lastQuery) {
+      lastQuery = query;
+      // A new query means a new best match, and that is what the user is aiming at.
+      highlighted = 0;
+      highlightedValue = flatNow[0]?.value ?? null;
+      return;
+    }
+
+    if (flatNow.length === 0) return;
+
+    const byValue = highlightedValue
+      ? flatNow.findIndex((c) => isSameChoice(c.value, highlightedValue))
+      : -1;
+
+    if (byValue >= 0) highlighted = byValue;
+    else highlighted = Math.min(highlighted, flatNow.length - 1);
+
+    highlightedValue = flatNow[highlighted]?.value ?? null;
+  });
 </script>
 
 <div class="pms" class:open>

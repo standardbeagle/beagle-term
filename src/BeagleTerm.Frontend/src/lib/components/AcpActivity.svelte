@@ -9,6 +9,7 @@
    * "silent for 2m" — which is the actual question.
    */
   import { KIND_ICON, type AcpActivity, type ToolCall } from '$lib/stores/acp-activity.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
 
   interface Props {
     activity: AcpActivity;
@@ -31,6 +32,8 @@
   let now = $state(Date.now());
   $effect(() => {
     if (activity.awaitingUser) return;
+    // The elapsed/silence numbers are the only thing this drives, and with diagnostics off the
+    // only remaining reader is the running-call elapsed time.
     const running = activity.toolCalls.some((c) => c.status === 'in_progress' || c.status === 'pending');
     if (!running && !processing) return;
     const id = setInterval(() => (now = Date.now()), 1000);
@@ -66,6 +69,7 @@
    * tool call going quiet.
    */
   function silence(call: ToolCall): number {
+    if (!settingsStore.debugDiagnostics) return 0;
     return call.status === 'in_progress' && !activity.awaitingUser ? now - call.updatedAt : 0;
   }
 
@@ -119,7 +123,12 @@
   }
 </script>
 
-{#if !batchId && processing && sessionQuiet > 20000}
+<!--
+  Silence reporting is a DIAGNOSTIC, shown only when the user has asked for diagnostics. It
+  answers "is it thinking or wedged?" — a question worth answering when something looks wrong,
+  and a clock ticking at you mid-conversation the rest of the time. Settings > General.
+-->
+{#if settingsStore.debugDiagnostics && !batchId && processing && sessionQuiet > 20000}
   <div class="session-quiet" role="status">
     <span class="sq-dot"></span>
     No output from the agent for {duration(sessionQuiet)}

@@ -35,11 +35,24 @@ const KEY_UI_SIZE = 'settings.font.uiSize';
 const KEY_TERM_SIZE = 'settings.font.terminalSize';
 const KEY_TERM_LINE_HEIGHT = 'settings.font.terminalLineHeight';
 
+/**
+ * Diagnostics the app shows about ITSELF rather than about your work — currently the agent
+ * silence reporting ("No output from the agent for 42s"). Off by default: it answers "is this
+ * thinking or wedged?", which is a question you only ask when something looks wrong, and the
+ * rest of the time it is a clock ticking at you mid-conversation.
+ *
+ * A user setting rather than a dev-build flag, because the moment you need it is when an agent
+ * has gone quiet in the INSTALLED app, and a diagnostic that only exists in a dev build is not
+ * available then.
+ */
+const KEY_DEBUG_DIAGNOSTICS = 'settings.debug.diagnostics';
+
 const KEY_INPUT_POSITION = 'settings.inputPosition';
 const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
 
 const ALL_KEYS = [
+  KEY_DEBUG_DIAGNOSTICS,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH,
   KEY_APPEARANCE, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT
@@ -53,6 +66,7 @@ function num(value: string | null, fallback: number): number {
 
 function createSettingsStore() {
   let inputPosition = $state<InputPosition>('bottom');
+  let debugDiagnostics = $state(false);
   /**
    * Appearance and typography are STORED here and APPLIED by themeStore/typographyStore.
    * One owner of the `ui:pref:*` channel, one owner of the DOM side — so a settings screen can
@@ -88,6 +102,7 @@ function createSettingsStore() {
 
   return {
     get inputPosition() { return inputPosition; },
+    get debugDiagnostics() { return debugDiagnostics; },
     get appearanceMode() { return appearanceMode; },
     get typography() { return typography; },
     get psbashrcMode() { return psbashrcMode; },
@@ -132,6 +147,11 @@ function createSettingsStore() {
       this.setTypography({ ...DEFAULT_TYPOGRAPHY });
     },
 
+    setDebugDiagnostics(value: boolean) {
+      debugDiagnostics = value;
+      persist(KEY_DEBUG_DIAGNOSTICS, value ? '1' : '0');
+    },
+
     setInputPosition(value: InputPosition) {
       inputPosition = value;
       persist(KEY_INPUT_POSITION, value);
@@ -158,6 +178,9 @@ function createSettingsStore() {
         if (!ALL_KEYS.includes(p.key as (typeof ALL_KEYS)[number])) return; // not one of ours
         flushSync(() => {
           switch (p.key) {
+            case KEY_DEBUG_DIAGNOSTICS:
+              debugDiagnostics = p.value === '1';
+              break;
             case KEY_INPUT_POSITION:
               if (p.value === 'top' || p.value === 'bottom') inputPosition = p.value;
               break;
