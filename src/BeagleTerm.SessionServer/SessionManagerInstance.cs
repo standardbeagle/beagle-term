@@ -135,14 +135,35 @@ internal sealed class SessionManagerInstance : IDisposable
     /// Detects the login shell, extracts PATH from it, and stores the result as ShellConfig.
     /// Called once during construction. Shell version is detected by running --version.
     /// </summary>
-    private void InitializeShellConfig()
+    /// <summary>
+    /// The daemon's shell configuration, resolved ONCE per process.
+    ///
+    /// <para>
+    /// Every input here is a property of the daemon's own environment — the user's login shell,
+    /// the PATH that shell exports, the locale — and not of any particular session. Resolving it
+    /// per session meant every new desktop on an already-running daemon paid for it again, and it
+    /// is not cheap: <c>GetLoginShellPath</c> spawns the login shell with <c>-lic</c>, so both
+    /// .profile AND .bashrc are sourced, and <c>GetShellVersion</c> spawns it a second time.
+    /// Measured on a live WSL daemon at <b>5756ms of a 8960ms session construction</b> — the
+    /// reason a second WSL desktop timed out while the server was already up and warm.
+    /// </para>
+    /// <para>
+    /// Lazy rather than eager so a daemon that never serves a session never pays it, and
+    /// <see cref="LazyThreadSafetyMode.ExecutionAndPublication"/> so two simultaneous first
+    /// sessions resolve it once between them rather than racing two pairs of shell spawns.
+    /// </para>
+    /// </summary>
+    private static readonly Lazy<ShellConfig> SharedShellConfig = new(() =>
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var loginShell = ShellResolver.GetDefaultShell();
         var extractedPath = ShellResolver.GetLoginShellPath();
         var locale = Environment.GetEnvironmentVariable("LANG");
         var shellVersion = ShellResolver.GetShellVersion(loginShell);
 
-        ShellConfig = new ShellConfig
+        ServerLog.Log($"shell config resolved in {sw.ElapsedMilliseconds}ms (once per daemon)");
+
+        return new ShellConfig
         {
             LoginShell = loginShell,
             ExtractedPath = extractedPath,
@@ -150,7 +171,9 @@ internal sealed class SessionManagerInstance : IDisposable
             Locale = locale,
             ShellVersion = shellVersion
         };
-    }
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private void InitializeShellConfig() => ShellConfig = SharedShellConfig.Value;
 
     /// <summary>
     /// Execute a command. After completion, CWD is refreshed from the runspace.
