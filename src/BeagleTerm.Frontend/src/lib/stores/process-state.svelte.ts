@@ -29,7 +29,12 @@ export function createProcessState(ctx: DesktopContext) {
         createPowerShellProcess(desktopId, result.sessionManagerId, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
-        notificationStore.showToast('Connection failed', err.message, 'error');
+        notificationStore.showToast('Connection failed', err.message, 'error',
+          // Decide: the connection the user asked for did not happen, and whether to
+          // retry, pick another host or carry on is their call — so it does not fade.
+          // Grouped because starting up against several unreachable hosts is one
+          // problem, not one per host.
+          { demand: 'Decide', groupKey: 'connection:failed' });
       });
       return;
     }
@@ -95,7 +100,12 @@ export function createProcessState(ctx: DesktopContext) {
       send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
     }).catch((err: Error) => {
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${err.message}` }));
-      notificationStore.showToast('Connection failed', err.message, 'error');
+      notificationStore.showToast('Connection failed', err.message, 'error',
+          // Decide: the connection the user asked for did not happen, and whether to
+          // retry, pick another host or carry on is their call — so it does not fade.
+          // Grouped because starting up against several unreachable hosts is one
+          // problem, not one per host.
+          { demand: 'Decide', groupKey: 'connection:failed' });
     });
   }
 
@@ -120,7 +130,12 @@ export function createProcessState(ctx: DesktopContext) {
         createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed (PTY):', err.message);
-        notificationStore.showToast('Connection failed', err.message, 'error');
+        notificationStore.showToast('Connection failed', err.message, 'error',
+          // Decide: the connection the user asked for did not happen, and whether to
+          // retry, pick another host or carry on is their call — so it does not fade.
+          // Grouped because starting up against several unreachable hosts is one
+          // problem, not one per host.
+          { demand: 'Decide', groupKey: 'connection:failed' });
       });
       return '';
     }

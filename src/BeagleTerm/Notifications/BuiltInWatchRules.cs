@@ -62,7 +62,11 @@ public static class BuiltInWatchRules
                 Severity = NotificationSeverity.Info,
                 TitleTemplate = "HMR Update",
                 MessageTemplate = "Hot module replacement: {file}",
-                AutoDismissAfter = TimeSpan.FromSeconds(3)
+                AutoDismissAfter = TimeSpan.FromSeconds(3),
+                // Ambient: this fires every time a file is saved. It is the dev server working,
+                // not an event anyone needs told about, and as a toast it was pure churn — it
+                // took over the screen during exactly the editing loop it was reporting on.
+                Demand = NotificationDemand.Ambient
             }
         ]
     };
@@ -249,6 +253,10 @@ public static class BuiltInWatchRules
                 Severity = NotificationSeverity.InputRequired,
                 TitleTemplate = "Input Required",
                 MessageTemplate = "A process is waiting for input",
+                // Blocked: the process has stopped and will not move until the user types. This
+                // belongs on the attention path — a flashing tab that persists — rather than in
+                // a toast that fades while the process sits there waiting.
+                Demand = NotificationDemand.Blocked,
                 PayloadParser = m => new StdinRequestPayload("unknown", m.Groups[1].Value)
             }
         ]

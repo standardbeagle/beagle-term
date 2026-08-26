@@ -1,5 +1,7 @@
 import { on, send } from '$lib/stores/messages';
-import type { FrontendNotification, NotificationNewPayload, NotificationListPayload } from '$lib/types';
+import type {
+  FrontendNotification, NotificationNewPayload, NotificationListPayload, NotificationDemand
+} from '$lib/types';
 
 const MAX_NOTIFICATIONS = 200;
 const MAX_TOASTS = 3;
@@ -196,7 +198,20 @@ class NotificationStore {
    * Show a frontend-generated toast notification (not from backend).
    * Useful for connection state changes and session reconciliation.
    */
-  showToast(title: string, message: string, severity: FrontendNotification['severity'] = 'info') {
+  /**
+   * @param opts.demand What this asks of the user — see NotificationDemand. Defaults to
+   * `Outcome`: visible and collapsible, never blocking. Callers reporting STATE should pass
+   * `Ambient`, and callers reporting a failure the user must resolve should pass `Decide`.
+   * @param opts.groupKey Collapses a burst into one entry with a count. Set it whenever a
+   * single user action can produce several of these — a startup that reconnects six hosts is
+   * one event to the user, however many it is to us.
+   */
+  showToast(
+    title: string,
+    message: string,
+    severity: FrontendNotification['severity'] = 'info',
+    opts: { demand?: NotificationDemand; groupKey?: string } = {}
+  ) {
     const notification: FrontendNotification = {
       id: crypto.randomUUID(),
       sourceId: 'frontend',
@@ -205,7 +220,9 @@ class NotificationStore {
       title,
       message,
       timestamp: new Date().toISOString(),
-      read: false
+      read: false,
+      demand: opts.demand ?? 'Outcome',
+      groupKey: opts.groupKey
     };
     this.notifications = [notification, ...this.notifications].slice(0, MAX_NOTIFICATIONS);
     this.addToast(notification);

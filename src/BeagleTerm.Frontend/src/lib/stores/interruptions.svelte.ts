@@ -86,7 +86,11 @@ function createInterruptionStore() {
       notificationStore.showToast(
         'Sessions interrupted',
         describeInterruption(entry),
-        'warning'
+        'warning',
+        // Decide: the panes are dead and only the user can say whether that work should be
+        // restarted. A five-second toast for it was how an interruption went unnoticed until
+        // someone typed into a terminal that no longer existed.
+        { demand: 'Decide', groupKey: 'sessions:interrupted' }
       );
     },
 

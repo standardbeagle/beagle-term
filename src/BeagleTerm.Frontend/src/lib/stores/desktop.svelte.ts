@@ -907,7 +907,14 @@ function createDesktopStore() {
     unsubs.push(
       on<{ desktopId: string; name: string; args?: string }>('slash:unknown', (payload) => {
         const argsPart = payload.args ? ` ${payload.args}` : '';
-        notificationStore.showToast('Unknown command', `/${payload.name}${argsPart} — no handler registered`, 'warning');
+        // Outcome, not Decide: the user typed something that did nothing, and the fix is to
+        // type something else. Nothing is waiting on them.
+        notificationStore.showToast(
+          'Unknown command',
+          `/${payload.name}${argsPart} — no handler registered`,
+          'warning',
+          { demand: 'Outcome' }
+        );
       })
     );
 
@@ -1093,14 +1100,30 @@ function createDesktopStore() {
           ? connectionKey.split('@')[1]?.split(':')[0] ?? connectionKey
           : connectionKey;
 
+        // Grouped across hosts, not per host. Starting the app and having it reconnect to six
+        // machines is ONE event to the user however many it is to us \u2014 ungrouped, it buried
+        // whatever they had actually done under six announcements.
         if (alive.length > 0) {
           const plural = alive.length === 1 ? 'session' : 'sessions';
-          notificationStore.showToast('Reconnected', `Reconnected to ${hostname} \u2014 ${alive.length} ${plural} restored`, 'success');
+          notificationStore.showToast(
+            'Reconnected',
+            `Reconnected to ${hostname} \u2014 ${alive.length} ${plural} restored`,
+            'success',
+            { demand: 'Outcome', groupKey: 'reconnect:restored' }
+          );
         }
         const lostAndExited = lost.length + exited.length;
         if (lostAndExited > 0) {
           const plural = lostAndExited === 1 ? 'session' : 'sessions';
-          notificationStore.showToast('Session lost', `${lostAndExited} ${plural} lost on ${hostname}`, 'warning');
+          // A lost session is not merely news: the user has to decide whether to restart that
+          // work or let it go, so it stays until they say otherwise. Grouped separately from
+          // the successes \u2014 mixing them would let a count of restorations hide a loss.
+          notificationStore.showToast(
+            'Session lost',
+            `${lostAndExited} ${plural} lost on ${hostname}`,
+            'warning',
+            { demand: 'Decide', groupKey: 'reconnect:lost' }
+          );
         }
       })
     );

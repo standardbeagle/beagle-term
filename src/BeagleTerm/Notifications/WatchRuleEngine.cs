@@ -15,6 +15,15 @@ public sealed record WatchPattern
     public TimeSpan? AutoDismissAfter { get; init; }
 
     /// <summary>
+    /// What a match asks of the user. Defaults to <see cref="NotificationDemand.Outcome"/> —
+    /// the result of something they ran, worth a line. Patterns that fire on CHURN rather than
+    /// on an event (an HMR update every time a file is saved) should say
+    /// <see cref="NotificationDemand.Ambient"/> so they stop interrupting, and a pattern that
+    /// detects a program waiting for input is <see cref="NotificationDemand.Blocked"/>.
+    /// </summary>
+    public NotificationDemand Demand { get; init; } = NotificationDemand.Outcome;
+
+    /// <summary>
     /// Optional function that extracts structured payload from regex match.
     /// </summary>
     public Func<Match, NotificationPayload?>? PayloadParser { get; init; }
@@ -140,7 +149,12 @@ public sealed class WatchRuleEngine
                     Message = message,
                     Payload = payload,
                     TriggeredByRuleId = rule.Id,
-                    AutoDismissAfter = pattern.AutoDismissAfter
+                    AutoDismissAfter = pattern.AutoDismissAfter,
+                    Demand = pattern.Demand,
+                    // One rule firing repeatedly against one source is one situation, not N
+                    // events: a dev server restarting five times should read "×5", not scroll
+                    // the previous four off the screen.
+                    GroupKey = $"watch:{rule.Id}:{sourceId}"
                 };
 
                 NotificationProduced?.Invoke(notification);
