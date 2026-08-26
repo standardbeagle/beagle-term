@@ -164,14 +164,28 @@ public static class ServerDeployment
         // A redeploy replaces the binary the running daemon was started from, so the daemon has
         // to come back on the new one. Deploying without restarting is the failure that looks
         // like a successful upgrade: new files on disk, old code still serving.
-        return new DeploymentDecision(needsDeploy, !socketRunning || needsDeploy);
+        return new DeploymentDecision(
+            needsDeploy,
+            !socketRunning || needsDeploy,
+            // The destructive case, called out separately because it is the only one that costs
+            // the user something they cannot get back. Everything the daemon holds is in its
+            // memory — live PTY sessions, running agent chats — and restarting it ends all of
+            // them. A daemon that is merely DOWN can be replaced freely; one that is SERVING
+            // cannot, and the difference is not visible from the payload hash alone.
+            ReplacesRunningServer: needsDeploy && socketRunning);
     }
 }
 
 /// <summary>Outcome of <see cref="ServerDeployment.Evaluate"/>.</summary>
 /// <param name="NeedsDeploy">Upload and extract the payload.</param>
 /// <param name="NeedsDaemonStart">Start the daemon (it is down, or the payload just changed).</param>
-public readonly record struct DeploymentDecision(bool NeedsDeploy, bool NeedsDaemonStart)
+/// <param name="ReplacesRunningServer">
+/// The deploy will restart a daemon that is currently serving, ending everything it holds:
+/// live PTY sessions and running agent chats exist only in that process's memory. Callers must
+/// get the user's agreement before proceeding — this is the one outcome that destroys work.
+/// </param>
+public readonly record struct DeploymentDecision(
+    bool NeedsDeploy, bool NeedsDaemonStart, bool ReplacesRunningServer = false)
 {
     /// <summary>True when the connect can attach to what is already running, doing nothing else.</summary>
     public bool IsNoOp => !NeedsDeploy && !NeedsDaemonStart;

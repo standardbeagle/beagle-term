@@ -377,6 +377,29 @@ internal sealed class WslConnection : RemoteConnectionBase
             return; // 1 call total
         }
 
+        // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
+        // session and agent chat it holds, so the user decides — not the version comparison.
+        if (decision.ReplacesRunningServer)
+        {
+            var approved = await ReplacementConfirmer
+                .ConfirmReplaceAsync(
+                    ConnectionKey,
+                    new Utilities.ServerReplacementContext(localHash, remoteHash),
+                    ct)
+                .ConfigureAwait(false);
+
+            if (!approved)
+            {
+                // Declining is not a failed connect. The daemon is up and its sessions are
+                // intact, so attach to what is already there and carry on against the older
+                // build — which is precisely what the user chose by keeping it.
+                DiagnosticLog.Log("WSL deploy declined by user — attaching to the running daemon");
+                progress?.Report(new ConnectionProgress("wsl:deploy",
+                    "Keeping the running session server"));
+                return;
+            }
+        }
+
         // Find or create tar for deployment
         string? tarPath = null;
         if (needsDeploy)

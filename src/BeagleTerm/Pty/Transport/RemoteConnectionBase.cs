@@ -49,6 +49,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>Display identifier for the connection (e.g. "user@host", "WSL:Ubuntu").</summary>
     public abstract string Host { get; }
 
+    /// <summary>
+    /// Asked before a connect restarts a session server that is currently SERVING, ending the
+    /// PTY sessions and agent chats it holds. Defaults to allowing it, which is what a headless
+    /// caller (tests, E2E) wants and what the code did before the question existed; the GUI
+    /// replaces this with one that actually asks the user.
+    /// </summary>
+    public Utilities.IServerReplacementConfirmer ReplacementConfirmer { get; set; }
+        = Utilities.AllowServerReplacement.Instance;
+
+    /// <summary>Stable identity for this connection, used when asking about replacement.</summary>
+    public virtual string ConnectionKey => Host;
+
     /// <summary>Fired when a notification arrives from the session server.</summary>
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
 
