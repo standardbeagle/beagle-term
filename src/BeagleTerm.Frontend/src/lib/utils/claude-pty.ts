@@ -44,20 +44,16 @@ export function buildClaudeSpawnArgs(userArgs: readonly string[] = []): string[]
 }
 
 /**
- * Line terminator for input written to the CLI.
+ * Line terminator BETWEEN records — appended after each serialized object, never inside one.
+ * Newlines within a message's own text are escaped by JSON.stringify and are unaffected.
  *
- * A bare newline, because the CLI is spawned on PIPES, not a PTY (see PipeProcessConnection):
- * there is no line discipline in the way, so "
-" terminates the line exactly as the
- * newline-delimited JSON protocol specifies.
+ * A bare LF, which is what JSON Lines specifies: "Line Terminator is '\n'". CRLF is allowed by
+ * that spec only because JSON ignores whitespace around a value, not because it is a terminator.
  *
- * This was "
-" while the CLI ran under a PTY, whose discipline completes a line on carriage
- * return — a bare "
-" left the message sitting unterminated in the driver, so it was never
- * delivered and the chat waited forever. On a pipe that reasoning inverts: CR is not a
- * terminator, it is a stray byte on the end of every JSON line, tolerated only because parsers
- * skip trailing whitespace.
+ * This was CRLF while the CLI ran under a PTY, whose line discipline completes a line on
+ * carriage return — a bare LF left the message sitting unterminated in the driver, so it was
+ * never delivered and the chat waited forever. On a pipe (see PipeProcessConnection) there is no
+ * discipline in the way, and the CR becomes a stray byte on the end of every record.
  */
 export const CLAUDE_INPUT_EOL = '\n';
 
