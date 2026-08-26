@@ -67,22 +67,30 @@ class NotificationStore {
   }
 
   /**
-   * Whether this notification interrupts at all.
-   *
-   * Ambient is state, not an event: it belongs in the drawer or sidebar that already shows that
-   * state, and it was the bulk of the noise — every listener appearing produced a toast that
-   * shoved an earlier one off screen. Blocked does not toast either, for the opposite reason: it
-   * goes to the attention path (tab flash, taskbar, tray), which does not auto-dismiss.
+   * Routes a Blocked notification to the attention path (tab flash, taskbar, tray), returning
+   * true when it found a desktop to light up. Registered from App.svelte rather than imported:
+   * resolving a sourceId to a desktop needs the desktop store, and the desktop store already
+   * imports this one.
    */
-  private shouldToast(notification: FrontendNotification): boolean {
-    const demand = notification.demand ?? 'Outcome';
-    if (demand === 'Ambient') return false;
-    if (demand === 'Blocked') return false;
-    return true;
+  private blockedRouter: ((n: FrontendNotification) => boolean) | null = null;
+
+  setBlockedRouter(fn: ((n: FrontendNotification) => boolean) | null) {
+    this.blockedRouter = fn;
   }
 
   private addToast(notification: FrontendNotification) {
-    if (!this.shouldToast(notification)) return;
+    const demand = notification.demand ?? 'Outcome';
+
+    // Ambient is state, not an event: it belongs in the drawer or sidebar that already shows
+    // that state, and it was the bulk of the noise — every listener appearing produced a toast
+    // that shoved an earlier one off screen.
+    if (demand === 'Ambient') return;
+
+    // Blocked belongs on the attention path, which does not fade — a toast that dismisses
+    // itself while the process sits there waiting is how a stdin prompt goes unnoticed. But if
+    // no desktop claims the source (or nothing registered a router), it falls THROUGH to a
+    // toast that never auto-dismisses: blocked work must never be silent.
+    if (demand === 'Blocked' && this.blockedRouter?.(notification)) return;
 
     // Collapse into an open group rather than adding a second toast. The count is what makes a
     // burst readable: "3 ports forwarded" instead of three toasts racing each other.
@@ -130,8 +138,11 @@ class NotificationStore {
   /** Arms the auto-dismiss timer, returning its handle. */
   private armDismiss(notification: FrontendNotification, toastId: string) {
     // A decision is never dismissed out from under the user: it stays until acted on or
-    // explicitly dismissed. Everything else fades.
-    if ((notification.demand ?? 'Outcome') === 'Decide') {
+    // explicitly dismissed. Likewise a Blocked notification that could not reach the attention
+    // path — the fallback toast is the only thing saying a process is stuck. Everything else
+    // fades.
+    const demand = notification.demand ?? 'Outcome';
+    if (demand === 'Decide' || demand === 'Blocked') {
       return setTimeout(() => {}, 0);
     }
 
@@ -231,6 +242,7 @@ class NotificationStore {
   destroy() {
     this._unsubs.forEach((u) => u());
     this._unsubs = [];
+    this.blockedRouter = null;
     this.toasts.forEach((t) => clearTimeout(t.timeoutId));
     this._initialized = false;
   }

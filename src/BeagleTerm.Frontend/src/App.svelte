@@ -239,6 +239,21 @@
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
     ptyStore.initialize();
+    // Blocked notifications (a process waiting on stdin) go to the attention path — the tab
+    // flash and OS signal that persist until the user looks — not to a toast that fades while
+    // the process sits there waiting. Registered here because routing needs the desktop and
+    // attention stores, and the notification store cannot import the desktop store (which
+    // already imports it back). Returning false means "no desktop claims this source", and the
+    // store then falls back to a toast that never auto-dismisses.
+    notificationStore.setBlockedRouter((n) => {
+      const desktopId = desktopStore.findDesktopForNotificationSource(n.sourceId);
+      if (!desktopId) return false;
+      attentionStore.request(desktopId, `notification:${n.groupKey ?? n.sourceId}`, n.title, {
+        visible: desktopId === desktopStore.activeDesktopId,
+        desktopName: desktopStore.desktops.find((d) => d.id === desktopId)?.name
+      });
+      return true;
+    });
     notificationStore.initialize();
     connectionStore.initialize();
     sessionStore.initialize();

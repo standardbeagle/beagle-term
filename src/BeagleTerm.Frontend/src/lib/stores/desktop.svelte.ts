@@ -236,6 +236,15 @@ function createDesktopStore() {
     return undefined;
   }
 
+  /**
+   * Resolves the desktop that owns a notification's source. Watch-rule sourceIds arrive from
+   * two id-spaces — a PTY sessionId or a background process id — so both are checked here
+   * rather than making the caller guess which space the id came from.
+   */
+  function findDesktopForNotificationSource(sourceId: string): string | undefined {
+    return findProcessBySessionId(sourceId)?.desktopId ?? findDesktopIdByProcessId(sourceId);
+  }
+
   // --- Build shared context for sub-stores ---
 
   const ctx: DesktopContext = {
@@ -1353,7 +1362,8 @@ function createDesktopStore() {
     hasDesktopError: core.hasDesktopError,
     getDesktopSourceKind: core.getDesktopSourceKind,
     getDesktopUnreadCount: core.getDesktopUnreadCount,
-    renameProcess: proc.renameProcess
+    renameProcess: proc.renameProcess,
+    findDesktopForNotificationSource
   };
 }
 

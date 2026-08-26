@@ -32,6 +32,7 @@ describe('notification toasts', () => {
     vi.useFakeTimers();
     notificationStore.initialize();
     notificationStore.dismissAll();
+    notificationStore.setBlockedRouter(null);
     sent.length = 0;
   });
 
@@ -72,10 +73,27 @@ describe('notification toasts', () => {
     expect(notificationStore.notifications.length).toBeGreaterThanOrEqual(5);
   });
 
-  it('never toasts blocked work — that goes to the attention path', () => {
-    arrive({ demand: 'Blocked', severity: 'inputRequired' });
+  it('routes blocked work to the attention path instead of toasting', () => {
+    const routed: string[] = [];
+    notificationStore.setBlockedRouter((n) => { routed.push(n.title); return true; });
+
+    arrive({ demand: 'Blocked', severity: 'inputRequired', title: 'Input Required' });
 
     expect(notificationStore.toasts).toHaveLength(0);
+    expect(routed).toEqual(['Input Required']);
+  });
+
+  it('falls back to a persistent toast when blocked work has nowhere to go', () => {
+    // The router cannot resolve a desktop for the source (or none is registered). Silence
+    // would be worse than the fading toast this feature replaced, so it toasts — and stays.
+    notificationStore.setBlockedRouter(() => false);
+
+    arrive({ demand: 'Blocked', severity: 'inputRequired' });
+    expect(notificationStore.toasts).toHaveLength(1);
+
+    vi.advanceTimersByTime(10 * 60_000);
+
+    expect(notificationStore.toasts).toHaveLength(1);
   });
 
   it('counts overflow instead of silently evicting unshown toasts', () => {
