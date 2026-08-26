@@ -84,8 +84,20 @@
     if (!isSameChoice(choice.value, value)) onselect(choice.value);
   }
 
+  /**
+   * True while the keyboard is driving the highlight.
+   *
+   * Scrolling moves rows UNDER a stationary mouse pointer, and every row that passes beneath it
+   * fires mouseenter — so arrowing far enough to scroll had the hover handler snatch the
+   * highlight back and drop it on whatever slid under the cursor. That is a second, independent
+   * cause of the highlight jumping, on top of the re-derivation one handled below. Hover wins
+   * again only once the mouse genuinely moves.
+   */
+  let keyboardNav = $state(false);
+
   async function move(delta: number) {
     if (flat.length === 0) return;
+    keyboardNav = true;
     highlighted = (highlighted + delta + flat.length) % flat.length;
     // Record WHICH row, not just where it sat: the list is re-ranked as the query changes and
     // re-derived when the agent refreshes its options, and an index alone does not survive that.
@@ -184,7 +196,15 @@
   {/if}
 
   {#if open}
-    <div class="pms-list" bind:this={listEl} role="listbox">
+    <!-- A real pointer movement hands control back to the mouse; scroll-induced mouseenter
+         does not, because the pointer never moved. -->
+    <div
+      class="pms-list"
+      bind:this={listEl}
+      role="listbox"
+      tabindex="-1"
+      onmousemove={() => (keyboardNav = false)}
+    >
       {#if flat.length === 0}
         <div class="pms-empty">No match</div>
       {/if}
@@ -209,7 +229,7 @@
             role="option"
             aria-selected={isSameChoice(item.value, value)}
             data-highlighted={index === highlighted}
-            onmouseenter={() => (highlighted = index)}
+            onmouseenter={() => { if (!keyboardNav) highlighted = index; }}
             onmousedown={(e) => { e.preventDefault(); choose(item); }}
           >
             <span class="pms-item-model">{item.name ?? split(item.value).model}</span>
