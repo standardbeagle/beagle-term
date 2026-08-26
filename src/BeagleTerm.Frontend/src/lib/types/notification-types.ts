@@ -86,6 +86,12 @@ export type NotificationPayload =
   | { $type: 'buildResult'; success: boolean; tool?: string; duration?: string }
   | { $type: 'stdinRequest'; processId: string; promptText: string };
 
+/**
+ * What a notification asks of the user — see NotificationDemand on the backend. Severity says
+ * how bad it is; this says what to do about it, and only this decides how loudly it arrives.
+ */
+export type NotificationDemand = 'Ambient' | 'Outcome' | 'Decide' | 'Blocked';
+
 export interface FrontendNotification {
   id: string;
   sourceId: string;
@@ -98,6 +104,11 @@ export interface FrontendNotification {
   triggeredByRuleId?: string;
   autoDismissAfter?: string; // TimeSpan serialized as string
   read?: boolean;
+  demand?: NotificationDemand;
+  /** Notifications sharing this collapse into one entry with a count. Assigned by the producer. */
+  groupKey?: string;
+  /** How many events this entry stands for, once collapsed. */
+  groupCount?: number;
 }
 
 export interface NotificationNewPayload extends FrontendNotification {}

@@ -6,15 +6,30 @@ const MAX_TOASTS = 3;
 const DEFAULT_DISMISS_MS = 5000;
 const ERROR_DISMISS_MS = 10000;
 
+/**
+ * How long a group stays open for new members to join it.
+ *
+ * Long enough to swallow a burst that is really one event — fifteen port forwards, six startup
+ * reconnects — and short enough that two things the user actually did separately stay separate.
+ */
+const GROUP_WINDOW_MS = 2500;
+
 export interface Toast {
   id: string;
   notification: FrontendNotification;
   timeoutId: ReturnType<typeof setTimeout>;
+  /** When this toast (or its group) opened — the anchor for the grouping window. */
+  openedAt: number;
 }
 
 class NotificationStore {
   notifications = $state<FrontendNotification[]>([]);
   toasts = $state<Toast[]>([]);
+  /**
+   * Events that arrived while the visible slots were full. Surfaced as "+N more" so a burst
+   * says how much it is hiding instead of pretending it was three events.
+   */
+  overflowCount = $state(0);
   unreadCount = $derived(this.notifications.filter((n) => !n.read).length);
   errorCount = $derived(this.notifications.filter((n) => n.severity === 'error').length);
   hasInputRequests = $derived(this.notifications.some((n) => n.severity === 'inputRequired'));
@@ -49,7 +64,75 @@ class NotificationStore {
     send('notification:list', {});
   }
 
+  /**
+   * Whether this notification interrupts at all.
+   *
+   * Ambient is state, not an event: it belongs in the drawer or sidebar that already shows that
+   * state, and it was the bulk of the noise — every listener appearing produced a toast that
+   * shoved an earlier one off screen. Blocked does not toast either, for the opposite reason: it
+   * goes to the attention path (tab flash, taskbar, tray), which does not auto-dismiss.
+   */
+  private shouldToast(notification: FrontendNotification): boolean {
+    const demand = notification.demand ?? 'Outcome';
+    if (demand === 'Ambient') return false;
+    if (demand === 'Blocked') return false;
+    return true;
+  }
+
   private addToast(notification: FrontendNotification) {
+    if (!this.shouldToast(notification)) return;
+
+    // Collapse into an open group rather than adding a second toast. The count is what makes a
+    // burst readable: "3 ports forwarded" instead of three toasts racing each other.
+    const key = notification.groupKey;
+    if (key) {
+      const open = this.toasts.find(
+        (t) => t.notification.groupKey === key && Date.now() - t.openedAt < GROUP_WINDOW_MS
+      );
+      if (open) {
+        clearTimeout(open.timeoutId);
+        const merged: FrontendNotification = {
+          ...notification,
+          groupCount: (open.notification.groupCount ?? 1) + 1
+        };
+        this.toasts = this.toasts.map((t) =>
+          t.id === open.id
+            ? { ...t, notification: merged, timeoutId: this.armDismiss(merged, open.id) }
+            : t
+        );
+        return;
+      }
+    }
+
+    const timeoutId = this.armDismiss(notification, notification.id);
+
+    const toast: Toast = {
+      id: notification.id,
+      notification,
+      timeoutId,
+      openedAt: Date.now()
+    };
+
+    // Overflow COLLAPSES rather than evicting. Prepending and slicing to MAX_TOASTS dropped
+    // toasts 4..n before their timer ever ran, so a burst of fifteen showed a flicker and left
+    // the last three — the earlier ones were never readable at all. Keeping the oldest visible
+    // and counting the rest is the honest version.
+    const next = [toast, ...this.toasts];
+    if (next.length > MAX_TOASTS) {
+      for (const dropped of next.slice(MAX_TOASTS)) clearTimeout(dropped.timeoutId);
+      this.overflowCount += next.length - MAX_TOASTS;
+    }
+    this.toasts = next.slice(0, MAX_TOASTS);
+  }
+
+  /** Arms the auto-dismiss timer, returning its handle. */
+  private armDismiss(notification: FrontendNotification, toastId: string) {
+    // A decision is never dismissed out from under the user: it stays until acted on or
+    // explicitly dismissed. Everything else fades.
+    if ((notification.demand ?? 'Outcome') === 'Decide') {
+      return setTimeout(() => {}, 0);
+    }
+
     // Determine auto-dismiss duration
     let dismissMs = DEFAULT_DISMISS_MS;
     if (notification.severity === 'error' || notification.severity === 'inputRequired') {
@@ -65,24 +148,7 @@ class NotificationStore {
       }
     }
 
-    const timeoutId = setTimeout(() => {
-      this.dismissToast(notification.id);
-    }, dismissMs);
-
-    const toast: Toast = {
-      id: notification.id,
-      notification,
-      timeoutId
-    };
-
-    // Add to front, keep only MAX_TOASTS
-    this.toasts = [toast, ...this.toasts].slice(0, MAX_TOASTS);
-
-    // Clear any excess toast timeouts
-    if (this.toasts.length > MAX_TOASTS) {
-      const removed = this.toasts.slice(MAX_TOASTS);
-      removed.forEach((t) => clearTimeout(t.timeoutId));
-    }
+    return setTimeout(() => this.dismissToast(toastId), dismissMs);
   }
 
   dismiss(id: string) {
@@ -95,6 +161,7 @@ class NotificationStore {
     this.notifications = [];
     this.toasts.forEach((t) => clearTimeout(t.timeoutId));
     this.toasts = [];
+    this.overflowCount = 0;
     send('notification:dismissAll', {});
   }
 
