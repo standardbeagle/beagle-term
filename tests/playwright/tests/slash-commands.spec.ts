@@ -13,7 +13,6 @@ import {
   chatHeader,
   chatMessages,
   chatCloseBtn,
-  ptyLayer,
   xtermContainer,
   ptyHeader,
   focusXterm,
@@ -187,10 +186,11 @@ test.describe('/edit command', () => {
     await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
     await expect(editorHeader(page)).toContainText('test-brand-new-file.txt');
 
-    // Editor should be ready (either empty or show an error for non-existent)
-    const editorVisible = await cmEditor(page).isVisible().catch(() => false);
-    const errorVisible = await page.locator('.editor-error').isVisible().catch(() => false);
-    expect(editorVisible || errorVisible).toBe(true);
+    // Editor should be ready (either empty or show an error for non-existent). A retrying
+    // assertion, not an instant snapshot: CodeMirror initializes after the file:read reply,
+    // and reading the two flags in the same tick the overlay appeared raced that reply.
+    await expect(cmEditor(page).or(page.locator('.editor-error')).first())
+      .toBeVisible({ timeout: 10_000 });
   });
 
   test.afterEach(async ({ localPage: page }) => {
@@ -306,24 +306,29 @@ test.describe('/claude command', () => {
 });
 
 test.describe('/x PTY from local session', () => {
-  test('/x pwsh opens PTY and exit returns to shell', async ({ localPage: page }) => {
+  // These used to assert a `.pty-layer` fullscreen overlay — a selector that has been dead
+  // since "Move PTY execution inline and simplify overlay system" (45f8c25, 2026-03). Serial
+  // mode meant earlier failures usually halted the file before reaching them, so the rot went
+  // unnoticed: the same faked-green shape as the old `.claude-chat` selector. A PTY now starts
+  // INLINE, in an execution block, by design (.claude/rules/uniform-pty-behavior.md).
+  test('/x pwsh opens an inline PTY and exit returns to the shell', async ({ localPage: page }) => {
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
 
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
-    await expect(textarea(page)).toBeHidden({ timeout: 5_000 });
+    // Inline, not modal: the command input stays present alongside the terminal.
+    await expect(textarea(page)).toBeVisible();
 
-    // Focus the xterm textarea directly (ConPTY can be slow to accept input)
+    // Wait for the shell prompt before typing (ConPTY can be slow to accept input).
     await focusXterm(page);
     await page.waitForTimeout(500);
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 30_000 });
-    await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
-    await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
+    // The exited terminal stays in the transcript (shrunk), and the shell input is usable.
+    await expect(textarea(page)).toBeEnabled({ timeout: 30_000 });
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
   });
 
   test('PTY preserves shell history after exit', async ({ localPage: page }) => {
@@ -338,11 +343,12 @@ test.describe('/x PTY from local session', () => {
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     await focusXterm(page);
+    await page.waitForTimeout(500);
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
-    await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
+    await expect(textarea(page)).toBeEnabled({ timeout: 30_000 });
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 15_000 });
 
     // Previous output should still be visible
     await expect(page.locator('.output-block').first()).toContainText('before-pty-session');
