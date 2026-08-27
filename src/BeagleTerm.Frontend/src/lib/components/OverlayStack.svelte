@@ -330,6 +330,7 @@
       model={overlay.copilot.init?.model as string | undefined}
       sessionManagerId={overlay.copilot.init?.sessionManagerId as string | undefined}
       {desktopId}
+      attachSessionId={overlay.copilot.init?.attachSessionId as string | undefined}
       onClose={() => overlay.copilot.close()}
       onBackground={() => overlay.copilot.background(() => overlay.terminalRef?.focusInput())}
       onInsertCommand={onCopilotInsertCommand}

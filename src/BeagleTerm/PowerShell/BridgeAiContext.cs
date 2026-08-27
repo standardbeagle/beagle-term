@@ -133,6 +133,38 @@ internal sealed class BridgeAiContext
                 $"Remote copilot.kill failed: {response.Error!.Message} (code {response.Error.Code})");
     }
 
+    /// <summary>
+    /// Every Copilot session the host currently holds. The list half of the tmux contract:
+    /// after a reload the GUI has forgotten what it started, and the host has not.
+    /// </summary>
+    public async Task<JsonElement?> ListCopilotSessionsAsync(CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.list", new { }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.list failed: {response.Error!.Message} (code {response.Error.Code})");
+
+        return response.Result;
+    }
+
+    /// <summary>
+    /// Reclaims a surviving Copilot session. The host answers, then streams the notifications
+    /// the session produced while detached — beginning with a fresh <c>copilot.created</c> bound
+    /// to <paramref name="correlationId"/>, so the caller binds before the backlog arrives.
+    /// </summary>
+    public async Task AttachCopilotSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default)
+    {
+        var bridge = await _getBridge(ct);
+        var response = await bridge.SendRequestAsync("copilot.attach", new { sessionId, correlationId }, ct);
+
+        if (response.IsError)
+            throw new InvalidOperationException(
+                $"Remote copilot.attach failed: {response.Error!.Message} (code {response.Error.Code})");
+    }
+
     public async Task<JsonElement?> ListCopilotModelsAsync(CancellationToken ct = default)
     {
         var bridge = await _getBridge(ct);

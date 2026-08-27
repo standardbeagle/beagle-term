@@ -42,7 +42,7 @@ const inlinePtyCorrelations = new Set<string>();
  * Map that effect had nothing to re-run on, and the chats stayed queued forever while the panel
  * never reappeared. In-place `set`/`delete` on a $state Map would have the same problem.
  */
-let pendingAgentRestores = $state<Map<string, PendingAgentRestore>>(new Map());
+let pendingAgentRestores = $state<Map<string, PendingAgentRestore[]>>(new Map());
 
 function createDesktopStore() {
   let desktops = $state<Desktop[]>([]);
@@ -290,18 +290,19 @@ function createDesktopStore() {
     setExecutionProcess: (execId, procId) => { executionToProcess.set(execId, procId); },
     deleteExecutionProcess: (id) => { executionToProcess.delete(id); },
     setPendingAgentRestore: (desktopId, restore) => {
-      pendingAgentRestores = new Map(pendingAgentRestores).set(desktopId, restore);
+      const existing = pendingAgentRestores.get(desktopId) ?? [];
+      pendingAgentRestores = new Map(pendingAgentRestores).set(desktopId, [...existing, restore]);
     },
-    takePendingAgentRestore: (desktopId) => {
+    takePendingAgentRestores: (desktopId) => {
       // The `get` is what subscribes the OverlayManager's effect to this map, so a restore that
-      // arrives later still wakes it. The write clears the entry, so the chat reopens once.
-      const restore = pendingAgentRestores.get(desktopId);
-      if (restore) {
+      // arrives later still wakes it. The write clears the entry, so each chat reopens once.
+      const restores = pendingAgentRestores.get(desktopId);
+      if (restores) {
         const next = new Map(pendingAgentRestores);
         next.delete(desktopId);
         pendingAgentRestores = next;
       }
-      return restore;
+      return restores ?? [];
     },
     registerInlinePtyCorrelation: (id) => { inlinePtyCorrelations.add(id); },
     consumeInlinePtyCorrelation: (id) => {
@@ -582,8 +583,23 @@ function createDesktopStore() {
   ) {
     if (!recorded || recorded.length === 0) return;
 
-    const acp = recorded.filter((r) => (r.kind ?? 'acp') === 'acp');
-    if (acp.length === 0) return;
+    // One verification per surface, because each surface has its own journal on the host and its
+    // own list/attach pair — acp:list answers nothing about a Copilot session. Both follow the
+    // same contract (list, verify, queue the newest), so the mechanism is shared and only the
+    // message names differ.
+    queueKindRestores(desktopId, recorded.filter((r) => (r.kind ?? 'acp') === 'acp'),
+      sessionManagerId, 'acp');
+    queueKindRestores(desktopId, recorded.filter((r) => r.kind === 'copilot'),
+      sessionManagerId, 'copilot');
+  }
+
+  function queueKindRestores(
+    desktopId: string,
+    records: RecordedAgentSession[],
+    sessionManagerId: string,
+    kind: 'acp' | 'copilot'
+  ) {
+    if (records.length === 0) return;
 
     let settled = false;
     // A timeout means we could not VERIFY, not that the agents are dead. Give up silently and
@@ -594,7 +610,7 @@ function createDesktopStore() {
     const unsub = on<{
       sessionManagerId: string | null;
       sessions: Array<{ sessionId: string; exited?: boolean }> | null;
-    }>('acp:sessions', (payload) => {
+    }>(`${kind}:sessions`, (payload) => {
       if (payload.sessionManagerId !== sessionManagerId) return;
       finish(payload.sessions ?? []);
     });
@@ -610,19 +626,19 @@ function createDesktopStore() {
 
       // Records whose agent is gone are dropped now rather than reopened as a chat that can
       // never connect — otherwise a dead record reattaches, fails, and comes back every reload.
-      const live = acp.filter((r) => {
+      const live = records.filter((r) => {
         if (alive.has(r.sessionId)) return true;
         forgetAgentSession(r.sessionId);
         return false;
       });
       if (live.length === 0) return;
 
-      // The overlay holds one ACP chat per desktop, so only one can be restored. This picks the
-      // most recently CREATED (the backend orders these by created_at) — which is not necessarily
-      // the one the user was last talking to, if they went back to an older chat before
-      // reloading. Living with that for now: the server does track lastActivity in
+      // The overlay holds one chat of each kind per desktop, so only one can be restored. This
+      // picks the most recently CREATED (the backend orders these by created_at) — which is not
+      // necessarily the one the user was last talking to, if they went back to an older chat
+      // before reloading. Living with that for now: the server does track lastActivity in
       // AgentSessionJournal, so ordering on it is a matter of adding the field to the
-      // acp:sessions payload if this turns out to matter.
+      // list payload if this turns out to matter.
       //
       // The others stay recorded and keep running — they are NOT closed here, because ending an
       // agent is a decision only the user makes. They are also unreachable until one of them
@@ -630,13 +646,13 @@ function createDesktopStore() {
       const newest = live[live.length - 1];
       ctx.setPendingAgentRestore(desktopId, {
         sessionId: newest.sessionId,
-        kind: 'acp',
+        kind,
         command: newest.command || undefined,
         sessionManagerId
       });
     }
 
-    send('acp:list', { sessionManagerId });
+    send(`${kind}:list`, { sessionManagerId });
   }
 
   /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */
@@ -1357,7 +1373,7 @@ function createDesktopStore() {
     recordInlinePtySession,
     forgetInlinePtySession,
     forgetAgentSession,
-    takePendingAgentRestore: ctx.takePendingAgentRestore,
+    takePendingAgentRestores: ctx.takePendingAgentRestores,
     isDesktopExecuting: core.isDesktopExecuting,
     hasDesktopError: core.hasDesktopError,
     getDesktopSourceKind: core.getDesktopSourceKind,

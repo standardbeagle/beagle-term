@@ -703,6 +703,19 @@ public sealed class BridgeSessionContext : ISessionContext
         => _aiContext.KillCopilotSessionAsync(sessionId, ct);
 
     /// <summary>
+    /// Lists the Copilot sessions the remote host is still holding.
+    /// </summary>
+    public Task<JsonElement?> ListCopilotSessionsAsync(CancellationToken ct = default)
+        => _aiContext.ListCopilotSessionsAsync(ct);
+
+    /// <summary>
+    /// Reattaches to a Copilot session that outlived the GUI; the host replays what it missed.
+    /// </summary>
+    public Task AttachCopilotSessionAsync(
+        string sessionId, string? correlationId, CancellationToken ct = default)
+        => _aiContext.AttachCopilotSessionAsync(sessionId, correlationId, ct);
+
+    /// <summary>
     /// Lists available Copilot models on the remote host.
     /// </summary>
     public Task<JsonElement?> ListCopilotModelsAsync(CancellationToken ct = default)

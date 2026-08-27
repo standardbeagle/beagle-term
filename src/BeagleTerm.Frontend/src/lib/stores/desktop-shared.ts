@@ -176,10 +176,11 @@ export interface DesktopContext {
   //
   // A handoff rather than a direct call, because overlay state lives in the OverlayManager
   // (Svelte context) and this store has no access to it. Restore publishes; the manager takes.
-  // `take` clears the entry, so a chat is reopened once even though the manager's effect reruns
-  // whenever the desktop list changes.
+  // `take` clears the entries, so a chat is reopened once even though the manager's effect
+  // reruns whenever the desktop list changes. A LIST, because the surfaces are independent: a
+  // desktop holding both an ACP chat and a Copilot chat gets both back, one restore per kind.
   setPendingAgentRestore(desktopId: string, restore: PendingAgentRestore): void;
-  takePendingAgentRestore(desktopId: string): PendingAgentRestore | undefined;
+  takePendingAgentRestores(desktopId: string): PendingAgentRestore[];
 
   // Persistence
   persistDesktops(): void;

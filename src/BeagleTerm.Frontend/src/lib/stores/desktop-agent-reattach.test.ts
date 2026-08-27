@@ -122,12 +122,12 @@ describe('agent chat reattach on restore', () => {
       sessions: [{ sessionId: 'a-1', exited: false }]
     });
 
-    expect(desktopStore.takePendingAgentRestore('d1')).toEqual({
+    expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
       sessionId: 'a-1',
       kind: 'acp',
       command: 'opencode',
       sessionManagerId: 'sm-local'
-    });
+    }]);
   });
 
   it('takes a queued restore only once, so a rerendering overlay cannot reopen it twice', async () => {
@@ -135,8 +135,8 @@ describe('agent chat reattach on restore', () => {
     await settle();
     emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
 
-    expect(desktopStore.takePendingAgentRestore('d1')).toBeDefined();
-    expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(1);
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
   });
 
   it('forgets an agent that exited while the GUI was away, instead of reopening a dead chat', async () => {
@@ -149,7 +149,7 @@ describe('agent chat reattach on restore', () => {
     });
 
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'a-dead' });
-    expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
   });
 
   it('forgets an agent the host no longer knows about at all', async () => {
@@ -171,7 +171,7 @@ describe('agent chat reattach on restore', () => {
     });
 
     // Neither restored nor forgotten: this reply is about someone else's sessions.
-    expect(desktopStore.takePendingAgentRestore('d1')).toBeUndefined();
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
     expect(sent('desktop:forgetAttachment')).toHaveLength(0);
   });
 
@@ -180,5 +180,60 @@ describe('agent chat reattach on restore', () => {
     await settle();
 
     expect(sent('acp:list')).toHaveLength(0);
+    expect(sent('copilot:list')).toHaveLength(0);
+  });
+
+  it('verifies a recorded Copilot chat through the Copilot surface, not the ACP one', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'c-1', kind: 'copilot', command: 'gpt-4.1' }]);
+    await settle();
+
+    expect(sent('copilot:list')).toContainEqual({ sessionManagerId: 'sm-local' });
+    expect(sent('acp:list')).toHaveLength(0);
+  });
+
+  it('queues a surviving Copilot chat with its kind, so restore reopens the right overlay', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'c-1', kind: 'copilot', command: 'gpt-4.1' }]);
+    await settle();
+
+    emit('copilot:sessions', {
+      sessionManagerId: 'sm-local',
+      sessions: [{ sessionId: 'c-1', exited: false }]
+    });
+
+    expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
+      sessionId: 'c-1',
+      kind: 'copilot',
+      command: 'gpt-4.1',
+      sessionManagerId: 'sm-local'
+    }]);
+  });
+
+  it('restores an ACP chat and a Copilot chat side by side — the surfaces are independent', async () => {
+    restoreDesktopWithAgents([
+      { sessionId: 'a-1', kind: 'acp', command: 'opencode' },
+      { sessionId: 'c-1', kind: 'copilot' }
+    ]);
+    await settle();
+
+    emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
+    emit('copilot:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'c-1' }] });
+
+    const restores = desktopStore.takePendingAgentRestores('d1');
+    expect(restores.map((r) => r.kind).sort()).toEqual(['acp', 'copilot']);
+  });
+
+  it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
+    restoreDesktopWithAgents([
+      { sessionId: 'a-1', kind: 'acp' },
+      { sessionId: 'c-dead', kind: 'copilot' }
+    ]);
+    await settle();
+
+    emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-1' }] });
+    emit('copilot:sessions', { sessionManagerId: 'sm-local', sessions: [] });
+
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'c-dead' });
+    const restores = desktopStore.takePendingAgentRestores('d1');
+    expect(restores.map((r) => r.kind)).toEqual(['acp']);
   });
 });

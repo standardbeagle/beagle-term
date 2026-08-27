@@ -69,13 +69,13 @@ internal readonly record struct AgentSessionSummary(
 /// <para>
 /// <b>How far each surface is actually wired.</b> All three get the survival half: a disconnect
 /// detaches rather than kills, and that is covered by <c>AgentSessionJournalTests</c> and, for
-/// ACP, end to end by <c>AcpReconnectSurvivalTests</c>. Only ACP gets the RESTORE half — the GUI
-/// sends <c>acp:list</c> / <c>acp:attach</c> on desktop restore, and nothing calls
-/// <c>ai.attach</c>, <c>copilot.attach</c> or any of the <c>*.detach</c> methods from outside
-/// this project. So today a Copilot chat survives the disconnect on the server and the GUI still
-/// forgets it; finishing that is a frontend job (record the desktop linkage with
-/// <c>kind: 'copilot'</c>, reattach on restore), not a change here. Do not read "the journal
-/// handles all three" as "all three reconnect".
+/// ACP, end to end by <c>AcpReconnectSurvivalTests</c>. ACP and Copilot get the RESTORE half —
+/// the GUI records the desktop linkage on created and sends <c>acp:list</c> / <c>acp:attach</c>
+/// and <c>copilot:list</c> / <c>copilot:attach</c> on desktop restore, one verification per
+/// surface because each has its own journal. <c>ai.*</c> has no production caller, so nothing
+/// restores it — and nothing calls any <c>*.detach</c> from outside this project: a client
+/// disconnect is what detaches. Do not read "the journal handles all three" as "all three
+/// reconnect".
 /// </para>
 /// <para>
 /// Thread-safety: each entry serializes its own transcript and owner under an internal lock. No

@@ -101,7 +101,7 @@ function createMockContext(): DesktopContext & { processStates: Map<string, TabS
     findProcessBySessionId: () => undefined,
     findProcessBySessionManagerId: () => undefined,
     setPendingAgentRestore: () => {},
-    takePendingAgentRestore: () => undefined,
+    takePendingAgentRestores: () => [],
     getDetachedDesktops: () => [],
     setDetachedDesktops: () => {}
   };

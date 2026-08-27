@@ -120,11 +120,14 @@ notifications buffer into a byte-capped ring while nobody is attached, and `*.li
 `sessionId → clientId` map whose removal doubled as "close the agent", so a reload killed a
 running agent while the PTY sessions beside it survived by design.
 
-Survival is server-wide; **restore is ACP-only so far.** The GUI sends `acp:list` / `acp:attach`
-on desktop restore; nothing calls `ai.attach`, `copilot.attach` or any `*.detach`. A Copilot chat
-therefore survives the disconnect and the GUI still forgets it. Finishing it is frontend work —
-record the desktop linkage with `kind: 'copilot'` and reattach on restore, mirroring
-`AcpChat.svelte` — not a server change.
+Survival is server-wide; **restore covers ACP and Copilot.** The GUI records the desktop linkage
+on `*:created` (`kind: 'acp'` / `'copilot'`) and on desktop restore verifies each surface against
+its own journal — `acp:list`/`acp:attach` and `copilot:list`/`copilot:attach`, one
+list/verify/queue pass per kind (`queueKindRestores`) — then reattaches with the transcript
+replayed behind a synthesized `*.created` carrying the attach's correlationId (order is load
+bearing: the frontend binds on created and drops events for unknown sessions). `ai.*` has no
+production caller so nothing restores it, and nothing calls `*.detach` — a client disconnect is
+what detaches.
 
 **The bridge is the lifetime boundary.** Whatever runs in a session server outlives the GUI;
 whatever runs in the GUI dies with it. So `ConnectionKey != "local"` is not a style violation,

@@ -103,7 +103,91 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         register("copilot:abort", HandleCopilotAbortAsync);
         register("copilot:listModels", _ => HandleCopilotListModelsAsync());
         register("copilot:authStatus", _ => HandleCopilotAuthStatusAsync());
+        register("copilot:list", HandleCopilotListAsync);
+        register("copilot:attach", HandleCopilotAttachAsync);
         register("ai:localFallback", HandleLocalFallbackAsync);
+    }
+
+    /// <summary>
+    /// Reports the Copilot sessions a host is still holding, so a GUI that has just started can
+    /// find what it left running. Answers with <c>copilot:sessions</c>, echoing the requested
+    /// <c>sessionManagerId</c> so a caller with several hosts open can tell the replies apart —
+    /// the same contract as <c>acp:list</c> / <c>acp:sessions</c>.
+    ///
+    /// <para>
+    /// A session with no bridge context answers an EMPTY list, not an error: in-GUI Copilot
+    /// sessions are children of the GUI and died with it, so there is genuinely nothing to
+    /// restore there.
+    /// </para>
+    /// </summary>
+    private async Task HandleCopilotListAsync(JsonElement payload)
+    {
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+        var remote = ResolveRemoteContext(sessionManagerId);
+
+        try
+        {
+            object sessions = Array.Empty<object>();
+            if (remote is not null
+                && await remote.ListCopilotSessionsAsync() is { } result
+                && result.TryGetProperty("sessions", out var sessionsEl))
+            {
+                sessions = JsonSerializer.Deserialize<object>(sessionsEl.GetRawText())!;
+            }
+            _sender.Send("copilot:sessions", new { sessionManagerId, sessions });
+        }
+        catch (Exception ex)
+        {
+            // An empty list, not a missing reply: the caller is a restore path waiting on this,
+            // and leaving it waiting strands the chats it was trying to bring back.
+            DiagnosticLog.Log($"copilot:list failed for sm={sessionManagerId}: {ex.Message}");
+            _sender.Send("copilot:sessions", new { sessionManagerId, sessions = Array.Empty<object>() });
+        }
+    }
+
+    /// <summary>
+    /// Reattaches to a Copilot session that outlived the GUI. The daemon emits
+    /// <c>copilot.created</c> with this correlation id before replaying anything, so the chat
+    /// binds and then receives its own history through the ordinary event path — no
+    /// restore-specific rendering, mirroring <c>acp:attach</c>.
+    /// </summary>
+    private async Task HandleCopilotAttachAsync(JsonElement payload)
+    {
+        var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
+        if (string.IsNullOrEmpty(sessionId)) return;
+
+        var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
+        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+
+        var remote = ResolveRemoteContext(sessionManagerId);
+        if (remote is null)
+        {
+            // Only bridge-owned sessions survive a reload; a session with no bridge has nothing
+            // to attach to. The frontend drops the desktop linkage on this error so the record
+            // does not come back every restart.
+            _sender.Send("copilot:error", new
+            {
+                sessionId,
+                error = "Could not reattach to the Copilot session: no session bridge is available"
+            });
+            return;
+        }
+
+        try
+        {
+            EnsureCopilotForwarding(remote);
+            _remoteSessions[sessionId] = remote;
+            await remote.AttachCopilotSessionAsync(sessionId, correlationId);
+        }
+        catch (Exception ex)
+        {
+            _remoteSessions.TryRemove(sessionId, out _);
+            _sender.Send("copilot:error", new
+            {
+                sessionId,
+                error = $"Could not reattach to the Copilot session: {ex.Message}"
+            });
+        }
     }
 
     /// <summary>

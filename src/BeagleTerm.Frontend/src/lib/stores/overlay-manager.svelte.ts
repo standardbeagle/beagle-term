@@ -106,21 +106,32 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         overlayStates.set(desktop.id, createDesktopOverlayState(onBackground));
       }
 
-      // Reopen an agent chat that outlived the GUI. The store publishes these during restore
-      // (it cannot reach overlay state, which lives in this context) and `take` clears the entry,
-      // so a chat is reopened once even though this effect reruns on every desktop change.
+      // Reopen agent chats that outlived the GUI. The store publishes these during restore
+      // (it cannot reach overlay state, which lives in this context) and `take` clears the
+      // entries, so each chat is reopened once even though this effect reruns on every desktop
+      // change. One restore per kind at most — the overlay holds one chat of each kind.
       //
-      // Opened in the FOREGROUND, deliberately. Backgrounding it would be the quieter choice, but
-      // nothing renders a backgrounded ACP chat — BackgroundChatIndicators covers Claude only —
-      // so a backgrounded restore is a running agent with no way back to it. Visible and
-      // dismissible beats invisible.
-      const restore = desktopStore.takePendingAgentRestore(desktop.id);
-      if (restore && restore.kind === 'acp') {
-        overlayStates.get(desktop.id)!.acp.open({
-          command: restore.command,
-          attachSessionId: restore.sessionId,
-          sessionManagerId: restore.sessionManagerId
-        });
+      // Opened in the FOREGROUND, deliberately. Backgrounding them would be the quieter choice,
+      // but nothing renders a backgrounded ACP or Copilot chat — BackgroundChatIndicators covers
+      // Claude only — so a backgrounded restore is a running agent with no way back to it.
+      // Visible and dismissible beats invisible.
+      for (const restore of desktopStore.takePendingAgentRestores(desktop.id)) {
+        const overlay = overlayStates.get(desktop.id)!;
+        if (restore.kind === 'acp') {
+          overlay.acp.open({
+            command: restore.command,
+            attachSessionId: restore.sessionId,
+            sessionManagerId: restore.sessionManagerId
+          });
+        } else if (restore.kind === 'copilot') {
+          // `command` carries the model for a Copilot record — informational here, since a
+          // reattach resumes the session with whatever model it is already running.
+          overlay.copilot.open({
+            model: restore.command,
+            attachSessionId: restore.sessionId,
+            sessionManagerId: restore.sessionManagerId
+          });
+        }
       }
     }
 

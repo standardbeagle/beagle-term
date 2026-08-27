@@ -59,6 +59,19 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     internal void SeedNullSessionForTest(string sessionId) =>
         _sessions[sessionId] = new SessionWrapper(sessionId);
 
+    /// <summary>
+    /// Test seam: registers a DETACHED journal entry holding one buffered notification — the
+    /// state <c>copilot.attach</c> reclaims after the owning GUI disconnected mid-turn — without
+    /// starting a real Copilot client/subprocess.
+    /// </summary>
+    internal void SeedDetachedJournalSessionForTest(
+        string sessionId, string model, string bufferedNotification)
+    {
+        var entry = _journal.Register(sessionId, "departed-client", model, cwd: null);
+        entry.DetachIf("departed-client");
+        entry.Record(bufferedNotification);
+    }
+
     private async Task HandleCreate(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -451,16 +464,26 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
+        var correlationId = request.GetStringParam("correlationId");
         var summary = entry.Summarize();
         await client.WriteResponseAsync(request.Id, new
         {
             sessionId,
-            correlationId = request.GetStringParam("correlationId"),
+            correlationId,
             model = summary.Command,
             exited = summary.Exited,
             replayCount = summary.BufferedNotifications,
             droppedNotifications = summary.DroppedNotifications,
         }, cancellationToken);
+
+        // A synthesized created, carrying THIS attach's correlation id, ahead of the replay —
+        // the same ordering AcpRpcHandler.HandleAttach guarantees. The GUI binds its sessionId
+        // on created and drops notifications for sessions it has not heard of, so the backlog
+        // must not overtake it. The transcript's own original created is replayed too, but with
+        // the previous correlation id, which the GUI ignores.
+        await client.WriteLineAsync(
+            JsonRpcProtocol.SerializeNotification("copilot.created", new { sessionId, correlationId }),
+            cancellationToken);
 
         await AgentSessionAttach.ReplayAsync(entry, client, cancellationToken);
         ServerLog.Log($"Copilot session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");

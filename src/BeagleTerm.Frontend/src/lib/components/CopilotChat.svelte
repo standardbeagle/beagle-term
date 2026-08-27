@@ -26,15 +26,23 @@
     sessionManagerId?: string;
     /**
      * Desktop this chat belongs to. Forwarded to AiChat, which owns the panel state ring and
-     * escalates to the desktop tab when the agent stops and needs the user.
+     * escalates to the desktop tab when the agent stops and needs the user. Also recorded with
+     * the session so a reload knows which desktop to bring the chat back on.
      */
     desktopId?: string;
+    /**
+     * A surviving server-side session to REATTACH to instead of starting a new one. Set by the
+     * restore path; the agent is already running and mid-conversation, and the host replays what
+     * it produced while the GUI was away — same contract as AcpChat's attachSessionId.
+     */
+    attachSessionId?: string;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, initialPrompt, model, sessionManagerId, desktopId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, initialPrompt, model, sessionManagerId, desktopId, attachSessionId,
+        onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Copilot',
@@ -60,13 +68,33 @@
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
       if (payload.correlationId !== sess.correlationId) return;
+      // Tell the backend which desktop owns this chat, so a reload can reattach rather than
+      // stranding a running session nobody can reach — the same linkage AcpChat records.
+      // owner/source are null for the same reason as there: a chat is a per-DESKTOP overlay
+      // with no owning process, and its host is recovered at restore from the desktop's
+      // session manager rather than from a value frozen here.
+      if (desktopId) {
+        send('desktop:recordAttachment', {
+          desktopId,
+          id: payload.sessionId,
+          kind: 'copilot',
+          command: selectedModel || model || '',
+          ownerProcessId: null,
+          sourceKind: null,
+          sourceUri: null
+        });
+      }
+
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
       flushSync(() => {
         sess.sessionId = payload.sessionId;
         sess.isConnected = true;
         sess.updateStatus('Connected', sess.lastResponse);
 
-        if (initialPrompt && !sess.initialPromptSent) {
+        // Not on a reattach: the prompt was sent to this session when it was first opened, and
+        // its reply is in the replayed transcript. Sending it again would ask the same question
+        // twice.
+        if (initialPrompt && !attachSessionId && !sess.initialPromptSent) {
           sess.initialPromptSent = true;
           sess.isProcessing = true;
           sess.updateStatus('Thinking...', sess.lastResponse);
@@ -121,6 +149,9 @@
 
     const unsubExited = on<{ sessionId: string }>('copilot:exited', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // The session is gone, so there is nothing left to restore. Drop the desktop linkage now
+      // rather than leaving a record a future reload would try (and fail) to reattach.
+      send('desktop:forgetAttachment', { id: payload.sessionId });
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -133,6 +164,13 @@
 
     const unsubError = on<CopilotErrorPayload>('copilot:error', (payload) => {
       if (sess.sessionId !== null && payload.sessionId !== sess.sessionId) return;
+
+      // A reattach that failed names a session the host no longer has — it died between the
+      // liveness check and this call. Drop the desktop linkage so the next reload does not try
+      // it again; without this a dead record reopens a broken chat on every restart.
+      if (attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId) {
+        send('desktop:forgetAttachment', { id: attachSessionId });
+      }
 
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
@@ -227,7 +265,18 @@
       });
     });
 
-    if (!sess.sessionId) {
+    if (attachSessionId) {
+      // Reattach: the session is already running on its host. The daemon answers with
+      // copilot:created bound to this correlation id, then replays everything it produced while
+      // detached, so the ordinary handlers above rebuild the conversation with no
+      // restore-specific rendering.
+      send('copilot:attach', {
+        sessionId: attachSessionId,
+        correlationId: sess.correlationId,
+        sessionManagerId
+      });
+      send('copilot:listModels', {});
+    } else if (!sess.sessionId) {
       send('copilot:create', {
         initialPrompt,
         model: selectedModel || model,
@@ -252,8 +301,15 @@
       unsubModels();
       unsubBridgeFailed();
 
-      if (sess.sessionId) {
+      // Close the SESSION only when the chat itself was closed — `close()` clears `init`, so an
+      // inactive session here means the user (or a removed desktop) ended it. An unmount with
+      // the session still active is incidental (a re-render, a page teardown), and killing the
+      // session there is what makes a running chat disappear on reload. Detached is the resting
+      // state; the host detaches on its own when the connection drops. Same guard as
+      // AcpChat.svelte — see .claude/rules/cleanup-on-destroy.md.
+      if (sess.sessionId && !sess.active) {
         send('copilot:close', { sessionId: sess.sessionId });
+        send('desktop:forgetAttachment', { id: sess.sessionId });
       }
     };
   }
