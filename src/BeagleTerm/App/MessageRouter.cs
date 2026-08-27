@@ -207,7 +207,7 @@ public sealed class MessageRouter : IDisposable
             // Null when the router has no window (tests / non-Photino hosts); filtered out below.
             _attention is not null ? new AttentionMessageHandler(_attention) : null,
 
-            new WatchRuleHandler(_dispatcher.Sender, _services.NotificationService),
+            new WatchRuleHandler(_dispatcher.Sender, _services.NotificationService, _services.SessionStore),
 
             new PipeRouteHandler(_dispatcher.Sender, _services.NotificationService),
 

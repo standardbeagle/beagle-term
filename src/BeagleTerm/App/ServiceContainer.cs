@@ -42,6 +42,11 @@ internal sealed class ServiceContainer : IDisposable
         SessionStore = sessionStore ?? new SessionStore();
         // Only a store this container created is a store it may dispose.
         _ownsSessionStore = sessionStore is null;
+        // The engine registers built-in rules with their shipped defaults; the user's persisted
+        // enable/disable overrides are applied on top, so a rule silenced last session stays
+        // silenced this one.
+        Handlers.WatchRuleHandler.ApplyPersistedRuleStates(
+            NotificationService.WatchRuleEngine, SessionStore);
         SessionContextManager = new SessionContextManager(
             sessionManager,
             WorkspaceConnectionManager.Default,
