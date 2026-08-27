@@ -222,6 +222,45 @@ describe('agent chat reattach on restore', () => {
     expect(restores.map((r) => r.kind).sort()).toEqual(['acp', 'copilot']);
   });
 
+  it('verifies a recorded Claude chat against the process list — it is a process, not a journaled agent', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'p-1', kind: 'claude', command: 'claude' }]);
+    await settle();
+
+    expect(sent('sm:list-processes')).toContainEqual({ sessionManagerId: 'sm-local' });
+    expect(sent('acp:list')).toHaveLength(0);
+    expect(sent('copilot:list')).toHaveLength(0);
+  });
+
+  it('queues a surviving Claude chat with its kind and process id', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'p-1', kind: 'claude', command: 'claude' }]);
+    await settle();
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-local',
+      processes: [{ id: 'p-1', kind: 'pty', state: 'running', name: 'claude' }]
+    });
+
+    expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
+      sessionId: 'p-1',
+      kind: 'claude',
+      command: 'claude',
+      sessionManagerId: 'sm-local'
+    }]);
+  });
+
+  it('forgets a Claude chat whose process exited while the GUI was away', async () => {
+    restoreDesktopWithAgents([{ sessionId: 'p-dead', kind: 'claude' }]);
+    await settle();
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-local',
+      processes: [{ id: 'p-dead', kind: 'pty', state: 'exited', name: 'claude' }]
+    });
+
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-dead' });
+    expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
+  });
+
   it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
     restoreDesktopWithAgents([
       { sessionId: 'a-1', kind: 'acp' },

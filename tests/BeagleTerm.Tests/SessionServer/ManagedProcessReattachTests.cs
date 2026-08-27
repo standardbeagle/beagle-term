@@ -144,6 +144,52 @@ public class ManagedProcessReattachTests
         Assert.Equal(ProcessModelState.Detached, h.Process.Model.State);
     }
 
+    // --- Pipes (no screen): the ring is the transcript, not a fallback ---------------------
+
+    [Fact]
+    public async Task PipesAttach_ReplaysTheWholeTranscript_NotJustWhatArrivedWhileDetached()
+    {
+        using var h = Harness.Create(hasScreen: false);
+
+        // Delivered live to the first client. In screen mode this chunk would be consumed on
+        // delivery; for a pipes process it must stay in the ring, because it IS the transcript
+        // the next client rebuilds the conversation from.
+        h.Pty.Reader.Emit(Bytes("{\"line\":1}\n"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await WaitUntilAsync(() => h.Delivered.Any(s => s.Contains("\"line\":1", StringComparison.Ordinal)));
+
+        h.FaultClient();
+        h.Pty.Reader.Emit(Bytes("{\"line\":2}\n"));
+        await h.Pty.Reader.WaitDrainedAsync();
+
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(await h.Process.AttachAsync(newClient, cols: null, rows: null));
+
+        await WaitUntilAsync(() =>
+        {
+            var replayed = Harness.Decode(newSink);
+            return replayed.Any(s => s.Contains("\"line\":1", StringComparison.Ordinal))
+                && replayed.Any(s => s.Contains("\"line\":2", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public async Task PipesResume_ForTheSameClient_DoesNotReplayTheTranscriptTwice()
+    {
+        using var h = Harness.Create(hasScreen: false);
+
+        h.Pty.Reader.Emit(Bytes("once-only\n"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await WaitUntilAsync(() => h.Delivered.Any(s => s.Contains("once-only", StringComparison.Ordinal)));
+
+        // The same client resuming (a foreground after a background) keeps its watermark: the
+        // transcript replays to a client that MISSED it, never to one that watched it happen.
+        Assert.True(await h.Process.AttachAsync(h.Client, cols: null, rows: null));
+        await Task.Delay(150);
+
+        Assert.Single(h.Delivered.Where(s => s.Contains("once-only", StringComparison.Ordinal)));
+    }
+
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
@@ -205,7 +251,7 @@ public class ManagedProcessReattachTests
             Task.Delay(100).GetAwaiter().GetResult();
         }
 
-        public static Harness Create()
+        public static Harness Create(bool hasScreen = true)
         {
             var pty = new ScriptedPty();
             var model = new ProcessModel
@@ -219,7 +265,7 @@ public class ManagedProcessReattachTests
             };
             var (client, sink) = NewClient();
 
-            var process = new ManagedProcess(model, pty, onExited: null);
+            var process = new ManagedProcess(model, pty, onExited: null, hasScreen);
             process.AttachAndStartReading(client);
 
             return new Harness { Pty = pty, Process = process, Client = client, Sink = sink };

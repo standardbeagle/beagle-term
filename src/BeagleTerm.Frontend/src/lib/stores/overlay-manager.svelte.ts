@@ -131,6 +131,13 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
             attachSessionId: restore.sessionId,
             sessionManagerId: restore.sessionManagerId
           });
+        } else if (restore.kind === 'claude') {
+          // A /claude chat rides a pipes process, so the id is a process id and the daemon's
+          // ring replay — the JSONL stream itself — rebuilds the conversation.
+          overlay.claude.open({
+            attachProcessId: restore.sessionId,
+            sessionManagerId: restore.sessionManagerId
+          });
         }
       }
     }

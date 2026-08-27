@@ -160,6 +160,13 @@ public static class DesktopAttachmentKinds
     public const string Acp = "acp";
     /// <summary>A Copilot chat, restored through the Copilot surface.</summary>
     public const string Copilot = "copilot";
+    /// <summary>
+    /// A Claude chat. Unlike the other agent chats it has no journal of its own — it rides a
+    /// pipes process in the <c>process:*</c> id-space, so restore verifies it against the
+    /// session manager's process list and reattaches with <c>process.attach</c>, whose ring
+    /// replay for a pipe IS the JSONL transcript.
+    /// </summary>
+    public const string Claude = "claude";
     /// <summary>A widget panel binding. Not a session: nothing to reattach, only to re-bind.</summary>
     public const string Widget = "widget";
 
@@ -168,7 +175,7 @@ public static class DesktopAttachmentKinds
     /// daemon before being restored. A widget panel has nothing to verify — it is a binding, and
     /// re-establishing it cannot fail in a way that means "this is gone".
     /// </summary>
-    public static bool IsSession(string kind) => kind is Pty or Acp or Copilot;
+    public static bool IsSession(string kind) => kind is Pty or Acp or Copilot or Claude;
 }
 
 /// <summary>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
-  import { on } from '$lib/stores/messages';
+  import { on, send } from '$lib/stores/messages';
   import { processStore } from '$lib/stores/process.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import {
@@ -32,15 +32,24 @@
     sessionManagerId?: string;
     /**
      * Desktop this chat belongs to. Forwarded to AiChat, which owns the panel state ring and
-     * escalates to the desktop tab when the agent stops and needs the user.
+     * escalates to the desktop tab when the agent stops and needs the user. Also recorded with
+     * the process so a reload knows which desktop to bring the chat back on.
      */
     desktopId?: string;
+    /**
+     * A surviving pipes process to REATTACH to instead of spawning a new CLI. Set by the restore
+     * path. Unlike ACP/Copilot there is no agent journal behind this: the daemon replays the
+     * process's output ring, which for a pipes process is the JSONL stream itself, and the
+     * ordinary parser rebuilds the conversation from it.
+     */
+    attachProcessId?: string;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, args = [], initialPrompt, sessionManagerId, desktopId, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, args = [], initialPrompt, sessionManagerId, desktopId, attachProcessId,
+        onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Claude Chat',
@@ -79,7 +88,9 @@
           session.isConnected = true;
           session.updateStatus(`Connected (${msg.model || 'unknown'})`, session.lastResponse);
 
-          if (initialPrompt && !session.initialPromptSent) {
+          // Not on a reattach: a replayed init must not re-send a prompt the CLI already
+          // answered — its reply is in the replayed transcript.
+          if (initialPrompt && !attachProcessId && !session.initialPromptSent) {
             session.initialPromptSent = true;
             session.isProcessing = true;
             session.updateStatus('Thinking...', session.lastResponse);
@@ -200,48 +211,109 @@
       throw new Error('ClaudeChat requires sessionManagerId');
     }
 
-    // The stream-json flags belong to this component's protocol, not to the user's
-    // request: this file is the parser that requires them. Callers pass only their own
-    // flags (--model, permission modes) in `args`.
-    const spawnCorrelationId = processStore.spawnProcess(
-      sessionManagerId,
-      'claude',
-      80,
-      24,
-      buildClaudeSpawnArgs(args),
-      // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
-      // correctness: under one it cannot see piped input and refuses to start, and satisfying
-      // that with a command-line prompt makes it answer once and exit rather than hold a chat.
-      false
-    );
-
     let unsubProcessOutput: (() => void) | null = null;
 
-    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
-      if (payload.correlationId !== spawnCorrelationId) return;
-      // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
-      // processId is a plain local (not $state); assign it outside flushSync.
-      processId = payload.processId;
-      flushSync(() => {
-        sess.sessionId = payload.processId;
-      });
+    /** Binds this chat to its process: id, output stream, and the desktop linkage a reload uses. */
+    function bindProcess(pid: string) {
+      processId = pid;
 
-      unsubProcessOutput = processStore.onOutput(payload.processId, (data) => {
+      // Tell the backend which desktop owns this chat, so a reload can reattach rather than
+      // stranding a running CLI nobody can reach — the same linkage the other agent chats
+      // record. The id is the PROCESS id: /claude has no journal of its own, so restore
+      // verifies it against the session manager's process list.
+      if (desktopId) {
+        send('desktop:recordAttachment', {
+          desktopId,
+          id: pid,
+          kind: 'claude',
+          command: 'claude',
+          ownerProcessId: null,
+          sourceKind: null,
+          sourceUri: null
+        });
+      }
+
+      unsubProcessOutput = processStore.onOutput(pid, (data) => {
         // flushSync: streamed Claude tokens arrive off a WS-driven output callback, so every
         // session.messages/status mutation in parseOutputLines must paint live, not on next click.
         flushSync(() => {
           parseOutputLines(data, helpers);
         });
       });
+    }
+
+    let spawnCorrelationId: string | null = null;
+    if (attachProcessId) {
+      // Reattach: the CLI is already running on its host. Adopt first — this page never spawned
+      // the process, so without an entry input/kill would route to the default session manager —
+      // then attach, and the daemon replays the output ring, which for a pipes process is the
+      // JSONL stream itself; the ordinary parser rebuilds the conversation from it.
+      processStore.adoptProcess(attachProcessId, sessionManagerId, 'claude');
+      bindProcess(attachProcessId);
+      // flushSync: binds sessionId (gates input readiness) synchronously during setup.
+      flushSync(() => {
+        sess.sessionId = attachProcessId;
+        sess.isConnected = true;
+        sess.updateStatus('Reattached', sess.lastResponse);
+      });
+      send('process:attach', { processId: attachProcessId, sessionManagerId });
+    } else {
+      // The stream-json flags belong to this component's protocol, not to the user's
+      // request: this file is the parser that requires them. Callers pass only their own
+      // flags (--model, permission modes) in `args`.
+      spawnCorrelationId = processStore.spawnProcess(
+        sessionManagerId,
+        'claude',
+        80,
+        24,
+        buildClaudeSpawnArgs(args),
+        // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
+        // correctness: under one it cannot see piped input and refuses to start, and satisfying
+        // that with a command-line prompt makes it answer once and exit rather than hold a chat.
+        false
+      );
+    }
+
+    const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
+      if (!spawnCorrelationId || payload.correlationId !== spawnCorrelationId) return;
+      // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
+      // processId is a plain local (not $state); assign it outside flushSync.
+      bindProcess(payload.processId);
+      flushSync(() => {
+        sess.sessionId = payload.processId;
+      });
     });
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
       if (payload.processId !== processId) return;
+      // The CLI is gone, so there is nothing left to restore. Drop the desktop linkage now
+      // rather than leaving a record a future reload would try (and fail) to reattach.
+      send('desktop:forgetAttachment', { id: payload.processId });
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
         sess.isProcessing = false;
         sess.updateStatus(`Exited (${payload.exitCode})`, sess.lastResponse);
+      });
+    });
+
+    // A reattach that failed names a process the host no longer has — it died between the
+    // liveness check and this call. Drop the desktop linkage so the next reload does not try it
+    // again, and say what happened instead of sitting on 'Reattached' with a dead pipe.
+    const unsubAttachError = on<{ error: string; processId?: string }>('process:error', (payload) => {
+      if (!attachProcessId || payload.processId !== attachProcessId) return;
+      send('desktop:forgetAttachment', { id: attachProcessId });
+      // flushSync: failure surfaced from a WS handler — paint now.
+      flushSync(() => {
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        sess.updateStatus('Reattach failed', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(),
+          role: 'system',
+          content: `Could not reattach to Claude: ${payload.error}`,
+          timestamp: new Date()
+        }];
       });
     });
 
@@ -269,11 +341,19 @@
     return () => {
       unsubSpawned();
       unsubExited();
+      unsubAttachError();
       unsubError();
       unsubProcessOutput?.();
 
-      if (processId) {
+      // Kill the CLI only when the chat itself was closed — `close()` clears `init`, so an
+      // inactive session here means the user (or a removed desktop) ended it. An unmount with
+      // the session still active is incidental (a re-render, a page teardown), and killing the
+      // process there is what makes a running chat disappear on reload. Detached is the resting
+      // state; the daemon detaches on its own when the connection drops. Same guard as
+      // AcpChat.svelte — see .claude/rules/cleanup-on-destroy.md.
+      if (processId && !sess.active) {
         processStore.killProcess(processId);
+        send('desktop:forgetAttachment', { id: processId });
       }
     };
   }

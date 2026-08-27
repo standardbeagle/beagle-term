@@ -120,12 +120,17 @@ notifications buffer into a byte-capped ring while nobody is attached, and `*.li
 `sessionId → clientId` map whose removal doubled as "close the agent", so a reload killed a
 running agent while the PTY sessions beside it survived by design.
 
-Survival is server-wide; **restore covers ACP and Copilot.** The GUI records the desktop linkage
-on `*:created` (`kind: 'acp'` / `'copilot'`) and on desktop restore verifies each surface against
-its own journal — `acp:list`/`acp:attach` and `copilot:list`/`copilot:attach`, one
-list/verify/queue pass per kind (`queueKindRestores`) — then reattaches with the transcript
-replayed behind a synthesized `*.created` carrying the attach's correlationId (order is load
-bearing: the frontend binds on created and drops events for unknown sessions). `ai.*` has no
+Survival is server-wide; **restore covers all three agent chats.** The GUI records the desktop
+linkage when a chat binds (`kind: 'acp'` / `'copilot'` / `'claude'`) and on desktop restore
+verifies each surface against what actually owns it: ACP and Copilot against their own journals
+(`acp:list`/`acp:attach`, `copilot:list`/`copilot:attach` — one list/verify/queue pass per kind,
+`queueKindRestores`), then reattach with the transcript replayed behind a synthesized `*.created`
+carrying the attach's correlationId (order is load bearing: the frontend binds on created and
+drops events for unknown sessions). `/claude` has no journal — it rides a **pipes** process — so
+it is verified against `sm:list-processes` and reattached with `process:attach`, whose replay for
+a pipe is the ring itself: a pipes `ManagedProcess` has no screen, its ring is a retained
+transcript (session-scale budget, delivery advances a watermark instead of consuming), and a NEW
+client gets it from the top while the same client resuming does not see it twice. `ai.*` has no
 production caller so nothing restores it, and nothing calls `*.detach` — a client disconnect is
 what detaches.
 
@@ -168,7 +173,11 @@ under the same `_bufferLock`. Attach and foreground both paint the **current scr
 (`TerminalSerializer`) rather than replaying the ring, then clear it so the client is not shown the
 same output twice. The ring is the live-delivery path and the fallback if a snapshot cannot be
 produced. One contract, one mechanism: the two id-spaces answered this differently for a while and
-only one of them showed a full-screen program correctly.
+only one of them showed a full-screen program correctly. The exception is a **pipes** process
+(`process.spawn` with `usePty: false` — `/claude`): a pipe has no screen, so nothing feeds the
+emulator, attach never snapshots, and the ring inverts from fallback to mechanism — retained on
+delivery (watermark, not removal) and replayed from the top to a new client, because its bytes ARE
+the line protocol.
 
 The transcript could only answer "what bytes went past", which is the wrong question: replay cost
 grows with history, it can begin mid-escape-sequence once the ring evicts its head, and a

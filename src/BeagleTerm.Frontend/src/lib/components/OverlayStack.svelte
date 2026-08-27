@@ -315,6 +315,7 @@
       terminalSessionId={desktopStore.activeSessionId}
       sessionManagerId={overlay.claude.init?.sessionManagerId as string | undefined}
       {desktopId}
+      attachProcessId={overlay.claude.init?.attachProcessId as string | undefined}
       onClose={() => overlay.claude.close()}
       onBackground={() => overlay.claude.background(() => overlay.terminalRef?.focusInput())}
     />

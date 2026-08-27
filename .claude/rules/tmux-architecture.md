@@ -43,7 +43,7 @@ agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅�
 - 成：PTY 會話居伺。附離之。
 - 成：agent 談（`/acp`、Copilot）越斷線而存。經 `AgentSessionJournal` 附離之。
 - 成：本地 `/acp` 與 Copilot 經 LocalSessionBridge。與遠同壽。
-- 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。
+- 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。acp、copilot、claude 三面皆復。
 - 成：桌 → widget panel 之繫（同表。kind 為 `widget`）。存者乃繫。非其內容。
   panel 之內容乃庫之一瞥。庫必已動。故重載時重取。非復其舊。
 - 阻：桌布局、執行史（候 LocalSessionBridge）。

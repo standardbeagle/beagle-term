@@ -213,6 +213,27 @@ internal sealed class DetachOutputRing
     }
 
     /// <summary>
+    /// Peeks the oldest chunk with a sequence GREATER than <paramref name="afterSeq"/>, without
+    /// removing anything. Transcript mode's read: delivery advances a watermark instead of
+    /// consuming chunks, so the ring's contents remain replayable to the next client while the
+    /// current one receives each chunk exactly once. Sequences are contiguous (evictions take the
+    /// head, appends take the tail), so the position is index math, not a scan.
+    /// </summary>
+    public bool TryPeekAfter(long afterSeq, out string data, out long seq)
+    {
+        if (_count == 0) { data = ""; seq = -1; return false; }
+
+        var oldest = _slots[_head].Seq;
+        var offset = afterSeq < oldest ? 0 : afterSeq - oldest + 1;
+        if (offset >= _count) { data = ""; seq = -1; return false; }
+
+        var c = _slots[(int)((_head + offset) % _slots.Length)];
+        data = c.Data;
+        seq = c.Seq;
+        return true;
+    }
+
+    /// <summary>
     /// Removes the oldest chunk iff it still matches <paramref name="seq"/> — i.e. it was not
     /// concurrently evicted by an <see cref="Append"/> between the peek and this call. Returning
     /// false means the peeked chunk was already dropped as overflow; the caller must not remove

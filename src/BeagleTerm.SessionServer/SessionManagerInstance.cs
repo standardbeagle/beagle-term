@@ -503,7 +503,7 @@ internal sealed class SessionManagerInstance : IDisposable
             StartedAt = DateTime.UtcNow
         };
 
-        var managed = new ManagedProcess(model, ptyConnection, onExited);
+        var managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty);
         if (!_processes.TryAdd(processId, managed))
         {
             ptyConnection.Kill();
@@ -815,6 +815,24 @@ internal sealed class ManagedProcess : IDisposable
     /// </para>
     /// </summary>
     private readonly PtyScreen _screen;
+
+    /// <summary>
+    /// Whether the child has a terminal, and therefore whether the emulator's screen is a
+    /// meaningful answer to "what does this look like now". A PIPES process (usePty: false)
+    /// speaks a line protocol — feeding its JSONL into a terminal emulator and reattaching by
+    /// painting that "screen" would hand the client hard-wrapped, ANSI-framed fragments of what
+    /// used to be parseable lines. For a pipe the ring is not the fallback, it is the mechanism:
+    /// its bytes are the protocol stream itself, replayed verbatim on attach.
+    /// </summary>
+    private readonly bool _hasScreen;
+
+    /// <summary>
+    /// Transcript-mode delivery watermark (pipes processes only): the highest ring sequence
+    /// confirmed sent to the CURRENT client. Delivery advances this instead of removing chunks,
+    /// so the ring keeps the protocol stream for the next attach; a new client resets it to -1
+    /// and receives the transcript from the top. Guarded by <see cref="_bufferLock"/>.
+    /// </summary>
+    private long _deliveredThroughSeq = -1;
     // Serializes the two drainers (the fallback drain on attach/foreground, and post-append live
     // delivery) so buffered output always precedes live output and no chunk is sent twice or
     // stranded. The normal attach/foreground path paints a screen instead and does not drain.
@@ -851,21 +869,27 @@ internal sealed class ManagedProcess : IDisposable
     internal int BufferedChunkCount { get { lock (_bufferLock) return _outputBuffer.Count; } }
 
     public ManagedProcess(ProcessModel model, IPtyConnection connection,
-        Action<string, string, int>? onExited)
+        Action<string, string, int>? onExited, bool hasScreen = true)
         : this(model, connection, onExited,
-            // ProcessMaxBytes, not MaxBytes: this ring is a hand-off buffer and a fallback, not
-            // the reattach mechanism. See DetachBufferLimits.
-            DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks)
+            // With a screen, the ring is a hand-off buffer and a fallback — attach paints the
+            // emulator instead, so ProcessMaxBytes suffices. WITHOUT one (a pipes process
+            // speaking a line protocol) the ring IS the reattach mechanism and its bytes ARE the
+            // transcript, so it gets the same replay budget a ManagedSession ring has.
+            hasScreen ? DetachBufferLimits.ProcessMaxBytes : DetachBufferLimits.MaxBytes,
+            hasScreen ? DetachBufferLimits.ProcessMaxChunks : DetachBufferLimits.MaxChunks,
+            hasScreen)
     {
     }
 
     /// <summary>Test seam: lets a test drive overflow without an MB-scale fixture.</summary>
     internal ManagedProcess(ProcessModel model, IPtyConnection connection,
-        Action<string, string, int>? onExited, long detachBufferMaxBytes, int detachBufferMaxChunks)
+        Action<string, string, int>? onExited, long detachBufferMaxBytes, int detachBufferMaxChunks,
+        bool hasScreen = true)
     {
         Model = model;
         _connection = connection;
         _onExited = onExited;
+        _hasScreen = hasScreen;
         _outputBuffer = new DetachOutputRing(detachBufferMaxBytes, detachBufferMaxChunks);
 
         _screen = new PtyScreen($"Process {model.Id}", model.Cols, model.Rows);
@@ -1050,6 +1074,13 @@ internal sealed class ManagedProcess : IDisposable
                 return false;
             }
 
+            // A DIFFERENT client attaching to a pipes process gets the transcript from the top —
+            // that is what reattach means for a protocol stream. The same client resuming (a
+            // foreground after a background) keeps its watermark, so it is not shown the
+            // conversation twice.
+            if (!_hasScreen && !ReferenceEquals(_attachedClient, client))
+                _deliveredThroughSeq = -1;
+
             _attachedClient = client;
             _forwarding = true;
         }
@@ -1115,6 +1146,10 @@ internal sealed class ManagedProcess : IDisposable
     /// </remarks>
     private string? TrySnapshotScreen()
     {
+        // A pipe has no screen — see _hasScreen. Null routes ResumeDeliveryAsync to the ring,
+        // which for a pipe holds the protocol stream itself.
+        if (!_hasScreen) return null;
+
         lock (_bufferLock)
             return _screen.TrySerialize();
     }
@@ -1151,7 +1186,12 @@ internal sealed class ManagedProcess : IDisposable
                     // chunks). Only PEEK the pending count — it is committed after a confirmed
                     // send so a failed send doesn't silently swallow the marker.
                     droppedBytes = _outputBuffer.PendingDropBytes;
-                    hasChunk = droppedBytes == 0 && _outputBuffer.TryPeek(out data, out seq);
+                    // Screen mode consumes the ring (delivered chunks are removed below);
+                    // transcript mode reads past a watermark and never removes — the ring's bytes
+                    // are the protocol stream a future attach replays.
+                    hasChunk = droppedBytes == 0 && (_hasScreen
+                        ? _outputBuffer.TryPeek(out data, out seq)
+                        : _outputBuffer.TryPeekAfter(_deliveredThroughSeq, out data, out seq));
                     if (droppedBytes == 0 && !hasChunk)
                         return; // fully drained
                 }
@@ -1169,7 +1209,12 @@ internal sealed class ManagedProcess : IDisposable
                 if (!await TrySendOutputAsync(client, data))
                     return; // write failed: chunk stays buffered, replays on next attach
                 lock (_bufferLock)
-                    _outputBuffer.RemoveOldest(seq);
+                {
+                    if (_hasScreen)
+                        _outputBuffer.RemoveOldest(seq);
+                    else if (seq > _deliveredThroughSeq)
+                        _deliveredThroughSeq = seq;
+                }
             }
         }
         finally
@@ -1256,8 +1301,11 @@ internal sealed class ManagedProcess : IDisposable
                     _outputBuffer.Append(data, bytesRead);
 
                     // Feed the screen from the same lock and the same chunk, so it and the ring
-                    // can never disagree about what has been seen.
-                    _screen.Feed(buffer.AsSpan(0, bytesRead));
+                    // can never disagree about what has been seen. A pipes process has no screen
+                    // to keep — running its JSONL through a terminal emulator would only build
+                    // the wrapped, unusable "screen" that TrySnapshotScreen refuses to serve.
+                    if (_hasScreen)
+                        _screen.Feed(buffer.AsSpan(0, bytesRead));
                 }
                 await DeliverBufferedOutputAsync();
             }

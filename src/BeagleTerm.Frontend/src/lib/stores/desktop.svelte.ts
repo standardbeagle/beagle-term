@@ -481,7 +481,7 @@ function createDesktopStore() {
       // host the agent runs on — the chat has to be reopened against the same session it was
       // started in, not the default one.
       const agents = attachments
-        .filter((a) => a.kind === 'acp' || a.kind === 'copilot')
+        .filter((a) => a.kind === 'acp' || a.kind === 'copilot' || a.kind === 'claude')
         .map((a) => ({
           sessionId: a.id,
           kind: a.kind,
@@ -586,11 +586,68 @@ function createDesktopStore() {
     // One verification per surface, because each surface has its own journal on the host and its
     // own list/attach pair — acp:list answers nothing about a Copilot session. Both follow the
     // same contract (list, verify, queue the newest), so the mechanism is shared and only the
-    // message names differ.
+    // message names differ. A Claude chat has no journal at all — it rides a pipes process in
+    // the process:* id-space — so it is verified against the session manager's process list.
     queueKindRestores(desktopId, recorded.filter((r) => (r.kind ?? 'acp') === 'acp'),
       sessionManagerId, 'acp');
     queueKindRestores(desktopId, recorded.filter((r) => r.kind === 'copilot'),
       sessionManagerId, 'copilot');
+    queueClaudeRestores(desktopId, recorded.filter((r) => r.kind === 'claude'), sessionManagerId);
+  }
+
+  /**
+   * Verifies recorded Claude chats against the session manager's live process list and queues
+   * the newest survivor. Same contract as queueKindRestores — dead records are forgotten, a
+   * timeout keeps them (could not VERIFY is not the same as dead) — but the liveness question
+   * goes to `sm:list-processes`, the same answer inline-PTY reattach uses, because a /claude
+   * chat IS a process, not a journaled agent session.
+   */
+  function queueClaudeRestores(
+    desktopId: string,
+    records: RecordedAgentSession[],
+    sessionManagerId: string
+  ) {
+    if (records.length === 0) return;
+
+    let settled = false;
+    const timeoutId = setTimeout(() => finish(null), 15_000);
+
+    const unsub = on<{
+      sessionManagerId: string | null;
+      processes: Array<{ id: string; state: string }> | null;
+    }>('sm:processes', (payload) => {
+      if (payload.sessionManagerId !== sessionManagerId) return;
+      finish(payload.processes ?? []);
+    });
+
+    function finish(processes: Array<{ id: string; state: string }> | null) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      unsub();
+      if (processes === null) return;
+
+      const alive = new Set(
+        processes.filter((p) => p.state !== 'exited' && p.state !== 'stopped').map((p) => p.id)
+      );
+
+      const live = records.filter((r) => {
+        if (alive.has(r.sessionId)) return true;
+        forgetAgentSession(r.sessionId);
+        return false;
+      });
+      if (live.length === 0) return;
+
+      const newest = live[live.length - 1];
+      ctx.setPendingAgentRestore(desktopId, {
+        sessionId: newest.sessionId,
+        kind: 'claude',
+        command: newest.command || undefined,
+        sessionManagerId
+      });
+    }
+
+    send('sm:list-processes', { sessionManagerId });
   }
 
   function queueKindRestores(
