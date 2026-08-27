@@ -152,6 +152,17 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         };
         if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
 
+        // usePty must survive this hop. The frontend sends it and the daemon reads it, but this
+        // proxy silently dropped it, so the daemon's default (true) always won and /claude —
+        // which asks for PIPES — still ran under a pseudoconsole. Under one, its "\n"-terminated
+        // JSONL input sits in the line discipline undelivered (a PTY completes lines on CR), so
+        // the CLI never saw a message and every chat hung on "Waiting for response...".
+        if (payload.TryGetProperty("usePty", out var ptyEl)
+            && ptyEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            rpcParams["usePty"] = ptyEl.ValueKind == JsonValueKind.True;
+        }
+
         if (payload.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
         {
             var args = argsEl.EnumerateArray()

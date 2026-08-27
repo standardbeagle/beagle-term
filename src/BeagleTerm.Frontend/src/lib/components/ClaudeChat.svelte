@@ -243,7 +243,12 @@
     }
 
     let spawnCorrelationId: string | null = null;
-    if (attachProcessId) {
+    if (sess.sessionId) {
+      // Setup re-ran with a live session (a reactive prop shifted, remounting the effect).
+      // The previous teardown unsubscribed the output stream, so re-bind it — and ONLY that:
+      // spawning or attaching again here is how a second claude ended up racing the first.
+      bindProcess(sess.sessionId);
+    } else if (attachProcessId) {
       // Reattach: the CLI is already running on its host. Adopt first — this page never spawned
       // the process, so without an entry input/kill would route to the default session manager —
       // then attach, and the daemon replays the output ring, which for a pipes process is the
