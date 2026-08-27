@@ -261,6 +261,31 @@ describe('agent chat reattach on restore', () => {
     expect(desktopStore.takePendingAgentRestores('d1')).toHaveLength(0);
   });
 
+  it('queues recorded editor and viewer overlays immediately — bindings need no liveness check', async () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: 'proc-ps',
+        processes: [{
+          id: 'proc-ps', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'local'
+        }],
+        attachments: [
+          { id: 'editor:d1', kind: 'editor', payload: { path: '/src/a.ts', draft: 'unsaved!' } },
+          { id: 'viewer:d1', kind: 'viewer', payload: { path: '/docs/readme.md' } },
+          { id: 'editor:broken', kind: 'editor', payload: {} }
+        ]
+      }]
+    });
+
+    expect(desktopStore.takePendingOverlayRestores('d1')).toEqual([
+      { kind: 'editor', path: '/src/a.ts', draft: 'unsaved!' },
+      { kind: 'viewer', path: '/docs/readme.md', draft: undefined }
+    ]);
+    // Taken once: the consuming effect reruns on every desktop change.
+    expect(desktopStore.takePendingOverlayRestores('d1')).toHaveLength(0);
+  });
+
   it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
     restoreDesktopWithAgents([
       { sessionId: 'a-1', kind: 'acp' },

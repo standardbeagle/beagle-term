@@ -8,7 +8,18 @@
 import { getContext, setContext, tick } from 'svelte';
 import { createDesktopOverlayState, type DesktopOverlayState } from './desktop-overlay.svelte';
 import { desktopStore } from './desktop.svelte';
+import { send } from './messages';
 import type { AiChatSession } from './ai-chat.svelte';
+
+/**
+ * Drafts above this size are not persisted — the layout database is for bindings, not bulk
+ * content, and a runaway buffer must not turn every keystroke's debounce into a MB-scale write.
+ * The overlay itself still restores; only the oversized draft is lost, as it was before.
+ */
+const MAX_PERSISTED_DRAFT_CHARS = 1_000_000;
+
+/** How long the editor buffer stays only in memory before the draft is persisted. */
+const DRAFT_PERSIST_DEBOUNCE_MS = 1000;
 
 const OVERLAY_MANAGER_KEY = 'overlay-manager';
 
@@ -64,8 +75,8 @@ export interface OverlayManager {
   /** Close the viewer overlay. */
   closeViewer(overlay: DesktopOverlayState): void;
 
-  /** Open the file editor for a file path. */
-  openEditor(overlay: DesktopOverlayState, filePath: string): void;
+  /** Open the file editor for a file path; a restored draft becomes the unsaved buffer. */
+  openEditor(overlay: DesktopOverlayState, filePath: string, opts?: { draft?: string }): void;
 
   /** Open a viewer for a file path. */
   openViewer(overlay: DesktopOverlayState, filePath: string): void;
@@ -95,6 +106,54 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       overlayStates.set(desktopId, overlay);
     }
     return overlay;
+  }
+
+  /**
+   * The desktop an overlay-state instance belongs to. The overlay methods take the state object
+   * (that is the shape every caller already has); recording the desktop linkage needs the id, so
+   * it is recovered here rather than threaded through every call site.
+   */
+  function desktopIdFor(overlay: DesktopOverlayState): string | undefined {
+    for (const [id, o] of overlayStates) {
+      if (o === overlay) return id;
+    }
+    return undefined;
+  }
+
+  // --- Editor/viewer persistence -------------------------------------------------------------
+  //
+  // An open editor or viewer is "something a desktop displays that is not one of its
+  // processes" — exactly what desktop_attachments exists for. The binding is the path; an
+  // editor's unsaved draft rides in the payload so a reload stops being silent data loss.
+  // One row per (desktop, kind): opening a different file replaces it (the ids below are
+  // stable), and closing forgets it.
+
+  /** Draft-persist debounce timers, keyed by attachment id. */
+  const draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function recordOverlay(
+    desktopId: string, kind: 'editor' | 'viewer', path: string, draft?: string
+  ): void {
+    send('desktop:recordAttachment', {
+      desktopId,
+      id: `${kind}:${desktopId}`,
+      kind,
+      command: null,
+      ownerProcessId: null,
+      sourceKind: null,
+      sourceUri: null,
+      payload: draft !== undefined ? { path, draft } : { path }
+    });
+  }
+
+  function forgetOverlay(desktopId: string, kind: 'editor' | 'viewer'): void {
+    const id = `${kind}:${desktopId}`;
+    const timer = draftTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      draftTimers.delete(id);
+    }
+    send('desktop:forgetAttachment', { id });
   }
 
   $effect(() => {
@@ -140,6 +199,17 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           });
         }
       }
+
+      // Reopen recorded editor/viewer overlays. Bindings, so there was nothing to verify —
+      // the file is re-read on open, and a restored draft comes back as the unsaved buffer.
+      for (const restore of desktopStore.takePendingOverlayRestores(desktop.id)) {
+        const overlay = overlayStates.get(desktop.id)!;
+        if (restore.kind === 'editor') {
+          openEditor(overlay, restore.path, { draft: restore.draft });
+        } else {
+          openViewer(overlay, restore.path);
+        }
+      }
     }
 
     _activeOverlay = did ? overlayStates.get(did) ?? null : null;
@@ -162,11 +232,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent): void {
     if (event.type === 'edit') {
       if (event.args.length > 0) {
-        if (overlay.editingFilePath !== event.args[0]) {
-          overlay.editorContent = null;
-          overlay.editorDirty = false;
-        }
-        overlay.editingFilePath = event.args[0];
+        openEditor(overlay, event.args[0]);
       }
     } else if (event.type === 'claude') {
       overlay.claude.open({ args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId });
@@ -187,12 +253,16 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.editingFilePath = null;
     overlay.editorContent = null;
     overlay.editorDirty = false;
+    const desktopId = desktopIdFor(overlay);
+    if (desktopId) forgetOverlay(desktopId, 'editor');
     tick().then(() => overlay.terminalRef?.focusInput());
   }
 
   function closeViewer(overlay: DesktopOverlayState): void {
     overlay.viewerFilePath = null;
     overlay.viewerCache = null;
+    const desktopId = desktopIdFor(overlay);
+    if (desktopId) forgetOverlay(desktopId, 'viewer');
     tick().then(() => overlay.terminalRef?.focusInput());
   }
 
@@ -203,12 +273,22 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * handlePtyRequest. It exists because ObjectTable's "Edit" action had no way in: it sent a
    * `file:edit` message that no handler has ever registered, so the action silently did nothing.
    */
-  function openEditor(overlay: DesktopOverlayState, filePath: string): void {
+  function openEditor(
+    overlay: DesktopOverlayState, filePath: string, opts: { draft?: string } = {}
+  ): void {
     if (overlay.editingFilePath !== filePath) {
       overlay.editorContent = null;
       overlay.editorDirty = false;
     }
     overlay.editingFilePath = filePath;
+    // A restored draft becomes the buffer, not the file: FileEditor prefers savedContent when
+    // savedDirty, so the user's unsaved edits reappear exactly where the reload cut them off.
+    if (opts.draft !== undefined) {
+      overlay.editorContent = opts.draft;
+      overlay.editorDirty = true;
+    }
+    const desktopId = desktopIdFor(overlay);
+    if (desktopId) recordOverlay(desktopId, 'editor', filePath, opts.draft);
   }
 
   function openViewer(overlay: DesktopOverlayState, filePath: string): void {
@@ -216,6 +296,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       overlay.viewerCache = null;
     }
     overlay.viewerFilePath = filePath;
+    const desktopId = desktopIdFor(overlay);
+    if (desktopId) recordOverlay(desktopId, 'viewer', filePath);
   }
 
   function releaseIframe(overlay: DesktopOverlayState): void {
@@ -225,6 +307,33 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function updateEditorBuffer(overlay: DesktopOverlayState, content: string, dirty: boolean): void {
     overlay.editorContent = content;
     overlay.editorDirty = dirty;
+
+    // Persist the draft (debounced) so a reload hands back unsaved work instead of discarding
+    // it — the one silent data loss a reload used to cause. A save (dirty=false) re-records the
+    // bare path, which drops the now-stale draft from the row.
+    const desktopId = desktopIdFor(overlay);
+    const path = overlay.editingFilePath;
+    if (!desktopId || !path) return;
+
+    const id = `editor:${desktopId}`;
+    const prior = draftTimers.get(id);
+    if (prior !== undefined) clearTimeout(prior);
+
+    if (!dirty) {
+      draftTimers.delete(id);
+      recordOverlay(desktopId, 'editor', path);
+      return;
+    }
+    if (content.length > MAX_PERSISTED_DRAFT_CHARS) return;
+
+    draftTimers.set(id, setTimeout(() => {
+      draftTimers.delete(id);
+      // Re-check against live state: the editor may have closed or switched files while the
+      // debounce was pending, and a stale write would resurrect a buffer the user abandoned.
+      if (overlay.editingFilePath === path && overlay.editorDirty) {
+        recordOverlay(desktopId, 'editor', path, overlay.editorContent ?? content);
+      }
+    }, DRAFT_PERSIST_DEBOUNCE_MS));
   }
 
   const manager: OverlayManager = {

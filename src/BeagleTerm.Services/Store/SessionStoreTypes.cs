@@ -169,6 +169,14 @@ public static class DesktopAttachmentKinds
     public const string Claude = "claude";
     /// <summary>A widget panel binding. Not a session: nothing to reattach, only to re-bind.</summary>
     public const string Widget = "widget";
+    /// <summary>
+    /// An open file-editor overlay. A binding like <see cref="Widget"/>: the payload carries the
+    /// path and, while the buffer is dirty, the unsaved draft — so a reload reopens the editor
+    /// with the user's edits instead of discarding them.
+    /// </summary>
+    public const string Editor = "editor";
+    /// <summary>An open file-viewer overlay. The payload carries the path; content is re-read.</summary>
+    public const string Viewer = "viewer";
 
     /// <summary>
     /// True for kinds that name a live server-side session, and so must be verified against the

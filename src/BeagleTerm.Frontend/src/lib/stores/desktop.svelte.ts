@@ -20,8 +20,8 @@ import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop'
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
-  type RecordedAgentSession, type RecordedPtySession, type DesktopAttachmentWire,
-  type DetachedDesktop, type TabState } from './desktop-shared';
+  type PendingOverlayRestore, type RecordedAgentSession, type RecordedPtySession,
+  type DesktopAttachmentWire, type DetachedDesktop, type TabState } from './desktop-shared';
 import { rebuildExecutionsFromHistory, type HistoryEntryWire } from '$lib/utils/transcript-restore';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
@@ -44,6 +44,13 @@ const inlinePtyCorrelations = new Set<string>();
  * never reappeared. In-place `set`/`delete` on a $state Map would have the same problem.
  */
 let pendingAgentRestores = $state<Map<string, PendingAgentRestore[]>>(new Map());
+
+/**
+ * Editor/viewer overlays recorded against a desktop, waiting for its overlay state to reopen
+ * them. Reactive for the same reason as pendingAgentRestores — the OverlayManager consumes from
+ * an `$effect` — but filled synchronously during restore: a binding needs no liveness check.
+ */
+let pendingOverlayRestores = $state<Map<string, PendingOverlayRestore[]>>(new Map());
 
 function createDesktopStore() {
   let desktops = $state<Desktop[]>([]);
@@ -506,6 +513,23 @@ function createDesktopStore() {
           ? desktops.flatMap((x) => x.processes).find((x) => x.id === ownerProcessId)?.sessionManagerId
           : undefined
       );
+
+      // Editor/viewer overlays are bindings too: the path (and any unsaved draft) is the whole
+      // state, and the file is re-read on open, so they queue immediately for the
+      // OverlayManager. A record with no path is malformed and dropped.
+      const overlayRestores = attachments
+        .filter((a): a is DesktopAttachmentWire & { kind: 'editor' | 'viewer' } =>
+          a.kind === 'editor' || a.kind === 'viewer')
+        .flatMap((a) => {
+          const path = typeof a.payload?.path === 'string' ? a.payload.path : null;
+          if (!path) return [];
+          const draft = a.kind === 'editor' && typeof a.payload?.draft === 'string'
+            ? a.payload.draft : undefined;
+          return [{ kind: a.kind, path, draft } satisfies PendingOverlayRestore];
+        });
+      if (overlayRestores.length > 0) {
+        pendingOverlayRestores = new Map(pendingOverlayRestores).set(d.id, overlayRestores);
+      }
     }
 
     for (const desktop of desktops) {
@@ -1482,6 +1506,17 @@ function createDesktopStore() {
     forgetInlinePtySession,
     forgetAgentSession,
     takePendingAgentRestores: ctx.takePendingAgentRestores,
+    takePendingOverlayRestores: (desktopId: string): PendingOverlayRestore[] => {
+      // The `get` subscribes the OverlayManager's effect; the write clears the entry so each
+      // overlay reopens once. Same contract as takePendingAgentRestores.
+      const restores = pendingOverlayRestores.get(desktopId);
+      if (restores) {
+        const next = new Map(pendingOverlayRestores);
+        next.delete(desktopId);
+        pendingOverlayRestores = next;
+      }
+      return restores ?? [];
+    },
     isDesktopExecuting: core.isDesktopExecuting,
     hasDesktopError: core.hasDesktopError,
     getDesktopSourceKind: core.getDesktopSourceKind,

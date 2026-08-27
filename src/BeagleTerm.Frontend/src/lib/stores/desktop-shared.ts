@@ -111,6 +111,18 @@ export interface PendingAgentRestore {
 }
 
 /**
+ * A recorded editor or viewer overlay waiting to be reopened after a reload. A binding, not a
+ * session: there is nothing to verify against a daemon — the file is re-read on open, and an
+ * editor's unsaved draft rides along so a reload stops being silent data loss.
+ */
+export interface PendingOverlayRestore {
+  kind: 'editor' | 'viewer';
+  path: string;
+  /** Unsaved editor buffer persisted while dirty. Restored as the buffer, not the file. */
+  draft?: string;
+}
+
+/**
  * A desktop that is no longer a tab but still exists, with everything it owns and its sessions
  * still running in the daemon. The reconnect list.
  */
