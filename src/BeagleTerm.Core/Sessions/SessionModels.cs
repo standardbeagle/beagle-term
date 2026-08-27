@@ -52,7 +52,11 @@ public enum HistoryEntryKind
     Object,
     Error,
     Snapshot,
-    System
+    System,
+    /// <summary>An execution started: <c>Data</c> is the command line as the user typed it.</summary>
+    Command,
+    /// <summary>An execution finished: <c>Data</c> is its exit code.</summary>
+    Complete
 }
 
 /// <summary>
@@ -135,6 +139,14 @@ public sealed class HistoryEntryModel
     public required DateTime Timestamp { get; init; }
     public required HistoryEntryKind Kind { get; init; }
     public object? Data { get; init; }
+
+    /// <summary>
+    /// The execution this entry belongs to, when it belongs to one. What lets a client rebuild
+    /// the TRANSCRIPT — commands with their outputs grouped under them — rather than a flat
+    /// stream of output nobody can attribute. Null for entries outside any execution (job
+    /// output, system messages).
+    /// </summary>
+    public string? ExecutionId { get; init; }
 }
 
 /// <summary>

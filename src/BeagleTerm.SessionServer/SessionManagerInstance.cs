@@ -736,24 +736,36 @@ internal sealed class ConsoleProcess
         };
     }
 
-    public HistoryEntryModel AppendOutput(object? data)
+    public HistoryEntryModel AppendOutput(object? data, string? executionId = null)
     {
-        return Append(HistoryEntryKind.Output, data);
+        return Append(HistoryEntryKind.Output, data, executionId);
     }
 
-    public HistoryEntryModel AppendObject(object? data)
+    public HistoryEntryModel AppendObject(object? data, string? executionId = null)
     {
-        return Append(HistoryEntryKind.Object, data);
+        return Append(HistoryEntryKind.Object, data, executionId);
     }
 
-    public HistoryEntryModel AppendError(object? data)
+    public HistoryEntryModel AppendError(object? data, string? executionId = null)
     {
-        return Append(HistoryEntryKind.Error, data);
+        return Append(HistoryEntryKind.Error, data, executionId);
     }
 
     public HistoryEntryModel AppendSystem(object? data)
     {
         return Append(HistoryEntryKind.System, data);
+    }
+
+    /// <summary>Marks the start of an execution: the command line as the user typed it.</summary>
+    public HistoryEntryModel AppendCommand(string command, string executionId)
+    {
+        return Append(HistoryEntryKind.Command, command, executionId);
+    }
+
+    /// <summary>Marks the end of an execution with its exit code.</summary>
+    public HistoryEntryModel AppendComplete(int exitCode, string executionId)
+    {
+        return Append(HistoryEntryKind.Complete, exitCode, executionId);
     }
 
     /// <summary>
@@ -767,7 +779,7 @@ internal sealed class ConsoleProcess
         }
     }
 
-    private HistoryEntryModel Append(HistoryEntryKind kind, object? data)
+    private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null)
     {
         lock (_lock)
         {
@@ -777,7 +789,8 @@ internal sealed class ConsoleProcess
                 Seq = _nextSeq++,
                 Timestamp = DateTime.UtcNow,
                 Kind = kind,
-                Data = data
+                Data = data,
+                ExecutionId = executionId
             };
             _history.Enqueue(entry);
             if (_history.Count > MaxHistoryEntries)

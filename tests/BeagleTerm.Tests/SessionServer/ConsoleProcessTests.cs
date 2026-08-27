@@ -50,6 +50,32 @@ public class ConsoleProcessTests
     }
 
     [Fact]
+    public void ExecutionBoundaries_CarryTheExecutionId_SoATranscriptCanBeRebuilt()
+    {
+        // The transcript-restore contract: a Command entry opens an execution, tagged entries
+        // belong to it, a Complete entry closes it with the exit code. Without the tags the
+        // history is a flat stream of output nobody can attribute to a command.
+        var console = new ConsoleProcess("test-sm-exec");
+
+        console.AppendCommand("Get-Process", "x1");
+        console.AppendOutput("some output", "x1");
+        console.AppendError("some error", "x1");
+        console.AppendComplete(2, "x1");
+        console.AppendSystem("job chatter outside any execution");
+
+        var history = console.GetHistory();
+
+        Assert.Equal(HistoryEntryKind.Command, history[0].Kind);
+        Assert.Equal("Get-Process", history[0].Data);
+        Assert.All(history.Take(4), e => Assert.Equal("x1", e.ExecutionId));
+
+        Assert.Equal(HistoryEntryKind.Complete, history[3].Kind);
+        Assert.Equal(2, history[3].Data);
+
+        Assert.Null(history[4].ExecutionId);
+    }
+
+    [Fact]
     public void ConsoleProcess_Model_HasConsoleKindAndRunning()
     {
         var console = new ConsoleProcess("test-sm-3");

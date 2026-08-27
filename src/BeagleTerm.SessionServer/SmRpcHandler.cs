@@ -337,11 +337,16 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 _runningExecutionBySession[sessionId] = executionId;
                 try
                 {
+                // The boundary the transcript is rebuilt from: without this the history is a
+                // flat stream of output nobody can attribute to a command. Recorded as TYPED
+                // (the original), not as transpiled — the transcript shows what the user did.
+                console.AppendCommand(command, executionId);
+
                 await sm.ExecuteAsync(
                     effectiveCommand,
                     output =>
                     {
-                        console.AppendOutput(output);
+                        console.AppendOutput(output, executionId);
                         var notification = JsonRpcProtocol.SerializeNotification("sm.output", new
                         {
                             sessionId,
@@ -352,7 +357,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     },
                     obj =>
                     {
-                        console.AppendObject(obj);
+                        console.AppendObject(obj, executionId);
                         var notification = JsonRpcProtocol.SerializeNotification("sm.object", new
                         {
                             sessionId,
@@ -363,7 +368,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     },
                     error =>
                     {
-                        console.AppendError(error);
+                        console.AppendError(error, executionId);
                         var notification = JsonRpcProtocol.SerializeNotification("sm.error", new
                         {
                             sessionId,
@@ -373,6 +378,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },
                     execCts.Token);
+
+                console.AppendComplete(sm.LastExitCode, executionId);
                 }
                 finally
                 {
@@ -395,6 +402,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             }
             catch (OperationCanceledException)
             {
+                // Recorded unconditionally: if the execution was cancelled while still QUEUED,
+                // no Command entry exists and this Complete is an orphan a transcript rebuild
+                // simply ignores; if it was cancelled mid-run, this is the honest end marker.
+                console.AppendComplete(-1, executionId);
                 var complete = JsonRpcProtocol.SerializeNotification("sm.complete", new
                 {
                     sessionId,
@@ -406,7 +417,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             }
             catch (Exception ex)
             {
-                console.AppendError(ex.Message);
+                console.AppendError(ex.Message, executionId);
+                console.AppendComplete(1, executionId);
                 var errorNotification = JsonRpcProtocol.SerializeNotification("sm.error", new
                 {
                     sessionId,
@@ -494,7 +506,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             seq = e.Seq,
             timestamp = e.Timestamp.ToString("O"),
             kind = e.Kind.ToString().ToLowerInvariant(),
-            data = e.Data
+            data = e.Data,
+            executionId = e.ExecutionId
         }).ToArray();
 
         await client.WriteResponseAsync(request.Id, new { entries }, cancellationToken);

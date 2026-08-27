@@ -574,9 +574,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
-        if (response.Result is { } result)
+        if (response.Result is { } result
+            && result.TryGetProperty("entries", out var entriesEl))
         {
-            _sender.Send("sm:history", JsonSerializer.Deserialize<object>(result.GetRawText())!);
+            // sessionManagerId is echoed so a caller with several hosts open can tell the
+            // replies apart — same contract as sm:processes and acp:sessions. The raw daemon
+            // result carried no discriminator at all.
+            _sender.Send("sm:history", new
+            {
+                sessionManagerId,
+                entries = JsonSerializer.Deserialize<object>(entriesEl.GetRawText())!
+            });
         }
     }
 

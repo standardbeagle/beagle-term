@@ -22,6 +22,7 @@ import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackground
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
   type RecordedAgentSession, type RecordedPtySession, type DesktopAttachmentWire,
   type DetachedDesktop, type TabState } from './desktop-shared';
+import { rebuildExecutionsFromHistory, type HistoryEntryWire } from '$lib/utils/transcript-restore';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
@@ -463,6 +464,12 @@ function createDesktopStore() {
     const recordedPtys = new Map<string, RecordedPtySession[]>();
     const recordedAgents = new Map<string, RecordedAgentSession[]>();
 
+    // The daemon's console history is per SESSION MANAGER, and on a remote host several tabs can
+    // share one. The first process to claim a manager's transcript gets it; giving it to every
+    // sharer would render the same history on each of their tabs. (Local restore reuses the
+    // process id as the session key, so there the claim is always unique.)
+    const transcriptClaimed = new Set<string>();
+
     for (const d of uniqueDesktops) {
       const attachments: DesktopAttachmentWire[] = Array.isArray(d.attachments) ? d.attachments : [];
       if (attachments.length === 0) continue;
@@ -537,6 +544,10 @@ function createDesktopStore() {
           }
           if (recorded) reattachPtySessions(p.id, existingSmId, recorded, ownsUnattributed);
           if (ownsUnattributed) queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), existingSmId);
+          if (!transcriptClaimed.has(existingSmId)) {
+            transcriptClaimed.add(existingSmId);
+            restoreTranscript(p.id, existingSmId);
+          }
         } else {
           // For local restore, reuse the (persisted, stable) process id as the session
           // key so we reattach to the same daemon runspace this desktop had before the
@@ -556,6 +567,10 @@ function createDesktopStore() {
             }
             if (ownsUnattributed) {
               queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), result.sessionManagerId);
+            }
+            if (!transcriptClaimed.has(result.sessionManagerId)) {
+              transcriptClaimed.add(result.sessionManagerId);
+              restoreTranscript(p.id, result.sessionManagerId);
             }
           }).catch((err: Error) => {
             console.error('[desktop] createSessionManager failed on restore:', err.message);
@@ -763,6 +778,42 @@ function createDesktopStore() {
   /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */
   function forgetInlinePtySession(sessionId: string) {
     send('desktop:forgetAttachment', { id: sessionId });
+  }
+
+  /**
+   * Refills a restored PowerShell tab's transcript from the daemon's console history.
+   *
+   * The runspace reattach brings back the session's variables and cwd; this brings back the
+   * visible record of what ran there — commands, their rich output, exit codes — which
+   * previously existed only server-side, so every reload opened onto a blank scrollback.
+   *
+   * Fills only an EMPTY transcript: by the time a slow reply lands the user may have run
+   * something, and history must never clobber the present. No timeout cleanup is needed — a
+   * reply that never comes leaves the tab as it already was.
+   */
+  function restoreTranscript(processId: string, sessionManagerId: string) {
+    const unsub = on<{ sessionManagerId: string | null; entries: HistoryEntryWire[] | null }>(
+      'sm:history',
+      (payload) => {
+        if (payload.sessionManagerId !== sessionManagerId) return;
+        unsub();
+        if (!Array.isArray(payload.entries) || payload.entries.length === 0) return;
+
+        const rebuilt = rebuildExecutionsFromHistory(payload.entries, sessionManagerId, sessionManagerId);
+        if (rebuilt.length === 0) return;
+
+        // flushSync: this runs inside the sm:history WS handler, so the restored transcript
+        // must paint now rather than on the next user interaction.
+        flushSync(() => {
+          ctx.updateProcessState(processId, (state) => {
+            if (state.executions.length > 0) return;
+            state.executions = rebuilt;
+          });
+        });
+      }
+    );
+
+    send('sm:get-history', { sessionManagerId });
   }
 
   /**
