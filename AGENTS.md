@@ -252,7 +252,9 @@ desktops sitting invisibly in the database. The active desktop is likewise never
 a detached one, which would be active-but-not-visible.
 
 **A desktop attachment is anything a desktop displays that is not one of its processes** — an
-inline PTY, an agent chat, a widget panel. One table (`desktop_attachments`), one model
+inline PTY, an agent chat, a widget panel, an open editor or viewer overlay (the editor row also
+carries the unsaved draft in its payload, so a reload hands back unsaved edits instead of
+discarding them). One table (`desktop_attachments`), one model
 (`DesktopAttachment`), one service pair (`LayoutService.RecordAttachment`/`ForgetAttachment`), one
 message pair (`desktop:recordAttachment`/`desktop:forgetAttachment`), one wire array
 (`attachments`), discriminated by `kind`. Restore partitions it once, at the top of

@@ -46,7 +46,11 @@ agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅�
 - 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。acp、copilot、claude 三面皆復。
 - 成：桌 → widget panel 之繫（同表。kind 為 `widget`）。存者乃繫。非其內容。
   panel 之內容乃庫之一瞥。庫必已動。故重載時重取。非復其舊。
-- 阻：桌布局、執行史（候 LocalSessionBridge）。
+- 成：editor／viewer overlay 之繫（同表。kind 為 `editor`／`viewer`）。editor 之未存草稿
+  隨 payload 而存。重載復為 buffer。非復為檔。
+- 成：執行史之錄與復。daemon console 記 Command／output／Complete（攜 executionId）。
+  重載時 `sm:get-history` 重建 transcript。唯填空者。不覆用者已行之新命。
+- 阻：無。
 
 ## 閉非殺 — Detach is not shutdown
 
