@@ -174,20 +174,22 @@ public class ManagedProcessReattachTests
     }
 
     [Fact]
-    public async Task PipesResume_ForTheSameClient_DoesNotReplayTheTranscriptTwice()
+    public async Task PipesAttach_ReplaysFromTheTop_EvenForTheClientAlreadyAttached()
     {
         using var h = Harness.Create(hasScreen: false);
 
-        h.Pty.Reader.Emit(Bytes("once-only\n"));
+        h.Pty.Reader.Emit(Bytes("replay-me\n"));
         await h.Pty.Reader.WaitDrainedAsync();
-        await WaitUntilAsync(() => h.Delivered.Any(s => s.Contains("once-only", StringComparison.Ordinal)));
+        await WaitUntilAsync(() => h.Delivered.Any(s => s.Contains("replay-me", StringComparison.Ordinal)));
 
-        // The same client resuming (a foreground after a background) keeps its watermark: the
-        // transcript replays to a client that MISSED it, never to one that watched it happen.
+        // The ServerClient is the GUI backend's bridge connection — a MULTIPLEXER whose identity
+        // survives a page reload while the frontend behind it restarts empty. So attach must
+        // replay for the "same" client too: keying on identity is what made a reload reattach
+        // to a silent chat. Only a fresh, empty panel sends process.attach for a pipes process,
+        // so the replay cannot double-render a live one.
         Assert.True(await h.Process.AttachAsync(h.Client, cols: null, rows: null));
-        await Task.Delay(150);
-
-        Assert.Single(h.Delivered.Where(s => s.Contains("once-only", StringComparison.Ordinal)));
+        await WaitUntilAsync(() =>
+            h.Delivered.Count(s => s.Contains("replay-me", StringComparison.Ordinal)) == 2);
     }
 
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);

@@ -1087,11 +1087,15 @@ internal sealed class ManagedProcess : IDisposable
                 return false;
             }
 
-            // A DIFFERENT client attaching to a pipes process gets the transcript from the top —
-            // that is what reattach means for a protocol stream. The same client resuming (a
-            // foreground after a background) keeps its watermark, so it is not shown the
-            // conversation twice.
-            if (!_hasScreen && !ReferenceEquals(_attachedClient, client))
+            // Attaching to a pipes process replays the transcript from the top — for EVERY
+            // client, including one this process believes is already attached. The ServerClient
+            // here is the GUI backend's bridge connection, and that is a MULTIPLEXER: a page
+            // reload restarts the frontend while the bridge (and so this identity) survives, so
+            // "same client" cannot mean "same reader". Keying the replay on it made a reload
+            // reattach to a silent chat. Duplication is prevented by who calls attach, not by
+            // identity: process.attach for a pipes chat is sent only by a fresh, empty panel
+            // (the restore path); resumes within a live page rebind their stream without it.
+            if (!_hasScreen)
                 _deliveredThroughSeq = -1;
 
             _attachedClient = client;

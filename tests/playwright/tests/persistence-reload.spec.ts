@@ -10,6 +10,9 @@ import {
   editorSaveBtn,
   cmEditor,
   cmContent,
+  claudeChat,
+  chatHeader,
+  assertRichObjectOutput,
   checkSshFixture,
   checkWorkspaceServer,
 } from '../fixtures';
@@ -145,6 +148,171 @@ test.describe('persistence across reload', () => {
     }
   });
 
+  test('rich object output is rebuilt, not flattened to text', async ({ browser }) => {
+    // The transcript's outputs carry their kind: an sm:object entry must come back as an
+    // object table, because "the commands came back but every table turned into prose" would
+    // pass a text-only assertion while losing what rich output exists for.
+    const context = await browser.newContext();
+    const page = await context.newPage();
+
+    try {
+      await setupSession(page);
+      await runCommand(page, 'Get-Item .');
+      await assertRichObjectOutput(page);
+      await waitForLayoutSave(page);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      await expect(
+        executionBlocks(page).filter({ has: page.locator(`.command:text-is('Get-Item .')`) })
+      ).toHaveCount(1, { timeout: 20_000 });
+      await assertRichObjectOutput(page);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a failed command restores with its error, not as silent success', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    // A failing CMDLET, deliberately: a bare unknown word is classified as a native command
+    // and goes down process.spawn, which never touches the console history this test is about.
+    // No quotes or backslashes in the command — both fight Playwright's :text-is() escaping.
+    const command = `Get-Item missing-${Date.now()}.nowhere`;
+
+    try {
+      await setupSession(page);
+      await runCommand(page, command);
+      await expect(page.locator(`${active}.error-message`).last())
+        .toContainText('.nowhere', { timeout: 10_000 });
+      await waitForLayoutSave(page);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      const block = executionBlocks(page).filter({
+        has: page.locator(`.command:text-is('${command}')`),
+      });
+      await expect(block).toHaveCount(1, { timeout: 20_000 });
+      await expect(block.locator('.error-message')).toContainText('.nowhere', { timeout: 10_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('each desktop restores its OWN transcript — no cross-desktop leakage', async ({ browser }) => {
+    // The session-feature multi-desktop requirement (.claude/rules/test-multi-desktop.md):
+    // transcript restore resolves per session manager, and on restore each desktop claims its
+    // own console history. A claim bug would render one desktop's history on another, which no
+    // single-desktop test can see.
+    test.setTimeout(120_000);
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const stamp = Date.now();
+
+    try {
+      await setupSession(page);
+      await runCommand(page, `Write-Output "desktop-one-${stamp}"`);
+
+      // Second local desktop with its own session and transcript.
+      await newTabButton(page).click();
+      await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
+      await tabs(page).nth(1).click();
+      const picker = page.locator('.autocomplete-input');
+      if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
+        await picker.fill('local');
+        await picker.press('Enter');
+      }
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      await runCommand(page, `Write-Output "desktop-two-${stamp}"`);
+      await waitForLayoutSave(page);
+
+      await page.goto('/');
+      await expect(tabs(page)).toHaveCount(2, { timeout: 30_000 });
+
+      // Active desktop (the second) shows its own history and none of desktop one's.
+      await tabs(page).nth(1).click();
+      await waitForRestoredSession(page);
+      await expect(executionBlocks(page).last()).toContainText(`desktop-two-${stamp}`, { timeout: 20_000 });
+      await expect(page.locator(`${active}`)).not.toContainText(`desktop-one-${stamp}`);
+
+      // And desktop one restored its own, untouched by desktop two's claim.
+      await tabs(page).nth(0).click();
+      await expect(executionBlocks(page).last()).toContainText(`desktop-one-${stamp}`, { timeout: 20_000 });
+      await expect(page.locator(`${active}`)).not.toContainText(`desktop-two-${stamp}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a /claude chat and its conversation come back after a page reload', async ({ browser }) => {
+    // The pipes-transcript feature end to end: the desktop records the chat (kind 'claude'),
+    // restore verifies it against sm:list-processes, process:attach replays the output ring —
+    // which for a pipes process IS the JSONL stream — and the ordinary parser rebuilds the
+    // conversation. Mirrors acp-reconnect.spec.ts for the journal-less agent surface.
+    test.setTimeout(120_000);
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const claudeInput = page.locator(`${active}.claude-layer .input-area textarea`);
+    const claudeMessages = page.locator(`${active}.claude-layer .messages`);
+
+    try {
+      await setupSession(page);
+
+      await textarea(page).fill('/claude');
+      await textarea(page).press('Enter');
+      await expect(claudeChat(page), 'Claude panel did not open').toBeVisible({ timeout: 8_000 });
+      await expect(
+        chatHeader(page),
+        'Claude never left "Starting..." — the CLI emitted no init (is BEAGLE_CLAUDE_PATH set?)'
+      ).not.toContainText('Starting...', { timeout: 20_000 });
+      await expect(claudeInput).toBeEnabled({ timeout: 10_000 });
+
+      // A distinctive marker the mock echoes back, so the post-reload assertion cannot pass on
+      // a fresh session that merely looks similar.
+      const marker = `claude-reload-probe-${Date.now()}`;
+      await claudeInput.fill(marker);
+      await claudeInput.press('Enter');
+      await expect(
+        claudeMessages,
+        'the CLI produced no response before the reload'
+      ).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+      await waitForLayoutSave(page);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      // The chat reopens by itself: restore found the recorded process, confirmed with the
+      // daemon that it is still running, and reattached.
+      await expect(
+        claudeChat(page),
+        'the Claude panel did not reopen — the CLI was killed by the reload, or the desktop '
+          + 'linkage was not recorded'
+      ).toBeVisible({ timeout: 30_000 });
+
+      // The SAME conversation: the ring replayed the JSONL from the top and the parser
+      // rebuilt it — not an empty panel pointed at a live process.
+      await expect(
+        claudeMessages,
+        'the reattached chat is empty — the pipes transcript was not replayed'
+      ).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+
+      // Restored, not just rendered: a follow-up round-trips through the same stdin the
+      // reattach rebound.
+      const followUp = `after-reload-${Date.now()}`;
+      await expect(claudeInput).toBeEnabled({ timeout: 15_000 });
+      await claudeInput.fill(followUp);
+      await claudeInput.press('Enter');
+      await expect(
+        claudeMessages,
+        'the reattached CLI did not answer — the chat is visible but not usable'
+      ).toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
   test.describe('editor overlay', () => {
     let tempDir: string;
     let filePath: string;
@@ -228,6 +396,49 @@ test.describe('persistence across reload', () => {
         await expect(fileEditor(page)).toBeVisible({ timeout: 15_000 });
         await expect(cmContent(page)).toContainText('now saved', { timeout: 10_000 });
         await expect(page.locator(`${active}.modified-indicator`)).toBeHidden();
+      } finally {
+        await context.close();
+      }
+    });
+
+    test('the editor restores to ITS desktop, not whichever is active', async ({ browser }) => {
+      // The attachment row carries the desktop id; a restore that reopened the editor on the
+      // active desktop instead would look right in every single-desktop test and be wrong the
+      // moment a second desktop exists (.claude/rules/test-multi-desktop.md).
+      test.setTimeout(120_000);
+      const context = await browser.newContext();
+      const page = await context.newPage();
+
+      try {
+        await setupSession(page);
+
+        // Open the editor on desktop TWO only.
+        await newTabButton(page).click();
+        await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
+        await tabs(page).nth(1).click();
+        const picker = page.locator('.autocomplete-input');
+        if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
+          await picker.fill('local');
+          await picker.press('Enter');
+        }
+        await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+        await textarea(page).fill(`/edit ${filePath}`);
+        await textarea(page).press('Enter');
+        await expect(fileEditor(page)).toBeVisible({ timeout: 10_000 });
+        await waitForLayoutSave(page);
+
+        await page.goto('/');
+        await expect(tabs(page)).toHaveCount(2, { timeout: 30_000 });
+
+        // fileEditor() is scoped to the ACTIVE desktop, so this pair of assertions is the
+        // isolation claim itself: visible on desktop two, absent from desktop one.
+        await tabs(page).nth(1).click();
+        await expect(fileEditor(page)).toBeVisible({ timeout: 15_000 });
+
+        await tabs(page).nth(0).click();
+        await waitForRestoredSession(page);
+        await page.waitForTimeout(1_000);
+        await expect(fileEditor(page)).not.toBeVisible();
       } finally {
         await context.close();
       }

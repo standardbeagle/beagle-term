@@ -129,8 +129,10 @@ carrying the attach's correlationId (order is load bearing: the frontend binds o
 drops events for unknown sessions). `/claude` has no journal — it rides a **pipes** process — so
 it is verified against `sm:list-processes` and reattached with `process:attach`, whose replay for
 a pipe is the ring itself: a pipes `ManagedProcess` has no screen, its ring is a retained
-transcript (session-scale budget, delivery advances a watermark instead of consuming), and a NEW
-client gets it from the top while the same client resuming does not see it twice. `ai.*` has no
+transcript (session-scale budget, delivery advances a watermark instead of consuming), and every
+attach replays it from the top — the wire client is the GUI backend's bridge, a multiplexer whose
+identity survives a page reload, so "same client" can never mean "same reader"; only a fresh,
+empty panel sends `process:attach` for a pipe, which is what makes the replay safe. `ai.*` has no
 production caller so nothing restores it, and nothing calls `*.detach` — a client disconnect is
 what detaches.
 
