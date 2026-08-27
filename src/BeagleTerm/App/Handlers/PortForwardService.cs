@@ -28,16 +28,30 @@ internal interface IForwardPolicyStore
 {
     ForwardPolicy Get(string connectionKey, int port);
     void Set(string connectionKey, int port, ForwardPolicy policy);
+
+    /// <summary>
+    /// Ports the user forwarded by hand (without committing to Always) and has not stopped.
+    /// The tunnel itself is GUI-owned and cannot outlive the process, so this record is what
+    /// lets a restart re-establish the user's forwards instead of coming back with none —
+    /// starting a forward is a decision, and closing the app is not the opposite decision.
+    /// </summary>
+    IReadOnlyCollection<int> GetStartedPorts(string connectionKey);
+    void SetStartedPorts(string connectionKey, IReadOnlyCollection<int> ports);
 }
 
 /// <summary>In-memory policy store (no persistence). Useful for tests.</summary>
 internal sealed class InMemoryForwardPolicyStore : IForwardPolicyStore
 {
     private readonly ConcurrentDictionary<(string, int), ForwardPolicy> _map = new();
+    private readonly ConcurrentDictionary<string, int[]> _started = new();
     public ForwardPolicy Get(string connectionKey, int port)
         => _map.TryGetValue((connectionKey, port), out var p) ? p : ForwardPolicy.Ask;
     public void Set(string connectionKey, int port, ForwardPolicy policy)
         => _map[(connectionKey, port)] = policy;
+    public IReadOnlyCollection<int> GetStartedPorts(string connectionKey)
+        => _started.TryGetValue(connectionKey, out var ports) ? ports : [];
+    public void SetStartedPorts(string connectionKey, IReadOnlyCollection<int> ports)
+        => _started[connectionKey] = ports.ToArray();
 }
 
 /// <summary>
@@ -56,6 +70,19 @@ internal sealed class SessionStoreForwardPolicyStore : IForwardPolicyStore
         => _store.SetUiPreference(Key(connectionKey, port), Stringify(policy));
 
     private static string Key(string connectionKey, int port) => $"forward.policy::{connectionKey}::{port}";
+
+    public IReadOnlyCollection<int> GetStartedPorts(string connectionKey)
+    {
+        var raw = _store.GetUiPreference(StartedKey(connectionKey));
+        if (string.IsNullOrEmpty(raw)) return [];
+        try { return JsonSerializer.Deserialize<int[]>(raw) ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    public void SetStartedPorts(string connectionKey, IReadOnlyCollection<int> ports)
+        => _store.SetUiPreference(StartedKey(connectionKey), JsonSerializer.Serialize(ports.ToArray()));
+
+    private static string StartedKey(string connectionKey) => $"forward.started::{connectionKey}";
 
     private static ForwardPolicy Parse(string? s) => s switch
     {
@@ -159,9 +186,32 @@ internal sealed class PortForwardService : IDisposable
         var policy = _policy.Get(_connectionKey, port);
         EmitDetected(detected, policy);
 
-        if (policy == ForwardPolicy.Always && !_active.ContainsKey(port))
+        // Always re-forwards by standing policy. A user-STARTED port re-forwards too — the user
+        // opened it and never stopped it, and both a GUI restart and a dev-server restart arrive
+        // here as a fresh detection. Never wins over a stale started record: an explicit "never"
+        // is the stronger, later statement.
+        if (policy != ForwardPolicy.Never
+            && (policy == ForwardPolicy.Always || IsUserStarted(port))
+            && !_active.ContainsKey(port))
+        {
             _ = StartForwardAsync(port);
+        }
     }
+
+    /// <summary>Whether the user forwarded this port by hand and has not stopped it since.</summary>
+    private bool IsUserStarted(int port) => _policy.GetStartedPorts(_connectionKey).Contains(port);
+
+    private void MarkUserStarted(int port, bool started)
+    {
+        lock (_startedLock)
+        {
+            var ports = new HashSet<int>(_policy.GetStartedPorts(_connectionKey));
+            var changed = started ? ports.Add(port) : ports.Remove(port);
+            if (changed) _policy.SetStartedPorts(_connectionKey, ports);
+        }
+    }
+
+    private readonly object _startedLock = new();
 
     private void OnListenerRemoved(JsonElement p)
     {
@@ -188,10 +238,16 @@ internal sealed class PortForwardService : IDisposable
         });
     }
 
-    /// <summary>Starts a local forward for <paramref name="remotePort"/> (idempotent).</summary>
-    public async Task StartForwardAsync(int remotePort)
+    /// <summary>
+    /// Starts a local forward for <paramref name="remotePort"/> (idempotent).
+    /// <paramref name="userInitiated"/> records the decision so a restart re-establishes it —
+    /// auto-starts (policy, resurrection) must not re-record what is already recorded, and a
+    /// failed bind still records: the user's intent does not depend on the attempt landing.
+    /// </summary>
+    public async Task StartForwardAsync(int remotePort, bool userInitiated = false)
     {
         if (Volatile.Read(ref _disposed) == 1) return;
+        if (userInitiated) MarkUserStarted(remotePort, true);
         if (_active.ContainsKey(remotePort)) return;
 
         TcpListener listener;
@@ -244,9 +300,15 @@ internal sealed class PortForwardService : IDisposable
         await Task.CompletedTask;
     }
 
-    /// <summary>Stops a local forward (idempotent).</summary>
-    public void StopForward(int remotePort)
+    /// <summary>
+    /// Stops a local forward (idempotent). Only a USER stop clears the started record: the
+    /// lifecycle stops (a vanished remote listener, this service being disposed on shutdown or
+    /// reconnect) are not the user deciding they no longer want the forward, and clearing on
+    /// them is exactly what would stop a forward surviving a dev-server or GUI restart.
+    /// </summary>
+    public void StopForward(int remotePort, bool userInitiated = false)
     {
+        if (userInitiated) MarkUserStarted(remotePort, false);
         if (!_active.TryRemove(remotePort, out var forward)) return;
         try { forward.Cts.Cancel(); } catch { /* disposed */ }
         try { forward.Listener.Stop(); } catch { /* already stopped */ }
@@ -259,9 +321,16 @@ internal sealed class PortForwardService : IDisposable
     {
         _policy.Set(_connectionKey, remotePort, policy);
         if (policy == ForwardPolicy.Always)
+        {
             _ = StartForwardAsync(remotePort);
+        }
         else if (policy == ForwardPolicy.Never)
+        {
+            // An explicit Never supersedes any earlier one-off start; clearing the record keeps
+            // the two stores from ever disagreeing about this port.
+            MarkUserStarted(remotePort, false);
             StopForward(remotePort);
+        }
     }
 
     /// <summary>Emits the current detected/active set (for panel open / reattach).</summary>

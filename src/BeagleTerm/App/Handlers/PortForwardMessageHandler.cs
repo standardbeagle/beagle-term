@@ -45,7 +45,8 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     /// <summary>
     /// On reconnect the old <see cref="WorkspaceConnection"/> (and its bridge) is dead, so rebuild
     /// the per-session services against the new connection. Re-watching re-detects current
-    /// listeners; ports with an Always policy auto-restart as they're re-detected.
+    /// listeners; ports with an Always policy — and ports the user forwarded by hand and never
+    /// stopped — auto-restart as they're re-detected.
     /// </summary>
     private void OnReconnected(object? sender, WorkspaceReconnectedEventArgs e)
     {
@@ -97,7 +98,9 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         var port = GetInt(p, "remotePort");
         if (string.IsNullOrEmpty(sessionManagerId) || port is null) return;
         var svc = GetOrCreateService(sessionManagerId);
-        if (svc is not null) await svc.StartForwardAsync(port.Value);
+        // userInitiated: this message IS the user clicking Forward, and recording it is what
+        // lets a restart re-establish the tunnel the GUI's death necessarily tore down.
+        if (svc is not null) await svc.StartForwardAsync(port.Value, userInitiated: true);
     }
 
     private void HandleStop(JsonElement p)
@@ -105,8 +108,12 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         var sessionManagerId = GetString(p, "sessionManagerId");
         var port = GetInt(p, "remotePort");
         if (string.IsNullOrEmpty(sessionManagerId) || port is null) return;
-        if (_services.TryGetValue(sessionManagerId, out var svc))
-            svc.StopForward(port.Value);
+        // Resolve through the same path as every other message: _services is keyed by
+        // CONNECTION KEY, so the old sessionManagerId lookup never found the service and
+        // forward:stop silently did nothing — the forward could only be ended by policy:set
+        // Never or by closing the app.
+        var svc = GetOrCreateService(sessionManagerId);
+        svc?.StopForward(port.Value, userInitiated: true);
     }
 
     private void HandleList(JsonElement p)
