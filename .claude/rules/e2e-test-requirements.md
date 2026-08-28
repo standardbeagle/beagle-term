@@ -66,6 +66,21 @@ BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run
 
 `acp.spec.ts` 依 `BEAGLE_ACP_COMMAND` 之有無明跳（`test.skip`）。同仿亦供 C# `AcpServiceLifecycleTests`（經 `command` 參注入），故單一仿覆單元與 E2E 二層。無 node 則 `SkippableFact` 明跳。
 
+## Copilot 之仿
+
+指 `BEAGLE_COPILOT_PATH` 於仿（**裸徑**。非 `node <path>` 之命 — Copilot SDK 見 `.js` 自以 node 跑之）：
+
+```bash
+BEAGLE_COPILOT_PATH="tests/playwright/fixtures/mock-copilot.js" dotnet run ...
+```
+
+`mock-copilot.js` 非啞管。乃真 SDK 服端：SDK 以 `--stdio` 生之（默）。LSP 框架之 JSON-RPC 於
+stdin/stdout。`ping` 答 protocolVersion。`session.create`／`session.send` 應之。事件以
+`session.event` 通知（`assistant.message_delta` 而後 `session.idle`）。答皆 `Echo: <prompt>`。
+戒二：stdio 態下 stdout 唯容框架 — 一行雜出即 `BadRpcHeaderException` 斷連；TCP 態必雙棧
+（`::` + ipv6Only:false）— SDK 撥 `localhost`。此機先解 ::1。
+`MockCopilotCliTests` 以真 SDK 證此仿之線協議 — SDK 升版而握手敗。先跑此。
+
 ## 治具自啟
 
 `global-setup.ts` 自啟 SSH Docker 及 Docker PTY 治具。敗不阻 — 試則優雅跳。然若需 workspace 試。確治具已啟。

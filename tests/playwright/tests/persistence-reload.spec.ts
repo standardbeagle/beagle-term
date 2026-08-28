@@ -11,6 +11,7 @@ import {
   cmEditor,
   cmContent,
   claudeChat,
+  copilotChat,
   chatHeader,
   assertRichObjectOutput,
   checkSshFixture,
@@ -36,6 +37,9 @@ import { tmpdir } from 'node:os';
  *   - editor overlay: reopens on the recorded file; an UNSAVED draft comes back as the buffer
  *   - closed editor stays closed (forget actually forgets)
  *   - viewer overlay: reopens on the recorded file; closed viewer stays closed
+ *   - /claude and /pilot chats: recorded, verified, reattached with their conversations
+ *     replayed, and usable after — each against its deterministic mock (mock-claude.js on
+ *     pipes, mock-copilot.js behind the real Copilot SDK)
  *   - port forwards: user-started forward re-established after reload (opt-in, SSH fixture —
  *     rides the same not-yet-passing remote listener detection as ports-drawer.spec.ts)
  *
@@ -307,6 +311,67 @@ test.describe('persistence across reload', () => {
       await expect(
         claudeMessages,
         'the reattached CLI did not answer — the chat is visible but not usable'
+      ).toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a /pilot chat and its conversation come back after a page reload', async ({ browser }) => {
+    // The Copilot restore path end to end, against mock-copilot.js (a real TCP JSON-RPC server
+    // the Copilot SDK spawns via BEAGLE_COPILOT_PATH — no GitHub auth, no network). This is the
+    // first E2E to drive /pilot at all: the desktop records the chat (kind 'copilot'), restore
+    // verifies it via copilot:list against the daemon's journal, copilot:attach replays the
+    // buffered transcript behind a synthesized copilot.created, and a follow-up round-trips.
+    test.setTimeout(120_000);
+    test.skip(!process.env.BEAGLE_COPILOT_PATH, 'Copilot mock not wired (set BEAGLE_COPILOT_PATH on the backend)');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const pilotInput = page.locator(`${active}.copilot-layer .input-area textarea`);
+    const pilotMessages = page.locator(`${active}.copilot-layer .messages`);
+
+    try {
+      await setupSession(page);
+
+      await textarea(page).fill('/pilot');
+      await textarea(page).press('Enter');
+      await expect(copilotChat(page), 'Copilot panel did not open').toBeVisible({ timeout: 8_000 });
+      await expect(
+        pilotInput,
+        'Copilot never connected — is the mock CLI reachable (BEAGLE_COPILOT_PATH on the backend)?'
+      ).toBeEnabled({ timeout: 30_000 });
+
+      const marker = `pilot-reload-probe-${Date.now()}`;
+      await pilotInput.fill(marker);
+      await pilotInput.press('Enter');
+      await expect(
+        pilotMessages,
+        'Copilot produced no response before the reload'
+      ).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+      await waitForLayoutSave(page);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      await expect(
+        copilotChat(page),
+        'the Copilot panel did not reopen — the session was killed by the reload, or the '
+          + 'desktop linkage was not recorded'
+      ).toBeVisible({ timeout: 30_000 });
+
+      // The SAME conversation: the journal replayed what it buffered while detached.
+      await expect(
+        pilotMessages,
+        'the reattached chat is empty — the journal transcript was not replayed'
+      ).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+
+      const followUp = `after-reload-${Date.now()}`;
+      await expect(pilotInput).toBeEnabled({ timeout: 15_000 });
+      await pilotInput.fill(followUp);
+      await pilotInput.press('Enter');
+      await expect(
+        pilotMessages,
+        'the reattached Copilot session did not answer — visible but not usable'
       ).toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
     } finally {
       await context.close();

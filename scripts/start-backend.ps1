@@ -31,7 +31,12 @@ param(
     # Point BEAGLE_ACP_COMMAND at the mock ACP agent so the /acp E2E tests have a
     # deterministic agent on the other end of the pipe. AcpService.ResolveAgentCommand reads
     # it as the default agent; `/acp <cli>` still overrides it per session.
-    [switch]$AcpMock
+    [switch]$AcpMock,
+
+    # Point BEAGLE_COPILOT_PATH at the mock Copilot CLI server so the /pilot E2E tests are
+    # deterministic and need neither GitHub auth nor network. The Copilot SDK spawns whatever
+    # that path names with --headless and connects to it over TCP (mock-copilot.js).
+    [switch]$CopilotMock
 )
 
 $env:PSHOME = (Get-Command pwsh).Source | Split-Path
@@ -67,6 +72,18 @@ if ($ClaudeMock) {
     }
     $env:BEAGLE_CLAUDE_PATH = "node $mock"
     Write-Host "Claude mock: $env:BEAGLE_CLAUDE_PATH" -ForegroundColor Gray
+}
+
+if ($CopilotMock) {
+    $copilotMockPath = Join-Path $PSScriptRoot '..\tests\playwright\fixtures\mock-copilot.js'
+    $copilotMockPath = [IO.Path]::GetFullPath($copilotMockPath)
+    if (-not (Test-Path $copilotMockPath)) {
+        Write-Host "Copilot mock missing: $copilotMockPath" -ForegroundColor Yellow
+    }
+    # The Copilot SDK runs a .js CliPath through node itself, so unlike the other mocks this is
+    # a bare path, not a "node <path>" command line (CopilotRpcHandler.ResolveCopilotCliPath).
+    $env:BEAGLE_COPILOT_PATH = $copilotMockPath
+    Write-Host "Copilot mock: $env:BEAGLE_COPILOT_PATH" -ForegroundColor Gray
 }
 
 if ($AcpMock) {

@@ -28,6 +28,11 @@ const claudeMockEnvironment = {
   BEAGLE_ACP_COMMAND:
     process.env.BEAGLE_ACP_COMMAND ||
     `node ${path.resolve(__dirname, '..', 'BeagleTerm.Tests', 'Fixtures', 'mock-acp.js')}`,
+  // And for Copilot: a bare path, not a "node <path>" command line — the Copilot SDK runs a
+  // .js CliPath through node itself (CopilotRpcHandler.ResolveCopilotCliPath).
+  BEAGLE_COPILOT_PATH:
+    process.env.BEAGLE_COPILOT_PATH ||
+    path.resolve(__dirname, 'fixtures', 'mock-copilot.js'),
 };
 const isolatedRuntimeEnvironment = {
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
@@ -40,6 +45,7 @@ const isolatedRuntimeEnvironment = {
 // so the Claude specs can gate on it without every developer exporting it by hand.
 process.env.BEAGLE_CLAUDE_PATH = claudeMockEnvironment.BEAGLE_CLAUDE_PATH;
 process.env.BEAGLE_ACP_COMMAND = claudeMockEnvironment.BEAGLE_ACP_COMMAND;
+process.env.BEAGLE_COPILOT_PATH = claudeMockEnvironment.BEAGLE_COPILOT_PATH;
 
 export default defineConfig({
   testDir: './tests',
