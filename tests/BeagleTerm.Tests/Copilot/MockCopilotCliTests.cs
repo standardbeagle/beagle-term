@@ -6,10 +6,11 @@ namespace BeagleTerm.Tests.Copilot;
 
 /// <summary>
 /// Drives the REAL GitHub Copilot SDK against <c>tests/playwright/fixtures/mock-copilot.js</c> —
-/// the wire-protocol proof for the mock. The SDK spawns the CLI, scrapes "listening on port",
-/// connects TCP, verifies the protocol version over <c>ping</c>, and speaks LSP-framed JSON-RPC;
-/// if any of that drifts (an SDK bump changing the handshake, a mock bug), this fails here with
-/// the SDK's own error instead of as an E2E chat that silently never answers.
+/// the wire-protocol proof for the mock. The SDK spawns the CLI with <c>--stdio</c> (its
+/// default transport, and the only one BeagleTerm ever uses), verifies the protocol version
+/// over <c>ping</c>, and speaks LSP-framed JSON-RPC on the child's stdin/stdout; if any of that
+/// drifts (an SDK bump changing the handshake, a mock bug), this fails here with the SDK's own
+/// error instead of as an E2E chat that silently never answers.
 ///
 /// Skips visibly when node is unavailable (testing rule: infra tests never silently pass).
 /// </summary>

@@ -2,9 +2,11 @@
 // Mock Copilot CLI server for E2E tests.
 //
 // The GitHub Copilot SDK (GitHub.Copilot.SDK) does not talk to a chat API directly: it spawns
-// the `copilot` CLI with `--headless`, scrapes stdout for /listening on port (\d+)/i, connects
-// to that TCP port, and speaks JSON-RPC 2.0 with LSP-style framing
-// (`Content-Length: N\r\n\r\n{...}`) via StreamJsonRpc's HeaderDelimitedMessageHandler.
+// the `copilot` CLI with `--headless ... --stdio` and speaks JSON-RPC 2.0 over the child's
+// stdin/stdout with LSP-style framing (`Content-Length: N\r\n\r\n{...}`, StreamJsonRpc's
+// HeaderDelimitedMessageHandler). Stdio is the only transport this mock implements:
+// CopilotClientOptions.UseStdio defaults to true and no BeagleTerm call site turns it off, so
+// the SDK's TCP fallback (scraping "listening on port N" from stdout) is unreachable here.
 // CopilotClientOptions.CliPath ending in `.js` is run through node, which is what makes this
 // mock injectable with nothing but BEAGLE_COPILOT_PATH (CopilotRpcHandler.ResolveCopilotCliPath).
 //
@@ -20,14 +22,14 @@
 //     with data {})
 //   - the sessionId in events is the SDK-side id `session.create` returned, not the
 //     BeagleTerm-side wrapper id
+//   - stdout may carry NOTHING but frames: any stray line is parsed as a JSON-RPC header and
+//     kills the connection with BadRpcHeaderException, surfaced as "connection lost" mid-ping
 //
 // Behaviour: every prompt is answered with a streamed "Echo: <prompt>" delta followed by
 // session.idle — same contract as mock-claude.js / mock-acp.js, so tests can assert on output
 // without an API key or network access.
 
 'use strict';
-
-const net = require('node:net');
 
 let nextSession = 1;
 
@@ -54,7 +56,7 @@ process.on('uncaughtException', (err) => {
 process.on('exit', (code) => trace('exit', String(code)));
 
 // ---------------------------------------------------------------------------------------------
-// LSP-style framing over one socket.
+// LSP-style framing over the stdio pipe pair.
 // ---------------------------------------------------------------------------------------------
 
 function createFramer(readable, writable, onMessage) {
@@ -167,58 +169,39 @@ const methods = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// Server. Two transports, selected the way the real CLI selects them — by the --stdio flag the
-// SDK passes when CopilotClientOptions.UseStdio is set (the DEFAULT: the SDK only falls back to
-// TCP when stdio is off). In stdio mode nothing may be written to stdout except frames: the
-// port announcement is what the TCP hand-shake scrapes, and in stdio mode it would be parsed as
-// a JSON-RPC header and kill the connection with BadRpcHeaderException.
+// Server: stdio only. The SDK always passes --stdio through BeagleTerm; a mock invoked without
+// it is a wiring bug worth failing loudly on, not a transport to accommodate.
 // ---------------------------------------------------------------------------------------------
 
-function wire(readable, writable) {
-  const sessions = new Map();
-  const framer = createFramer(readable, writable, (msg) => {
-    trace('recv', JSON.stringify(msg).slice(0, 300));
-    if (msg.method === undefined) return; // a response — the mock sends no requests
-    const handler = methods[msg.method];
-    const p = Array.isArray(msg.params) ? msg.params[0] : msg.params;
-    if (msg.id === undefined) return; // notification ($/cancelRequest etc.) — nothing to do
-    let result = {};
-    try {
-      if (handler) result = handler(p, framer.send, sessions) ?? {};
-    } catch (err) {
-      framer.send({
-        jsonrpc: '2.0', id: msg.id,
-        error: { code: -32000, message: String((err && err.message) || err) },
-      });
-      return;
-    }
-    framer.send({ jsonrpc: '2.0', id: msg.id, result });
-  });
+if (!process.argv.includes('--stdio')) {
+  process.stderr.write(
+    'mock-copilot.js: expected --stdio (the SDK passes it when UseStdio is on, its default). '
+      + 'A caller without it has misconfigured CopilotClientOptions.\n');
+  process.exit(64);
 }
 
-if (process.argv.includes('--stdio')) {
-  trace('transport stdio');
-  process.stdin.on('error', () => {});
-  process.stdout.on('error', () => {});
-  wire(process.stdin, process.stdout);
-  // In stdio mode the pipe IS the connection: its end means the SDK is gone.
-  process.stdin.on('end', () => process.exit(0));
-} else {
-  const server = net.createServer((socket) => {
-    socket.on('error', () => {});
-    wire(socket, socket);
-  });
-  // Dual-stack, deliberately: the SDK dials "localhost", and on a machine that resolves ::1
-  // first, a 127.0.0.1-only listener strands the connection on whatever else answers on IPv6
-  // loopback. `::` with ipv6Only:false accepts both loopbacks.
-  server.listen({ port: 0, host: '::', ipv6Only: false }, () => {
-    trace('transport tcp', String(server.address().port));
-    // The exact line the SDK scrapes: /listening on port ([0-9]+)/i on stdout.
-    process.stdout.write(`Copilot CLI listening on port ${server.address().port}\n`);
-  });
-}
+const sessions = new Map();
+process.stdin.on('error', () => {});
+process.stdout.on('error', () => {});
+const framer = createFramer(process.stdin, process.stdout, (msg) => {
+  trace('recv', JSON.stringify(msg).slice(0, 300));
+  if (msg.method === undefined) return; // a response — the mock sends no requests
+  const handler = methods[msg.method];
+  const p = Array.isArray(msg.params) ? msg.params[0] : msg.params;
+  if (msg.id === undefined) return; // notification ($/cancelRequest etc.) — nothing to do
+  let result = {};
+  try {
+    if (handler) result = handler(p, framer.send, sessions) ?? {};
+  } catch (err) {
+    framer.send({
+      jsonrpc: '2.0', id: msg.id,
+      error: { code: -32000, message: String((err && err.message) || err) },
+    });
+    return;
+  }
+  framer.send({ jsonrpc: '2.0', id: msg.id, result });
+});
 
-// Lifetime is the SDK's: it kills this process on StopAsync/Dispose. Do NOT exit on stdin
-// EOF — the SDK spawns with stdin unredirected (it only redirects for --stdio mode), so under
-// a test runner stdin is already closed and an end-handler would kill the mock at startup,
-// which surfaces in the SDK as "connection lost" mid-handshake.
+// The pipe IS the connection: stdin ending means the SDK is gone (it also kills this process
+// outright on StopAsync/Dispose).
+process.stdin.on('end', () => process.exit(0));

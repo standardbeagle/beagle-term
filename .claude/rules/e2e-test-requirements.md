@@ -74,11 +74,11 @@ BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run
 BEAGLE_COPILOT_PATH="tests/playwright/fixtures/mock-copilot.js" dotnet run ...
 ```
 
-`mock-copilot.js` 非啞管。乃真 SDK 服端：SDK 以 `--stdio` 生之（默）。LSP 框架之 JSON-RPC 於
-stdin/stdout。`ping` 答 protocolVersion。`session.create`／`session.send` 應之。事件以
-`session.event` 通知（`assistant.message_delta` 而後 `session.idle`）。答皆 `Echo: <prompt>`。
-戒二：stdio 態下 stdout 唯容框架 — 一行雜出即 `BadRpcHeaderException` 斷連；TCP 態必雙棧
-（`::` + ipv6Only:false）— SDK 撥 `localhost`。此機先解 ::1。
+`mock-copilot.js` 非啞管。乃真 SDK 服端：SDK 以 `--stdio` 生之（`UseStdio` 默真。BeagleTerm
+無處關之。故 stdio 為唯一之途 — 仿不承 TCP）。LSP 框架之 JSON-RPC 於 stdin/stdout。`ping` 答
+protocolVersion。`session.create`／`session.send` 應之。事件以 `session.event` 通知
+（`assistant.message_delta` 而後 `session.idle`）。答皆 `Echo: <prompt>`。
+戒：stdout 唯容框架 — 一行雜出即 `BadRpcHeaderException` 斷連。
 `MockCopilotCliTests` 以真 SDK 證此仿之線協議 — SDK 升版而握手敗。先跑此。
 
 ## 治具自啟
