@@ -8,6 +8,11 @@ import {
 } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import {
+  appendStage,
+  closeStages,
+  type ConnectionStageEntry
+} from '$lib/utils/connection-stages';
 
 export type ConnectionStateName =
   | 'connected'
@@ -46,6 +51,18 @@ export interface ConnectionState {
   stage?: string;
   /** Human-readable progress message for the current stage. */
   stageMessage?: string;
+  /**
+   * Every stage this connect attempt has been through, oldest first, with durations.
+   *
+   * `stage`/`stageMessage` answer "what is it doing"; this answers "what has it done, and where
+   * did the time go" — the question a user staring at a throbber for forty seconds is actually
+   * asking, and the one a bug report needs. Reset when a new attempt starts, so it always
+   * describes the connect in front of you rather than accumulating across retries.
+   *
+   * Optional: a state can legitimately exist without one — a connection that failed before any
+   * stage was reported, or a caller constructing a state to ask about its failure reason.
+   */
+  stages?: ConnectionStageEntry[];
 }
 
 interface ConnectionStateChangedPayload {
@@ -247,12 +264,35 @@ function createConnectionStore() {
     unsubscribes.push(
       on<ConnectionStateChangedPayload>('connection:stateChanged', (payload) => {
         flushSync(() => {
+          const now = Date.now();
           const newStates = new Map(connectionStates);
           const prev = newStates.get(payload.connectionKey);
           // Preserve `since` across re-emissions of the same state (no reset on
           // every Reconnecting attempt); reset on a distinct state transition.
-          const since =
-            prev && prev.state === payload.state ? prev.since : Date.now();
+          const sameState = prev?.state === payload.state;
+          const since = sameState ? prev!.since : now;
+
+          // The trail belongs to ONE attempt. STARTING an attempt — entering connecting or
+          // reconnecting from a state that was neither — begins a fresh one, or a retry would
+          // read as a single impossibly long connect whose early stages belong to an attempt
+          // that already failed. Every other transition carries the trail forward, including
+          // the terminal one: "it connected, and here is where the 40s went" is worth as much
+          // after the fact as during.
+          const inProgress = payload.state === 'connecting' || payload.state === 'reconnecting';
+          const wasInProgress = prev?.state === 'connecting' || prev?.state === 'reconnecting';
+          const priorTrail = inProgress && !wasInProgress ? [] : (prev?.stages ?? []);
+
+          let stages: ConnectionStageEntry[];
+          if (inProgress) {
+            stages = payload.stage
+              ? appendStage(priorTrail, payload.stage, payload.stageMessage ?? '', now)
+              : priorTrail.slice();
+          } else {
+            // Connected, failed or dropped: nothing further will be reported for this attempt,
+            // so close the open stage and freeze its duration.
+            stages = closeStages(priorTrail, now);
+          }
+
           newStates.set(payload.connectionKey, {
             state: payload.state,
             attempt: payload.attempt,
@@ -261,7 +301,8 @@ function createConnectionStore() {
             failureReason: payload.failureReason,
             since,
             stage: payload.stage,
-            stageMessage: payload.stageMessage
+            stageMessage: payload.stageMessage,
+            stages
           });
           connectionStates = newStates;
         });

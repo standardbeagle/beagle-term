@@ -7,6 +7,7 @@
     type ConnectionState
   } from '$lib/stores/connection.svelte';
   import type { ConnectionProfile, ConnectionHistoryEntry } from '$lib/types';
+  import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
   interface Props {
     anchorRect: DOMRect;
@@ -179,13 +180,17 @@
             <span class="picker-item-detail">{profile.container}</span>
           {/if}
           {#if isConnecting}
+            <!-- The stage message, not the word "Connecting". Every transport reports named
+                 stages (ssh:auth, bootstrap:upload, bridge:verify) and they already reach this
+                 component on the connection state — the badge simply used to throw them away,
+                 so a 60-second SSH bootstrap and a wedged handshake looked identical. -->
             <span
               class="picker-state-badge state-connecting"
-              title={cs?.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'}
+              title={cs?.stageMessage ?? (cs?.state === 'reconnecting' ? 'Reconnecting' : 'Connecting')}
             >
               <span class="spinner" aria-hidden="true"></span>
               <span class="state-label">
-                {cs?.state === 'reconnecting' ? 'Reconnecting' : 'Connecting'}
+                {cs?.stageMessage ?? (cs?.state === 'reconnecting' ? 'Reconnecting' : 'Connecting')}
               </span>
             </span>
             <!-- svelte-ignore a11y_consider_explicit_label -->
@@ -206,6 +211,15 @@
             </span>
           {/if}
         </div>
+        <!-- The trail sits OUTSIDE the item row, which is a single nowrap flex line. A connect
+             that is taking a while explains itself here: which stages are done, how long each
+             took, and how long the current one has been running. Kept after a failure too —
+             that is exactly when "where did it get to" is the question. -->
+        {#if (isConnecting || isFailed) && cs?.stages?.length}
+          <div class="picker-item-progress">
+            <ConnectionProgressDetail stages={cs.stages} live={isConnecting} limit={4} />
+          </div>
+        {/if}
       {/each}
     {/each}
 
@@ -352,6 +366,17 @@
     color: var(--fg-primary);
   }
 
+  .picker-item-progress {
+    padding: 2px 10px 6px 26px;
+  }
+
+  /* The message is the part that must give way, not the spinner beside it. */
+  .state-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .picker-state-badge {
     display: inline-flex;
     align-items: center;
@@ -359,10 +384,15 @@
     padding: 1px 6px;
     border-radius: 3px;
     font-size: calc(var(--font-size) * 0.7);
-    flex-shrink: 0;
-    max-width: 140px;
+    /* Was flex-shrink:0 with a 140px cap, sized for the single word "Connecting". The badge now
+       carries a live stage message ("Uploading session server... 12MB / 30MB (40%)"), so it
+       takes the row's slack and ellipsises instead of forcing the row to overflow. */
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 260px;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
     white-space: nowrap;
   }
 

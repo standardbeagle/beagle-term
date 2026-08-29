@@ -19,6 +19,8 @@
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
   import { connectionKeyFromUri, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+  import { uploadPercent } from '$lib/utils/connection-stages';
+  import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   const activeSessionManager = $derived(activeSessionManagerId ? sessionManagerStore.getSessionManager(activeSessionManagerId) : undefined);
@@ -146,14 +148,11 @@
   const activeStageMessage = $derived(
     activeConnectionState?.stageMessage ?? null
   );
-  const isUploadStage = $derived(
-    activeConnectionState?.stage === 'bootstrap:upload'
+  // Shared with the connection picker so the two cannot disagree about what upload progress is.
+  const uploadPct = $derived(
+    uploadPercent(activeConnectionState?.stage, activeStageMessage)
   );
-  const uploadPct = $derived.by(() => {
-    if (!isUploadStage || !activeStageMessage) return null;
-    const match = activeStageMessage.match(/\((\d+)%\)/);
-    return match ? parseInt(match[1], 10) : null;
-  });
+  const isUploadStage = $derived(uploadPct !== null);
 </script>
 
 <!-- View switching: CSS-based hiding preserves state and avoids jarring transitions -->
@@ -218,6 +217,18 @@
           {/if}
         </div>
       </div>
+      <!-- The banner's one line says what the connect is doing NOW; the trail says what it has
+           already done and how long each step took. On a failure it is the last thing that
+           worked, which is where diagnosis starts. -->
+      {#if activeConnectionState?.stages?.length}
+        <div class="reconnect-progress">
+          <ConnectionProgressDetail
+            stages={activeConnectionState.stages}
+            live={activeSmState === 'reconnecting'}
+            limit={5}
+          />
+        </div>
+      {/if}
       {#if activeSmState === 'failed' && activeConnectionKey && doctorResults.has(activeConnectionKey)}
         {@const results = doctorResults.get(activeConnectionKey)!}
         {@const expanded = doctorExpanded.get(activeConnectionKey) ?? false}
@@ -528,6 +539,13 @@
 
   @keyframes spin {
     to { transform: rotate(360deg); }
+  }
+
+  .reconnect-progress {
+    flex-shrink: 0;
+    padding: 4px 12px 6px;
+    border-bottom: 1px solid var(--border-color);
+    background-color: var(--bg-secondary);
   }
 
   .doctor-section {
