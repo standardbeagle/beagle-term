@@ -95,7 +95,10 @@ export function createProcessState(ctx: DesktopContext) {
 
     ctx.addProcess(desktopId, stub);
 
-    sessionManagerStore.createSessionManager(kind, uri).then((result) => {
+    // The process id doubles as the session key, exactly as the local paths above do: this tab
+    // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
+    // runspace after a reload. Passing nothing here is what made every tab on a host share one.
+    sessionManagerStore.createSessionManager(kind, uri, undefined, processId).then((result) => {
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
     }).catch((err: Error) => {

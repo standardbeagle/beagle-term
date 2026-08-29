@@ -543,64 +543,47 @@ function createDesktopStore() {
         const smKind = (isRemote ? src!.kind : 'local') as ConnectionKind;
         const smUri = isRemote ? src!.uri! : null;
 
-        const existingSmId = smUri
-          ? [...sessionManagerStore.sessionManagers.entries()]
-              .find(([, sm]) => sm.connectionUri === smUri)?.[0]
-          : undefined;
-
         const recorded = recordedPtys.get(desktop.id);
         const ownsUnattributed = p.id === desktop.foregroundProcessId;
 
-        if (existingSmId) {
-          ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: existingSmId }));
+        // Every process reconnects under its OWN key — the persisted, stable process id — so a
+        // restore reattaches to the same daemon runspace it had before the reload, preserving
+        // that tab's cwd, history and variables.
+        //
+        // Remote used to do neither half of this: it passed no key (reattaching by
+        // connectionUri) and, before even reaching that, adopted any already-connected session
+        // manager whose URI matched. Both routed every tab on a host into ONE runspace, which is
+        // what made a `cd` in one WSL tab move another tab's prompt. The transport connection is
+        // still shared per host — that is the expensive part — but the sessions on it are not.
+        sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id).then((result) => {
+          ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: result.sessionManagerId }));
           // A widget panel restored against this process was created frozen if its session was
           // not up yet. Now it is, so re-point and thaw it.
-          widgetPanelStore.bindSession(desktop.id, p.id, existingSmId);
+          widgetPanelStore.bindSession(desktop.id, p.id, result.sessionManagerId);
           if (isRemote) {
-            send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: existingSmId });
+            send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
           } else {
             // sessionManagerId travels on the local branch too — see the same pairing in
             // process-state.svelte.ts. It is what registers the session's context under the id
             // the rest of the app names it by; without it a restored local session resolves to
             // nothing, and anything asking where that session is (a SessionScope — /acp, git,
             // a PTY's start directory) fails or lands somewhere else.
-            send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: existingSmId });
+            send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: result.sessionManagerId });
           }
-          if (recorded) reattachPtySessions(p.id, existingSmId, recorded, ownsUnattributed);
-          if (ownsUnattributed) queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), existingSmId);
-          if (!transcriptClaimed.has(existingSmId)) {
-            transcriptClaimed.add(existingSmId);
-            restoreTranscript(p.id, existingSmId);
+          if (recorded) {
+            reattachPtySessions(p.id, result.sessionManagerId, recorded, ownsUnattributed);
           }
-        } else {
-          // For local restore, reuse the (persisted, stable) process id as the session
-          // key so we reattach to the same daemon runspace this desktop had before the
-          // reload — preserving its cwd/history/variables — rather than a fresh one.
-          // Remote reattaches by connectionUri (no key).
-          const sessionKey = isRemote ? undefined : p.id;
-          sessionManagerStore.createSessionManager(smKind, smUri, undefined, sessionKey).then((result) => {
-            ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, sessionManagerId: result.sessionManagerId }));
-            widgetPanelStore.bindSession(desktop.id, p.id, result.sessionManagerId);
-            if (isRemote) {
-              send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
-            } else {
-              send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: result.sessionManagerId });
-            }
-            if (recorded) {
-              reattachPtySessions(p.id, result.sessionManagerId, recorded, ownsUnattributed);
-            }
-            if (ownsUnattributed) {
-              queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), result.sessionManagerId);
-            }
-            if (!transcriptClaimed.has(result.sessionManagerId)) {
-              transcriptClaimed.add(result.sessionManagerId);
-              restoreTranscript(p.id, result.sessionManagerId);
-            }
-          }).catch((err: Error) => {
-            console.error('[desktop] createSessionManager failed on restore:', err.message);
-            ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, connectionStatus: `Connection failed: ${err.message}` }));
-          });
-        }
+          if (ownsUnattributed) {
+            queueAgentRestores(desktop.id, recordedAgents.get(desktop.id), result.sessionManagerId);
+          }
+          if (!transcriptClaimed.has(result.sessionManagerId)) {
+            transcriptClaimed.add(result.sessionManagerId);
+            restoreTranscript(p.id, result.sessionManagerId);
+          }
+        }).catch((err: Error) => {
+          console.error('[desktop] createSessionManager failed on restore:', err.message);
+          ctx.updateProcess(desktop.id, p.id, (pr) => ({ ...pr, connectionStatus: `Connection failed: ${err.message}` }));
+        });
       }
     }
   }

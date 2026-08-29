@@ -74,14 +74,18 @@ function createSessionManagerStore() {
     requestedCwd?: string,
     sessionKey?: string
   ): Promise<CreateSessionManagerResult> {
-    // Local sessions all share the canonical local://localhost URI, so without a
-    // distinguishing key the server reattaches every desktop to one shared runspace
-    // (cwd + variables leak across desktops). Each local desktop passes its stable
-    // per-process key (the process id) so it gets its OWN isolated runspace AND
-    // reattaches to it across a page reload (the local daemon outlives the page).
-    // Callers that don't supply one (PTY, ad-hoc) get a fresh random key — still
-    // isolated, just not reattachable. Remote keeps URI-based reattach (no key).
-    const key = sessionKey ?? (kind === 'local' ? crypto.randomUUID() : undefined);
+    // Without a distinguishing key the daemon reattaches by connectionUri, so every tab on the
+    // same host lands in ONE session manager — one PowerShell runspace, one cwd, one set of
+    // variables. Local desktops have always passed their stable per-process key to avoid that;
+    // REMOTE ones did not, on the theory that "connecting to the same ssh://host reuses its
+    // session" was reattach rather than sharing. It is both, and the sharing is what a user
+    // sees: open a second WSL tab, `cd` in one, and the other's prompt moves with it.
+    //
+    // So a key is now unconditional. A caller that supplies one (a desktop process, passing its
+    // layout-persisted id) gets isolation AND reattach across a reload; one that does not gets a
+    // random key — still isolated, just not reattachable, which is the safer default for an
+    // ad-hoc connect. Isolation is the property no caller should have to ask for.
+    const key = sessionKey ?? crypto.randomUUID();
 
     try {
       const payload = await request<SmConnectedPayload>(
