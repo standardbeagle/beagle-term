@@ -470,6 +470,9 @@ public sealed class SessionServer : IAsyncDisposable
 
     private async Task HandleClientAsync(ServerClient client, CancellationToken cancellationToken)
     {
+        // Lambda, not a method group: ServerLog.Log's [CallerMemberName] parameter makes it a
+        // two-arg method that no Action<string> can bind to.
+        var scheduler = new ClientDispatchScheduler(msg => ServerLog.Log(msg));
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -488,11 +491,23 @@ public sealed class SessionServer : IAsyncDisposable
                     continue;
                 }
 
-                await DispatchAsync(client, request, cancellationToken);
+                // NOT awaited: this loop is the only reader of the connection, so awaiting a
+                // handler here made every slow request block the ones behind it — an agent turn
+                // waiting on a rate-limited API held up a new tab's sm.connect until the client's
+                // own deadline killed it. The scheduler keeps order where order is meaningful
+                // (a PTY's keystrokes, a session's command queue, one agent conversation) and
+                // lets unrelated streams proceed. See ClientDispatchScheduler.
+                var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated);
+                scheduler.Run(orderingKey,
+                    () => DispatchAsync(client, request, cancellationToken));
             }
         }
         finally
         {
+            // The read loop ending no longer means the client is quiescent. Let in-flight
+            // handlers finish before cleanup tears their sessions down — bounded, so one wedged
+            // handler delays the cleanup rather than preventing it.
+            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
             await CleanupDisconnectedClientAsync(client);
         }
     }
