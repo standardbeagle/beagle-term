@@ -59,6 +59,14 @@ export interface CreateSessionManagerResult {
  */
 const CONNECT_SILENCE_MS = 45_000;
 
+/**
+ * Asks for a session nothing will ever reattach to — a one-off connect with no identity worth
+ * persisting. Spelled out rather than expressed as a missing argument: "no key" used to mean
+ * BOTH "give me a throwaway" and "join whatever is already on this host", and those differ by
+ * whether another tab's cwd starts moving under you.
+ */
+export const EPHEMERAL_SESSION = Symbol('ephemeral-session');
+
 function createSessionManagerStore() {
   let managers = $state<Map<string, SessionManagerModel>>(new Map());
   let connectingMessage = $state<string | null>(null);
@@ -71,21 +79,30 @@ function createSessionManagerStore() {
   async function createSessionManager(
     kind: ConnectionKind,
     uri: string | null,
-    requestedCwd?: string,
-    sessionKey?: string
+    requestedCwd: string | undefined,
+    // Required, not optional: the compiler is a better place to catch "which runspace does this
+    // land in?" than a user noticing their other tab's prompt moved. The runtime guard below
+    // stays for callers TypeScript does not see.
+    sessionKey: string | typeof EPHEMERAL_SESSION
   ): Promise<CreateSessionManagerResult> {
-    // Without a distinguishing key the daemon reattaches by connectionUri, so every tab on the
-    // same host lands in ONE session manager — one PowerShell runspace, one cwd, one set of
-    // variables. Local desktops have always passed their stable per-process key to avoid that;
-    // REMOTE ones did not, on the theory that "connecting to the same ssh://host reuses its
-    // session" was reattach rather than sharing. It is both, and the sharing is what a user
-    // sees: open a second WSL tab, `cd` in one, and the other's prompt moves with it.
+    // The key decides which runspace this connect lands in, so it is REQUIRED — either a stable
+    // id to own and return to, or EPHEMERAL_SESSION to say "a fresh one, deliberately".
     //
-    // So a key is now unconditional. A caller that supplies one (a desktop process, passing its
-    // layout-persisted id) gets isolation AND reattach across a reload; one that does not gets a
-    // random key — still isolated, just not reattachable, which is the safer default for an
-    // ad-hoc connect. Isolation is the property no caller should have to ask for.
-    const key = sessionKey ?? crypto.randomUUID();
+    // It used to be optional, and the two meanings of "absent" were the bug. The daemon
+    // reattaches by connectionUri when no key arrives, so omitting one silently joined whatever
+    // session already existed on that host: a second WSL tab inherited the first's runspace, and
+    // a `cd` in one moved the other's prompt. Local callers passed a key and were fine; remote
+    // callers omitted it and were not, and nothing in the signature said which they were doing.
+    //
+    // Inferring an identity from a missing argument is the failure mode this signature now
+    // refuses. A caller that has an id passes it; a caller that genuinely wants a throwaway says
+    // so, and gets isolation without reattach.
+    if (sessionKey === undefined) {
+      throw new Error(
+        'createSessionManager requires a sessionKey: pass a stable id (a desktop process id) to ' +
+        'own a runspace across reloads, or EPHEMERAL_SESSION for a deliberately throwaway one.');
+    }
+    const key = sessionKey === EPHEMERAL_SESSION ? crypto.randomUUID() : sessionKey;
 
     try {
       const payload = await request<SmConnectedPayload>(

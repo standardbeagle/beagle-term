@@ -216,8 +216,12 @@
           const kind = autoSessionUri.startsWith('wsl://') ? 'wsl' as const
                      : autoSessionUri.startsWith('ssh://') ? 'ssh' as const
                      : 'ssh' as const;
-          sessionManagerStore.createSessionManager(kind, autoSessionUri).then((result) => {
-            desktopStore.createPowerShellProcess(did, result.sessionManagerId);
+          // Mint the process id up front so it can be the session key, exactly as the local
+          // path does: this tab owns its own runspace and reattaches to it across a reload.
+          // Connecting without a key joined whatever session already existed on that host.
+          const pid = crypto.randomUUID();
+          sessionManagerStore.createSessionManager(kind, autoSessionUri, undefined, pid).then((result) => {
+            desktopStore.createPowerShellProcess(did, result.sessionManagerId, pid);
           }).catch(() => { /* auto-connect failure is silent */ });
         }
       }

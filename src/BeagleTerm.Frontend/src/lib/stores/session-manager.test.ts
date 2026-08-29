@@ -29,7 +29,7 @@ function emit(type: string, payload: unknown) {
   if (set) set.forEach((h) => h(payload));
 }
 
-import { sessionManagerStore } from './session-manager.svelte';
+import { sessionManagerStore, EPHEMERAL_SESSION } from './session-manager.svelte';
 
 describe('sessionManagerStore', () => {
   beforeEach(() => {
@@ -41,7 +41,7 @@ describe('sessionManagerStore', () => {
 
   describe('createSessionManager', () => {
     it('sends sm:connect with kind, uri, and correlationId', () => {
-      sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
 
       expect(mockSend).toHaveBeenCalledOnce();
       const [type, payload] = mockSend.mock.calls[0];
@@ -52,14 +52,14 @@ describe('sessionManagerStore', () => {
     });
 
     it('sends sm:connect with optional requestedCwd', () => {
-      sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', '/home/user');
+      sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', '/home/user', EPHEMERAL_SESSION);
 
       const [, payload] = mockSend.mock.calls[0];
       expect(payload.requestedCwd).toBe('/home/user');
     });
 
     it('returns a promise that resolves on sm:connected', async () => {
-      const promise = sessionManagerStore.createSessionManager('local', null);
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
 
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
@@ -76,7 +76,7 @@ describe('sessionManagerStore', () => {
     });
 
     it('stores the session manager proxy in the store on sm:connected', async () => {
-      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
 
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
@@ -107,7 +107,7 @@ describe('sessionManagerStore', () => {
    */
   describe('createSessionManager failure paths', () => {
     it('rejects on sm:error rather than hanging', async () => {
-      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
 
       emit('sm:error', { correlationId, error: 'Host key verification failed' });
@@ -119,7 +119,7 @@ describe('sessionManagerStore', () => {
     it('rejects when the backend goes silent', async () => {
       vi.useFakeTimers();
       try {
-        const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+        const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
         const rejects = expect(promise).rejects.toThrow(/no reply and no progress/);
         await vi.advanceTimersByTimeAsync(60_000);
         await rejects;
@@ -135,7 +135,7 @@ describe('sessionManagerStore', () => {
     it('survives a connect far longer than the silence budget while stages keep arriving', async () => {
       vi.useFakeTimers();
       try {
-        const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+        const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
         const correlationId = mockSend.mock.calls[0][1].correlationId;
 
         for (let i = 0; i < 6; i += 1) {
@@ -158,9 +158,9 @@ describe('sessionManagerStore', () => {
     });
 
     it('ignores a reply that belongs to a different connect', async () => {
-      const first = sessionManagerStore.createSessionManager('ssh', 'ssh://a');
+      const first = sessionManagerStore.createSessionManager('ssh', 'ssh://a', undefined, EPHEMERAL_SESSION);
       const firstId = mockSend.mock.calls[0][1].correlationId;
-      const second = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const second = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', undefined, EPHEMERAL_SESSION);
       const secondId = mockSend.mock.calls[1][1].correlationId;
 
       emit('sm:error', { correlationId: secondId, error: 'distro not found' });
@@ -180,7 +180,7 @@ describe('sessionManagerStore', () => {
 
   describe('sm:connected message', () => {
     it('updates store with sessionManagerId, cwd, env, shell', async () => {
-      const promise = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const promise = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
 
       emit('sm:connected', {
@@ -202,7 +202,7 @@ describe('sessionManagerStore', () => {
     });
 
     it('surfaces warning to caller when present', async () => {
-      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
 
       emit('sm:connected', {
@@ -221,7 +221,7 @@ describe('sessionManagerStore', () => {
 
   describe('sm:state-changed message', () => {
     async function setupConnectedSm(id: string): Promise<void> {
-      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[mockSend.mock.calls.length - 1][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -291,7 +291,7 @@ describe('sessionManagerStore', () => {
     // Backend sends sessionId (= sessionManagerId) via DESIGN-1a CorrelationTuple injection.
     // The payload field is `sessionId`, NOT `sessionManagerId`.
     it('updates cwd when payload uses sessionId field', async () => {
-      const promise = sessionManagerStore.createSessionManager('local', null);
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -313,7 +313,7 @@ describe('sessionManagerStore', () => {
     });
 
     it('does not update cwd when cwd is absent in payload', async () => {
-      const promise = sessionManagerStore.createSessionManager('local', null);
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -336,7 +336,7 @@ describe('sessionManagerStore', () => {
     it('ignores complete payload that uses old sessionManagerId field (no update)', async () => {
       // Regression guard: if backend ever sends sessionManagerId instead of sessionId,
       // nothing should crash and no update should occur.
-      const promise = sessionManagerStore.createSessionManager('local', null);
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -370,9 +370,9 @@ describe('sessionManagerStore', () => {
     });
 
     it('updates cwd independently for two session managers', async () => {
-      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://a');
+      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://a', undefined, EPHEMERAL_SESSION);
       const cid1 = mockSend.mock.calls[0][1].correlationId;
-      const p2 = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const p2 = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', undefined, EPHEMERAL_SESSION);
       const cid2 = mockSend.mock.calls[1][1].correlationId;
 
       emit('sm:connected', { correlationId: cid1, sessionManagerId: 'sm-1', cwd: '/home/host1', env: {}, shell: '/bin/bash' });
@@ -388,7 +388,7 @@ describe('sessionManagerStore', () => {
 
   describe('sm:env message', () => {
     it('updates environment info in store', async () => {
-      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22');
+      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -423,10 +423,10 @@ describe('sessionManagerStore', () => {
 
   describe('multiple session managers tracked independently', () => {
     it('tracks two session managers with separate state', async () => {
-      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host1:22');
+      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host1:22', undefined, EPHEMERAL_SESSION);
       const cid1 = mockSend.mock.calls[0][1].correlationId;
 
-      const p2 = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu');
+      const p2 = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', undefined, EPHEMERAL_SESSION);
       const cid2 = mockSend.mock.calls[1][1].correlationId;
 
       emit('sm:connected', {
@@ -457,9 +457,9 @@ describe('sessionManagerStore', () => {
     });
 
     it('state changes affect only the targeted session manager', async () => {
-      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://a');
+      const p1 = sessionManagerStore.createSessionManager('ssh', 'ssh://a', undefined, EPHEMERAL_SESSION);
       const cid1 = mockSend.mock.calls[0][1].correlationId;
-      const p2 = sessionManagerStore.createSessionManager('ssh', 'ssh://b');
+      const p2 = sessionManagerStore.createSessionManager('ssh', 'ssh://b', undefined, EPHEMERAL_SESSION);
       const cid2 = mockSend.mock.calls[1][1].correlationId;
 
       emit('sm:connected', { correlationId: cid1, sessionManagerId: 'sm-a', cwd: '/', env: {}, shell: '/bin/sh' });
@@ -489,7 +489,7 @@ describe('sessionManagerStore', () => {
 
   describe('sessionManagers getter', () => {
     it('exposes all tracked session managers', async () => {
-      const promise = sessionManagerStore.createSessionManager('local', null);
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -508,7 +508,7 @@ describe('sessionManagerStore', () => {
 
   describe('cleanup', () => {
     it('clears state and unsubscribes from messages', async () => {
-      const promise = sessionManagerStore.createSessionManager('local', null);
+      const promise = sessionManagerStore.createSessionManager('local', null, undefined, EPHEMERAL_SESSION);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('sm:connected', {
         correlationId,
@@ -541,7 +541,7 @@ describe('sessionManagerStore', () => {
 
   // Helper to create a connected session manager in the store
   async function setupSm(id: string, kind: 'local' | 'ssh' | 'wsl' | 'docker' = 'ssh', uri: string | null = 'ssh://user@host:22'): Promise<void> {
-    const promise = sessionManagerStore.createSessionManager(kind, uri);
+    const promise = sessionManagerStore.createSessionManager(kind, uri, undefined, EPHEMERAL_SESSION);
     const correlationId = mockSend.mock.calls[mockSend.mock.calls.length - 1][1].correlationId;
     emit('sm:connected', {
       correlationId,

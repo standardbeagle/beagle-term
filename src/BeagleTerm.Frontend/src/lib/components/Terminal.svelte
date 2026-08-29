@@ -377,8 +377,11 @@
         if (!desktopId) return true;
         const distro = rest || undefined;
         const uri = distro ? `wsl://${distro}` : 'wsl://';
-        sessionManagerStore.createSessionManager('wsl', uri).then((result) => {
-          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId);
+        // The process id doubles as the session key (see createSessionManager): this tab gets
+        // its own runspace instead of joining whatever already runs on that distro.
+        const wslPid = crypto.randomUUID();
+        sessionManagerStore.createSessionManager('wsl', uri, undefined, wslPid).then((result) => {
+          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, wslPid);
         });
         return true;
       }
@@ -402,8 +405,10 @@
         // /workspace user@host: create PowerShell session via workspace server
         const desktopId = desktopStore.activeDesktopId;
         if (!desktopId) return true;
-        sessionManagerStore.createSessionManager('ssh', `ssh://${rest}`).then((result) => {
-          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId);
+        // Own runspace per tab, keyed by the process id — see the /wsl case above.
+        const sshPid = crypto.randomUUID();
+        sessionManagerStore.createSessionManager('ssh', `ssh://${rest}`, undefined, sshPid).then((result) => {
+          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, sshPid);
         });
         return true;
       }

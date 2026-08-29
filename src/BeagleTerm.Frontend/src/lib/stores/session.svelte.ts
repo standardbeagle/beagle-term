@@ -217,10 +217,16 @@ function createSessionStore() {
         const targetDesktopId = payload.desktopId ?? desktopStore.activeDesktopId;
         if (!targetDesktopId) return;
 
+        // The path the connection picker takes, and the one that produced the reported bug:
+        // connecting a saved profile with no session key joined whatever runspace already
+        // existed on that host, so a second tab on the same distro shared the first's cwd.
+        // The process id is minted here so it can be both the session key and the process's
+        // own id — the tab owns its runspace and reattaches to it after a reload.
+        const profilePid = crypto.randomUUID();
         sessionManagerStore
-          .createSessionManager(payload.transportKind, payload.host)
+          .createSessionManager(payload.transportKind, payload.host, undefined, profilePid)
           .then((result) => {
-            desktopStore.createPowerShellProcess(targetDesktopId, result.sessionManagerId);
+            desktopStore.createPowerShellProcess(targetDesktopId, result.sessionManagerId, profilePid);
           })
           .catch((error: unknown) => {
             console.error(
