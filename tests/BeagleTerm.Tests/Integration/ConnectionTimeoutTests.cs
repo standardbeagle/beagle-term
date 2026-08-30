@@ -180,4 +180,66 @@ public class ConnectionTimeoutTests
         Assert.Contains(transitions, t => t.State == ConnectionStateKind.Failed
             && t.FailureReason == ConnectionFailureReason.Cancelled);
     }
+
+    /// <summary>
+    /// An INNER deadline — a per-stage budget inside the bootstrap — beats both the caller's
+    /// token and this method's own deadline. That is a timeout, not a cancellation.
+    ///
+    /// Measured against a real black-holed host (198.51.100.42, TEST-NET-2): the SSH stage
+    /// budget fires at ~15s, well inside the 30s outer deadline, and the failure reached the
+    /// wire as Failed(Cancelled) — "you cancelled" — beside a workspace:error that said it had
+    /// timed out. A VPN dropping mid-connect is precisely this path, so the state the UI keys
+    /// off was wrong for the most common remote failure there is.
+    /// </summary>
+    [Fact]
+    public async Task Bootstrap_CancelledByInnerDeadline_ReportsTimeoutNotCancelled()
+    {
+        var transitions = new List<ConnectionStateChangedEventArgs>();
+        var connectionKey = "innerdeadline@example.test:22";
+
+        // Nobody cancels the caller's token, and the outer deadline is far away.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ConnectionTimeout.RunWithDeadlineAsync(
+                connectionKey: connectionKey,
+                deadline: TimeSpan.FromSeconds(30),
+                bootstrap: async (ct) =>
+                {
+                    using var stage = new CancellationTokenSource(50);
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stage.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(30), linked.Token);
+                },
+                onState: e => transitions.Add(e),
+                ct: CancellationToken.None));
+
+        var failed = Assert.Single(transitions, t => t.State == ConnectionStateKind.Failed);
+        Assert.Equal(ConnectionFailureReason.Timeout, failed.FailureReason);
+    }
+
+    /// <summary>
+    /// The caller's own cancellation still outranks a coincident inner deadline: when the user
+    /// really did cancel, saying "timed out" would be the same defect in the other direction.
+    /// </summary>
+    [Fact]
+    public async Task Bootstrap_CallerCancel_StillWinsOverInnerDeadline()
+    {
+        var transitions = new List<ConnectionStateChangedEventArgs>();
+        using var cts = new CancellationTokenSource();
+        cts.CancelAfter(50);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ConnectionTimeout.RunWithDeadlineAsync(
+                connectionKey: "callerwins@example.test:22",
+                deadline: TimeSpan.FromSeconds(30),
+                bootstrap: async (ct) =>
+                {
+                    using var stage = new CancellationTokenSource(50);
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, stage.Token);
+                    await Task.Delay(TimeSpan.FromSeconds(30), linked.Token);
+                },
+                onState: e => transitions.Add(e),
+                ct: cts.Token));
+
+        var failed = Assert.Single(transitions, t => t.State == ConnectionStateKind.Failed);
+        Assert.Equal(ConnectionFailureReason.Cancelled, failed.FailureReason);
+    }
 }

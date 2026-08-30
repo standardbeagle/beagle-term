@@ -157,9 +157,33 @@ public static class ConnectionTimeout
                 connectionKey, ConnectionStateKind.Connected));
             return result;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
-            if (deadlineCts.IsCancellationRequested && !ct.IsCancellationRequested)
+            // Only the CALLER's token means a cancellation. Everything else that cancels is a
+            // deadline expiring somewhere, and reporting it as "cancelled" tells the user they
+            // did something they did not do.
+            //
+            // This used to key off the deadline instead — `deadline fired && caller didn't` was
+            // Timeout, and EVERY other cancellation fell through to Cancelled. That made
+            // Cancelled the default for any cancellation this method did not itself cause,
+            // including an inner stage deadline. Connecting to a routable-but-black-holed host
+            // (a VPN dropping mid-connect, the common case here) fails on the SSH stage budget
+            // at ~15s, long before this method's own 30s deadline, so it surfaced as
+            // Failed(Cancelled) beside a workspace:error reading "timed out after 30s" — the
+            // two channels describing one failure in contradictory terms.
+            //
+            // `ClassifyException` below already encodes the correct rule for the same question
+            // (callerCancelled ? Cancelled : Timeout). These two disagreed; now they do not.
+            if (ct.IsCancellationRequested)
+            {
+                onState(new ConnectionStateChangedEventArgs(
+                    connectionKey, ConnectionStateKind.Failed,
+                    error: "Connection cancelled",
+                    failureReason: ConnectionFailureReason.Cancelled));
+                throw;
+            }
+
+            if (deadlineCts.IsCancellationRequested)
             {
                 var timeoutEx = new ConnectionTimeoutException(connectionKey, deadline);
                 onState(new ConnectionStateChangedEventArgs(
@@ -169,10 +193,17 @@ public static class ConnectionTimeout
                 throw timeoutEx;
             }
 
+            // An inner deadline (a per-stage budget) beat both. It is still a timeout, but the
+            // original exception is rethrown rather than restated as this method's deadline —
+            // saying "timed out after 30s" when a 15s stage budget fired is how the misleading
+            // duration got onto the wire in the first place.
+            // No duration in the message: the stage that expired owns that number, and this
+            // method only knows its own. Raw OperationCanceledException text ("A task was
+            // canceled.") is worse than useless to a user staring at a dead connection.
             onState(new ConnectionStateChangedEventArgs(
                 connectionKey, ConnectionStateKind.Failed,
-                error: "Connection cancelled",
-                failureReason: ConnectionFailureReason.Cancelled));
+                error: $"Connection to {connectionKey} timed out while connecting",
+                failureReason: ConnectionFailureReason.Timeout));
             throw;
         }
         catch (Exception ex)

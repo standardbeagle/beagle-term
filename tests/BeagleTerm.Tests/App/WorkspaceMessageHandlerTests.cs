@@ -448,8 +448,23 @@ public class WorkspaceConnectionTimeoutTests
         Assert.NotEmpty(errors);
     }
 
+    /// <summary>
+    /// A cancellation the handler did not cause must NOT claim the handler's own budget.
+    ///
+    /// This asserted the message contained "30" — the ConnectionTimeout value — but
+    /// DelayingBridgeManager throws OperationCanceledException after 50ms WITHOUT cancelling
+    /// the token, so the handler's 30s budget never expires. The assertion could only pass
+    /// because the code stated "timed out after 30s" for any cancellation whatsoever, which is
+    /// exactly the defect: measured against a black-holed host (198.51.100.42), the SSH stage
+    /// budget fires at ~15s and users were told the connection had waited 30. Pressing cancel
+    /// produced the same sentence.
+    ///
+    /// The handler owns one token and cannot distinguish a user cancel from an inner stage
+    /// deadline, so it now names neither. The precise cause travels on
+    /// connection:stateChanged (failureReason), which is the authoritative channel.
+    /// </summary>
     [Fact]
-    public async Task OpenTab_ConnectionTimeout_ErrorMessageIncludesTimeoutSeconds()
+    public async Task OpenTab_CancellationItDidNotCause_DoesNotClaimItsOwnTimeoutBudget()
     {
         var mockManager = new DelayingBridgeManager(TimeSpan.FromMilliseconds(50));
         var handler = CreateHandler(mockManager);
@@ -460,9 +475,11 @@ public class WorkspaceConnectionTimeoutTests
         var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();
         Assert.NotEmpty(errors);
         var error = errors[0].Payload.GetProperty("error").GetString()!;
-        // Should mention "30s" (the ConnectionTimeout value)
-        Assert.Contains("30", error);
+
+        // The host is still named — the message has to say WHAT failed.
         Assert.Contains("myhost.example.com", error);
+        // But no fabricated duration: nothing here waited 30 seconds.
+        Assert.DoesNotContain("30", error);
     }
 
     [Fact]

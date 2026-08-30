@@ -173,9 +173,10 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // Declared outside the try so the catch can ask WHICH token fired.
+        using var cts = new CancellationTokenSource(ConnectionTimeout);
         try
         {
-            using var cts = new CancellationTokenSource(ConnectionTimeout);
             var progress = new SyncProgress<ConnectionProgress>(p =>
                 _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message }));
             var bridge = await manager.GetOrCreateBridgeAsync(transport!, cts.Token, progress);
@@ -198,7 +199,12 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (OperationCanceledException)
         {
-            _sender.Send("workspace:error", new { host, error = $"Connection to {host} timed out after {ConnectionTimeout.TotalSeconds}s" });
+            // Same rule as workspace:openTab below: only this handler's own budget is a fact
+            // it can state. See the longer note there.
+            var what = cts.IsCancellationRequested
+                ? $"timed out after {ConnectionTimeout.TotalSeconds}s"
+                : "was cancelled or timed out while connecting";
+            _sender.Send("workspace:error", new { host, error = $"Connection to {host} {what}" });
         }
         catch (Exception ex)
         {
@@ -320,9 +326,10 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // Declared outside the try so the catch can ask WHICH token fired.
+        using var cts = new CancellationTokenSource(ConnectionTimeout);
         try
         {
-            using var cts = new CancellationTokenSource(ConnectionTimeout);
             var progress = new SyncProgress<ConnectionProgress>(p =>
                 _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message }));
             DiagnosticLog.Log($"Creating bridge for transport: {transport!.GetType().Name}");
@@ -340,8 +347,20 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (OperationCanceledException)
         {
-            DiagnosticLog.Log($"Bridge creation TIMED OUT for {host}");
-            _sender.Send("workspace:error", new { host, processId, error = $"Connection to {host} timed out after {ConnectionTimeout.TotalSeconds}s" });
+            // Say only what this handler can actually determine. It owns ONE token — its own
+            // budget — and never sees the caller's, so a bare OperationCanceledException here
+            // is either that budget expiring, an inner stage deadline (SSH connect, ~15s), or
+            // the user pressing cancel. Naming any one of those unconditionally is wrong for
+            // the other two: this used to report every cancellation as "timed out after 30s",
+            // which told a user who had just cancelled that their connection had waited 30s,
+            // and told a 15s stage timeout the same. The precise cause travels on
+            // connection:stateChanged (failureReason), which is the authoritative channel.
+            var timedOut = cts.IsCancellationRequested;
+            var what = timedOut
+                ? $"timed out after {ConnectionTimeout.TotalSeconds}s"
+                : "was cancelled or timed out while connecting";
+            DiagnosticLog.Log($"Bridge creation {(timedOut ? "TIMED OUT" : "ENDED EARLY")} for {host}");
+            _sender.Send("workspace:error", new { host, processId, error = $"Connection to {host} {what}" });
             return;
         }
         catch (Exception ex)
