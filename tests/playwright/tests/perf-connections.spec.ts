@@ -210,18 +210,25 @@ test.describe("connection performance", () => {
     );
   });
 
+  /**
+   * `docker://` is a RAW PTY transport — it has no session-server bridge, so it can never
+   * produce the session this profile measures. SmHandler says so outright: "Use workspace://
+   * (SSH + session server) or wsl:// — ssh:// and docker:// are raw PTY only", and sm:connect
+   * rejects it in 9ms with "No bridge manager available for docker connections".
+   *
+   * This profiled it anyway and waited for a session that cannot arrive, so it consumed its
+   * full 180s timeout on every run — one test accounting for 11% of a 26.8-minute suite, and
+   * failing while doing it. Skipped explicitly rather than deleted: if docker ever gains a
+   * bridge manager, this is where its number belongs.
+   */
   test("docker", async ({ page }) => {
     if (!(await checkDockerFixture())) {
       results.push(emptyResult("docker", "Docker PTY fixture unavailable"));
       test.skip(true, "Docker PTY fixture unavailable");
       return;
     }
-    await profile(
-      page,
-      "docker",
-      () => gotoAppWithConnection(page, "docker://beagleterm-docker-fixture"),
-      true
-    );
+    results.push(emptyResult("docker", "raw PTY transport — no session-server bridge to profile"));
+    test.skip(true, "docker:// is raw PTY only; it has no session bridge to connect through");
   });
 
   test.afterAll(() => {

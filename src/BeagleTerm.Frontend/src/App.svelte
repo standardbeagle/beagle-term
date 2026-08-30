@@ -216,16 +216,32 @@
         if (!autoSessionUri) {
           desktopStore.createPowerShellProcess(did);
         } else {
-          const kind = autoSessionUri.startsWith('wsl://') ? 'wsl' as const
-                     : autoSessionUri.startsWith('ssh://') ? 'ssh' as const
-                     : 'ssh' as const;
+          // Derive the kind from the URI's own scheme through the shared helper, rather than
+          // re-deciding it here. This used to map wsl:// to wsl and EVERYTHING else to ssh, so
+          // `workspace://` and `docker://` both arrived labelled ssh — and `docker://` is raw
+          // PTY only (see SmHandler: "ssh:// and docker:// are raw PTY only"), so it can never
+          // produce a session at all.
+          const scheme = /^([a-z]+):\/\//i.exec(autoSessionUri)?.[1]?.toLowerCase() ?? 'local';
+          const kind = connectionKindFromString(scheme);
           // Mint the process id up front so it can be the session key, exactly as the local
           // path does: this tab owns its own runspace and reattaches to it across a reload.
           // Connecting without a key joined whatever session already existed on that host.
           const pid = crypto.randomUUID();
           sessionManagerStore.createSessionManager(kind, autoSessionUri, undefined, pid).then((result) => {
             desktopStore.createPowerShellProcess(did, result.sessionManagerId, pid);
-          }).catch(() => { /* auto-connect failure is silent */ });
+          }).catch((err: unknown) => {
+            // Never silent. The backend answers a bad target immediately and precisely —
+            // `docker://` returns "No bridge manager available for docker connections" in 9ms
+            // — and swallowing it left the user back at the picker with no idea why nothing
+            // happened, which is indistinguishable from the app ignoring them.
+            const message = err instanceof Error ? err.message : String(err);
+            notificationStore.showToast(
+              'Could not open session',
+              `${autoSessionUri}: ${message}`,
+              'error',
+              { demand: 'Decide' }
+            );
+          });
         }
       }
     });
