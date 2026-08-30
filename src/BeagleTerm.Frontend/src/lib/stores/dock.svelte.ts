@@ -1,0 +1,225 @@
+/**
+ * Which of a desktop's started processes are DOCKED — reduced out of the main area to a card
+ * on the right rail, still running.
+ *
+ * Docking is a display decision, not a lifetime one. This is the same split the rest of the app
+ * already draws: closing a desktop detaches it while its work continues, Disconnect freezes a
+ * widget panel while Close disposes it, and a client disconnect releases an agent session rather
+ * than killing it. A docked process keeps its session, its output and its place in the taskbar;
+ * the only thing that changes is that the desktop stops giving it room. Undocking restores it.
+ * Nothing here ever stops a process — killing stays an explicit, separate act.
+ *
+ * Scoped per desktop, because "which processes am I not looking at right now" is a fact about
+ * one workspace. A process id is only ever docked under the desktop that owns it.
+ *
+ * Persisted through `ui:pref` so a reload brings the rail back the way it was left. It is
+ * deliberately NOT a desktop attachment: an attachment records that a desktop DISPLAYS
+ * something, and every process here is already recorded that way. This records how it is being
+ * displayed, which is exactly the kind of per-kind state `payload_json` exists to avoid
+ * spreading into columns.
+ */
+import { send, on } from '$lib/stores/messages';
+import { flushSync } from 'svelte';
+
+const KEY_DOCKED = 'dock.docked';
+const KEY_WIDTH = 'dock.width';
+const KEY_COLLAPSED = 'dock.collapsed';
+
+export const DOCK_DEFAULT_WIDTH = 240;
+export const DOCK_MIN_WIDTH = 180;
+export const DOCK_MAX_WIDTH = 420;
+export const DOCK_COLLAPSED_WIDTH = 40;
+
+function createDockStore() {
+  /** desktopId -> ordered process ids. Order is the order they were docked. */
+  let byDesktop = $state<Map<string, string[]>>(new Map());
+  let width = $state(DOCK_DEFAULT_WIDTH);
+  let collapsed = $state(false);
+
+  let unsubscribe: (() => void) | null = null;
+  /** Suppress persistence until the stored values have arrived, so we never write defaults over them. */
+  let loaded = false;
+
+  function persistDocked(): void {
+    if (!loaded) return;
+    send('ui:pref:set', {
+      key: KEY_DOCKED,
+      value: JSON.stringify(Object.fromEntries(byDesktop))
+    });
+  }
+
+  function setDocked(next: Map<string, string[]>): void {
+    flushSync(() => {
+      byDesktop = next;
+    });
+    persistDocked();
+  }
+
+  /** Process ids docked on a desktop, in dock order. */
+  function dockedFor(desktopId: string | null | undefined): string[] {
+    if (!desktopId) return [];
+    return byDesktop.get(desktopId) ?? [];
+  }
+
+  function isDocked(desktopId: string, processId: string): boolean {
+    return dockedFor(desktopId).includes(processId);
+  }
+
+  function dock(desktopId: string, processId: string): void {
+    if (!desktopId || !processId) return;
+    const current = dockedFor(desktopId);
+    if (current.includes(processId)) return;
+    setDocked(new Map(byDesktop).set(desktopId, [...current, processId]));
+  }
+
+  function undock(desktopId: string, processId: string): void {
+    const current = dockedFor(desktopId);
+    if (!current.includes(processId)) return;
+    const remaining = current.filter((id) => id !== processId);
+    const next = new Map(byDesktop);
+    if (remaining.length > 0) next.set(desktopId, remaining);
+    else next.delete(desktopId);
+    setDocked(next);
+  }
+
+  function toggle(desktopId: string, processId: string): void {
+    if (isDocked(desktopId, processId)) undock(desktopId, processId);
+    else dock(desktopId, processId);
+  }
+
+  /**
+   * Drop entries for processes that no longer exist. Called with the desktop's live process
+   * ids, so an exited-and-reaped process cannot leave a card behind pointing at nothing.
+   * A process that is merely detached or exited still EXISTS and keeps its card — the rail is
+   * where you go to notice that, and silently removing it would hide the outcome.
+   */
+  function reconcile(desktopId: string, liveProcessIds: readonly string[]): void {
+    const current = dockedFor(desktopId);
+    if (current.length === 0) return;
+    const live = new Set(liveProcessIds);
+    const kept = current.filter((id) => live.has(id));
+    if (kept.length === current.length) return;
+    const next = new Map(byDesktop);
+    if (kept.length > 0) next.set(desktopId, kept);
+    else next.delete(desktopId);
+    setDocked(next);
+  }
+
+  /** Forget a whole desktop's rail — used when the desktop itself is gone. */
+  function forgetDesktop(desktopId: string): void {
+    if (!byDesktop.has(desktopId)) return;
+    const next = new Map(byDesktop);
+    next.delete(desktopId);
+    setDocked(next);
+  }
+
+  function setWidth(next: number): void {
+    const clamped = Math.min(DOCK_MAX_WIDTH, Math.max(DOCK_MIN_WIDTH, Math.round(next)));
+    flushSync(() => {
+      width = clamped;
+    });
+    if (loaded) send('ui:pref:set', { key: KEY_WIDTH, value: String(clamped) });
+  }
+
+  function resetWidth(): void {
+    setWidth(DOCK_DEFAULT_WIDTH);
+  }
+
+  function setCollapsed(next: boolean): void {
+    flushSync(() => {
+      collapsed = next;
+    });
+    if (loaded) send('ui:pref:set', { key: KEY_COLLAPSED, value: String(next) });
+  }
+
+  function toggleCollapsed(): void {
+    setCollapsed(!collapsed);
+  }
+
+  function initialize(): void {
+    cleanup();
+
+    // Only flip `loaded` once every key has replied. Persisting after the FIRST reply would
+    // write this store's defaults over the keys whose values are still in flight — the same
+    // trap the sidebar's width/collapsed pair documents.
+    const expected = new Set([KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED]);
+    const received = new Set<string>();
+
+    unsubscribe = on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
+      if (!p.key || !expected.has(p.key)) return;
+
+      if (p.value != null) {
+        if (p.key === KEY_DOCKED) {
+          try {
+            const parsed: unknown = JSON.parse(p.value);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              const next = new Map<string, string[]>();
+              for (const [desktopId, ids] of Object.entries(parsed as Record<string, unknown>)) {
+                if (Array.isArray(ids)) {
+                  const clean = ids.filter((id): id is string => typeof id === 'string');
+                  if (clean.length > 0) next.set(desktopId, clean);
+                }
+              }
+              flushSync(() => {
+                byDesktop = next;
+              });
+            }
+          } catch {
+            // A corrupt entry reads as "nothing docked", never as a crash on startup.
+          }
+        } else if (p.key === KEY_WIDTH) {
+          const w = parseInt(p.value, 10);
+          if (Number.isFinite(w) && w >= DOCK_MIN_WIDTH && w <= DOCK_MAX_WIDTH) {
+            flushSync(() => {
+              width = w;
+            });
+          }
+        } else if (p.key === KEY_COLLAPSED) {
+          flushSync(() => {
+            collapsed = p.value === 'true';
+          });
+        }
+      }
+
+      received.add(p.key);
+      if (received.size >= expected.size) loaded = true;
+    });
+
+    send('ui:pref:get', { key: KEY_DOCKED });
+    send('ui:pref:get', { key: KEY_WIDTH });
+    send('ui:pref:get', { key: KEY_COLLAPSED });
+  }
+
+  function cleanup(): void {
+    unsubscribe?.();
+    unsubscribe = null;
+    loaded = false;
+    byDesktop = new Map();
+    width = DOCK_DEFAULT_WIDTH;
+    collapsed = false;
+  }
+
+  return {
+    get width() {
+      return width;
+    },
+    get collapsed() {
+      return collapsed;
+    },
+    dockedFor,
+    isDocked,
+    dock,
+    undock,
+    toggle,
+    reconcile,
+    forgetDesktop,
+    setWidth,
+    resetWidth,
+    setCollapsed,
+    toggleCollapsed,
+    initialize,
+    cleanup
+  };
+}
+
+export const dockStore = createDockStore();

@@ -1,0 +1,221 @@
+<script lang="ts">
+  /**
+   * One docked process on the right rail — the process-level counterpart to
+   * {@link DesktopCard} on the left, and deliberately the same object: a title, a source
+   * badge, and the shared activity ring, so "what is this thing doing" reads identically
+   * whether you are looking at a desktop or at a process inside one.
+   *
+   * The indicator comes from `resolveActivityState`, the app's one vocabulary for this
+   * question, rather than from a private set of status strings. That is the whole point of
+   * that module: the three agent chats and the widget panels each grew their own notion of
+   * busy/stale/stuck before it existed, and they disagreed.
+   */
+  import type { DesktopProcess } from '$lib/types/desktop';
+  import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import StateRing from './StateRing.svelte';
+
+  interface Props {
+    process: DesktopProcess;
+    /** This process is the desktop's foreground one. */
+    isForeground: boolean;
+    /** A command is in flight on this process specifically. */
+    executing: boolean;
+    /** This process's last execution failed. */
+    hasError?: boolean;
+    collapsed: boolean;
+    /** Bring it back into the desktop. */
+    onRestore: () => void;
+    /** Focus it without undocking. */
+    onActivate: () => void;
+    onContextMenu?: (e: MouseEvent) => void;
+  }
+
+  let {
+    process,
+    isForeground,
+    executing,
+    hasError = false,
+    collapsed,
+    onRestore,
+    onActivate,
+    onContextMenu
+  }: Props = $props();
+
+  /**
+   * `lastActivityAt` is only consulted while busy, and a process carries no per-output
+   * timestamp, so `now` is passed for it: this card can report working, ready, disconnected
+   * — but never `stalled`. Reporting a stall we cannot actually measure would be worse than
+   * not reporting one, since `stalled` is precisely the state a user acts on.
+   */
+  const state = $derived(
+    resolveActivityState({
+      connected: process.state !== 'exited',
+      busy: executing,
+      blockedOnUser: false,
+      lastActivityAt: Date.now(),
+      now: Date.now()
+    })
+  );
+
+  const sourceKind = $derived(process.source?.kind ?? 'local');
+
+  const SOURCE_GLYPH: Record<string, string> = {
+    local: '■',
+    wsl: 'W',
+    ssh: 'S',
+    workspace: 'S',
+    docker: 'D'
+  };
+
+  const title = $derived(
+    `${process.name}${process.command ? ` — ${process.command}` : ''}` +
+      `\n${ACTIVITY_STATE_LABEL[state]}` +
+      (process.state === 'exited' && process.exitCode !== undefined
+        ? ` (exit ${process.exitCode})`
+        : '')
+  );
+</script>
+
+<div
+  class="dock-card"
+  class:foreground={isForeground}
+  class:collapsed
+  class:has-error={hasError}
+  class:exited={process.state === 'exited'}
+  role="button"
+  tabindex="0"
+  {title}
+  onclick={onActivate}
+  ondblclick={onRestore}
+  onkeydown={(e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onActivate();
+    }
+  }}
+  oncontextmenu={(e) => onContextMenu?.(e)}
+>
+  <StateRing {state} announce={false} />
+
+  <span class="dock-source" data-kind={sourceKind}>{SOURCE_GLYPH[sourceKind] ?? '■'}</span>
+
+  {#if !collapsed}
+    <span class="dock-body">
+      <span class="dock-name">{process.name}</span>
+      {#if process.state === 'exited'}
+        <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
+      {:else if process.source?.cwd}
+        <span class="dock-detail">{process.source.cwd}</span>
+      {/if}
+    </span>
+
+    <!--
+      Restore is its own control, never the card's single action. A click focuses the
+      process where it already is; only restore gives it room back in the desktop. Merging
+      them would mean you could not look at a docked process without undocking it.
+    -->
+    <button
+      type="button"
+      class="dock-restore"
+      title="Restore to desktop"
+      aria-label={`Restore ${process.name} to desktop`}
+      onclick={(e) => {
+        e.stopPropagation();
+        onRestore();
+      }}
+    >&#8599;</button>
+  {/if}
+
+  <span class="sr-only" role="status">{process.name}: {ACTIVITY_STATE_LABEL[state]}</span>
+</div>
+
+<style>
+  .dock-card {
+    position: relative; /* StateRing anchors to this */
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm, 6px);
+    padding: 6px 8px;
+    border-radius: 4px;
+    background-color: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    cursor: pointer;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .dock-card:hover {
+    background-color: var(--bg-hover, var(--bg-secondary));
+  }
+
+  .dock-card.foreground {
+    border-color: var(--accent-color, #4a9eff);
+  }
+
+  .dock-card.exited {
+    opacity: 0.65;
+  }
+
+  .dock-card.collapsed {
+    justify-content: center;
+    padding: 6px 0;
+  }
+
+  .dock-source {
+    flex-shrink: 0;
+    width: 16px;
+    text-align: center;
+    font-size: 10px;
+    opacity: 0.75;
+  }
+
+  .dock-body {
+    display: flex;
+    flex-direction: column;
+    min-width: 0; /* lets the children actually ellipsize */
+    flex: 1;
+  }
+
+  .dock-name {
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dock-detail {
+    font-size: 10px;
+    opacity: 0.6;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dock-restore {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    opacity: 0;
+    padding: 0 2px;
+    font-size: 12px;
+  }
+
+  .dock-card:hover .dock-restore,
+  .dock-restore:focus-visible {
+    opacity: 0.8;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>

@@ -444,6 +444,67 @@
       pty = null;
     };
   });
+
+  // ── Drag to resize ──────────────────────────────────────────────────────────
+  // The wrapper's height is already a persisted, per-execution concern (`shrunkHeight`, see
+  // the header comment), and the ResizeObserver on `containerRef` already reflows xterm and
+  // tells the PTY about the new geometry — debounced, and applying xterm + backend together
+  // so a TUI never reflows to a size the PTY has not been told about. So dragging only has
+  // to move the height: everything downstream is existing machinery.
+  const MIN_PTY_HEIGHT = 80;
+  const MAX_PTY_HEIGHT = 2000;
+
+  let resizingHeight = $state(false);
+  let stopHeightDrag: (() => void) | null = null;
+
+  function handleHeightResizeStart(e: MouseEvent) {
+    // Fullscreen height is owned by the layout, not by this handle.
+    if (isFullscreen || !wrapperRef || destroyed) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startY = e.clientY;
+    const startHeight = wrapperRef.getBoundingClientRect().height;
+    resizingHeight = true;
+
+    function onMove(ev: MouseEvent) {
+      if (!wrapperRef || destroyed) return;
+      const next = Math.min(
+        MAX_PTY_HEIGHT,
+        Math.max(MIN_PTY_HEIGHT, startHeight + (ev.clientY - startY))
+      );
+      wrapperRef.style.height = `${Math.round(next)}px`;
+      // The shrink-to-fit path sets this; a manual drag must clear it or a min-height
+      // floor would silently win over the size the user just chose.
+      wrapperRef.style.minHeight = 'auto';
+    }
+
+    function onUp() {
+      finishHeightDrag();
+    }
+
+    function finishHeightDrag() {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      stopHeightDrag = null;
+      resizingHeight = false;
+      // Persist so the height survives the component being destroyed and rebuilt on a
+      // desktop switch — DOM state does not survive that (`.claude/rules/no-dom-state`).
+      if (wrapperRef && !destroyed && _executionId) {
+        const h = wrapperRef.style.height;
+        if (h) desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
+      }
+    }
+
+    stopHeightDrag = finishHeightDrag;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }
+
+  // A drag in flight when the component goes away would otherwise leave two window
+  // listeners behind for every resized terminal (`.claude/rules/cleanup-on-destroy`).
+  $effect(() => () => stopHeightDrag?.());
+
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -460,9 +521,34 @@
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
   {/if}
+  {#if !isFullscreen}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="pty-resize-handle"
+      class:resizing={resizingHeight}
+      onmousedown={handleHeightResizeStart}
+      title="Drag to resize terminal"
+    ></div>
+  {/if}
 </div>
 
 <style>
+  .pty-resize-handle {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 6px;
+    cursor: ns-resize;
+    z-index: 6;
+  }
+
+  .pty-resize-handle:hover,
+  .pty-resize-handle.resizing {
+    background-color: var(--accent-color, #4a9eff);
+    opacity: 0.5;
+  }
+
   .spawn-failure {
     padding: 6px 10px;
     color: var(--intent-error);

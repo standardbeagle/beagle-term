@@ -1539,6 +1539,8 @@ function createDesktopStore() {
       return restores ?? [];
     },
     isDesktopExecuting: core.isDesktopExecuting,
+    isProcessExecuting: core.isProcessExecuting,
+    hasProcessError: core.hasProcessError,
     hasDesktopError: core.hasDesktopError,
     getDesktopSourceKind: core.getDesktopSourceKind,
     getDesktopUnreadCount: core.getDesktopUnreadCount,

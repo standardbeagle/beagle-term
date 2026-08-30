@@ -3,6 +3,7 @@
   import type { Desktop, ProcessState } from '$lib/types/desktop';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { dockStore } from '$lib/stores/dock.svelte';
   import ContextMenu from './ContextMenu.svelte';
   import type { ContextMenuItem } from './ContextMenu.svelte';
 
@@ -88,13 +89,27 @@
     const proc = desktop.processes.find(p => p.id === processId);
     if (!proc) return;
 
-    if (!sessionManagerStore.isRemoteProcess(proc)) return;
+    const docked = dockStore.isDocked(desktop.id, processId);
 
-    const smState = sessionManagerStore.getStateForProcess(proc);
-    const alreadyDisconnected = smState === 'disconnected' || smState === 'failed';
-
+    // Docking is available for every process, local included. Detach below is not: it is a
+    // remote-transport action, and the menu used to return early for local processes, which
+    // is why this list is built up rather than declared whole.
     const items: ContextMenuItem[] = [
       {
+        label: docked ? 'Restore from dock' : 'Dock to right rail',
+        action: () => {
+          dockStore.toggle(desktop.id, processId);
+          // Restoring should also bring it forward — otherwise it returns to the desktop
+          // without being visible, which reads as nothing having happened.
+          if (docked) onForeground(processId);
+        }
+      }
+    ];
+
+    if (sessionManagerStore.isRemoteProcess(proc)) {
+      const smState = sessionManagerStore.getStateForProcess(proc);
+      const alreadyDisconnected = smState === 'disconnected' || smState === 'failed';
+      items.push({
         label: 'Detach',
         disabled: alreadyDisconnected,
         action: () => {
@@ -102,8 +117,8 @@
             sessionManagerStore.disconnect(proc.sessionManagerId);
           }
         }
-      }
-    ];
+      });
+    }
 
     contextMenu = { x: e.clientX, y: e.clientY, items };
   }

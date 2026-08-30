@@ -210,6 +210,25 @@ export function createDesktopCore(ctx: DesktopContext) {
     return false;
   }
 
+  /**
+   * Is THIS process running something right now? The desktop-level answer
+   * ({@link isDesktopExecuting}) is the OR across every process on the desktop, which is the
+   * right signal for a desktop tab and the wrong one for a per-process card in the dock —
+   * there, every card on a busy desktop would light up at once.
+   */
+  function isProcessExecuting(processId: string): boolean {
+    const state = ctx.getProcessState(processId);
+    return !!state && state.activeExecutionIds.length > 0;
+  }
+
+  /** Did this process's most recent execution fail? Per-process twin of {@link hasDesktopError}. */
+  function hasProcessError(processId: string): boolean {
+    const state = ctx.getProcessState(processId);
+    if (!state) return false;
+    const lastExec = state.executions[state.executions.length - 1];
+    return !!lastExec && lastExec.exitCode !== undefined && lastExec.exitCode !== 0;
+  }
+
   function hasDesktopError(desktopId: string): boolean {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return false;
@@ -248,6 +267,8 @@ export function createDesktopCore(ctx: DesktopContext) {
     reorderDesktops,
     renameDesktop,
     isDesktopExecuting,
+    isProcessExecuting,
+    hasProcessError,
     hasDesktopError,
     getDesktopSourceKind,
     getDesktopUnreadCount

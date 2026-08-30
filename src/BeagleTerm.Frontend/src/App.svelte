@@ -10,6 +10,8 @@
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
   import ProcessTaskbar from '$lib/components/ProcessTaskbar.svelte';
+  import DockSidebar from '$lib/components/DockSidebar.svelte';
+  import { dockStore } from '$lib/stores/dock.svelte';
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
@@ -261,6 +263,7 @@
     });
     notificationStore.initialize();
     modelHistoryStore.initialize();
+    dockStore.initialize();
     connectionStore.initialize();
     sessionStore.initialize();
     sessionManagerStore.initialize();
@@ -369,6 +372,7 @@
       capabilityRegistry.cleanup();
       fileTreeStore.cleanup();
       settingsStore.cleanup();
+      dockStore.cleanup();
       notificationStore.destroy();
     };
   });
@@ -434,6 +438,12 @@
         </div>
       {/each}
     </main>
+    {#if desktopStore.activeDesktop}
+      <DockSidebar
+        desktop={desktopStore.activeDesktop}
+        onForeground={handleProcessForeground}
+      />
+    {/if}
     <BackgroundSidebar visible={showSidebar} />
     {#if showEnvVars}
       <div class="env-panel-container">

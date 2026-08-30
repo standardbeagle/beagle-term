@@ -39,3 +39,64 @@ test('xterm refits after viewport resize and remains interactive', async ({ loca
   await page.keyboard.press('Enter');
   await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
 });
+
+test('dragging the handle resizes the terminal and the height survives a desktop switch', async ({
+  localPage: page
+}) => {
+  test.setTimeout(90_000);
+
+  await textarea(page).fill('/x pwsh');
+  await textarea(page).press('Enter');
+  await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
+
+  const wrapper = page.locator('.desktop-content:not(.hidden) .inline-pty');
+  const handle = wrapper.locator('.pty-resize-handle');
+  await expect(handle).toBeVisible({ timeout: 5_000 });
+
+  const before = await wrapper.evaluate((el) => el.getBoundingClientRect().height);
+  const box = await handle.boundingBox();
+  if (!box) throw new Error('resize handle has no box');
+
+  // Drag the bottom edge down. The wrapper's ResizeObserver reflows xterm and tells the PTY
+  // about the new geometry, so this exercises the whole path, not just a CSS height.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 120, { steps: 10 });
+  await page.mouse.up();
+
+  await expect
+    .poll(async () => wrapper.evaluate((el) => el.getBoundingClientRect().height), {
+      timeout: 5_000
+    })
+    .toBeGreaterThan(before + 50);
+
+  const resized = await wrapper.evaluate((el) => el.getBoundingClientRect().height);
+
+  // The terminal must still work at its new size — a resize that reflows xterm to a size the
+  // PTY was never told about is exactly how a full-screen program gets corrupted.
+  await focusXterm(page);
+  await page.keyboard.type('Write-Output "resized-still-interactive"');
+  await page.keyboard.press('Enter');
+  await expect
+    .poll(() => readXtermContent(page), { timeout: 15_000 })
+    .toContain('resized-still-interactive');
+
+  // Switching desktops destroys and rebuilds the component, so the height has to come from
+  // the store, not the DOM (`.claude/rules/no-dom-state`).
+  await page.locator('.tab-bar .tab').first().click();
+  const tabCount = await page.locator('.tab-bar .tab').count();
+  if (tabCount > 1) {
+    await page.locator('.tab-bar .tab').nth(1).click();
+    await page.locator('.tab-bar .tab').first().click();
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 15_000 });
+    await expect
+      .poll(async () => wrapper.evaluate((el) => Math.round(el.getBoundingClientRect().height)), {
+        timeout: 5_000
+      })
+      .toBe(Math.round(resized));
+  }
+
+  await focusXterm(page);
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
+});
