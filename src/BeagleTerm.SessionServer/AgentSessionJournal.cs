@@ -105,6 +105,34 @@ internal sealed class AgentSessionJournal
     public bool TryGet(string sessionId, out AgentSessionEntry entry)
         => _entries.TryGetValue(sessionId, out entry!);
 
+    /// <summary>
+    /// Why a session the live map no longer holds is missing, phrased for the user.
+    ///
+    /// <para>
+    /// The journal outlives the agent: an entry stays, with <c>ExitedAt</c> set, after the child
+    /// process is gone. So "this daemon is not running that session" has three quite different
+    /// causes, and reporting all of them as <c>session '&lt;id&gt;' not found</c> told the user
+    /// their conversation had never existed — when the truth was usually that the agent had
+    /// exited minutes ago, which is recoverable and worth saying. An unknown id, by contrast,
+    /// means either a stale client or a session lost with a previous daemon, and the client can
+    /// tell those apart from its own records (see the daemonInstanceId the PTY path stamps).
+    /// </para>
+    /// </summary>
+    public string DescribeMissing(string sessionId)
+    {
+        if (!_entries.TryGetValue(sessionId, out var entry))
+            return $"{_kind} session '{sessionId}' not found on this session server — it belongs "
+                 + "to an earlier one, or it was already closed";
+
+        var summary = entry.Summarize();
+        if (summary.Exited)
+            return $"the {_kind} agent for session '{sessionId}' exited; start a new one to continue";
+
+        // The journal believes it is alive while the live map disagrees: a genuine internal
+        // inconsistency, and worth saying so rather than blaming the caller's id.
+        return $"{_kind} session '{sessionId}' is recorded but not running on this session server";
+    }
+
     /// <summary>The client currently owning a session, or null when detached/unknown.</summary>
     public string? OwnerOf(string sessionId)
         => _entries.TryGetValue(sessionId, out var e) ? e.OwnerClientId : null;

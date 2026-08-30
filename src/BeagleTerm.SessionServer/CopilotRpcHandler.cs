@@ -173,7 +173,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Copilot session '{sessionId}' not found", cancellationToken);
+                    _journal.DescribeMissing(sessionId), cancellationToken);
             return;
         }
 
@@ -221,7 +221,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var wrapper) || wrapper.Session is null)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Copilot session '{sessionId}' not found", cancellationToken);
+                _journal.DescribeMissing(sessionId), cancellationToken);
             return;
         }
 
@@ -253,7 +253,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (!_sessions.TryRemove(sessionId, out var wrapper))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Copilot session '{sessionId}' not found", cancellationToken);
+                _journal.DescribeMissing(sessionId), cancellationToken);
             return;
         }
 
@@ -460,7 +460,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (entry is null)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Copilot session '{sessionId}' not found", cancellationToken);
+                _journal.DescribeMissing(sessionId), cancellationToken);
             return;
         }
 

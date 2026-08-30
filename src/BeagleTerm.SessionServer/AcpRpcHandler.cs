@@ -145,7 +145,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         catch (KeyNotFoundException)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"ACP session '{sessionId}' not found", ct);
+                _journal.DescribeMissing(sessionId), ct);
         }
         catch (Exception ex)
         {
@@ -278,7 +278,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"ACP session '{sessionId}' not found", ct);
+                    _journal.DescribeMissing(sessionId), ct);
         }
     }
 
@@ -388,7 +388,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         if (entry is null)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"ACP session '{sessionId}' not found", ct);
+                _journal.DescribeMissing(sessionId), ct);
             return;
         }
 
