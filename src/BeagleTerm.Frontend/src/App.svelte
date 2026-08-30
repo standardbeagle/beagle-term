@@ -27,6 +27,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { connectionStore } from '$lib/stores/connection.svelte';
@@ -259,6 +260,7 @@
       return true;
     });
     notificationStore.initialize();
+    modelHistoryStore.initialize();
     connectionStore.initialize();
     sessionStore.initialize();
     sessionManagerStore.initialize();

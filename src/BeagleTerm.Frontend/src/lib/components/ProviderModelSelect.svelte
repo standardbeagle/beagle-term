@@ -21,15 +21,40 @@
     type ProviderModelChoice as Choice
   } from '$lib/utils/provider-model';
 
+  import { modelHistoryStore } from '$lib/stores/model-history.svelte';
+
   interface Props {
     choices: Choice[];
     value: string;
     label: string;
     disabled?: boolean;
+    /**
+     * Namespace for the recent-choices memory, e.g. `acp:opencode/model`. Omit to disable it —
+     * a setting with a handful of fixed options (a mode, an effort level) is already scannable,
+     * and a "recent" section there is noise.
+     */
+    historyKey?: string;
     onselect: (value: string) => void;
   }
 
-  let { choices, value, label, disabled = false, onselect }: Props = $props();
+  let { choices, value, label, disabled = false, historyKey, onselect }: Props = $props();
+
+  /**
+   * The user's recent choices for this setting, shown above the full list.
+   *
+   * Only entries that are still offered: a remembered model whose credentials have since gone
+   * away must not be presented as selectable, or the picker offers something that fails on
+   * click. Filtering here rather than pruning the stored history keeps a temporarily-absent
+   * model (an agent still starting up, a provider briefly unreachable) from being forgotten.
+   */
+  const recent = $derived.by(() => {
+    if (!historyKey) return [];
+    const entries = modelHistoryStore.get(historyKey);
+    return entries
+      .map((e) => choices.find((c) => isSameChoice(c.value, e.id)))
+      .filter((c): c is Choice => c !== undefined)
+      .slice(0, 5);
+  });
 
   let open = $state(false);
   let query = $state('');
@@ -81,7 +106,12 @@
 
   function choose(choice: Choice) {
     close();
-    if (!isSameChoice(choice.value, value)) onselect(choice.value);
+    if (isSameChoice(choice.value, value)) return;
+    // Recorded on an actual CHANGE, not on every render or re-open: the history means "models
+    // this user picked", and counting the current value would fill it with whatever a session
+    // happened to start on.
+    if (historyKey) modelHistoryStore.record(historyKey, choice.value, choice.name);
+    onselect(choice.value);
   }
 
   /**
@@ -217,6 +247,26 @@
         "Cannot read properties of undefined (reading 'prev')" — on the first keystroke in the
         filter box, and never before it, because the unfiltered list arrives already grouped.
       -->
+      <!-- Recent choices, above the catalogue and only while unfiltered: once the user is
+           typing they have said what they are looking for, and a pinned section would just
+           push the matches down. -->
+      {#if recent.length > 0 && !query}
+        <div class="pms-group">Recent</div>
+        {#each recent as item (item.value)}
+          <button
+            type="button"
+            class="pms-item"
+            role="option"
+            aria-selected={isSameChoice(item.value, value)}
+            onmousedown={(e) => { e.preventDefault(); choose(item); }}
+          >
+            <span class="pms-item-model">{item.name ?? split(item.value).model}</span>
+            <span class="pms-item-provider">{split(item.value).provider}</span>
+            {#if isSameChoice(item.value, value)}<span class="pms-check">✓</span>{/if}
+          </button>
+        {/each}
+        <div class="pms-group">All</div>
+      {/if}
       {#each grouped as group, groupIndex (group.provider + '#' + groupIndex)}
         {#if group.provider}
           <div class="pms-group">{group.provider}</div>
@@ -310,5 +360,8 @@
   }
   .pms-item[data-highlighted='true'] { background: var(--accent-dim, #2a3f5f); }
   .pms-check { opacity: 0.8; }
+  /* The recent list is not grouped under a provider heading, so each row carries its own —
+     otherwise two same-named models from different providers are indistinguishable. */
+  .pms-item-provider { margin-left: auto; padding-left: 0.5rem; font-size: 0.7rem; opacity: 0.55; }
   .pms-empty { padding: 0.5rem; font-size: 0.78rem; opacity: 0.6; }
 </style>

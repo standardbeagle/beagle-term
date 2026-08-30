@@ -5,6 +5,7 @@
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import type {
     CopilotDeltaPayload,
     CopilotIdlePayload,
@@ -58,6 +59,25 @@
   let isCompacting = $state(false);
   let availableModels: { id: string; name: string }[] = $state([]);
   let selectedModel: string | null = $state(null);
+
+  /**
+   * Models this user has picked for Copilot before, most recent first — and only ones the
+   * catalogue still offers, so the picker never presents a model that would fail on selection.
+   */
+  const recentModels = $derived(
+    modelHistoryStore
+      .get('copilot')
+      .map((e) => availableModels.find((m) => m.id === e.id))
+      .filter((m): m is { id: string; name: string } => m !== undefined)
+      .slice(0, 5)
+  );
+
+  /** Records the choice before applying it — see ProviderModelSelect.choose for the same rule. */
+  function selectModel(id: string) {
+    if (!id || id === selectedModel) return;
+    modelHistoryStore.record('copilot', id, availableModels.find((m) => m.id === id)?.name);
+    selectedModel = id;
+  }
 
   function abortResponse() {
     if (!session.sessionId || isAborting) return;
@@ -355,14 +375,30 @@
 >
   {#snippet headerExtra()}
     {#if availableModels.length > 1}
+      <!-- Recent models first, then the rest. Copilot's catalogue is long enough that the two
+           or three a user actually works with are otherwise re-found by reading every time. -->
       <select
         class="model-select"
-        bind:value={selectedModel}
+        value={selectedModel ?? ''}
+        onchange={(e) => selectModel((e.currentTarget as HTMLSelectElement).value)}
         disabled={session.isProcessing}
       >
-        {#each availableModels as m (m.id)}
-          <option value={m.id}>{m.name}</option>
-        {/each}
+        {#if recentModels.length > 0}
+          <optgroup label="Recent">
+            {#each recentModels as m (m.id)}
+              <option value={m.id}>{m.name}</option>
+            {/each}
+          </optgroup>
+          <optgroup label="All models">
+            {#each availableModels as m (m.id)}
+              <option value={m.id}>{m.name}</option>
+            {/each}
+          </optgroup>
+        {:else}
+          {#each availableModels as m (m.id)}
+            <option value={m.id}>{m.name}</option>
+          {/each}
+        {/if}
       </select>
     {/if}
   {/snippet}

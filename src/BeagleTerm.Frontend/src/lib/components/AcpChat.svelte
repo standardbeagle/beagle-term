@@ -412,11 +412,15 @@
             provider/model values, or simply too many to scan. A <select> forces the user to read
             a flat list whose left half repeats and whose right half is the part they came for.
           -->
+          <!-- History is namespaced by AGENT and setting: opencode's models are not gemini's,
+               and its model list is not its mode list. `agentLabel` is the CLI the pipe is
+               attached to, which is what makes two agents' catalogues distinct. -->
           <ProviderModelSelect
             label={opt.name ?? opt.id}
             choices={opt.options}
             value={opt.currentValue ?? ''}
             disabled={!session.isConnected}
+            historyKey={`acp:${agentLabel || 'default'}/${opt.id}`}
             onselect={(value) => setConfigOption(opt.id, value)}
           />
         {:else}
