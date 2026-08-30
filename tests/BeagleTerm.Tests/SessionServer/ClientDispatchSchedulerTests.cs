@@ -146,13 +146,50 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
-    public void ConnectIsUnordered_SoANewTabNeverQueuesBehindAnAgent()
+    public void ANewTabsConnectIsNotOnAnAgentsChain()
     {
-        // sm.connect carries no session id — it is asking for one. That is precisely the
-        // request that must not wait behind somebody else's stuck turn.
-        Assert.Null(DispatchOrdering.KeyFor(Request("sm.connect", """{"connectionKind":"wsl"}"""), true));
+        // The property the original hang was about: a new tab must not queue behind a stuck
+        // agent turn. That comes from being a different FAMILY, not from being unordered —
+        // sm.connect is still keyed, because its handler resolves a missing sessionId to the
+        // client's default session and touches it.
+        var connect = DispatchOrdering.KeyFor(Request("sm.connect", """{"connectionKind":"wsl"}"""), true);
+        var agent = DispatchOrdering.KeyFor(Request("acp.input", """{"sessionId":"s1"}"""), true);
+
+        Assert.NotEqual(connect, agent);
+    }
+
+    [Fact]
+    public void OnlyStreamlessFamiliesAreUnordered()
+    {
+        // These own no session state, so ordering them buys nothing and costs latency.
         Assert.Null(DispatchOrdering.KeyFor(Request("health"), true));
         Assert.Null(DispatchOrdering.KeyFor(Request("file.read", """{"path":"/x"}"""), true));
+        Assert.Null(DispatchOrdering.KeyFor(Request("git.status", """{"cwd":"/x"}"""), true));
+    }
+
+    [Fact]
+    public void AMissingSessionIdMeansTheDefaultSession_NotNoSession()
+    {
+        // The regression this pins: ps.resolveCommand with no sessionId resolves to the client's
+        // default session and USES ITS RUNSPACE. Treating the absent id as "unordered" let two
+        // such calls run concurrently on one runspace, and PowerShell — which is not reentrant —
+        // failed them as "ps.resolveCommand failed: Internal error".
+        var a = DispatchOrdering.KeyFor(Request("ps.resolveCommand", """{"command":"git status"}"""), true);
+        var b = DispatchOrdering.KeyFor(Request("ps.resolveCommand", """{"command":"ls"}"""), true);
+
+        Assert.NotNull(a);
+        Assert.Equal(a, b);
+    }
+
+    [Fact]
+    public void TheDefaultSessionIsNotSharedWithAnExplicitlyNamedOne()
+    {
+        // Different sessions still proceed independently; only the unnamed ones collapse
+        // together, because they are all the same default session.
+        var byDefault = DispatchOrdering.KeyFor(Request("ps.getEnvironment"), true);
+        var named = DispatchOrdering.KeyFor(Request("ps.getEnvironment", """{"sessionId":"s9"}"""), true);
+
+        Assert.NotEqual(byDefault, named);
     }
 
     [Fact]

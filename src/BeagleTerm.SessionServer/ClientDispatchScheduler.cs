@@ -145,6 +145,12 @@ internal static class DispatchOrdering
 {
     /// <summary>
     /// Ordering key for a request, or null when it may run concurrently with everything.
+    ///
+    /// <para>
+    /// Null is reserved for families that own no session state at all. Anything that can reach a
+    /// session — and therefore a PowerShell runspace, an agent conversation, or a PTY's byte
+    /// stream — is always keyed, whether or not the request named its session.
+    /// </para>
     /// </summary>
     /// <param name="authenticated">
     /// Pre-auth requests all share one key. Authentication is a state change every later request
@@ -173,9 +179,11 @@ internal static class DispatchOrdering
         if (method.StartsWith("session.", StringComparison.Ordinal))
             return Scoped(method, request.GetStringParam("sessionId"));
 
-        // A session manager's command queue: two execs submitted in order must run in that
-        // order. sm.connect carries no session id yet, so it is unordered by construction —
-        // which is exactly the request that must never wait behind someone else's work.
+        // A session manager's runspace: two execs submitted in order must run in that order, and
+        // nothing may touch one runspace concurrently. An absent id here is the client's default
+        // session (see Scoped) — still a stream, so still ordered. A new tab's sm.connect is
+        // kept clear of a stuck agent not by being unordered, but by being a different family
+        // from acp.*/copilot.*/ai.*, which is what the original hang was about.
         if (method.StartsWith("sm.", StringComparison.Ordinal)
             || method.StartsWith("ps.", StringComparison.Ordinal))
         {
@@ -190,13 +198,23 @@ internal static class DispatchOrdering
 
     /// <summary>
     /// Namespaces the key by method family so the same id in two id-spaces cannot share a chain.
-    /// A null id means the request names no stream and is unordered.
+    ///
+    /// <para>
+    /// A MISSING id does not mean "no stream" — it means the client's default one. Handlers
+    /// across <c>ps.*</c> and <c>sm.*</c> resolve an absent <c>sessionId</c> to
+    /// <c>client.Id</c> and then touch that session's runspace, which is not reentrant. Reading
+    /// the absence as "unordered" therefore let two calls onto one runspace concurrently, and
+    /// PowerShell answered with the exception the client sees as
+    /// <c>ps.resolveCommand failed: Internal error</c>. Inferring identity from a missing
+    /// argument is the same mistake in the daemon that it was in the client.
+    /// </para>
     /// </summary>
-    private static string? Scoped(string method, string? id)
+    private static string Scoped(string method, string? id)
     {
-        if (string.IsNullOrEmpty(id)) return null;
         var dot = method.IndexOf('.');
         var family = dot > 0 ? method[..dot] : method;
-        return family + ":" + id;
+        // The scheduler is already per-client, so one sentinel names "this client's default
+        // session" without needing the client id itself.
+        return family + ":" + (string.IsNullOrEmpty(id) ? "<default>" : id);
     }
 }
