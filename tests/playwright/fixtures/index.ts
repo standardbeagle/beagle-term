@@ -57,7 +57,16 @@ export const xtermContainer = (page: Page): Locator =>
 
 export const statusBar = (page: Page): Locator => page.locator(".status-bar");
 
+/**
+ * The BACKGROUND TASKS panel. `.sidebar` is worn by two unrelated elements — this
+ * `aside`, and the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}).
+ * `resetAppState` deliberately hides this one, so asserting it is visible in a test
+ * about the desktop switcher can only fail.
+ */
 export const sidebar = (page: Page): Locator => page.locator("aside.sidebar");
+
+/** The desktop switcher — `<nav class="sidebar">`, the thing Ctrl+B collapses. */
+export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
 
 export const envPanel = (page: Page): Locator => page.locator(".env-panel");
 
@@ -504,7 +513,18 @@ export async function resetAppState(page: Page): Promise<void> {
     // force:true bypasses hover-to-reveal CSS — avoids the 30s hover timeout
     // when a new desktop tab is still initializing its session.
     const lastTab = page.locator(".tab-bar .tab").nth(tabCount - 1);
-    await lastTab.locator(".tab-close").click({ force: true });
+    // Bounded, not the 30s default action timeout. `.tab-close` only renders while
+    // `canClose` is true and it sits inside the card's name/rename branch, so a desktop
+    // left mid-rename (or a card still initializing) can leave it unresolvable. At the
+    // default timeout that stalls this beforeEach past its own 30s budget, which fails
+    // EVERY remaining test in the file with "Target page has been closed" — the reset
+    // becomes the thing that breaks the suite. Give up on this tab instead.
+    const closed = await lastTab
+      .locator(".tab-close")
+      .click({ force: true, timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!closed) break;
     tabCount--;
     if (tabCount > 1) {
       await expect(page.locator(".tab-bar .tab")).toHaveCount(tabCount, {
@@ -515,12 +535,28 @@ export async function resetAppState(page: Page): Promise<void> {
   // Always click the first tab to ensure it's the active desktop.
   await page.locator(".tab-bar .tab").first().click();
 
+  // The surviving desktop may be one that was never connected — a test can create a desktop
+  // and reorder it to position 0 (see "context menu move to top"), leaving a card that still
+  // shows the connection picker. Every probe below targets `.command-input textarea`, which
+  // such a desktop does not have, so they each block for the full 30s action timeout and blow
+  // this hook's own 30s budget. Reset's contract is "a usable local desktop", so connect it.
+  const picker = page.locator(`${active}.autocomplete-input`);
+  if (await picker.isVisible({ timeout: 1_000 }).catch(() => false)) {
+    await picker.fill("local");
+    await picker.press("Enter");
+    await expect(textarea(page)).toHaveAttribute("placeholder", /Enter command/, {
+      timeout: 30_000,
+    });
+  }
+
   // ── Step 2: UI cleanup — all on the now-active first desktop ────────────────
   const ta = textarea(page);
 
   // Cancel any running command — detect via "Running" placeholder since
   // the textarea stays enabled during execution (allows command queueing).
-  const placeholder = await ta.getAttribute("placeholder").catch(() => "");
+  const placeholder = await ta
+    .getAttribute("placeholder", { timeout: 5_000 })
+    .catch(() => "");
   if (placeholder && /Running/.test(placeholder)) {
     await ta.press("Control+c");
     await expect(ta).toHaveAttribute("placeholder", /Enter command/, {
@@ -580,7 +616,7 @@ export async function resetAppState(page: Page): Promise<void> {
   }
 
   // Dismiss any open completion dropdown
-  await ta.press("Escape").catch(() => {});
+  await ta.press("Escape", { timeout: 5_000 }).catch(() => {});
 
   // Clear all executions via Ctrl+L (frontend-only — PS history is unaffected)
   await page.evaluate(() => {

@@ -140,11 +140,16 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
         `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`
       );
 
-      // Confirm the bootstrap wrote a new .version file.
-      const versionContent = await wslExec('cat ~/.beagle-term/.version 2>/dev/null || echo MISSING');
+      // Confirm the bootstrap wrote a version marker. WHICH marker depends on the deploy
+      // topology ServerDeployment.IsDotNetCompatible chose: framework-dependent writes
+      // `.version-fd`, self-contained writes `.version`. A host with .NET 10+ takes the FD
+      // path, so asserting `.version` alone fails on exactly the common configuration.
+      const versionContent = await wslExec(
+        'cat ~/.beagle-term/.version-fd 2>/dev/null || cat ~/.beagle-term/.version 2>/dev/null || echo MISSING'
+      );
       expect(
         versionContent,
-        '.version file should exist after bootstrap (stale-deploy detection failed)'
+        'a version marker (.version or .version-fd) should exist after bootstrap (stale-deploy detection failed)'
       ).not.toBe('MISSING');
       expect(versionContent.trim()).not.toBe('');
     } finally {

@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState,
@@ -5,13 +6,44 @@ import {
   tabs,
   activeTab,
   newTabButton,
-  sidebar,
+  desktopSidebar,
   runCommand,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
+// `localPage` is shared across the tests in this file, so a dialog listener registered by
+// one test is still live in the next. Two handlers on one confirm() race: the loser's
+// accept()/dismiss() throws "already handled", which poisons the page for every test after
+// it. `once` is not enough on its own — a handler that never fires stays registered — so
+// clear them between tests.
+/**
+ * Create a desktop AND connect it. `newTabButton` alone leaves the card on the connection
+ * picker — it has no `.command-input textarea` at all, so a test that creates a tab and then
+ * waits for the composer waits forever. Only tests that actually need a live session need
+ * this; the reorder/keyboard tests are fine with a bare tab.
+ */
+async function addConnectedDesktop(page: Page): Promise<void> {
+  const before = await tabs(page).count();
+  await newTabButton(page).click();
+  await expect(tabs(page)).toHaveCount(before + 1, { timeout: 5_000 });
+
+  const picker = page.locator('.desktop-content:not(.hidden) .autocomplete-input');
+  if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    await picker.fill('local');
+    await picker.press('Enter');
+  }
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
+    timeout: 30_000,
+  });
+}
+
+test.afterEach(async ({ localPage }) => {
+  localPage.removeAllListeners('dialog');
+});
+
 test.beforeEach(async ({ localPage }) => {
+  localPage.removeAllListeners('dialog');
   await resetAppState(localPage);
 });
 
@@ -26,11 +58,14 @@ test.describe('Sidebar Context Menu', () => {
     const menu = page.locator('.context-menu');
     await expect(menu).toBeVisible({ timeout: 3_000 });
 
-    // Should contain standard items
-    await expect(menu.locator('.context-menu-item')).toHaveCount(6, { timeout: 3_000 });
-    await expect(menu).toContainText('Rename');
-    await expect(menu).toContainText('Duplicate');
-    await expect(menu).toContainText('Close');
+    // The six always-present items. "Attach Session" / "Detach" are appended only when a
+    // remote connection is live, which depends on what other specs left connected to the
+    // shared backend — so assert the stable contract, not an exact total.
+    for (const label of ['Rename', 'Duplicate', 'Close', 'Close All Others',
+                         'Move to Top', 'Move to Bottom']) {
+      await expect(menu.locator('.context-menu-item', { hasText: label }).first())
+        .toBeVisible({ timeout: 3_000 });
+    }
 
     // Dismiss it
     await page.locator('.context-menu-backdrop').click();
@@ -91,7 +126,7 @@ test.describe('Sidebar Context Menu', () => {
     await expect(menu).toBeVisible({ timeout: 3_000 });
 
     // Handle the confirm dialog (processes may be running)
-    page.on('dialog', async (dialog) => {
+    page.once('dialog', async (dialog) => {
       await dialog.accept();
     });
 
@@ -115,7 +150,7 @@ test.describe('Sidebar Context Menu', () => {
 
     // Dismiss the confirm dialog to cancel the close
     let dialogFired = false;
-    page.on('dialog', async (dialog) => {
+    page.once('dialog', async (dialog) => {
       dialogFired = true;
       await dialog.dismiss();
     });
@@ -154,7 +189,7 @@ test.describe('Sidebar Context Menu', () => {
 
 test.describe('Sidebar Collapse/Expand', () => {
   test('Ctrl+B toggles sidebar collapse', async ({ localPage: page }) => {
-    const sb = sidebar(page);
+    const sb = desktopSidebar(page);
     await expect(sb).toBeVisible({ timeout: 3_000 });
 
     // Check initial state — should not be collapsed
@@ -181,7 +216,7 @@ test.describe('Sidebar Collapse/Expand', () => {
   });
 
   test('collapsed sidebar shows only icons', async ({ localPage: page }) => {
-    const sb = sidebar(page);
+    const sb = desktopSidebar(page);
 
     // Ensure not collapsed first
     const isCollapsed = await sb.evaluate((el) => el.classList.contains('collapsed'));
@@ -207,7 +242,7 @@ test.describe('Sidebar Collapse/Expand', () => {
   });
 
   test('sidebar collapse state persists via ui:pref', async ({ localPage: page }) => {
-    const sb = sidebar(page);
+    const sb = desktopSidebar(page);
 
     // Ensure expanded first
     const isCollapsed = await sb.evaluate((el) => el.classList.contains('collapsed'));
@@ -222,18 +257,18 @@ test.describe('Sidebar Collapse/Expand', () => {
 
     // Reload the page — collapse state must come back from the server
     await page.reload();
-    await expect(sidebar(page)).toHaveClass(/collapsed/, { timeout: 5_000 });
+    await expect(desktopSidebar(page)).toHaveClass(/collapsed/, { timeout: 5_000 });
 
     // Expand again and reload to verify the "false" path
     await page.keyboard.press('Control+b');
-    await expect(sidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
+    await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
 
     await page.reload();
-    await expect(sidebar(page)).not.toHaveClass(/collapsed/, { timeout: 5_000 });
+    await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 5_000 });
   });
 
   test('double-click resize handle resets width', async ({ localPage: page }) => {
-    const sb = sidebar(page);
+    const sb = desktopSidebar(page);
 
     // Ensure expanded
     const isCollapsed = await sb.evaluate((el) => el.classList.contains('collapsed'));
@@ -255,11 +290,18 @@ test.describe('Sidebar Collapse/Expand', () => {
     const widened = await sb.evaluate((el) => el.getBoundingClientRect().width);
     expect(widened).toBeGreaterThan(200);
 
-    // Double-click resets to default
+    // Double-click resets to default. `.sidebar` carries `transition: width 0.15s ease`, so
+    // a synchronous getBoundingClientRect() right after the click samples the width MID
+    // ANIMATION — it reads back the pre-click value and looks like the reset never happened.
+    // Poll until the transition settles.
     await resizeHandle.dblclick();
 
-    const reset = await sb.evaluate((el) => Math.round(el.getBoundingClientRect().width));
-    expect(reset).toBe(200);
+    await expect
+      .poll(
+        async () => sb.evaluate((el) => Math.round(el.getBoundingClientRect().width)),
+        { timeout: 5_000 }
+      )
+      .toBe(200);
   });
 });
 
@@ -274,10 +316,21 @@ test.describe('Sidebar Drag Reorder', () => {
     const firstName = await tabs(page).nth(0).locator('.tab-name').textContent();
     const secondName = await tabs(page).nth(1).locator('.tab-name').textContent();
 
-    // Drag the first card to the second position
+    // Drag the first card to the second position. Done with explicit mouse steps rather
+    // than dragTo(): dragTo drops on the target's exact CENTER, and handleCardDrop decides
+    // above/below with `clientY < midY` — a drop precisely ON midY is ambiguous, and a
+    // single jump gives the handlers no intermediate dragover to track. Aim at the lower
+    // half so "below" is unambiguous.
     const firstCard = page.locator('.sidebar .tab').nth(0);
     const secondCard = page.locator('.sidebar .tab').nth(1);
-    await firstCard.dragTo(secondCard);
+    const from = await firstCard.boundingBox();
+    const to = await secondCard.boundingBox();
+    if (!from || !to) throw new Error('desktop cards not laid out');
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height * 0.75, { steps: 10 });
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height * 0.8, { steps: 5 });
+    await page.mouse.up();
 
     // After drag, the order should be swapped
     await expect(tabs(page).nth(0).locator('.tab-name')).toHaveText(secondName ?? '', { timeout: 3_000 });
@@ -346,15 +399,8 @@ test.describe('Sidebar Drag Reorder', () => {
 
 test.describe('Sidebar Notification Badges', () => {
   test('background desktop shows unread badge on output', async ({ localPage: page }) => {
-    // Create a second desktop (switches to it automatically)
-    await newTabButton(page).click();
-    await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
-
-    // Wait for the second desktop's session to be ready
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-      timeout: 10_000,
-    });
+    // Create a second desktop and connect it (switches to it automatically)
+    await addConnectedDesktop(page);
 
     // Run a command on desktop 2 to produce output
     await runCommand(page, 'Write-Output "badge-test"');
@@ -376,9 +422,7 @@ test.describe('Sidebar Notification Badges', () => {
 
   test('badge clears when switching to desktop', async ({ localPage: page }) => {
     // Create two desktops
-    await newTabButton(page).click();
-    await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
-    await expect(textarea(page)).toBeEnabled({ timeout: 15_000 });
+    await addConnectedDesktop(page);
 
     // Switch to desktop 1
     await tabs(page).nth(0).click();
@@ -405,20 +449,20 @@ test.describe('Sidebar Notification Badges', () => {
   test('process state dot shows blue when executing', async ({ localPage: page }) => {
     const stateIndicator = page.locator('.sidebar .tab.active .state-indicator');
 
-    // Start a long-running command
+    // Start a command long enough to observe, but let it FINISH rather than cancelling it.
+    // `state-idle` is `processCount > 0 && !executing && !hasError`, and Ctrl+C marks the
+    // execution failed — so a cancelled command correctly lands on `state-error`, and
+    // asserting idle after a cancel tests something the component never claimed.
     const ta = textarea(page);
-    await ta.fill('Start-Sleep -Seconds 10');
+    await ta.fill('Start-Sleep -Seconds 3');
     await ta.press('Enter');
 
     // The state dot should switch to executing (blue, pulsing)
     await expect(stateIndicator).toHaveClass(/state-executing/, { timeout: 5_000 });
 
-    // Cancel the command so we don't block subsequent tests
-    await ta.press('Control+c');
-    await expect(ta).toBeEnabled({ timeout: 15_000 });
-
-    // Should go back to idle
-    await expect(stateIndicator).toHaveClass(/state-idle/, { timeout: 5_000 });
+    // And return to idle once it completes on its own
+    await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
+    await expect(stateIndicator).toHaveClass(/state-idle/, { timeout: 10_000 });
   });
 });
 
@@ -482,7 +526,7 @@ test.describe('Sidebar Keyboard Navigation', () => {
 
 test.describe('Sidebar Collapse Button', () => {
   test('collapse button in sidebar footer toggles collapse', async ({ localPage: page }) => {
-    const sb = sidebar(page);
+    const sb = desktopSidebar(page);
 
     // Ensure expanded
     const isCollapsed = await sb.evaluate((el) => el.classList.contains('collapsed'));

@@ -137,8 +137,12 @@ test.describe('WSL PTY xterm lifecycle', () => {
 
     await openBashPty(wslPage);
 
-    // The textarea input must be hidden while PTY is active.
-    await expect(textarea(wslPage)).toBeHidden();
+    // A PTY renders INLINE (`uniform-pty-behavior`: 始為 inline，勿自全屏), so the composer
+    // stays usable beside it — you can keep running commands while a shell is open. This
+    // previously asserted the composer was HIDDEN, which encoded the removed full-screen
+    // overlay model and is why it failed once /x stopped taking over the desktop.
+    await expect(textarea(wslPage)).toBeVisible();
+    await expect(textarea(wslPage)).toBeEnabled();
 
     await exitPty(wslPage);
   });
