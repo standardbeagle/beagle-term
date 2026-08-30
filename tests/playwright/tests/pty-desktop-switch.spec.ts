@@ -5,7 +5,6 @@ import {
   outputBlock,
   tabs,
   newTabButton,
-  ptyLayer,
   xtermContainer,
   ptyHeader,
   claudeChat,
@@ -26,7 +25,6 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await textarea(page).press('Enter');
 
     // Verify PTY opened
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
 
@@ -39,7 +37,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(tab2).toHaveClass(/active/);
 
     // On Desktop 2, PTY should NOT be visible (state is per-desktop)
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 5_000 });
+    await expect(xtermContainer(page)).toBeHidden({ timeout: 5_000 });
 
     // Switch back to Desktop 1
     const tab1 = tabs(page).nth(0);
@@ -47,7 +45,6 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(tab1).toHaveClass(/active/);
 
     // PTY should reappear on Desktop 1
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 5_000 });
     await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
     await expect(ptyHeader(page)).toBeVisible({ timeout: 5_000 });
   });
@@ -57,7 +54,6 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
 
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Wait for PS prompt in xterm
@@ -71,7 +67,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await tabs(page).nth(0).click();
 
     // PTY should still be visible with content preserved
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 5_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
     await expect(xtermContainer(page)).toContainText('PS', { timeout: 5_000 });
   });
 
@@ -166,7 +162,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
 
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Create and switch to Desktop 2
     await newTabButton(page).click();
@@ -181,7 +177,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(tabs(page).nth(0)).toHaveClass(/active/);
 
     // PTY on Desktop 1 should still be intact
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 5_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
   });
 
   test('No duplicate processes created when switching between desktops', async ({ localPage: page }) => {
@@ -189,7 +185,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
 
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Count process entries in taskbar (Desktop 1 should have exactly 2: powershell + pty)
     const taskbar = page.locator('.process-taskbar .process-entry');
@@ -218,7 +214,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
 
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 20_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Create Desktop 2
     await newTabButton(page).click();
@@ -227,12 +223,12 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     // Desktop 2 should show the empty desktop / connection picker
     await expect(page.locator('.desktop-content:not(.hidden) .autocomplete-input')).toBeVisible({ timeout: 5_000 });
     // PTY layer should NOT be visible on Desktop 2
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 3_000 });
+    await expect(xtermContainer(page)).toBeHidden({ timeout: 3_000 });
 
     // Switch back to Desktop 1
     await tabs(page).nth(0).click();
 
     // PTY should still be there
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 5_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
   });
 });

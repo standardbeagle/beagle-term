@@ -95,7 +95,6 @@ test.describe('Local PTY edge cases', () => {
   async function openLocalPwsh(): Promise<void> {
     await textarea(localPage).fill('/x pwsh');
     await textarea(localPage).press('Enter');
-    await expect(ptyLayer(localPage)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(localPage)).toBeVisible({ timeout: 20_000 });
   }
 
@@ -220,13 +219,20 @@ test.describe('Local PTY edge cases', () => {
 
   // ── Test 6 ────────────────────────────────────────────────────────────────
 
-  test('local PTY — textarea hidden while PTY active, visible after exit', async () => {
+  test('local PTY — composer stays usable beside an inline PTY, and after exit', async () => {
     test.setTimeout(60_000);
 
     await openLocalPwsh();
 
-    // Command input must be hidden while PTY is active
-    await expect(textarea(localPage)).toBeHidden({ timeout: 5_000 });
+    // A PTY renders INLINE (`uniform-pty-behavior`: 始為 inline，勿自全屏), so the composer
+    // stays usable next to it. This asserted the composer was HIDDEN, encoding the removed
+    // full-screen overlay model — the same stale assertion wsl-pty.spec.ts carried.
+    //
+    // It went unnoticed because it was unreachable: openLocalPwsh() waited on `.pty-layer`,
+    // a selector that matches nothing, so the helper timed out at 20s and this line never ran.
+    // One broken assertion was hiding another.
+    await expect(textarea(localPage)).toBeVisible({ timeout: 5_000 });
+    await expect(textarea(localPage)).toBeEnabled({ timeout: 5_000 });
 
     await exitPty();
 
@@ -304,7 +310,6 @@ test.describe('WSL PTY edge cases', () => {
   async function openWslBash(): Promise<void> {
     await textarea(wslPage).fill('/x bash');
     await textarea(wslPage).press('Enter');
-    await expect(ptyLayer(wslPage)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(wslPage)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(wslPage)).toContainText('$', { timeout: 15_000 });
   }

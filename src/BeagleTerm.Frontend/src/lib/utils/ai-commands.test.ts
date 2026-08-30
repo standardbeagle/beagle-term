@@ -35,10 +35,8 @@ describe('getAiCommandNames', () => {
 		expect(names).toContain('extract');
 	});
 
-	it('returns an array', () => {
-		const names = getAiCommandNames();
-		expect(Array.isArray(names)).toBe(true);
-	});
+	// (Removed "returns an array": getAiCommandNames is typed string[], so Array.isArray could
+	// never be false. The test above already exercises the array by reading from it.)
 });
 
 describe('parseAiCommand', () => {
@@ -275,9 +273,13 @@ describe('getSlashCommandCompletions', () => {
 
 	it('each completion has name and description', () => {
 		const results = getSlashCommandCompletions('/');
+
+		// `typeof r.name === 'string'` restates the type signature and cannot fail. The real
+		// invariant is that a completion is USABLE: it needs a non-empty name to insert and a
+		// non-empty description to show beside it.
+		expect(results.length).toBeGreaterThan(0);
 		for (const r of results) {
-			expect(typeof r.name).toBe('string');
-			expect(typeof r.description).toBe('string');
+			expect(r.name.length).toBeGreaterThan(0);
 			expect(r.description.length).toBeGreaterThan(0);
 		}
 	});

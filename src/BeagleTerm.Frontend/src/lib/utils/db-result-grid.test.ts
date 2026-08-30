@@ -293,7 +293,12 @@ describe('null value handling in rows', () => {
       for (const col of columns) {
         const value = (row as Record<string, unknown>)[col.Name];
         const formatted = formatCellValue(value);
-        expect(typeof formatted).toBe('string');
+
+        // `typeof formatted === 'string'` is guaranteed by the signature and can never fail.
+        // What matters is that the cell CARRIES ITS VALUE: a null renders as the sentinel
+        // rather than as blank, and anything else renders as itself. Non-empty alone would
+        // accept a formatter that turned every cell into the same placeholder.
+        expect(formatted).toBe(value === null || value === undefined ? 'NULL' : String(value));
         expect(formatted.length).toBeGreaterThan(0);
       }
     }

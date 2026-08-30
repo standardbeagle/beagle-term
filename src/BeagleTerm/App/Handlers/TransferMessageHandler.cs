@@ -344,17 +344,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// <summary>
     /// Checks for directory traversal patterns in the raw path.
     /// </summary>
+    // Forwards to the single implementation. Kept as a member so existing call sites and
+    // tests read unchanged; the guard itself lives in PathSafety.
     internal static bool PathContainsTraversal(string path)
-    {
-        var normalized = path.Replace('\\', '/');
-
-        if (normalized.Contains("/../") || normalized.EndsWith("/..") ||
-            normalized.StartsWith("../") || normalized == "..")
-            return true;
-
-        if (path.Contains('\0'))
-            return true;
-
-        return false;
-    }
+        => PathSafety.PathContainsTraversal(path);
 }

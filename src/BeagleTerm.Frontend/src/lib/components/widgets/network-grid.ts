@@ -168,11 +168,10 @@ export function getSortValue(
   return item[col];
 }
 
-/** Return a sort direction indicator character. */
-export function sortIndicator(sortColumn: string | null, colKey: string, sortDirection: 'asc' | 'desc'): string {
-  if (sortColumn !== colKey) return '';
-  return sortDirection === 'asc' ? ' \u25B2' : ' \u25BC';
-}
+// Identical to service-grid's, so it is re-exported rather than copied. sortItems below is
+// NOT re-exported: this grid sorts through getSortValue and handles booleans, which is real
+// behaviour of its own.
+export { sortIndicator } from '$lib/utils/service-grid';
 
 /** Sort items by a column key, direction, and view type. */
 export function sortItems(

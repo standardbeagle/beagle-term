@@ -253,10 +253,18 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp('not-a-date')).toBe('not-a-date');
   });
 
-  it('formats a valid ISO timestamp', () => {
+  it('formats a valid ISO timestamp into a date AND a time', () => {
     const result = formatTimestamp('2024-06-15T10:30:00Z');
-    expect(result).toBeTruthy();
-    expect(result.length).toBeGreaterThan(0);
+
+    // Asserting only truthy/non-empty could not fail for any of the ways this actually breaks:
+    // formatTimestamp returns its INPUT unchanged for an unparseable date, so "truthy" is
+    // equally true of success and of that failure. It exact-matches nothing here because the
+    // output is locale-dependent by design (toLocaleDateString/TimeString with `undefined`),
+    // so it checks the parts that hold in every locale.
+    expect(result).not.toBe('2024-06-15T10:30:00Z'); // actually reformatted, not passed through
+    expect(result).toContain('2024');                // the year survived
+    expect(result).toContain('15');                  // the day survived
+    expect(result).toMatch(/\d{1,2}:\d{2}:\d{2}/);   // and a h:mm:ss time is present
   });
 });
 
@@ -333,8 +341,12 @@ describe('getServiceCellValue', () => {
 describe('getLogCellValue', () => {
   it('formats Timestamp through formatTimestamp', () => {
     const result = getLogCellValue({ Timestamp: '2024-06-15T10:30:00Z' }, 'Timestamp');
-    expect(result).toBeTruthy();
-    expect(result.length).toBeGreaterThan(0);
+
+    // The point of this test is that the value is ROUTED through formatTimestamp, so it has to
+    // assert the routing happened. Truthy could not tell that apart from returning the raw
+    // field, which is the bug it exists to catch.
+    expect(result).toBe(formatTimestamp('2024-06-15T10:30:00Z'));
+    expect(result).not.toBe('2024-06-15T10:30:00Z');
   });
 
   it('returns empty string for Level', () => {

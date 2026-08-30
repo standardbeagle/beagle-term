@@ -8,8 +8,6 @@ import {
   complexityBarWidth,
   kindIcon,
   getCellValue,
-  sortIndicator,
-  sortItems,
   flattenProjectStats,
   symbolColumns,
   functionColumns,
@@ -290,85 +288,10 @@ describe('getCellValue', () => {
   });
 });
 
-describe('sortIndicator', () => {
-  it('returns empty string when column is not the sort column', () => {
-    expect(sortIndicator('Name', 'Line', 'asc')).toBe('');
-  });
-
-  it('returns empty string when sortColumn is null', () => {
-    expect(sortIndicator(null, 'Name', 'asc')).toBe('');
-  });
-
-  it('returns up arrow for ascending sort', () => {
-    expect(sortIndicator('Name', 'Name', 'asc')).toBe(' \u25B2');
-  });
-
-  it('returns down arrow for descending sort', () => {
-    expect(sortIndicator('Name', 'Name', 'desc')).toBe(' \u25BC');
-  });
-});
-
-describe('sortItems', () => {
-  const items = [
-    { Name: 'beta', Line: 20 },
-    { Name: 'alpha', Line: 10 },
-    { Name: 'gamma', Line: 30 },
-  ];
-
-  it('returns items unchanged when sortColumn is null', () => {
-    expect(sortItems(items, null, 'asc')).toBe(items);
-  });
-
-  it('sorts strings ascending', () => {
-    const sorted = sortItems(items, 'Name', 'asc');
-    expect(sorted.map((i) => i.Name)).toEqual(['alpha', 'beta', 'gamma']);
-  });
-
-  it('sorts strings descending', () => {
-    const sorted = sortItems(items, 'Name', 'desc');
-    expect(sorted.map((i) => i.Name)).toEqual(['gamma', 'beta', 'alpha']);
-  });
-
-  it('sorts numbers ascending', () => {
-    const sorted = sortItems(items, 'Line', 'asc');
-    expect(sorted.map((i) => i.Line)).toEqual([10, 20, 30]);
-  });
-
-  it('sorts numbers descending', () => {
-    const sorted = sortItems(items, 'Line', 'desc');
-    expect(sorted.map((i) => i.Line)).toEqual([30, 20, 10]);
-  });
-
-  it('does not mutate the original array', () => {
-    const original = [...items];
-    sortItems(items, 'Name', 'asc');
-    expect(items).toEqual(original);
-  });
-
-  it('handles null values by pushing them to the end in ascending order', () => {
-    const withNull = [
-      { Name: 'alpha', Line: 10 },
-      { Name: null, Line: null },
-      { Name: 'beta', Line: 20 },
-    ];
-    const sorted = sortItems(withNull, 'Name', 'asc');
-    expect(sorted[0].Name).toBe('alpha');
-    expect(sorted[1].Name).toBe('beta');
-    expect(sorted[2].Name).toBeNull();
-  });
-
-  it('handles undefined values by pushing them to the end in ascending order', () => {
-    const withUndefined = [
-      { Name: 'alpha' },
-      {},
-      { Name: 'beta' },
-    ];
-    const sorted = sortItems(withUndefined, 'Name', 'asc');
-    expect(sorted[0].Name).toBe('alpha');
-    expect(sorted[1].Name).toBe('beta');
-    expect(sorted[2].Name).toBeUndefined();
-  });
-});
+// sortIndicator / sortItems are re-exported from service-grid and proved there
+// (service-grid.test.ts). This file used to repeat all 12 of those assertions verbatim
+// against a byte-identical copy of the implementation — two places to change, two places to
+// prove, and no extra behaviour covered. The copy is gone; so are the duplicate assertions.
 
 describe('flattenProjectStats', () => {
   it('returns flat key-value pairs from simple properties', () => {

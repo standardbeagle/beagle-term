@@ -135,30 +135,18 @@ export function getCellValue(item: Record<string, unknown>, key: string): string
   return String(value);
 }
 
-/** Return a sort direction indicator character. */
-export function sortIndicator(sortColumn: string | null, colKey: string, sortDirection: 'asc' | 'desc'): string {
-  if (sortColumn !== colKey) return '';
-  return sortDirection === 'asc' ? ' \u25B2' : ' \u25BC';
-}
-
-/** Sort items by a column key and direction. */
-export function sortItems(
-  items: Record<string, unknown>[],
-  sortColumn: string | null,
-  sortDirection: 'asc' | 'desc',
-): Record<string, unknown>[] {
-  if (!sortColumn) return items;
-  const col = sortColumn;
-  const dir = sortDirection === 'asc' ? 1 : -1;
-  return [...items].sort((a, b) => {
-    const va = a[col];
-    const vb = b[col];
-    if (va === null || va === undefined) return dir;
-    if (vb === null || vb === undefined) return -dir;
-    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
-    return String(va).localeCompare(String(vb)) * dir;
-  });
-}
+/**
+ * Column sorting is generic over the column key, so it is owned by `service-grid` and
+ * re-exported here — the same thing `db-result-grid`, `file-grid` and `process-grid` already
+ * do. These two were byte-identical copies of that implementation: a single-source-of-truth
+ * violation with a matching cost in tests, since code-grid.test.ts carried a verbatim
+ * duplicate of service-grid's 12 sort assertions. A change to sorting had to be made twice
+ * and proved twice.
+ *
+ * `network-grid` keeps its OWN sortItems deliberately — it sorts through getSortValue and
+ * handles booleans, so that is genuinely different behaviour rather than a copy.
+ */
+export { sortItems, sortIndicator } from '$lib/utils/service-grid';
 
 /** Flatten nested data into key-value pairs for project stats display. */
 export function flattenProjectStats(data: Record<string, unknown>): [string, string][] {

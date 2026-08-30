@@ -24,7 +24,7 @@ import {
   claudeChat,
   chatMessages,
   chatCloseBtn,
-  ptyLayer,
+  xtermContainer,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
 
@@ -259,7 +259,12 @@ test.describe('PTY sessions across desktop switch', () => {
     await textarea(page).fill('/x pwsh');
     await textarea(page).press('Enter');
 
-    const ptyVisible = await ptyLayer(page)
+    // Gate on a selector that can actually resolve. This waited on `.pty-layer`, which exists
+    // nowhere in the frontend, so the wait could only ever time out — and that timeout was fed
+    // straight to test.skip. The result: this reported SKIPPED on every run, for 15s, while the
+    // behaviour it claims to check went unverified. Exactly the trap the fixtures file already
+    // documents for local-session-reattach.spec.ts.
+    const ptyVisible = await xtermContainer(page)
       .waitFor({ state: 'visible', timeout: 15_000 })
       .then(() => true)
       .catch(() => false);
@@ -272,7 +277,7 @@ test.describe('PTY sessions across desktop switch', () => {
     await switchTo(page, 0);
 
     // PTY should still be visible
-    await expect(ptyLayer(page)).toBeVisible({ timeout: 5_000 });
+    await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
   });
 });
 

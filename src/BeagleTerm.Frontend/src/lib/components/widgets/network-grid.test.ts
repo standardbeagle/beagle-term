@@ -9,7 +9,6 @@ import {
   rttBarWidth,
   computeMaxRtt,
   getSortValue,
-  sortIndicator,
   sortItems,
   connectionColumns,
   listenerColumns,
@@ -356,23 +355,8 @@ describe('getSortValue', () => {
   });
 });
 
-describe('sortIndicator', () => {
-  it('returns empty string when column is not the sort column', () => {
-    expect(sortIndicator('Name', 'Port', 'asc')).toBe('');
-  });
-
-  it('returns empty string when sortColumn is null', () => {
-    expect(sortIndicator(null, 'Name', 'asc')).toBe('');
-  });
-
-  it('returns up arrow for ascending sort', () => {
-    expect(sortIndicator('Port', 'Port', 'asc')).toBe(' \u25B2');
-  });
-
-  it('returns down arrow for descending sort', () => {
-    expect(sortIndicator('Port', 'Port', 'desc')).toBe(' \u25BC');
-  });
-});
+// sortIndicator is re-exported from service-grid and proved there. sortItems below is NOT:
+// this grid sorts through getSortValue and handles booleans, so those assertions stay.
 
 describe('sortItems', () => {
   it('returns items unchanged when sortColumn is null', () => {

@@ -187,21 +187,10 @@ internal sealed class ViewMessageHandler : IMessageHandler
     /// <summary>
     /// Check for directory traversal patterns in the raw path.
     /// </summary>
+    // Forwards to the single implementation. Kept as a member so existing call sites and
+    // tests read unchanged; the guard itself lives in PathSafety.
     internal static bool PathContainsTraversal(string path)
-    {
-        // Normalize separators for consistent checking
-        var normalized = path.Replace('\\', '/');
-
-        // Block ".." path components
-        if (normalized.Contains("/../") || normalized.EndsWith("/..") || normalized.StartsWith("../") || normalized == "..")
-            return true;
-
-        // Block null bytes (path truncation attack)
-        if (path.Contains('\0'))
-            return true;
-
-        return false;
-    }
+        => PathSafety.PathContainsTraversal(path);
 
     /// <summary>
     /// Determine the viewer type from the MIME type.
