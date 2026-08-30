@@ -963,10 +963,9 @@
 
   const dropZoneLabel = $derived.by(() => {
     const proc = desktopStore.activeForegroundProcess;
-    const sm = proc?.sessionManagerId ? sessionManagerStore.getSessionManager(proc.sessionManagerId) : undefined;
     const env = environmentStore.getInfo(proc?.sessionId);
     const hostname = getHostname(proc?.sessionManagerId) ?? env?.hostname;
-    const cwd = sm?.cwd ?? env?.cwd;
+    const cwd = sessionManagerStore.getCwd(proc?.sessionManagerId);
     return getDropZoneLabel(hostname, cwd);
   });
 

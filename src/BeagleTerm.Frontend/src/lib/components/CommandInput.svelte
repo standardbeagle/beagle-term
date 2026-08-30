@@ -27,11 +27,11 @@
       : undefined,
   );
   const promptEnv = $derived(environmentStore.getInfo(promptProcess?.sessionId));
-  // cwd comes from the session manager (the runspace that actually runs commands),
-  // kept current by sm:connected + sm:complete and isolated per desktop. The legacy
-  // env context is only a fallback — it's a separate runspace that never sees `cd`,
-  // so reading cwd from it both lags and leaks across desktops.
-  const promptRawCwd = $derived(promptSm?.cwd ?? promptEnv?.cwd);
+  // One session-owned cwd, read through the single accessor. The legacy env context is not a
+  // cwd source at all: it is a separate runspace that never sees `cd`, so it both lags and
+  // leaks across desktops, and having it as a fallback here while other call sites PREFERRED
+  // it for local sessions is how the prompt and `/acp` ended up showing different directories.
+  const promptRawCwd = $derived(sessionManagerStore.getCwd(promptProcess?.sessionManagerId));
   // Collapse $HOME using the session manager's home (known from sm:connected, so the
   // collapse is stable from first paint) with the legacy env as fallback.
   const promptHome = $derived(promptSm?.env?.home ?? promptEnv?.home);

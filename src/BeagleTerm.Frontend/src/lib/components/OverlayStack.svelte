@@ -12,7 +12,6 @@
   import { untrack } from 'svelte';
   import { onMount } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -23,10 +22,10 @@
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
-  const activeSessionManager = $derived(activeSessionManagerId ? sessionManagerStore.getSessionManager(activeSessionManagerId) : undefined);
-  const activeSessionEnv = $derived(environmentStore.getInfo(desktopStore.activeSessionId));
-  const activeSmIsLocal = $derived(!activeSessionManager || activeSessionManager.connectionKind === 'local');
-  const activeCwd = $derived(activeSmIsLocal ? activeSessionEnv?.cwd : (activeSessionManager?.cwd ?? activeSessionEnv?.cwd));
+  // One session-owned cwd (sessionManagerStore.getCwd). This used to prefer the legacy env
+  // context for LOCAL sessions — a different runspace that never sees `cd` — so a local editor
+  // or agent opened in a directory the prompt had long since left.
+  const activeCwd = $derived(sessionManagerStore.getCwd(activeSessionManagerId));
 
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's

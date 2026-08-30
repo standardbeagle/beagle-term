@@ -72,6 +72,29 @@ function createSessionManagerStore() {
   let connectingMessage = $state<string | null>(null);
   let unsubscribes: (() => void)[] = [];
 
+  /**
+   * The working directory of a session. THE one place a cwd is read from.
+   *
+   * A session owns its cwd: the daemon's runspace is the only thing that executes `cd`, it
+   * reports the result on `sm:connected` and after every command on `sm:complete`, and this
+   * store holds that value. Anything that needs "where is this session" asks here.
+   *
+   * There used to be a second source — the legacy per-session environment context — and four
+   * call sites that disagreed about which won. Two of them (the agent overlay and the desktop
+   * sidebar) preferred the environment context for LOCAL sessions specifically, and that context
+   * is a DIFFERENT runspace which never sees a `cd`. So on a local session the prompt showed one
+   * directory while `/acp` started the agent in another, which is precisely the bug: an agent
+   * confidently answering about the wrong project.
+   *
+   * A process's own start directory is a separate concept and stays separate — it is a snapshot
+   * taken from this value at spawn and does not follow the session afterwards. So is an explicit
+   * override (a widget panel's repo path, a derived side-session). This is only the session's.
+   */
+  function getCwd(sessionManagerId: string | null | undefined): string | undefined {
+    if (!sessionManagerId) return undefined;
+    return managers.get(sessionManagerId)?.cwd || undefined;
+  }
+
   function getSessionManager(id: string): SessionManagerModel | undefined {
     return managers.get(id);
   }
@@ -305,6 +328,7 @@ function createSessionManagerStore() {
       return connectingMessage;
     },
     getSessionManager,
+    getCwd,
     createSessionManager,
     adoptSessionManager,
     reconnect,

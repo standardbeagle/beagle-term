@@ -382,7 +382,6 @@
         {@const fgProc = isActive ? desktop.processes.find(p => p.id === desktop.foregroundProcessId) : null}
         {@const fgSm = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId) : null}
         {@const fgEnv = fgProc?.sessionId ? environmentStore.getInfo(fgProc.sessionId) : null}
-        {@const fgSmIsLocal = !fgSm || fgSm.connectionKind === 'local'}
         <DesktopCard
           {desktop}
           {isActive}
@@ -399,7 +398,7 @@
           gitBranch={isActive ? fgEnv?.gitBranch : undefined}
           cwd={isActive
             ? collapseHome(
-                fgSmIsLocal ? fgEnv?.cwd : (fgSm?.cwd ?? fgEnv?.cwd),
+                sessionManagerStore.getCwd(fgProc?.sessionManagerId),
                 fgSm?.env?.home ?? fgEnv?.home,
                 isCaseInsensitivePlatform(fgSm?.env?.platform ?? fgEnv?.platform),
               ) || undefined
