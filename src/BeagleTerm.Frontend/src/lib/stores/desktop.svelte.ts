@@ -999,17 +999,24 @@ function createDesktopStore() {
 
     unsubs.push(
       on<{ host: string; stage: string; message: string }>('workspace:progress', (payload) => {
+        // EVERY tab waiting on this host, not the first one found. The progress is the shared
+        // connection bootstrap — one SSH handshake and one server deploy that all tabs on the
+        // host are waiting behind — so showing it on an arbitrary one of them left the others
+        // sitting on a bare "Connecting..." for the same work. That was invisible while tabs
+        // shared a session and there was only ever one; now that each tab has its own, several
+        // can wait on one bootstrap.
         for (const desktop of desktops) {
-          const pending = desktop.processes.find((p) => {
+          const pending = desktop.processes.filter((p) => {
             if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
             const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
             return sm && sm.connectionKind !== 'local' && sm.connectionUri === payload.host;
           });
-          if (pending) {
+          if (pending.length > 0) {
             flushSync(() => {
-              updateProcess(desktop.id, pending.id, (p) => ({ ...p, connectionStatus: payload.message }));
+              for (const proc of pending) {
+                updateProcess(desktop.id, proc.id, (p) => ({ ...p, connectionStatus: payload.message }));
+              }
             });
-            return;
           }
         }
       })
@@ -1026,17 +1033,28 @@ function createDesktopStore() {
             }
           }
         } else {
-          // Legacy fallback — first WSL pending process.
+          // No processId: identify the failed tab by its HOST, and only act when exactly one
+          // candidate matches. This used to remove the first pending WSL process it found
+          // anywhere — not even matching the host — so a failed connect to one distro could
+          // delete a tab that was connecting to a different one. Deleting the user's tab is not
+          // something to do on a guess; with several tabs connecting at once the guess is wrong
+          // as often as it is right, so an ambiguous error is reported and nothing is removed.
+          const candidates: { desktopId: string; processId: string }[] = [];
           for (const desktop of desktops) {
-            const pending = desktop.processes.find((p) => {
-              if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
+            for (const p of desktop.processes) {
+              if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) continue;
               const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
-              return sm?.connectionKind === 'wsl';
-            });
-            if (pending) {
-              removeProcess(desktop.id, pending.id);
-              break;
+              if (sm && sm.connectionKind !== 'local' && sm.connectionUri === payload.host) {
+                candidates.push({ desktopId: desktop.id, processId: p.id });
+              }
             }
+          }
+          if (candidates.length === 1) {
+            removeProcess(candidates[0].desktopId, candidates[0].processId);
+          } else if (candidates.length > 1) {
+            console.warn(
+              `[workspace:error] ${payload.host}: ${candidates.length} tabs are connecting to ` +
+              `this host and the error names none of them — leaving them in place`);
           }
         }
         console.error(`[workspace:error] ${payload.host}: ${payload.error}`);
@@ -1087,13 +1105,33 @@ function createDesktopStore() {
         // Legacy fallback: host/connection-kind match. Used only when the sender
         // didn't include a processId (e.g. older backend or server-initiated attach
         // with desktopId+host below).
+        //
+        // Only when the match is UNAMBIGUOUS. Binding a session id to a guessed tab is the
+        // same race the processId path above exists to fix, and it became reachable when tabs
+        // stopped sharing one session per host: with two tabs mid-connect to the same distro,
+        // a first-match scan gives one tab the other's session, and every command typed into it
+        // runs somewhere the user did not choose.
+        const candidates: { desktopId: string; processId: string }[] = [];
         for (const desktop of desktops) {
-          const pending = desktop.processes.find((p) => {
-            if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) return false;
+          for (const p of desktop.processes) {
+            if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) continue;
             const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
-            if (payload.host) return sm?.connectionUri === payload.host;
-            return !sm || sm.connectionKind === 'local';
-          });
+            const isMatch = payload.host
+              ? sm?.connectionUri === payload.host
+              : (!sm || sm.connectionKind === 'local');
+            if (isMatch) candidates.push({ desktopId: desktop.id, processId: p.id });
+          }
+        }
+        if (candidates.length > 1) {
+          console.warn(
+            `[session:created] ${candidates.length} tabs match host '${payload.host ?? 'local'}' ` +
+            `and the reply carries no processId — refusing to guess which one owns this session`);
+          return;
+        }
+        for (const desktop of desktops) {
+          const pending = candidates.length === 1 && candidates[0].desktopId === desktop.id
+            ? desktop.processes.find((p) => p.id === candidates[0].processId)
+            : undefined;
           if (pending) {
             // flushSync: sets sessionId (gates input readiness) from a WS handler — paint now.
             flushSync(() => {

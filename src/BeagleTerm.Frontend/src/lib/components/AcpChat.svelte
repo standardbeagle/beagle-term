@@ -333,7 +333,17 @@
       }
     });
 
-    if (attachSessionId) {
+    if (sess.sessionId) {
+      // Already bound. setup() re-runs whenever this component remounts (a reactive prop shifts,
+      // a reconnect re-renders the overlay), and the handlers above have just been re-registered,
+      // which is all a live session needs.
+      //
+      // Emphatically NOT a second acp:attach: attach replays the agent's ENTIRE transcript, and
+      // replaying it into a chat that already holds those messages merges the replay with the
+      // live stream — every token arrives twice ("**KeyKey features features**"). `acp:create`
+      // was guarded against re-running from the start; `acp:attach` was not, and it is the more
+      // damaging of the two because the daemon answers it with a whole conversation.
+    } else if (attachSessionId) {
       // Reattach: the agent is already running on its host. It answers with acp:created bound to
       // this correlation id, then replays everything it produced while detached, so the ordinary
       // handlers above rebuild the conversation with no restore-specific rendering.
@@ -342,7 +352,7 @@
         correlationId: sess.correlationId,
         sessionManagerId
       });
-    } else if (!sess.sessionId) {
+    } else {
       send('acp:create', { command, initialPrompt, cwd, correlationId: sess.correlationId, sessionManagerId });
     }
 

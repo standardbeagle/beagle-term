@@ -265,7 +265,12 @@
       });
     });
 
-    if (attachSessionId) {
+    if (sess.sessionId) {
+      // Already bound — see the same guard in AcpChat. setup() re-runs on any remount, and a
+      // second copilot:attach would replay the whole transcript into a chat that already holds
+      // it, doubling every token. Re-registering the handlers above is all a live session needs.
+      send('copilot:listModels', {});
+    } else if (attachSessionId) {
       // Reattach: the session is already running on its host. The daemon answers with
       // copilot:created bound to this correlation id, then replays everything it produced while
       // detached, so the ordinary handlers above rebuild the conversation with no
@@ -276,7 +281,7 @@
         sessionManagerId
       });
       send('copilot:listModels', {});
-    } else if (!sess.sessionId) {
+    } else {
       send('copilot:create', {
         initialPrompt,
         model: selectedModel || model,
