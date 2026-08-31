@@ -307,6 +307,7 @@ write_ssh_config_block() {
 $MARKER_BEGIN
 # RSA key auth (primary fixture)
 Host beagle-test-ssh
+  HostKeyAlias beagle-test-ssh
   HostName 127.0.0.1
   Port 2232
   User testuser
@@ -316,6 +317,7 @@ Host beagle-test-ssh
 
 # Password-only auth (use sshpass or PasswordProvider)
 Host beagle-test-ssh-password
+  HostKeyAlias beagle-test-ssh-password
   HostName 127.0.0.1
   Port 2223
   User testuser
@@ -326,6 +328,7 @@ Host beagle-test-ssh-password
 
 # Both key + password auth
 Host beagle-test-ssh-multiauth
+  HostKeyAlias beagle-test-ssh-multiauth
   HostName 127.0.0.1
   Port 2224
   User testuser
@@ -335,6 +338,7 @@ Host beagle-test-ssh-multiauth
 
 # Key auth, no workspace server
 Host beagle-test-ssh-noserver
+  HostKeyAlias beagle-test-ssh-noserver
   HostName 127.0.0.1
   Port 2225
   User testuser
@@ -344,6 +348,7 @@ Host beagle-test-ssh-noserver
 
 # ED25519 key auth
 Host beagle-test-ssh-ed25519
+  HostKeyAlias beagle-test-ssh-ed25519
   HostName 127.0.0.1
   Port 2226
   User testuser
@@ -353,6 +358,7 @@ Host beagle-test-ssh-ed25519
 
 # ECDSA key auth
 Host beagle-test-ssh-ecdsa
+  HostKeyAlias beagle-test-ssh-ecdsa
   HostName 127.0.0.1
   Port 2227
   User testuser
@@ -362,6 +368,7 @@ Host beagle-test-ssh-ecdsa
 
 # Passphrase-protected key (passphrase: testphrase)
 Host beagle-test-ssh-passphrase
+  HostKeyAlias beagle-test-ssh-passphrase
   HostName 127.0.0.1
   Port 2228
   User testuser
@@ -371,6 +378,7 @@ Host beagle-test-ssh-passphrase
 
 # RSA key auth, no .NET runtime (self-contained binary deployment)
 Host beagle-test-ssh-nodotnet
+  HostKeyAlias beagle-test-ssh-nodotnet
   HostName 127.0.0.1
   Port 2229
   User testuser
@@ -389,11 +397,24 @@ write_ssh_config_block "$SSH_CONFIG_WINDOWS" \
     "$RSA_KEY_WINDOWS" "$ED25519_KEY_WINDOWS" "$ECDSA_KEY_WINDOWS" "$PASSPHRASE_KEY_WINDOWS" \
     "$(windows_path "$KNOWN_HOSTS")"
 
-# Pin every published fixture port to the deterministic container host key.
+# Pin every fixture to the deterministic container host key, keyed by its HostKeyAlias
+# rather than by [127.0.0.1]:port.
+#
+# Every fixture is 127.0.0.1 on a different port — the same address space a developer's own
+# tunnels and port-forwards live in. Keyed by ip:port a fixture entry is indistinguishable from
+# a real one, and they collide: a developer's ~/.ssh/known_hosts was found holding 17 fixture
+# entries, with :2223, :2225, :2226 and :2227 each appearing three times, one per container
+# rebuild. Under accept-new a CHANGED key is a hard refusal, so those stale duplicates refused
+# every SSH connection the app made — and regenerating THIS file could never fix it, because the
+# conflicting entries were in the other one.
+#
+# HostKeyAlias moves the lookup into a namespace nothing else uses, so a beagle-test-ssh entry
+# cannot collide with a real [127.0.0.1]:2232 host in either direction, whichever file it lands in.
 HOST_PUBLIC_KEY="$(cut -d' ' -f1-2 "$SCRIPT_DIR/ssh_host_ed25519_key.pub")"
 : > "$KNOWN_HOSTS"
-for port in 2232 2223 2224 2225 2226 2227 2228 2229; do
-    printf '[127.0.0.1]:%s %s\n' "$port" "$HOST_PUBLIC_KEY" >> "$KNOWN_HOSTS"
+for host_alias in beagle-test-ssh beagle-test-ssh-password beagle-test-ssh-multiauth                   beagle-test-ssh-noserver beagle-test-ssh-ed25519 beagle-test-ssh-ecdsa                   beagle-test-ssh-passphrase beagle-test-ssh-nodotnet; do
+    printf '%s %s
+' "$host_alias" "$HOST_PUBLIC_KEY" >> "$KNOWN_HOSTS"
 done
 chmod 600 "$KNOWN_HOSTS"
 

@@ -14,7 +14,21 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     /// Overall timeout for workspace connection attempts including SSH connect,
     /// bootstrap, and bridge creation. Prevents indefinite hangs on unreachable hosts.
     /// </summary>
-    private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// How long a connect may produce NOTHING before it is abandoned — not how long it may take.
+    ///
+    /// A fixed total budget is the wrong instrument for this product. Connecting can legitimately
+    /// run long: a cold WSL distro, a first-time deploy that uploads a self-contained server over
+    /// a slow link, a VPN that has just come up. Killing that at 30 seconds fails work that was
+    /// succeeding, and the user is the only one who knows whether it is worth continuing to wait.
+    /// So the deadline is on SILENCE, and the answer to "this is taking too long" is the Cancel
+    /// button, not a timer. Every progress report is proof of life and restarts the clock; a
+    /// connect that is genuinely wedged still fails on its own.
+    ///
+    /// This mirrors the rule the RPC layer already follows (RequestProgress / GuiRequestProgress
+    /// heartbeat every in-flight request, and the receiver restarts its deadline on each tick).
+    /// </summary>
+    private static readonly TimeSpan ConnectionSilenceTimeout = TimeSpan.FromSeconds(30);
 
     private readonly MessageSender _sender;
     private readonly PtySessionManager _ptySessionManager;
@@ -174,11 +188,15 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
 
         // Declared outside the try so the catch can ask WHICH token fired.
-        using var cts = new CancellationTokenSource(ConnectionTimeout);
+        using var cts = new CancellationTokenSource(ConnectionSilenceTimeout);
         try
         {
             var progress = new SyncProgress<ConnectionProgress>(p =>
-                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message }));
+            {
+                // Proof of life: restart the silence budget, then report the stage.
+                cts.CancelAfter(ConnectionSilenceTimeout);
+                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message });
+            });
             var bridge = await manager.GetOrCreateBridgeAsync(transport!, cts.Token, progress);
             var sessions = await _ptySessionManager.ListRemoteSessionsAsync(bridge);
 
@@ -202,7 +220,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             // Same rule as workspace:openTab below: only this handler's own budget is a fact
             // it can state. See the longer note there.
             var what = cts.IsCancellationRequested
-                ? $"timed out after {ConnectionTimeout.TotalSeconds}s"
+                ? $"timed out after {ConnectionSilenceTimeout.TotalSeconds}s of silence"
                 : "was cancelled or timed out while connecting";
             _sender.Send("workspace:error", new { host, error = $"Connection to {host} {what}" });
         }
@@ -327,11 +345,15 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
 
         // Declared outside the try so the catch can ask WHICH token fired.
-        using var cts = new CancellationTokenSource(ConnectionTimeout);
+        using var cts = new CancellationTokenSource(ConnectionSilenceTimeout);
         try
         {
             var progress = new SyncProgress<ConnectionProgress>(p =>
-                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message }));
+            {
+                // Proof of life: restart the silence budget, then report the stage.
+                cts.CancelAfter(ConnectionSilenceTimeout);
+                _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message });
+            });
             DiagnosticLog.Log($"Creating bridge for transport: {transport!.GetType().Name}");
             var bridge = await manager.GetOrCreateBridgeAsync(transport, cts.Token, progress);
             DiagnosticLog.Log("Bridge created successfully");
@@ -357,7 +379,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             // connection:stateChanged (failureReason), which is the authoritative channel.
             var timedOut = cts.IsCancellationRequested;
             var what = timedOut
-                ? $"timed out after {ConnectionTimeout.TotalSeconds}s"
+                ? $"timed out after {ConnectionSilenceTimeout.TotalSeconds}s of silence"
                 : "was cancelled or timed out while connecting";
             DiagnosticLog.Log($"Bridge creation {(timedOut ? "TIMED OUT" : "ENDED EARLY")} for {host}");
             _sender.Send("workspace:error", new { host, processId, error = $"Connection to {host} {what}" });

@@ -44,10 +44,91 @@ Set-Location (Join-Path $repo 'tests\playwright')
 $pnpm = (Get-Command pnpm -ErrorAction SilentlyContinue)?.Source
 if (-not $pnpm) { $pnpm = 'C:\Program Files\nodejs\pnpm.cmd' }
 
-if ($args.Count -gt 0) {
-    & $pnpm exec playwright test --reporter=list @args
-} else {
-    & $pnpm test
+# ── Backend health, and restarting it between batches ────────────────────────────────────
+#
+# The dev backend degrades as a run proceeds: PowerShell runspaces accumulate and session
+# construction eventually stops working, while /health still answers 200. Past ~70 tests that
+# produces failures that have nothing to do with the code under test — a full suite ended with
+# smoke, theme and viewer failing at 1-2ms each, all of which pass on a fresh backend. AGENTS.md
+# has recorded 'restart the backend between large test runs' as advice for a while; nothing
+# enforced it, so every long run has been reporting a tail of failures it manufactured itself.
+#
+# The restart happens BETWEEN playwright processes, never inside one. Many specs hold a
+# worker-scoped page with a live remote session in beforeAll; restarting under them would break
+# tests for the very reason this exists to prevent. Batching by file gives a safe seam: each
+# process re-establishes its own state from scratch.
+
+$healthUrl   = 'http://127.0.0.1:5280/health/session-capacity'
+$batchSize   = if ($env:BEAGLE_E2E_BATCH)          { [int]$env:BEAGLE_E2E_BATCH }          else { 8 }
+$sessionCap  = if ($env:BEAGLE_E2E_SESSION_CAP)    { [int]$env:BEAGLE_E2E_SESSION_CAP }    else { 40 }
+
+function Get-BackendCapacity {
+    try {
+        $r = Invoke-WebRequest $healthUrl -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
+        return ($r.Content | ConvertFrom-Json)
+    } catch {
+        # A 503 carries the same JSON body and is exactly the 'degraded' case we act on.
+        try { return ($_.Exception.Response | ForEach-Object { (New-Object IO.StreamReader($_.GetResponseStream())).ReadToEnd() } | ConvertFrom-Json) }
+        catch { return $null }
+    }
 }
 
-exit $LASTEXITCODE
+function Restart-Backend {
+    param([string]$Why)
+    Write-Host "[e2e] restarting backend: $Why" -ForegroundColor Yellow
+    Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend-e2e' -WindowStyle Hidden
+    $deadline = (Get-Date).AddSeconds(300)
+    do {
+        Start-Sleep -Seconds 5
+        $ok = $false
+        try { $ok = (Invoke-WebRequest 'http://127.0.0.1:5280/health' -TimeoutSec 3 -UseBasicParsing).StatusCode -eq 200 } catch { }
+    } while (-not $ok -and (Get-Date) -lt $deadline)
+    if (-not $ok) { Write-Host '[e2e] backend did not come back healthy' -ForegroundColor Red }
+    return $ok
+}
+
+# Restart only when the backend says it needs it, so a short suite pays nothing. `status` is
+# the bridge's own verdict; `sessions` is the accumulation that precedes the failures.
+function Restart-BackendIfDegraded {
+    if ($env:BEAGLE_E2E_NO_RESTART) { return }
+    $cap = Get-BackendCapacity
+    if ($null -eq $cap) { Restart-Backend 'health endpoint unreachable' | Out-Null; return }
+    if ($cap.status -ne 'ok')       { Restart-Backend "status=$($cap.status)" | Out-Null; return }
+    if ($cap.sessions -ge $sessionCap) {
+        Restart-Backend "sessions=$($cap.sessions) >= $sessionCap" | Out-Null
+    }
+}
+
+if ($args.Count -gt 0) {
+    # A targeted run is short and its results are read directly; batching would only obscure
+    # them. Behaviour here is unchanged.
+    & $pnpm exec playwright test --reporter=list @args
+    exit $LASTEXITCODE
+}
+
+if ($env:BEAGLE_E2E_NO_RESTART) {
+    & $pnpm test
+    exit $LASTEXITCODE
+}
+
+$specs = Get-ChildItem (Join-Path $repo 'tests\playwright	ests') -Filter '*.spec.ts' |
+         Sort-Object Name | ForEach-Object { "tests/$($_.Name)" }
+
+if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
+
+Write-Host "[e2e] $($specs.Count) spec files, batches of $batchSize, restart when status!=ok or sessions>=$sessionCap" -ForegroundColor Cyan
+
+$failed = 0
+for ($i = 0; $i -lt $specs.Count; $i += $batchSize) {
+    $batch = $specs[$i..([Math]::Min($i + $batchSize - 1, $specs.Count - 1))]
+    if ($i -gt 0) { Restart-BackendIfDegraded }
+    Write-Host "[e2e] batch $([int]($i / $batchSize) + 1): $($batch -join ' ')" -ForegroundColor Cyan
+    & $pnpm exec playwright test --reporter=list @batch
+    if ($LASTEXITCODE -ne 0) { $failed++ }
+}
+
+if ($failed -gt 0) {
+    Write-Host "[e2e] $failed of $([Math]::Ceiling($specs.Count / $batchSize)) batches failed" -ForegroundColor Red
+    exit 1
+}
+exit 0
