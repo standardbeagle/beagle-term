@@ -121,6 +121,8 @@ static async Task<int> RunDaemonAsync()
 
     using var shutdownCts = new CancellationTokenSource();
 
+    NativeSignals.ClearInheritedSignalIgnores();
+
     PosixSignalRegistration? sigterm = null;
     PosixSignalRegistration? sigint = null;
 
@@ -230,6 +232,8 @@ static async Task<int> RunLocalAsync(string[] args)
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");
 
     using var shutdownCts = new CancellationTokenSource();
+
+    NativeSignals.ClearInheritedSignalIgnores();
 
     PosixSignalRegistration? sigterm = null;
     PosixSignalRegistration? sigint = null;
