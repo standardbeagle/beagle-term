@@ -149,6 +149,47 @@ describe('processStore', () => {
       expect(outputData).toEqual(['hello world']);
     });
 
+    // Output can arrive before process:spawned itself has been handled — the daemon starts
+    // notifying the moment the process writes, while the reply is still travelling back over a
+    // bridge. This used to be dropped by a `processes.get(id)` guard sitting in front of the
+    // buffer, which cost an interactive shell its prompt: bash prints it exactly once, so the
+    // terminal rendered nothing but whitespace for the rest of its life. Only remote sessions
+    // showed it, because locally the round trip is too short for the race to land.
+    it('replays output that arrived BEFORE process:spawned was handled', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+
+      // The prompt beats the spawn reply.
+      emit('process:output', { processId: 'proc-early', data: b64('user@host:~$ ') });
+      emit('process:spawned', {
+        correlationId,
+        processId: 'proc-early',
+        pid: 7,
+        sessionManagerId: 'sm-1'
+      });
+
+      const seen: string[] = [];
+      processStore.onOutput('proc-early', (data) => seen.push(fromBytes(data)));
+
+      expect(seen).toEqual(['user@host:~$ ']);
+    });
+
+    // The buffer must not become a leak now that it accepts ids the store has never seen.
+    it('bounds how many unknown processes can hold a buffer', () => {
+      for (let i = 0; i < 40; i++) {
+        emit('process:output', { processId: `ghost-${i}`, data: b64('x') });
+      }
+
+      // The oldest are evicted; the most recent are still replayable.
+      const recent: string[] = [];
+      processStore.onOutput('ghost-39', (d) => recent.push(fromBytes(d)));
+      expect(recent).toEqual(['x']);
+
+      const evicted: string[] = [];
+      processStore.onOutput('ghost-0', (d) => evicted.push(fromBytes(d)));
+      expect(evicted).toEqual([]);
+    });
+
     // A consumer cannot subscribe until process:spawned tells it the processId, so anything
     // the process writes before that round trip completes arrives with no listener attached.
     // Dropping it cost Claude its stream-json `system/init` line and hung the chat on
@@ -200,14 +241,12 @@ describe('processStore', () => {
       expect(second).toEqual([]);
     });
 
-    it('does not buffer output for unknown processes', () => {
-      emit('process:output', { processId: 'ghost', data: b64('stray') });
-
-      const outputData: string[] = [];
-      processStore.onOutput('ghost', (data) => outputData.push(fromBytes(data)));
-
-      expect(outputData).toEqual([]);
-    });
+    // (Removed: 'does not buffer output for unknown processes'. It asserted that output for an
+    // id the store has not registered is discarded — which is exactly how a remote PTY lost its
+    // prompt, since 'unknown' includes 'not known YET' while process:spawned is still in
+    // flight. Its real concern was unbounded growth, and that is now asserted directly by
+    // 'bounds how many unknown processes can hold a buffer'; the replay it forbade is asserted
+    // by 'replays output that arrived BEFORE process:spawned was handled'.)
 
     it('caps the pre-subscription buffer, dropping oldest chunks first', () => {
       processStore.spawnProcess('sm-1', 'claude', 80, 24);
@@ -227,13 +266,22 @@ describe('processStore', () => {
       expect(replayed).toBeGreaterThan(0);
     });
 
-    it('ignores output for unknown processes', () => {
-      const outputData: string[] = [];
-      processStore.onOutput('unknown', (data) => outputData.push(fromBytes(data)));
+    // This asserted that output for a process the store has not registered is DISCARDED, even
+    // when a consumer had explicitly subscribed to that id. That is the defect, not a
+    // safeguard: 'unknown' includes 'not known YET', which is the normal case for a remote PTY
+    // whose first bytes beat process:spawned home. Honouring it cost an interactive shell its
+    // prompt permanently. What actually matters is that output is never delivered to the WRONG
+    // process, which is what this now checks.
+    it('never routes output to a different processes listener', () => {
+      const mine: string[] = [];
+      const theirs: string[] = [];
+      processStore.onOutput('proc-mine', (d) => mine.push(fromBytes(d)));
+      processStore.onOutput('proc-theirs', (d) => theirs.push(fromBytes(d)));
 
-      emit('process:output', { processId: 'unknown', data: b64('stray data') });
+      emit('process:output', { processId: 'proc-mine', data: b64('for me') });
 
-      expect(outputData).toEqual([]);
+      expect(mine).toEqual(['for me']);
+      expect(theirs).toEqual([]);
     });
 
     it('supports multiple output listeners per process', () => {

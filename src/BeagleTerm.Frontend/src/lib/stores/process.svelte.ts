@@ -58,7 +58,20 @@ function createProcessStore() {
    */
   const MAX_EARLY_OUTPUT_BYTES = 256 * 1024;
 
+  /**
+   * How many distinct processes may hold a pre-subscription buffer at once. Output now buffers
+   * for ids this store has not seen yet (see the process:output handler), so without a ceiling a
+   * long-lived session that spawns and discards many processes could accumulate buffers nobody
+   * ever claims. On overflow the OLDEST buffer is dropped — Map preserves insertion order, and
+   * the oldest unclaimed one is the least likely to still be waiting for a consumer.
+   */
+  const MAX_BUFFERED_PROCESSES = 32;
+
   function bufferEarlyOutput(processId: string, bytes: Uint8Array): void {
+    if (!earlyOutput.has(processId) && earlyOutput.size >= MAX_BUFFERED_PROCESSES) {
+      const oldest = earlyOutput.keys().next().value;
+      if (oldest !== undefined) earlyOutput.delete(oldest);
+    }
     const chunks = earlyOutput.get(processId) ?? [];
     chunks.push(bytes);
 
@@ -358,8 +371,23 @@ function createProcessStore() {
 
     unsubscribes.push(
       on<ProcessOutputPayload>('process:output', (payload) => {
-        const proc = processes.get(payload.processId);
-        if (!proc) return;
+        // Deliberately NOT gated on `processes.has(payload.processId)`.
+        //
+        // Output can arrive before the process is in the map at all. The daemon starts
+        // notifying the moment the process writes, while process:spawned still has to travel
+        // back — over a bridge, for a remote session. Dropping in that window loses whatever
+        // the process said first, and for an interactive shell that is the prompt, which bash
+        // prints exactly once: the terminal then renders nothing but whitespace forever.
+        //
+        // Measured against the WSL and SSH fixtures, that is exactly what happened — an xterm
+        // visible and empty, which read as 'remote PTYs intermittently deliver no output' and
+        // failed the Ctrl+C, ED25519, ECDSA and noserver specs alike. Locally the round trip is
+        // short enough that the race rarely lands, which is why only remote sessions showed it.
+        //
+        // earlyOutput is keyed by processId and flushed by onOutput() independently of this
+        // map, so buffering an id we have not seen yet replays correctly once its consumer
+        // subscribes. It is byte-capped per process, and the number of distinct unknown ids is
+        // capped below, so a stream for a process that never materialises cannot grow forever.
 
         // Session server sends output as base64-encoded bytes; decode before
         // passing to xterm so the terminal receives raw bytes, not base64 text.
