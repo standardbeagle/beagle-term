@@ -60,7 +60,6 @@ if (-not $pnpm) { $pnpm = 'C:\Program Files\nodejs\pnpm.cmd' }
 
 $healthUrl   = 'http://127.0.0.1:5280/health/session-capacity'
 $batchSize   = if ($env:BEAGLE_E2E_BATCH)          { [int]$env:BEAGLE_E2E_BATCH }          else { 8 }
-$sessionCap  = if ($env:BEAGLE_E2E_SESSION_CAP)    { [int]$env:BEAGLE_E2E_SESSION_CAP }    else { 40 }
 
 function Get-BackendCapacity {
     try {
@@ -87,16 +86,26 @@ function Restart-Backend {
     return $ok
 }
 
-# Restart only when the backend says it needs it, so a short suite pays nothing. `status` is
-# the bridge's own verdict; `sessions` is the accumulation that precedes the failures.
-function Restart-BackendIfDegraded {
+# Restart between EVERY batch, not only when a health signal fires.
+#
+# The first version of this gated on /health/session-capacity — status != ok, or sessions past a
+# cap. Measured against the real suite, that gate never fired and the backend degraded anyway:
+# batch wall time grew 3.9min -> 7.5min -> 9.6min across the first three batches while status
+# stayed "ok" and the session count stayed well under the cap. Meanwhile specs began failing in
+# 1.2-1.4s with "wsl session manager was not available" — a failed beforeAll, which is the
+# signature of a backend that can no longer build sessions.
+#
+# So the health endpoint reports liveness, not capacity to do more work, and it is not a usable
+# trigger on its own. A restart costs ~20-30s against batches that were taking minutes and
+# growing, so it is cheaper to pay it every time than to keep guessing when it is needed. The
+# capacity probe is still consulted, purely to say WHY in the log.
+function Restart-BetweenBatches {
     if ($env:BEAGLE_E2E_NO_RESTART) { return }
     $cap = Get-BackendCapacity
-    if ($null -eq $cap) { Restart-Backend 'health endpoint unreachable' | Out-Null; return }
-    if ($cap.status -ne 'ok')       { Restart-Backend "status=$($cap.status)" | Out-Null; return }
-    if ($cap.sessions -ge $sessionCap) {
-        Restart-Backend "sessions=$($cap.sessions) >= $sessionCap" | Out-Null
-    }
+    $why = if ($null -eq $cap) { 'health endpoint unreachable' }
+           elseif ($cap.status -ne 'ok') { "status=$($cap.status)" }
+           else { "sessions=$($cap.sessions) handles=$($cap.processHandleCount)" }
+    Restart-Backend $why | Out-Null
 }
 
 if ($args.Count -gt 0) {
@@ -116,12 +125,12 @@ $specs = Get-ChildItem (Join-Path (Join-Path $repo 'tests') (Join-Path 'playwrig
 
 if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
 
-Write-Host "[e2e] $($specs.Count) spec files, batches of $batchSize, restart when status!=ok or sessions>=$sessionCap" -ForegroundColor Cyan
+Write-Host "[e2e] $($specs.Count) spec files, batches of $batchSize, restarting the backend between each" -ForegroundColor Cyan
 
 $failed = 0
 for ($i = 0; $i -lt $specs.Count; $i += $batchSize) {
     $batch = $specs[$i..([Math]::Min($i + $batchSize - 1, $specs.Count - 1))]
-    if ($i -gt 0) { Restart-BackendIfDegraded }
+    if ($i -gt 0) { Restart-BetweenBatches }
     Write-Host "[e2e] batch $([int]($i / $batchSize) + 1): $($batch -join ' ')" -ForegroundColor Cyan
     & $pnpm exec playwright test --reporter=list @batch
     if ($LASTEXITCODE -ne 0) { $failed++ }

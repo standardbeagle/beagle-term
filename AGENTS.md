@@ -43,12 +43,17 @@ code: one run ended with `smoke`, `theme` and `viewer` failing at 1-2ms each, al
 a fresh backend. A credential prompt left pending by an earlier spec leaks the same way and fails
 the next one with an "Authentication required" dialog intercepting a click.
 
-`tman e2e` therefore runs the specs in batches (`BEAGLE_E2E_BATCH`, default 8) and consults
-`/health/session-capacity` between them, restarting only when the backend says it needs it —
-`status != ok`, or sessions past `BEAGLE_E2E_SESSION_CAP`. The restart happens BETWEEN playwright
-processes, never inside one: many specs hold a worker-scoped page with a live remote session in
-`beforeAll`, so restarting under them would break tests for the very reason this exists to
-prevent. `tman e2e1` is unchanged, and `BEAGLE_E2E_NO_RESTART=1` opts out.
+`tman e2e` therefore runs the specs in batches (`BEAGLE_E2E_BATCH`, default 8) and restarts the
+backend between every one. Gating that on `/health/session-capacity` was tried and did not work:
+across the first three batches of a real run, wall time grew 3.9min -> 7.5min -> 9.6min while
+`status` stayed `ok` and the session count stayed well under any sane cap — and specs had already
+begun failing in 1.2-1.4s with "wsl session manager was not available". The endpoint reports
+liveness, not capacity to do more work. A restart costs ~20-30s against batches measured in
+minutes, so paying it every time is cheaper than guessing.
+
+The restart happens BETWEEN playwright processes, never inside one: many specs hold a
+worker-scoped page with a live remote session in `beforeAll`, so restarting under them would
+break tests for the very reason this exists to prevent.
 
 A corollary for reading results: a test that fails in **0-2ms** did not run. That is a failed
 `beforeAll`, and it has two unrelated causes that look identical — cold Docker fixtures at the
