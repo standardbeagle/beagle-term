@@ -111,7 +111,7 @@ if ($env:BEAGLE_E2E_NO_RESTART) {
     exit $LASTEXITCODE
 }
 
-$specs = Get-ChildItem (Join-Path $repo 'tests\playwright	ests') -Filter '*.spec.ts' |
+$specs = Get-ChildItem (Join-Path (Join-Path $repo 'tests') (Join-Path 'playwright' 'tests')) -Filter '*.spec.ts' |
          Sort-Object Name | ForEach-Object { "tests/$($_.Name)" }
 
 if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }

@@ -24,7 +24,7 @@ tman run --name frontend --replace --alias frontend   # :5273 (binds IPv4 on pur
 # E2E (needs the dev servers up)
 tman fixtures                              # Docker SSH auth-matrix + PTY fixtures
 tman run --name backend --replace --alias backend-e2e   # backend + SSH fixture aliases
-tman e2e                                   # full suite
+tman e2e                                   # full suite, in batches with health-gated restarts
 tman e2e1 -- tests/pty.spec.ts             # one spec (args forwarded to playwright)
 
 tman testf -- "FullyQualifiedName~FileTree"    # focused unit filter
@@ -36,6 +36,23 @@ tman publish-win           # -> publish/win-x64 (clean, embed servers, verify)
 tman install-win           # -> %USERPROFILE%\.local\opt\beagle-term + Start Menu
 tman verify-package        # audit a package directory
 ```
+**The full suite restarts the backend between batches, because it has to.** The dev backend
+degrades as a run proceeds — runspaces accumulate until session construction stops working, while
+`/health` still answers 200. Past ~70 tests that produces failures with nothing to do with the
+code: one run ended with `smoke`, `theme` and `viewer` failing at 1-2ms each, all of which pass on
+a fresh backend. A credential prompt left pending by an earlier spec leaks the same way and fails
+the next one with an "Authentication required" dialog intercepting a click.
+
+`tman e2e` therefore runs the specs in batches (`BEAGLE_E2E_BATCH`, default 8) and consults
+`/health/session-capacity` between them, restarting only when the backend says it needs it —
+`status != ok`, or sessions past `BEAGLE_E2E_SESSION_CAP`. The restart happens BETWEEN playwright
+processes, never inside one: many specs hold a worker-scoped page with a live remote session in
+`beforeAll`, so restarting under them would break tests for the very reason this exists to
+prevent. `tman e2e1` is unchanged, and `BEAGLE_E2E_NO_RESTART=1` opts out.
+
+A corollary for reading results: a test that fails in **0-2ms** did not run. That is a failed
+`beforeAll`, and it has two unrelated causes that look identical — cold Docker fixtures at the
+start of a run, or an exhausted backend late in one.
 
 **A published app needs `BeagleTerm.SessionServer.dll` next to its binary.**
 `LocalSessionBridge.FindServerBinary()` probes `AppContext.BaseDirectory`; its other probe
@@ -191,6 +208,24 @@ screen has no gap to describe), and scrollback is bounded by `BEAGLE_SCREEN_SCRO
 lines) rather than by the ring's byte budget. The emulator is vendored at `third_party/XTerm.NET`
 — see its README for provenance and re-sync, and **`EMULATOR-GAPS.md` in the fork for what it does
 not implement**. Most gaps fail silently, so read that before debugging a rendering problem.
+
+**Signal dispositions are inherited, and `SIG_IGN` survives `exec`.** The daemon is started as a
+background job over SSH/WSL, and a shell sets `SIGINT`/`SIGQUIT` to `SIG_IGN` for background
+jobs. An ignored disposition passes through `exec` — a *handler* does not, it is reset to the
+default — so it reached every PTY child and every child of those. Ctrl+C did nothing in any
+remote terminal for as long as that was true. `NativeSignals.ClearInheritedSignalIgnores` writes
+`SIG_DFL` over it at daemon startup, BEFORE .NET's `PosixSignalRegistration`: .NET then installs
+a real handler so graceful shutdown still works, and a handler is what the children want to
+inherit. Reversing that order silently restores the bug. `SIGPIPE` is left ignored; the runtime
+depends on it.
+
+This is worth knowing because every local signal looked correct while it was broken: termios
+showed `isig`, `echoctl`, `intr = ^C`; the shell had a controlling terminal and its children were
+in the foreground process group; and the `^C` byte reached the line discipline — it was echoed.
+Interactive bash re-enables `SIGINT` for ITSELF, so the interrupt worked at an idle prompt and
+only failed against a foreground child, which reads like a delivery bug and is not one. The
+fastest confirmation is `grep SigIgn /proc/<daemon-pid>/status` — bit 2 set means every terminal
+under that daemon has a dead Ctrl+C.
 
 **A restart is not an exit, and the difference has to be provable.** The daemon holds every live
 thing in memory (`_sessions`, `_sessionManagers`, `_reattachIndex`); what survives is the SQLite
