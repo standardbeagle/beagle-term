@@ -8,8 +8,8 @@ import {
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
-  ptyLayer,
   xtermContainer,
+  activePty,
   ptyHeader,
   focusXterm,
   newTabButton,
@@ -123,7 +123,11 @@ test.describe('WSL PTY xterm lifecycle', () => {
   async function exitPty(p: Page): Promise<void> {
     await focusXterm(p);
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    // Assert the PTY THIS test opened has exited, not that no PTY anywhere is active:
+    // these files are serial and an earlier test's terminal may still be running, which
+    // would make a global assertion fail for a reason that has nothing to do with this exit.
+    await expect(p.locator('.desktop-content:not(.hidden) .inline-pty').last())
+      .toHaveClass(/exited/, { timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   }
 
@@ -304,7 +308,7 @@ test.describe('WSL PTY xterm lifecycle', () => {
     await expect(tabs(wslPage)).toHaveCount(2);
     await tabs(wslPage).nth(1).click();
     await wslPage.waitForTimeout(1_000);
-    await expect(ptyLayer(wslPage)).toBeHidden({ timeout: 5_000 });
+    await expect(activePty(wslPage)).toBeHidden({ timeout: 5_000 });
 
     // Switch back to Desktop 1 — PTY and its content must reappear.
     await tabs(wslPage).nth(0).click();
@@ -391,7 +395,7 @@ test.describe('WSL PTY xterm lifecycle', () => {
 
       await focusXterm(freshPage);
       await freshPage.keyboard.type('exit\n');
-      await expect(ptyLayer(freshPage)).toBeHidden({ timeout: 20_000 });
+      await expect(activePty(freshPage)).toBeHidden({ timeout: 20_000 });
       await expect(textarea(freshPage)).toBeEnabled({ timeout: 10_000 });
     } finally {
       await freshContext.close();

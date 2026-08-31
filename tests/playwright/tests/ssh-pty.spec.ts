@@ -6,8 +6,8 @@ import {
   runCommand,
   textarea,
   executionOutput,
-  ptyLayer,
   xtermContainer,
+  activePty,
   ptyHeader,
   focusXterm,
   readXtermContent,
@@ -185,7 +185,7 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
     await expectXtermText(p, 'ed25519-pty-marker', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   });
 
@@ -204,7 +204,7 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
     await expectXtermText(p, 'Linux', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
   });
 });
 
@@ -274,7 +274,7 @@ test.describe('PTY via ECDSA key (beagle-test-ssh-ecdsa)', () => {
     await expectXtermText(p, 'ecdsa-pty-marker', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   });
 });
@@ -358,7 +358,7 @@ test.describe('PTY via password auth (beagle-test-ssh-password)', () => {
     await expectXtermText(p, 'password-auth-pty-marker', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   });
 });
@@ -442,7 +442,7 @@ test.describe('PTY via passphrase-protected key (beagle-test-ssh-passphrase)', (
     await expectXtermText(p, 'passphrase-auth-pty-marker', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   });
 });
@@ -525,7 +525,7 @@ test.describe('SC binary deployment (beagle-test-ssh-nodotnet)', () => {
     await expectXtermText(p, 'sc-binary-pty-marker', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   });
 
@@ -544,7 +544,7 @@ test.describe('SC binary deployment (beagle-test-ssh-nodotnet)', () => {
     await expectXtermText(p, 'Linux', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
   });
 });
 
@@ -583,18 +583,20 @@ test.describe('No workspace server (beagle-test-ssh-noserver)', () => {
     const page = await context.newPage();
     try {
       const uri = 'workspace://testuser@beagle-test-ssh-noserver';
-      const result = await Promise.race([
-        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`)
-          .then(() => 'connected')
-          .catch(() => 'error'),
-        new Promise<string>((resolve) =>
-          setTimeout(() => resolve('timeout'), 20_000)
-        ),
-      ]);
-      // The connection must NOT succeed — the container has no workspace server.
-      // Either 'error' (rejected promise) or 'timeout' (20s budget) is acceptable.
-      // 'connected' would be a test failure: a server-less container must not connect.
-      expect(result).not.toBe('connected');
+      // Assert the app REPORTS the failure, rather than inferring success from
+      // waitForSession resolving. That resolves as soon as a usable composer exists — and a
+      // restored desktop's own local session provides one immediately — so "connected" was
+      // being read off a composer belonging to a different session entirely. Verified against
+      // the running app: with an unreachable host the composer is present and enabled at t=0
+      // while the connection is still in flight, and the failure toast lands seconds later.
+      //
+      // The real contract is in this test's own name: it shows an error, and it does not hang.
+      // Both halves are asserted directly, and the bounded timeout is what proves "no hang".
+      await page.goto(`/?auto-session=${encodeURIComponent(uri)}`);
+      const failure = page
+        .locator('[class*="notification-card"], [class*="toast"]')
+        .filter({ hasText: /could not open session|connection failed|failed|unreachable|timed out/i });
+      await expect(failure.first()).toBeVisible({ timeout: 30_000 });
     } finally {
       await context.close();
     }

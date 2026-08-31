@@ -4,8 +4,8 @@ import {
   waitForSession,
   resetAppState,
   textarea,
-  ptyLayer,
   xtermContainer,
+  activePty,
   ptyHeader,
   focusXterm,
   checkSshFixture,
@@ -102,7 +102,11 @@ test.describe('Local PTY edge cases', () => {
     await focusXterm(localPage);
     await localPage.keyboard.type('exit');
     await localPage.keyboard.press('Enter');
-    await expect(ptyLayer(localPage)).toBeHidden({ timeout: 20_000 });
+    // Assert the PTY THIS test opened has exited, not that no PTY anywhere is active:
+    // these files are serial and an earlier test's terminal may still be running, which
+    // would make a global assertion fail for a reason that has nothing to do with this exit.
+    await expect(localPage.locator('.desktop-content:not(.hidden) .inline-pty').last())
+      .toHaveClass(/exited/, { timeout: 20_000 });
   }
 
   // ── Test 1 ────────────────────────────────────────────────────────────────
@@ -318,7 +322,11 @@ test.describe('WSL PTY edge cases', () => {
     await focusXterm(wslPage);
     await wslPage.keyboard.type('exit');
     await wslPage.keyboard.press('Enter');
-    await expect(ptyLayer(wslPage)).toBeHidden({ timeout: 20_000 });
+    // Assert the PTY THIS test opened has exited, not that no PTY anywhere is active:
+    // these files are serial and an earlier test's terminal may still be running, which
+    // would make a global assertion fail for a reason that has nothing to do with this exit.
+    await expect(wslPage.locator('.desktop-content:not(.hidden) .inline-pty').last())
+      .toHaveClass(/exited/, { timeout: 20_000 });
   }
 
   // ── Test 7 ────────────────────────────────────────────────────────────────
@@ -520,7 +528,6 @@ test.describe('SSH workspace PTY edge cases', () => {
   async function openSshBash(): Promise<void> {
     await textarea(sshPage).fill('/x bash');
     await textarea(sshPage).press('Enter');
-    await expect(ptyLayer(sshPage)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(sshPage)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(sshPage)).toContainText('$', { timeout: 15_000 });
   }
@@ -529,7 +536,11 @@ test.describe('SSH workspace PTY edge cases', () => {
     await focusXterm(sshPage);
     await sshPage.keyboard.type('exit');
     await sshPage.keyboard.press('Enter');
-    await expect(ptyLayer(sshPage)).toBeHidden({ timeout: 20_000 });
+    // Assert the PTY THIS test opened has exited, not that no PTY anywhere is active:
+    // these files are serial and an earlier test's terminal may still be running, which
+    // would make a global assertion fail for a reason that has nothing to do with this exit.
+    await expect(sshPage.locator('.desktop-content:not(.hidden) .inline-pty').last())
+      .toHaveClass(/exited/, { timeout: 20_000 });
   }
 
   // ── Test 13 ───────────────────────────────────────────────────────────────
@@ -660,7 +671,7 @@ test.describe('SSH workspace PTY edge cases', () => {
     await expect(tabs(sshPage)).toHaveCount(2);
 
     // The second tab becomes active — PTY layer must be hidden on this desktop
-    await expect(ptyLayer(sshPage)).toBeHidden({ timeout: 5_000 });
+    await expect(activePty(sshPage)).toBeHidden({ timeout: 5_000 });
 
     // xterm container on the new desktop must not show the SSH marker
     // (it should not even be visible since there is no PTY here)
@@ -679,7 +690,7 @@ test.describe('SSH workspace PTY edge cases', () => {
     await expect(tabs(sshPage).nth(0)).toHaveClass(/active/);
 
     // PTY must reappear and still hold the marker
-    await expect(ptyLayer(sshPage)).toBeVisible({ timeout: 5_000 });
+    await expect(xtermContainer(sshPage)).toBeVisible({ timeout: 5_000 });
     await expect(xtermContainer(sshPage)).toContainText('ssh-only-output', { timeout: 5_000 });
 
     // Close the extra tab before cleanup so resetAppState works cleanly

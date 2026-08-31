@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import {
   gotoAppWithConnection, resetAppState,
-  textarea, ptyLayer, xtermContainer, ptyHeader, checkSshFixture,
+  textarea, xtermContainer, activePty, ptyHeader, checkSshFixture,
   getDefaultWslDistro, checkWslFixture, checkWorkspaceServer, focusXterm,
   isWindows,
 } from '../fixtures';
@@ -66,7 +66,7 @@ test.describe('htop (via /x PTY)', () => {
 
     await page.keyboard.press('q');
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
     await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
@@ -101,7 +101,7 @@ test.describe('vim (via /x PTY)', () => {
     await page.keyboard.press('Enter');
     await page.waitForTimeout(500);
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
 
     await textarea(page).fill(`cat ${testFile}`);
@@ -139,7 +139,7 @@ test.describe('vim (via /x PTY)', () => {
     await page.keyboard.press('Enter');
     await page.waitForTimeout(1000);
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(page)).toBeVisible({ timeout: 10_000 });
 
     await textarea(page).fill(`cat ${testFile}`);
@@ -179,7 +179,7 @@ test.describe('PTY keystroke handling', () => {
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
   });
 
   test('Tab completion works in PTY pwsh', async ({ localPage: page }) => {
@@ -205,7 +205,7 @@ test.describe('PTY keystroke handling', () => {
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 30_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 30_000 });
   });
 
   test('Ctrl+C interrupts command in PTY', async ({ localPage: page }) => {
@@ -228,7 +228,7 @@ test.describe('PTY keystroke handling', () => {
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
 
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
   });
 });
 
@@ -254,7 +254,7 @@ async function runHtopAutoptyTest(p: Page) {
 
   await p.keyboard.press('q');
 
-  await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+  await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
   await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
 
   const firstOutput = p.locator('.output-block').first();

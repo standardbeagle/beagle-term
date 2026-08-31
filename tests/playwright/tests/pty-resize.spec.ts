@@ -2,8 +2,8 @@ import { test, expect } from '../fixtures/shared';
 import {
   resetAppState,
   textarea,
-  ptyLayer,
   xtermContainer,
+  activePty,
   focusXterm,
   readXtermContent,
   readXtermGeometry,
@@ -37,7 +37,7 @@ test('xterm refits after viewport resize and remains interactive', async ({ loca
 
   await page.keyboard.type('exit');
   await page.keyboard.press('Enter');
-  await expect(ptyLayer(page)).toBeHidden({ timeout: 20_000 });
+  await expect(activePty(page)).toBeHidden({ timeout: 20_000 });
 });
 
 test('dragging the handle resizes the terminal and the height survives a desktop switch', async ({

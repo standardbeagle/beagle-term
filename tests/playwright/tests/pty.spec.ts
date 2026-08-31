@@ -24,7 +24,7 @@ test('/x pwsh launches an inline PTY and leaves the prompt usable', async ({ loc
   // xterm mounts once the PTY is up. This used to wait on `.pty-layer` first — a class that no
   // longer exists anywhere in the frontend, because a PTY stopped being an overlay layer and
   // now renders inline. The wait could only ever time out, so this test had been failing on the
-  // dead selector rather than on anything about PTYs. See the note on ptyLayer in fixtures.
+  // dead selector rather than on anything about PTYs. The dead `.pty-layer` selector it used has since been removed.
   await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
   // The prompt stays available: an inline PTY sits inside the execution stream rather than

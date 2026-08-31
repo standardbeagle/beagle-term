@@ -11,8 +11,8 @@ import {
   editorSaveBtn,
   claudeChat,
   chatCloseBtn,
-  ptyLayer,
   xtermContainer,
+  activePty,
   checkDockerFixture,
   setupSshWorkspaceSession,
   focusXterm,
@@ -142,7 +142,6 @@ test.describe('slash commands from workspace session (SSH + server)', () => {
     await textarea(sshPage).fill('/x bash');
     await textarea(sshPage).press('Enter');
 
-    await expect(ptyLayer(sshPage)).toBeVisible({ timeout: 20_000 });
     await expect(xtermContainer(sshPage)).toBeVisible({ timeout: 20_000 });
     // Wait for bash $ prompt before typing
     await expect(xtermContainer(sshPage)).toContainText('$', { timeout: 15_000 });
@@ -153,7 +152,7 @@ test.describe('slash commands from workspace session (SSH + server)', () => {
     await sshPage.keyboard.type('exit');
     await sshPage.keyboard.press('Enter');
 
-    await expect(ptyLayer(sshPage)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(sshPage)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(sshPage)).toBeEnabled({ timeout: 10_000 });
   });
 });

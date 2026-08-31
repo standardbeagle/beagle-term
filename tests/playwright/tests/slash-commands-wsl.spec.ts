@@ -13,8 +13,8 @@ import {
   chatHeader,
   chatMessages,
   chatCloseBtn,
-  ptyLayer,
   xtermContainer,
+  activePty,
   getDefaultWslDistro,
   checkWslFixture,
   checkWslClaudeCli,
@@ -229,7 +229,7 @@ test.describe('slash commands from WSL session', () => {
     await wslPage.keyboard.type('exit');
     await wslPage.keyboard.press('Enter');
 
-    await expect(ptyLayer(wslPage)).toBeHidden({ timeout: 30_000 });
+    await expect(activePty(wslPage)).toBeHidden({ timeout: 30_000 });
     await expect(textarea(wslPage)).toBeEnabled({ timeout: 10_000 });
   });
 });

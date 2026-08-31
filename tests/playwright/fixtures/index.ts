@@ -35,22 +35,18 @@ export const textarea = (page: Page): Locator =>
 export const outputBlock = (page: Page): Locator =>
   page.locator(`${active}.output-block`);
 
+
 /**
- * DEAD SELECTOR — `.pty-layer` exists nowhere in the frontend. PTYs stopped being an overlay
- * layer and render inline (`.inline-pty`, see {@link xtermContainer}); this locator was never
- * updated.
+ * A PTY that is CURRENTLY RUNNING.
  *
- * It matches nothing, so:
- *  - `toBeHidden()` / `not.toBeVisible()` pass VACUOUSLY. The remaining callers all assert
- *    absence, so they still express "no PTY is showing" and are left alone.
- *  - `toBeVisible()` can only ever time out. One spec did exactly that and fed the timeout to
- *    `test.skip('PTY not available in this environment')`, so the only E2E covering PTY
- *    reattach reported SKIPPED on every run while a restored terminal came back dead. See
- *    local-session-reattach.spec.ts.
- *
- * Use {@link xtermContainer} to assert a terminal is present. Do not add new uses of this.
+ * `xtermContainer` matches any terminal, including one whose process has exited — an inline
+ * PTY stays on screen after exit as a completed execution, it does not disappear the way the
+ * old full-screen overlay did. So "no PTY is active" cannot be expressed as "no xterm is
+ * visible": that is never true again once a PTY has run. `InlinePtyTerminal` marks a finished
+ * one with `.exited`, which is what makes the distinction available here.
  */
-export const ptyLayer = (page: Page): Locator => page.locator(`${active}.pty-layer`);
+export const activePty = (page: Page): Locator =>
+  page.locator(`${active}.inline-pty:not(.exited) .xterm, ${active}.pty-terminal:not(.exited) .xterm`);
 
 export const xtermContainer = (page: Page): Locator =>
   page.locator(`${active}.pty-terminal .xterm, ${active}.inline-pty .xterm`);
@@ -564,23 +560,18 @@ export async function resetAppState(page: Page): Promise<void> {
     });
   }
 
-  // Close PTY overlay. First wait briefly for a natural exit (pty:exited may be
-  // in-flight when the previous test's session just died). Only if it doesn't
-  // auto-hide do we type 'exit' into the terminal (for sessions still alive).
-  // Use scoped selectors so hidden desktops don't interfere.
-  const ptyLayerEl = page.locator(`${active}.pty-layer`);
-  if (await ptyLayerEl.isVisible().catch(() => false)) {
-    const hidNaturally = await ptyLayerEl
-      .waitFor({ state: "hidden", timeout: 2_000 })
-      .then(() => true)
-      .catch(() => false);
-    if (!hidNaturally) {
-      await page.locator(`${active}.pty-terminal .xterm`).click().catch(() => {});
-      await page.keyboard.type("exit");
-      await page.keyboard.press("Enter");
-      await expect(ptyLayerEl).toBeHidden({ timeout: 15_000 });
-    }
-  }
+  // NOTE: there is no PTY-closing step here, deliberately.
+  //
+  // One used to exist, gated on `.pty-layer` — a selector that matches nothing — so
+  // isVisible() was always false and the whole branch never ran. Reviving it against a real
+  // selector was tried and REVERTED: with the branch live, exited terminals linger into the
+  // next test and `.inline-pty .xterm` starts resolving to two elements, which turns every
+  // toContainText on a terminal into a strict-mode failure (see pty-xterm-edge-cases' Ctrl+C
+  // test). Executions — PTY blocks included — are cleared by the Ctrl+L step below, which is
+  // what has actually been doing this job all along.
+  //
+  // Reinstating a real teardown means deciding what should happen to a still-running PTY
+  // process, not just to its element. That is worth doing, but it is its own change.
 
   // Close file editor
   const editorClose = page.locator(`${active}.editor-btn.close-btn`);

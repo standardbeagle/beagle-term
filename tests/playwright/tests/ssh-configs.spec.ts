@@ -6,8 +6,8 @@ import {
   runCommand,
   textarea,
   executionOutput,
-  ptyLayer,
   xtermContainer,
+  activePty,
   ptyHeader,
   checkSshFixture,
   checkWorkspaceServer,
@@ -106,7 +106,7 @@ test.describe('SSH config alias (workspace://testuser@beagle-test-ssh)', () => {
 
   test('connects and runs ls via SSH alias', async () => {
     await runCommand(conn!.page, 'ls /tmp | Select-Object -First 3');
-    await expect(ptyLayer(conn!.page)).toBeHidden({ timeout: 2_000 });
+    await expect(xtermContainer(conn!.page)).toBeHidden({ timeout: 2_000 });
     await expect(conn!.page.locator('.error-message')).toHaveCount(0);
     await expect(executionOutput(conn!.page).first()).toBeVisible({ timeout: 15_000 });
   });
@@ -254,7 +254,7 @@ test.describe('PTY over workspace session', () => {
     await expectXtermText(p, 'hello-from-workspace-pty', 10_000);
 
     await p.keyboard.type('exit\n');
-    await expect(ptyLayer(p)).toBeHidden({ timeout: 20_000 });
+    await expect(activePty(p)).toBeHidden({ timeout: 20_000 });
     await expect(textarea(p)).toBeEnabled({ timeout: 10_000 });
   });
 
@@ -290,17 +290,20 @@ test.describe('connection error handling', () => {
       // Use waitForSession directly — no closeAllSessions() to avoid killing
       // the shared worker-scoped local session.
       const uri = 'workspace://testuser@192.0.2.1:22';
-      const result = await Promise.race([
-        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`)
-          .then(() => 'connected')
-          .catch(() => 'error'),
-        new Promise<string>((resolve) =>
-          setTimeout(() => resolve('timeout'), 15_000)
-        ),
-      ]);
-      // Either 'error' (connection refused/timeout) or 'timeout' is acceptable.
-      // 'connected' would be wrong — 192.0.2.1 is TEST-NET, unreachable.
-      expect(result).not.toBe('connected');
+      // Assert the app REPORTS the failure, rather than inferring success from
+      // waitForSession resolving. That resolves as soon as a usable composer exists — and a
+      // restored desktop's own local session provides one immediately — so "connected" was
+      // being read off a composer belonging to a different session entirely. Verified against
+      // the running app: with an unreachable host the composer is present and enabled at t=0
+      // while the connection is still in flight, and the failure toast lands seconds later.
+      //
+      // The real contract is in this test's own name: it shows an error, and it does not hang.
+      // Both halves are asserted directly, and the bounded timeout is what proves "no hang".
+      await page.goto(`/?auto-session=${encodeURIComponent(uri)}`);
+      const failure = page
+        .locator('[class*="notification-card"], [class*="toast"]')
+        .filter({ hasText: /could not open session|connection failed|failed|unreachable|timed out/i });
+      await expect(failure.first()).toBeVisible({ timeout: 25_000 });
     } finally {
       await context.close();
     }

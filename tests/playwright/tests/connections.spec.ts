@@ -9,7 +9,7 @@ import {
   textarea,
   executionOutput,
   xtermContainer,
-  ptyLayer,
+  activePty,
   ptyHeader,
   runCommand,
   checkSshFixture,
@@ -41,7 +41,7 @@ test.describe('local session', () => {
     // Exact user action: type ls, expect rich PS object table (not PTY, not plain text, not error).
     await runCommand(page, 'ls');
     // ls in local PS must NOT launch a PTY overlay — it's an alias for Get-ChildItem.
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertRichObjectOutput(page);
   });
 
@@ -58,7 +58,7 @@ test.describe('local session', () => {
   test('cd to temp dir then ls produces rich object output', async ({ localPage: page }) => {
     // ls must produce a table of FileInfo/DirectoryInfo objects — not plain text, not an error.
     await runCommand(page, `cd ${PS_TEMP_DIR}; ls | Select-Object -First 5`);
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertRichObjectOutput(page);
   });
 
@@ -125,7 +125,7 @@ test.describe('WSL workspace session', () => {
 
     // ls must NOT launch a PTY overlay — NativeCommandOverrides maps ls → Get-ChildItem.
     // If pty-layer appears, the command was incorrectly routed to a native binary.
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
 
     // Must produce rich object output (FileInfo/DirectoryInfo), not plain text or an error.
     await assertRichObjectOutput(page);
@@ -133,7 +133,7 @@ test.describe('WSL workspace session', () => {
 
   test('Get-ChildItem returns Linux directory listing as rich objects', async () => {
     await runCommand(page, 'Get-ChildItem');
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertRichObjectOutput(page);
   });
 
@@ -157,7 +157,7 @@ test.describe('WSL workspace session', () => {
     await runCommand(page, 'ls /tmp | Select-Object -First 3');
 
     // PTY overlay must stay hidden — ls goes through PS, not a native binary.
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
 
     // Specific check: must render .object-table-wrapper (rich table widget).
     // A plain .output-block would mean objects fell through to text rendering.
@@ -172,20 +172,20 @@ test.describe('WSL workspace session', () => {
 
     await runCommand(page, 'cat /tmp/beagle-cat-test.txt');
     // cat is Get-Content — produces text output, not PTY.
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertTextOutput(page, 'hello-from-beagle-pwsh');
   });
 
   test('pwd shows Linux path via PowerShell in WSL', async () => {
     await runCommand(page, 'cd /tmp; pwd');
     // pwd is Get-Location — plain text output.
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertTextOutput(page, '/tmp');
   });
 
   test('dir /tmp produces rich objects (same as ls)', async () => {
     await runCommand(page, 'dir /tmp | Select-Object -First 3');
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertRichObjectOutput(page);
   });
 
@@ -211,7 +211,7 @@ test.describe('WSL workspace session', () => {
 
     await expect(ptyHeader(page)).toBeVisible({ timeout: 5_000 });
     await page.keyboard.press('q');
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 15_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 15_000 });
     await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
   });
 
@@ -305,7 +305,7 @@ test.describe('WSL daemon survival (regression)', () => {
     // the bridge would get "Connection refused" and the UI would show an error —
     // this assertion would fail.
     await runCommand(page, 'ls /tmp | Select-Object -First 3');
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertRichObjectOutput(page);
   });
 
@@ -355,7 +355,7 @@ test.describe('workspace session (SSH + server)', () => {
   test('ls returns rich object remote directory listing', async () => {
     // Same user scenario as WSL: type ls, expect rich object table not PTY or error.
     await runCommand(page, 'ls');
-    await expect(ptyLayer(page)).toBeHidden({ timeout: 2_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
     await assertRichObjectOutput(page);
   });
 

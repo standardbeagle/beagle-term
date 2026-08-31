@@ -6,6 +6,7 @@ import {
   tabs,
   newTabButton,
   xtermContainer,
+  activePty,
   ptyHeader,
   claudeChat,
   focusXterm,
@@ -37,7 +38,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(tab2).toHaveClass(/active/);
 
     // On Desktop 2, PTY should NOT be visible (state is per-desktop)
-    await expect(xtermContainer(page)).toBeHidden({ timeout: 5_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 5_000 });
 
     // Switch back to Desktop 1
     const tab1 = tabs(page).nth(0);
@@ -104,7 +105,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await newTabButton(page).click();
     await expect(tabs(page)).toHaveCount(2);
     await tabs(page).nth(1).click();
-    await expect(xtermContainer(page)).toBeHidden({ timeout: 5_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 5_000 });
     await tabs(page).nth(0).click();
     await expect(xtermContainer(page)).toBeVisible({ timeout: 5_000 });
 
@@ -223,7 +224,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     // Desktop 2 should show the empty desktop / connection picker
     await expect(page.locator('.desktop-content:not(.hidden) .autocomplete-input')).toBeVisible({ timeout: 5_000 });
     // PTY layer should NOT be visible on Desktop 2
-    await expect(xtermContainer(page)).toBeHidden({ timeout: 3_000 });
+    await expect(activePty(page)).toBeHidden({ timeout: 3_000 });
 
     // Switch back to Desktop 1
     await tabs(page).nth(0).click();
