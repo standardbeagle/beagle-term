@@ -222,6 +222,25 @@
           // PTY only (see SmHandler: "ssh:// and docker:// are raw PTY only"), so it can never
           // produce a session at all.
           const scheme = /^([a-z]+):\/\//i.exec(autoSessionUri)?.[1]?.toLowerCase() ?? 'local';
+
+          // An UNRECOGNISED scheme is refused, not quietly turned into a local shell.
+          // connectionKindFromString maps anything it does not know to 'local', which is right
+          // for its other callers (they pass a kind from a known list) and wrong for a URI
+          // scheme: `ftp://host` would open a shell on THIS machine while naming a remote one.
+          // That is the same silent degradation the ssh:// scheme is on record for, and the
+          // failure it produces is the worst kind — commands run somewhere the user did not ask
+          // for, with the address they typed still on screen.
+          const KNOWN_SCHEMES = ['local', 'wsl', 'ssh', 'workspace', 'docker'];
+          if (!KNOWN_SCHEMES.includes(scheme)) {
+            notificationStore.showToast(
+              'Could not open session',
+              `${autoSessionUri}: unsupported connection scheme '${scheme}://'`,
+              'error',
+              { demand: 'Decide' }
+            );
+            return;
+          }
+
           const kind = connectionKindFromString(scheme);
           // Mint the process id up front so it can be the session key, exactly as the local
           // path does: this tab owns its own runspace and reattaches to it across a reload.

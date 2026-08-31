@@ -593,8 +593,13 @@ test.describe('No workspace server (beagle-test-ssh-noserver)', () => {
       // The real contract is in this test's own name: it shows an error, and it does not hang.
       // Both halves are asserted directly, and the bounded timeout is what proves "no hang".
       await page.goto(`/?auto-session=${encodeURIComponent(uri)}`);
+      // `:visible` matters. The same failure exists twice in the DOM — as a toast, and as a
+      // card inside the notifications panel, which is collapsed by default. Without the
+      // pseudo-class, .first() picks whichever comes first in document order, and asserting
+      // toBeVisible on the panel's hidden copy fails while the toast is on screen the whole
+      // time. Measured: the toast appears ~7.5s after navigating to an unreachable host.
       const failure = page
-        .locator('[class*="notification-card"], [class*="toast"]')
+        .locator('[class*="toast"]:visible, [class*="notification-card"]:visible')
         .filter({ hasText: /could not open session|connection failed|failed|unreachable|timed out/i });
       await expect(failure.first()).toBeVisible({ timeout: 30_000 });
     } finally {

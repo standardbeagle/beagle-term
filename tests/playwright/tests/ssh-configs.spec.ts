@@ -300,8 +300,13 @@ test.describe('connection error handling', () => {
       // The real contract is in this test's own name: it shows an error, and it does not hang.
       // Both halves are asserted directly, and the bounded timeout is what proves "no hang".
       await page.goto(`/?auto-session=${encodeURIComponent(uri)}`);
+      // `:visible` matters. The same failure exists twice in the DOM — as a toast, and as a
+      // card inside the notifications panel, which is collapsed by default. Without the
+      // pseudo-class, .first() picks whichever comes first in document order, and asserting
+      // toBeVisible on the panel's hidden copy fails while the toast is on screen the whole
+      // time. Measured: the toast appears ~7.5s after navigating to an unreachable host.
       const failure = page
-        .locator('[class*="notification-card"], [class*="toast"]')
+        .locator('[class*="toast"]:visible, [class*="notification-card"]:visible')
         .filter({ hasText: /could not open session|connection failed|failed|unreachable|timed out/i });
       await expect(failure.first()).toBeVisible({ timeout: 25_000 });
     } finally {
@@ -318,15 +323,21 @@ test.describe('connection error handling', () => {
       // Use waitForSession directly — no closeAllSessions() to avoid killing
       // the shared worker-scoped local session.
       const uri = 'ftp://testuser@beagle-test-ssh';
-      const result = await Promise.race([
-        waitForSession(page, `/?auto-session=${encodeURIComponent(uri)}`)
-          .then(() => 'connected')
-          .catch(() => 'error'),
-        new Promise<string>((resolve) =>
-          setTimeout(() => resolve('timeout'), 10_000)
-        ),
-      ]);
-      expect(result).not.toBe('connected');
+
+      // Same correction as the test above: 'connected' was inferred from waitForSession
+      // resolving, which it does as soon as ANY composer is usable — and the desktop's own
+      // restored local session supplies one immediately, whatever this URI does. The assertion
+      // could therefore never observe the scheme being handled at all.
+      //
+      // What must actually happen is that an unsupported scheme is REFUSED and said out loud.
+      // Falling back silently is the real hazard: `ftp://host` opening a shell on this machine
+      // while the remote address stays on screen is how a command runs somewhere nobody asked
+      // for. `:visible` because the same notification also exists in the collapsed panel.
+      await page.goto(`/?auto-session=${encodeURIComponent(uri)}`);
+      const refused = page
+        .locator('[class*="toast"]:visible, [class*="notification-card"]:visible')
+        .filter({ hasText: /unsupported connection scheme|could not open session/i });
+      await expect(refused.first()).toBeVisible({ timeout: 20_000 });
     } finally {
       await context.close();
     }
