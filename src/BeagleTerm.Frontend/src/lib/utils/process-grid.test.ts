@@ -6,11 +6,7 @@ import {
   toggleSort,
   pageItems,
   totalPages,
-  formatMemory,
-  formatUptime,
-  cpuBarWidth,
   sortItems,
-  sortIndicator,
 } from './process-grid';
 
 describe('processColumns', () => {
@@ -245,168 +241,6 @@ describe('totalPages', () => {
   });
 });
 
-describe('sortItems (re-exported from service-grid)', () => {
-  it('returns items unchanged when sortColumn is null', () => {
-    const items = [{ Name: 'b' }, { Name: 'a' }];
-    expect(sortItems(items, null, 'asc')).toBe(items);
-  });
-
-  it('sorts process names ascending', () => {
-    const items = [
-      { Name: 'node', Id: 1 },
-      { Name: 'bash', Id: 2 },
-      { Name: 'vim', Id: 3 },
-    ];
-    const sorted = sortItems(items, 'Name', 'asc');
-    expect(sorted.map((i) => i.Name)).toEqual(['bash', 'node', 'vim']);
-  });
-
-  it('sorts process names descending', () => {
-    const items = [
-      { Name: 'node', Id: 1 },
-      { Name: 'bash', Id: 2 },
-      { Name: 'vim', Id: 3 },
-    ];
-    const sorted = sortItems(items, 'Name', 'desc');
-    expect(sorted.map((i) => i.Name)).toEqual(['vim', 'node', 'bash']);
-  });
-
-  it('sorts PIDs ascending', () => {
-    const items = [{ Id: 500 }, { Id: 100 }, { Id: 300 }];
-    const sorted = sortItems(items, 'Id', 'asc');
-    expect(sorted.map((i) => i.Id)).toEqual([100, 300, 500]);
-  });
-
-  it('sorts PIDs descending', () => {
-    const items = [{ Id: 500 }, { Id: 100 }, { Id: 300 }];
-    const sorted = sortItems(items, 'Id', 'desc');
-    expect(sorted.map((i) => i.Id)).toEqual([500, 300, 100]);
-  });
-
-  it('sorts CPU percent ascending', () => {
-    const items = [{ CpuPercent: 50.5 }, { CpuPercent: 10.2 }, { CpuPercent: 99.1 }];
-    const sorted = sortItems(items, 'CpuPercent', 'asc');
-    expect(sorted.map((i) => i.CpuPercent)).toEqual([10.2, 50.5, 99.1]);
-  });
-
-  it('sorts memory ascending', () => {
-    const items = [
-      { MemoryResident: 1048576 },
-      { MemoryResident: 512 },
-      { MemoryResident: 1073741824 },
-    ];
-    const sorted = sortItems(items, 'MemoryResident', 'asc');
-    expect(sorted.map((i) => i.MemoryResident)).toEqual([512, 1048576, 1073741824]);
-  });
-
-  it('does not mutate the original array', () => {
-    const items = [{ Id: 500 }, { Id: 100 }];
-    const original = [...items];
-    sortItems(items, 'Id', 'asc');
-    expect(items).toEqual(original);
-  });
-
-  it('handles null values by pushing them to end in ascending order', () => {
-    const items = [
-      { User: 'root' },
-      { User: null },
-      { User: 'admin' },
-    ];
-    const sorted = sortItems(items, 'User', 'asc');
-    expect(sorted[0].User).toBe('admin');
-    expect(sorted[1].User).toBe('root');
-    expect(sorted[2].User).toBeNull();
-  });
-});
-
-describe('sortIndicator (re-exported from service-grid)', () => {
-  it('returns empty string when column is not the sort column', () => {
-    expect(sortIndicator('Name', 'Id', 'asc')).toBe('');
-  });
-
-  it('returns empty string when sortColumn is null', () => {
-    expect(sortIndicator(null, 'Name', 'asc')).toBe('');
-  });
-
-  it('returns up arrow for ascending sort', () => {
-    expect(sortIndicator('Name', 'Name', 'asc')).toBe(' \u25B2');
-  });
-
-  it('returns down arrow for descending sort', () => {
-    expect(sortIndicator('Name', 'Name', 'desc')).toBe(' \u25BC');
-  });
-});
-
-describe('formatMemory (re-exported from service-grid)', () => {
-  it('returns "0 B" for zero', () => {
-    expect(formatMemory(0)).toBe('0 B');
-  });
-
-  it('returns "0 B" for NaN', () => {
-    expect(formatMemory('abc')).toBe('0 B');
-  });
-
-  it('formats bytes', () => {
-    expect(formatMemory(512)).toBe('512 B');
-  });
-
-  it('formats kilobytes', () => {
-    expect(formatMemory(1024)).toBe('1.0 KB');
-  });
-
-  it('formats megabytes', () => {
-    expect(formatMemory(1048576)).toBe('1.0 MB');
-  });
-
-  it('formats gigabytes', () => {
-    expect(formatMemory(1073741824)).toBe('1.0 GB');
-  });
-});
-
-describe('formatUptime (re-exported from service-grid)', () => {
-  it('returns "-" for null', () => {
-    expect(formatUptime(null)).toBe('-');
-  });
-
-  it('returns "-" for empty string', () => {
-    expect(formatUptime('')).toBe('-');
-  });
-
-  it('formats days and hours', () => {
-    expect(formatUptime('3.12:30:45')).toBe('3d 12h');
-  });
-
-  it('formats hours and minutes', () => {
-    expect(formatUptime('05:30:10')).toBe('5h 30m');
-  });
-
-  it('formats minutes only', () => {
-    expect(formatUptime('00:15:00')).toBe('15m');
-  });
-
-  it('formats seconds only', () => {
-    expect(formatUptime('00:00:42')).toBe('42s');
-  });
-});
-
-describe('cpuBarWidth (re-exported from service-grid)', () => {
-  it('returns 0 for zero', () => {
-    expect(cpuBarWidth(0)).toBe(0);
-  });
-
-  it('returns 0 for negative', () => {
-    expect(cpuBarWidth(-10)).toBe(0);
-  });
-
-  it('returns the value for normal percentage', () => {
-    expect(cpuBarWidth(50)).toBe(50);
-  });
-
-  it('caps at 100', () => {
-    expect(cpuBarWidth(150)).toBe(100);
-  });
-});
-
 describe('process tree depth rendering', () => {
   it('getCellValue returns Name for processes regardless of TreeDepth', () => {
     expect(getCellValue({ Name: 'child', TreeDepth: 2 }, 'Name')).toBe('child');
@@ -447,3 +281,9 @@ describe('empty state', () => {
     expect(totalPages(0, 50)).toBe(1);
   });
 });
+
+// Blocks that tested re-exports were removed: their own titles said they were
+// re-exports, so they were proving another module's function a second time.
+// Canonical owners: sortItems / sortIndicator / formatMemory / formatUptime /
+// cpuBarWidth in service-grid.test.ts; toggleSort / pageItems / totalPages in
+// process-grid.test.ts. Removed here: sortItems, sortIndicator, formatMemory, formatUptime, cpuBarWidth.

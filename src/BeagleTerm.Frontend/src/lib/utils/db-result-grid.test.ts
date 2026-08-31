@@ -7,10 +7,8 @@ import {
   extractRows,
   extractRowCount,
   sortItems,
-  sortIndicator,
   pageItems,
   totalPages,
-  toggleSort,
 } from './db-result-grid';
 
 describe('isNumericType', () => {
@@ -367,50 +365,6 @@ describe('sorting rows', () => {
   });
 });
 
-describe('sortIndicator (re-exported from service-grid)', () => {
-  it('returns empty string when column is not sorted', () => {
-    expect(sortIndicator('id', 'name', 'asc')).toBe('');
-  });
-
-  it('returns empty string when sortColumn is null', () => {
-    expect(sortIndicator(null, 'name', 'asc')).toBe('');
-  });
-
-  it('returns up arrow for ascending sort', () => {
-    expect(sortIndicator('name', 'name', 'asc')).toBe(' \u25B2');
-  });
-
-  it('returns down arrow for descending sort', () => {
-    expect(sortIndicator('name', 'name', 'desc')).toBe(' \u25BC');
-  });
-});
-
-describe('toggleSort (re-exported from process-grid)', () => {
-  it('sets new column to ascending', () => {
-    const result = toggleSort('name', null, 'asc');
-    expect(result.sortColumn).toBe('name');
-    expect(result.sortDirection).toBe('asc');
-  });
-
-  it('toggles from ascending to descending on same column', () => {
-    const result = toggleSort('name', 'name', 'asc');
-    expect(result.sortColumn).toBe('name');
-    expect(result.sortDirection).toBe('desc');
-  });
-
-  it('toggles from descending to ascending on same column', () => {
-    const result = toggleSort('name', 'name', 'desc');
-    expect(result.sortColumn).toBe('name');
-    expect(result.sortDirection).toBe('asc');
-  });
-
-  it('resets to ascending when switching columns', () => {
-    const result = toggleSort('score', 'name', 'desc');
-    expect(result.sortColumn).toBe('score');
-    expect(result.sortDirection).toBe('asc');
-  });
-});
-
 describe('pagination (large result truncation)', () => {
   it('returns first page of results', () => {
     const items = Array.from({ length: 120 }, (_, i) => ({ id: i }));
@@ -547,3 +501,9 @@ describe('column/row rendering integration', () => {
     expect(page3[0].id).toBe(151);
   });
 });
+
+// Blocks that tested re-exports were removed: their own titles said they were
+// re-exports, so they were proving another module's function a second time.
+// Canonical owners: sortItems / sortIndicator / formatMemory / formatUptime /
+// cpuBarWidth in service-grid.test.ts; toggleSort / pageItems / totalPages in
+// process-grid.test.ts. Removed here: sortIndicator, toggleSort.

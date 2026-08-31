@@ -9,10 +9,8 @@ import {
   formatModified,
   getCellValue,
   sortItems,
-  sortIndicator,
   pageItems,
   totalPages,
-  toggleSort,
 } from './file-grid';
 
 describe('column definitions', () => {
@@ -425,88 +423,6 @@ describe('sortItems for file entries', () => {
   });
 });
 
-describe('sortIndicator (re-exported from service-grid)', () => {
-  it('returns empty string when column is not sorted', () => {
-    expect(sortIndicator('Name', 'Size', 'asc')).toBe('');
-  });
-
-  it('returns empty string when sortColumn is null', () => {
-    expect(sortIndicator(null, 'Name', 'asc')).toBe('');
-  });
-
-  it('returns up arrow for ascending sort', () => {
-    expect(sortIndicator('Name', 'Name', 'asc')).toBe(' \u25B2');
-  });
-
-  it('returns down arrow for descending sort', () => {
-    expect(sortIndicator('Name', 'Name', 'desc')).toBe(' \u25BC');
-  });
-});
-
-describe('toggleSort (re-exported from process-grid)', () => {
-  it('sets new column to ascending', () => {
-    const result = toggleSort('Name', null, 'asc');
-    expect(result.sortColumn).toBe('Name');
-    expect(result.sortDirection).toBe('asc');
-  });
-
-  it('toggles from ascending to descending on same column', () => {
-    const result = toggleSort('Name', 'Name', 'asc');
-    expect(result.sortColumn).toBe('Name');
-    expect(result.sortDirection).toBe('desc');
-  });
-
-  it('toggles from descending to ascending on same column', () => {
-    const result = toggleSort('Name', 'Name', 'desc');
-    expect(result.sortColumn).toBe('Name');
-    expect(result.sortDirection).toBe('asc');
-  });
-
-  it('resets to ascending when switching columns', () => {
-    const result = toggleSort('Size', 'Name', 'desc');
-    expect(result.sortColumn).toBe('Size');
-    expect(result.sortDirection).toBe('asc');
-  });
-});
-
-describe('pageItems (re-exported from process-grid)', () => {
-  it('returns first page', () => {
-    const items = [1, 2, 3, 4, 5];
-    expect(pageItems(items, 0, 3)).toEqual([1, 2, 3]);
-  });
-
-  it('returns second page', () => {
-    const items = [1, 2, 3, 4, 5];
-    expect(pageItems(items, 1, 3)).toEqual([4, 5]);
-  });
-
-  it('returns empty for page beyond items', () => {
-    expect(pageItems([1, 2, 3], 5, 3)).toEqual([]);
-  });
-
-  it('returns all items when page size exceeds length', () => {
-    expect(pageItems([1, 2, 3], 0, 50)).toEqual([1, 2, 3]);
-  });
-});
-
-describe('totalPages (re-exported from process-grid)', () => {
-  it('returns 1 for zero items', () => {
-    expect(totalPages(0, 50)).toBe(1);
-  });
-
-  it('returns 1 when items fit in one page', () => {
-    expect(totalPages(10, 50)).toBe(1);
-  });
-
-  it('returns 2 when items exceed one page', () => {
-    expect(totalPages(51, 50)).toBe(2);
-  });
-
-  it('rounds up for partial last page', () => {
-    expect(totalPages(101, 50)).toBe(3);
-  });
-});
-
 describe('search result entries', () => {
   const searchItems = [
     { Name: 'app.ts', MatchLine: 'import { foo }', MatchLineNumber: 1, SizeHuman: '2 KB' },
@@ -560,3 +476,9 @@ describe('disk usage entries', () => {
     expect(sorted.map((i) => i.FileCount)).toEqual([30000, 500]);
   });
 });
+
+// Blocks that tested re-exports were removed: their own titles said they were
+// re-exports, so they were proving another module's function a second time.
+// Canonical owners: sortItems / sortIndicator / formatMemory / formatUptime /
+// cpuBarWidth in service-grid.test.ts; toggleSort / pageItems / totalPages in
+// process-grid.test.ts. Removed here: sortIndicator, toggleSort, pageItems, totalPages.
