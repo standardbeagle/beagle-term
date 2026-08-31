@@ -26,7 +26,15 @@ function createEnvironmentStore() {
       }
     });
 
-    send('getEnvironment', {});
+    // No unscoped request here. An unscoped getEnvironment resolves the literal session id
+    // "default" on the backend (EnvironmentHandler: GetContext(sessionId ?? "default")), and
+    // SessionContextManager refuses it — every session routes through a bridge, so "default" is
+    // never registered. The call could therefore only ever fail, which it did on EVERY page
+    // load: "Error handling 'getEnvironment': Session 'default' is not registered." It also
+    // never populated latestInfo, because a failed request sends no reply.
+    //
+    // Environment is session-scoped in this app. Callers that have a session ask for it with
+    // refresh(sessionId); the subscription above fills the per-session map as sessions report.
   }
 
   function cleanup() {

@@ -315,7 +315,13 @@ test.describe('WSL PTY edge cases', () => {
     await textarea(wslPage).fill('/x bash');
     await textarea(wslPage).press('Enter');
     await expect(xtermContainer(wslPage)).toBeVisible({ timeout: 20_000 });
-    await expect(xtermContainer(wslPage)).toContainText('$', { timeout: 15_000 });
+    // 45s, not 15s. A REMOTE shell prompt is gated on a cold bootstrap, and 15s was simply
+    // shorter than the work: measured on a freshly restarted backend, the first output of a
+    // WSL PTY landed at 15.3s, 23.1s and 5.2s across three consecutive cold contexts (the
+    // spawn itself at 10.7s / 21.1s / 3.0s). A budget inside that spread does not test
+    // anything — it samples where the bootstrap happened to fall, which is what made the
+    // remote PTY specs look like they were losing output.
+    await expect(xtermContainer(wslPage)).toContainText('$', { timeout: 45_000 });
   }
 
   async function exitWslPty(): Promise<void> {
@@ -529,7 +535,13 @@ test.describe('SSH workspace PTY edge cases', () => {
     await textarea(sshPage).fill('/x bash');
     await textarea(sshPage).press('Enter');
     await expect(xtermContainer(sshPage)).toBeVisible({ timeout: 20_000 });
-    await expect(xtermContainer(sshPage)).toContainText('$', { timeout: 15_000 });
+    // 45s, not 15s. A REMOTE shell prompt is gated on a cold bootstrap, and 15s was simply
+    // shorter than the work: measured on a freshly restarted backend, the first output of a
+    // WSL PTY landed at 15.3s, 23.1s and 5.2s across three consecutive cold contexts (the
+    // spawn itself at 10.7s / 21.1s / 3.0s). A budget inside that spread does not test
+    // anything — it samples where the bootstrap happened to fall, which is what made the
+    // remote PTY specs look like they were losing output.
+    await expect(xtermContainer(sshPage)).toContainText('$', { timeout: 45_000 });
   }
 
   async function exitSshPty(): Promise<void> {

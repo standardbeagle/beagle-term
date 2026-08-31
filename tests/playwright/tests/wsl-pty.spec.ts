@@ -109,7 +109,13 @@ test.describe('WSL PTY xterm lifecycle', () => {
     await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
     // Wait for the bash prompt — use toContainText (innerText), not textContent
     // which includes xterm's injected CSS.
-    await expect(xtermContainer(p)).toContainText('$', { timeout: 15_000 });
+    // 45s, not 15s. A REMOTE shell prompt is gated on a cold bootstrap, and 15s was simply
+    // shorter than the work: measured on a freshly restarted backend, the first output of a
+    // WSL PTY landed at 15.3s, 23.1s and 5.2s across three consecutive cold contexts (the
+    // spawn itself at 10.7s / 21.1s / 3.0s). A budget inside that spread does not test
+    // anything — it samples where the bootstrap happened to fall, which is what made the
+    // remote PTY specs look like they were losing output.
+    await expect(xtermContainer(p)).toContainText('$', { timeout: 45_000 });
   }
 
   /** Focus xterm and type a command, pressing Enter afterward. */

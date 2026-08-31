@@ -42,8 +42,20 @@ describe('environmentStore', () => {
   });
 
   describe('initialize', () => {
-    it('sends getEnvironment on init', () => {
-      expect(mockSend).toHaveBeenCalledWith('getEnvironment', {});
+    // This asserted that init fires an UNSCOPED getEnvironment. That request resolves the
+    // literal session id "default" on the backend, which is never registered — so it failed on
+    // every page load and populated nothing. The test was pinning a call that could only error.
+    it('does not make an unscoped getEnvironment request on init', () => {
+      const unscoped = mockSend.mock.calls.filter(
+        ([type, payload]) => type === 'getEnvironment' && !(payload as { sessionId?: string })?.sessionId
+      );
+      expect(unscoped).toEqual([]);
+    });
+
+    it('asks for a specific session when refreshed with one', () => {
+      mockSend.mockClear();
+      environmentStore.refresh('sess-1');
+      expect(mockSend).toHaveBeenCalledWith('getEnvironment', { sessionId: 'sess-1' });
     });
   });
 
