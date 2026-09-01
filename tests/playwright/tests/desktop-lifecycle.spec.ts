@@ -99,9 +99,15 @@ test.describe('Command execution during desktop switch', () => {
     const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
     await expect(blocks).toHaveCount(5, { timeout: 15_000 });
 
-    // All outputs should be visible
+    // All outputs should be visible.
+    //
+    // Asserted against the desktop, not against executionOutput(): after five commands that
+    // locator matches five output blocks, and toContainText on a multi-match locator is a
+    // strict-mode violation — so this failed with a locator error rather than for the reason
+    // the test exists, which is a dropped ps.complete.
+    const desktop = page.locator('.desktop-content:not(.hidden)');
     for (let i = 1; i <= 5; i++) {
-      await expect(executionOutput(page)).toContainText(`rapid-${i}`);
+      await expect(desktop).toContainText(`rapid-${i}`);
     }
 
     // Textarea should be idle (not stuck on "Running...")

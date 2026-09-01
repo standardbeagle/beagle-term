@@ -10,15 +10,28 @@ project {
 scripts {
     backend {
         command "pwsh"
-        args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280"
+        // Same flags as tman's backend-e2e alias, because agnt AUTOSTARTS this and
+        // port-conflict "auto-kill" above means it wins any race for 5280. A backend without
+        // them still serves the app, so nothing looks wrong — but E2E then runs against a
+        // process with no SSH fixture aliases (beagle-test-ssh* fail to resolve), no isolated
+        // instance (it shares one daemon and one sessions.db with an installed build), and no
+        // agent mocks. The symptom is remote specs failing for reasons nowhere in the diff.
+        // Keep these in step with the backend-e2e alias in .tman.kdl.
+        args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280" "-SshTestState" "-IsolatedRuntime" "-ClaudeMock" "-AcpMock" "-CopilotMock"
         autostart true
         ports 5280
     }
 
     frontend {
         command "pnpm"
-        args "dev"
-        cwd "src/BeagleTerm.Frontend"
+        // --host 127.0.0.1 is REQUIRED, not cosmetic. Bare `pnpm dev` binds ::1, and an E2E
+        // BASE_URL of http://127.0.0.1:5273 then cannot reach it — every test fails at
+        // waitForSession as though the app were dead. See AGENTS.md, "The frontend must bind
+        // IPv4". The port is pinned for the same reason the proxy below hardcodes it.
+        // --dir rather than relying on cwd: the directory is part of the command, so this
+        // starts correctly however it is invoked. Started via cwd alone it ran from the repo
+        // root and died with ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL ("dev" not found there).
+        args "--dir" "src/BeagleTerm.Frontend" "dev" "--host" "127.0.0.1" "--port" "5273"
         autostart true
         // Vite outputs: "  ➜  Local:   http://localhost:5273/"
         url-matchers "Local:\\s+{url}" "http://localhost:{port}"
