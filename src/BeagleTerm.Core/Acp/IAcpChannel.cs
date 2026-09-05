@@ -10,7 +10,13 @@ namespace BeagleTerm.Acp;
 /// </summary>
 /// <param name="Type">Frontend message type, e.g. <c>acp:delta</c>.</param>
 /// <param name="Payload">Serializable payload for that message.</param>
-public readonly record struct AcpChannelEvent(string Type, object Payload);
+/// <param name="SessionId">
+/// The session the event concerns, when the payload names one. Carried beside the payload so
+/// the router can tell whether THIS channel is the one that serves that session: two channels on
+/// one bridge (a session manager re-registered after a reload leaves the old context alive) both
+/// hear every notification on it, and forwarding both delivered every token twice.
+/// </param>
+public readonly record struct AcpChannelEvent(string Type, object Payload, string? SessionId = null);
 
 /// <summary>
 /// One agent session as reported by <see cref="IAcpChannel.ListSessionsAsync"/>.
@@ -21,12 +27,34 @@ public readonly record struct AcpChannelEvent(string Type, object Payload);
 /// <param name="Attached">True while some client already owns it.</param>
 /// <param name="Exited">True once the agent process is gone; the session lingers briefly so a
 /// returning client still learns of the exit.</param>
+/// <param name="Recovered">True when the host read this session's transcript back from a
+/// previous daemon's store: the agent is gone, the conversation is not.</param>
+/// <param name="AgentSessionId">The agent's own id for the conversation, when known — what a
+/// restart can resume by (<c>session/load</c>).</param>
 public readonly record struct AcpSessionSummary(
     string SessionId,
     string? Command,
     string? Cwd,
     bool Attached,
-    bool Exited);
+    bool Exited,
+    bool Recovered = false,
+    string? AgentSessionId = null);
+
+/// <summary>
+/// The answer to <see cref="IAcpChannel.ListSessionsAsync"/>: the sessions, and WHICH host
+/// answered.
+/// </summary>
+/// <param name="Sessions">The agent sessions that host is holding.</param>
+/// <param name="DaemonInstanceId">
+/// The answering daemon's per-process instance id, when it reported one. Null means unknown — an
+/// in-process channel, or a daemon older than the field — and unknown must be read as "cannot
+/// prove a restart", never as a mismatch. A recorded session absent from a list is only forgotten
+/// when the list came from the same daemon that recorded it; from a different one it is a restart
+/// casualty, which is kept and reported.
+/// </param>
+public readonly record struct AcpSessionListing(
+    IReadOnlyList<AcpSessionSummary> Sessions,
+    string? DaemonInstanceId);
 
 /// <summary>Everything needed to start an agent, independent of where it will run.</summary>
 public sealed record AcpCreateRequest
@@ -47,6 +75,11 @@ public sealed record AcpCreateRequest
     /// </summary>
     public required SessionScope Scope { get; init; }
     public string? InitialPrompt { get; init; }
+    /// <summary>
+    /// An agent session id to resume (<c>session/load</c>) rather than start fresh. Honoured only
+    /// by agents that advertise <c>loadSession</c>; otherwise a new session starts.
+    /// </summary>
+    public string? ResumeAgentSessionId { get; init; }
 }
 
 /// <summary>
@@ -92,7 +125,7 @@ public interface IAcpChannel
     /// still running.
     /// </para>
     /// </summary>
-    Task<IReadOnlyList<AcpSessionSummary>> ListSessionsAsync(CancellationToken ct = default);
+    Task<AcpSessionListing> ListSessionsAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Reclaims a surviving session and replays what it produced while nobody was attached.

@@ -50,7 +50,8 @@ const nullAiChatSession: AiChatSession = {
   // the present would claim an agent had just produced something. Nothing reads it before a real
   // session replaces it, and a stale-looking clock is the safer of the two lies.
   lastActivityAt: 0,
-  updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}
+  updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}, isOurReply: () => false,
+  renewCorrelationId: () => '', closing: false
 };
 
 export interface OverlayManager {
@@ -86,6 +87,26 @@ export interface OverlayManager {
 
   /** Handle editor buffer changes. */
   updateEditorBuffer(overlay: DesktopOverlayState, content: string, dirty: boolean): void;
+}
+
+/**
+ * Which overlay states belong to a desktop that no longer exists in any form.
+ *
+ * A desktop id disappears from the attached list for two opposite reasons: it was shut down
+ * (forget it, and end its chats) or it was detached (keep everything — it is on the reconnect
+ * list and its agents are still running). Only an id in neither list is gone.
+ */
+export function overlaysToClose(
+  overlayIds: Iterable<string>,
+  attached: readonly { id: string }[],
+  detached: readonly { id: string }[]
+): string[] {
+  const kept = new Set<string>();
+  for (const d of attached) kept.add(d.id);
+  for (const d of detached) kept.add(d.id);
+  const gone: string[] = [];
+  for (const id of overlayIds) if (!kept.has(id)) gone.push(id);
+  return gone;
 }
 
 /**
@@ -176,11 +197,19 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       // Visible and dismissible beats invisible.
       for (const restore of desktopStore.takePendingAgentRestores(desktop.id)) {
         const overlay = overlayStates.get(desktop.id)!;
+        // A chat the user opened while restore was still verifying is not clobbered by it:
+        // `open()` resets the session, which orphaned the in-flight create (its created reply
+        // no longer matched) and left that agent running with nothing bound to it. The recorded
+        // session stays recorded and comes back on the next reload.
+        if (restore.kind === 'acp' && overlay.acp.active) continue;
+        if (restore.kind === 'copilot' && overlay.copilot.active) continue;
+        if (restore.kind === 'claude' && overlay.claude.active) continue;
         if (restore.kind === 'acp') {
           overlay.acp.open({
             command: restore.command,
             attachSessionId: restore.sessionId,
-            sessionManagerId: restore.sessionManagerId
+            sessionManagerId: restore.sessionManagerId,
+            recovered: restore.recovered
           });
         } else if (restore.kind === 'copilot') {
           // `command` carries the model for a Copilot record — informational here, since a
@@ -188,14 +217,18 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           overlay.copilot.open({
             model: restore.command,
             attachSessionId: restore.sessionId,
-            sessionManagerId: restore.sessionManagerId
+            sessionManagerId: restore.sessionManagerId,
+            recovered: restore.recovered
           });
         } else if (restore.kind === 'claude') {
           // A /claude chat rides a pipes process, so the id is a process id and the daemon's
           // ring replay — the JSONL stream itself — rebuilds the conversation.
+          // `recovered`: the process died with a previous daemon and only its persisted stream
+          // remains, so the chat reads it back via process:transcript instead of attaching.
           overlay.claude.open({
             attachProcessId: restore.sessionId,
-            sessionManagerId: restore.sessionManagerId
+            sessionManagerId: restore.sessionManagerId,
+            recovered: restore.recovered
           });
         }
       }
@@ -218,14 +251,19 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     // an incidental unmount, there is no desktop left to reattach them to, and an agent recorded
     // against a deleted desktop is one nothing can ever reach again. (The backend drops the
     // linkage rows on its own: desktop_pty_sessions cascades on desktop delete.)
-    const desktopIds = new Set(currentDesktops.map(d => d.id));
-    for (const [id, overlay] of overlayStates) {
-      if (!desktopIds.has(id)) {
-        overlay.claude.close();
-        overlay.copilot.close();
-        overlay.acp.close();
-        overlayStates.delete(id);
-      }
+    //
+    // "Gone" means shut down, NOT detached. A detached desktop leaves `desktops` too, but it is
+    // still there — its sessions keep running in the daemon and it can be reattached whole — so
+    // killing its chats here turned "close the tab" into "end the agent", which is the exact
+    // thing detach exists to prevent. Only an id absent from BOTH lists has been forgotten.
+    for (const id of overlaysToClose(
+      overlayStates.keys(), currentDesktops, desktopStore.detachedDesktops
+    )) {
+      const overlay = overlayStates.get(id)!;
+      overlay.claude.close();
+      overlay.copilot.close();
+      overlay.acp.close();
+      overlayStates.delete(id);
     }
   });
 

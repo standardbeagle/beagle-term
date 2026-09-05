@@ -45,6 +45,7 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.permissionRequest"] = "acp:permissionRequest",
             ["acp.configOptions"] = "acp:configOptions",
             ["acp.update"] = "acp:update",
+            ["acp.attached"] = "acp:attached",
         };
 
     private readonly BridgeSessionContext _context;
@@ -65,8 +66,12 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             try
             {
                 var payload = JsonSerializer.Deserialize<object>(p.GetRawText());
+                var sessionId = p.ValueKind == JsonValueKind.Object
+                    && p.TryGetProperty("sessionId", out var sid) && sid.ValueKind == JsonValueKind.String
+                        ? sid.GetString()
+                        : null;
                 if (payload is not null)
-                    Event?.Invoke(new AcpChannelEvent(frontendType, payload));
+                    Event?.Invoke(new AcpChannelEvent(frontendType, payload, sessionId));
             }
             catch (Exception ex)
             {
@@ -100,7 +105,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
         }
 
         await _context.CreateAcpSessionAsync(
-            request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct)
+            request.SessionId, request.CorrelationId, request.Command, cwd, request.InitialPrompt, ct,
+            request.ResumeAgentSessionId)
             .ConfigureAwait(false);
     }
 
@@ -109,14 +115,24 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     /// anything the GUI remembers: the GUI's memory is the thing a reload destroys, and a session
     /// it recorded may since have exited.
     /// </summary>
-    public async Task<IReadOnlyList<AcpSessionSummary>> ListSessionsAsync(CancellationToken ct = default)
+    public async Task<AcpSessionListing> ListSessionsAsync(CancellationToken ct = default)
     {
         var result = await _context.ListAcpSessionsAsync(ct).ConfigureAwait(false);
+        // Read defensively: a daemon older than the field simply omits it, and unknown is a valid
+        // answer that callers must not mistake for a mismatch.
+        var daemonInstanceId = result is { } r
+            && r.ValueKind == JsonValueKind.Object
+            && r.TryGetProperty("daemonInstanceId", out var idEl)
+            && idEl.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(idEl.GetString())
+                ? idEl.GetString()
+                : null;
+
         if (result is not { } payload
             || !payload.TryGetProperty("sessions", out var arr)
             || arr.ValueKind != JsonValueKind.Array)
         {
-            return [];
+            return new AcpSessionListing([], daemonInstanceId);
         }
 
         var sessions = new List<AcpSessionSummary>();
@@ -130,9 +146,12 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
                 el.TryGetProperty("command", out var cmd) ? cmd.GetString() : null,
                 el.TryGetProperty("cwd", out var cwd) ? cwd.GetString() : null,
                 Attached: el.TryGetProperty("attached", out var att) && att.ValueKind == JsonValueKind.True,
-                Exited: el.TryGetProperty("exited", out var ex) && ex.ValueKind == JsonValueKind.True));
+                Exited: el.TryGetProperty("exited", out var ex) && ex.ValueKind == JsonValueKind.True,
+                Recovered: el.TryGetProperty("recovered", out var rec) && rec.ValueKind == JsonValueKind.True,
+                AgentSessionId: el.TryGetProperty("agentSessionId", out var asid) && asid.ValueKind == JsonValueKind.String
+                    ? asid.GetString() : null));
         }
-        return sessions;
+        return new AcpSessionListing(sessions, daemonInstanceId);
     }
 
     public Task AttachSessionAsync(

@@ -12,10 +12,43 @@
  * specific ones are visible where the user is already looking.
  */
 
+import { flushSync } from 'svelte';
+import { on } from '$lib/stores/messages';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 
-/** Why live state went away. Only one cause so far; the shape leaves room for the others. */
-export type InterruptionReason = 'daemon-restarted';
+/**
+ * Why live state went away.
+ *
+ * `held-elsewhere` is the one case where the session is NOT dead: another client (a second
+ * window on the shared instance) holds it, and the daemon refused to hand it over — a takeover
+ * has to name the holder it displaces, and this window did not. The pane keeps its scrollback
+ * and its record; what the user decides is whether to take it over from the other window.
+ *
+ * `unverified` is the other not-dead case: a remote PTY's re-attach was refused after a bridge
+ * loss, or reconnect was exhausted (`pty:unverified`). "Could not verify" is not "gone" — the
+ * daemon-side session is very likely still running — so nothing is deleted and nothing is
+ * retired; the pane freezes and the user retries.
+ *
+ * `daemon-stopped` is the one the daemon itself tells us about: it answered `server.shutdown`
+ * (a `tman stop-daemon`, an install, an explicit replace) and broadcast `server.shuttingDown`
+ * before tearing down. It is NOT a crash and NOT a dropped network, and that difference is the
+ * whole point of carrying it: a restart casualty invites a retry, a deliberate stop does not —
+ * nothing is coming back until someone starts a daemon again. It is a daemon-wide notice rather
+ * than a per-session casualty, so it names no sessions; whatever the restore path later finds
+ * missing is reported separately, and the two must not overwrite each other.
+ */
+export type InterruptionReason =
+  | 'daemon-restarted'
+  | 'daemon-stopped'
+  | 'held-elsewhere'
+  | 'unverified';
+
+/**
+ * Reasons that describe a daemon rather than a set of sessions. They legitimately carry no
+ * session ids, so the "an interruption holding no sessions is meaningless" rule — which drops
+ * empty reports and sweeps emptied ones — must not apply to them.
+ */
+const DAEMON_NOTICE_REASONS: ReadonlySet<InterruptionReason> = new Set(['daemon-stopped']);
 
 export interface Interruption {
   /** Stable id so a banner can be dismissed and a pane marker can be matched to it. */
@@ -23,11 +56,77 @@ export interface Interruption {
   sessionManagerId: string;
   sessionIds: string[];
   reason: InterruptionReason;
+  /**
+   * What the casualties WERE, in the user's words — "/acp agent chat", "terminal". Ids are
+   * meaningless to the reader, and a banner that says only "2 sessions" makes them go hunting
+   * for which. Optional: a reporter that cannot name the kind says nothing rather than guessing.
+   */
+  what?: string;
+  /**
+   * The client the daemon says still holds these sessions, for `held-elsewhere`. A takeover has
+   * to NAME the holder it displaces — `process:attach` refuses an unnamed one — so without this
+   * the pane marker can describe the problem and offer nothing.
+   */
+  holderClientId?: string;
+  /**
+   * The reporter's own words for what went wrong, when it has any — `pty:unverified` carries a
+   * reason string from the transport. Shown after the generic sentence rather than replacing it:
+   * the generic half is what a user can act on, the detail is what an issue report needs.
+   */
+  detail?: string;
+  /**
+   * The daemon this is about, when the reporter knows it — `SessionServer.InstanceId`, a fresh
+   * GUID per daemon process. It is what makes a second notice for the SAME daemon recognisable
+   * as a repeat rather than a second death, and it is the same id `sm:processes` /
+   * `copilot:sessions` carry as `daemonInstanceId` for the restart-vs-exit question.
+   */
+  daemonInstanceId?: string;
+  /**
+   * Re-issues whatever attach would bring this session back, when the reporter knows which one.
+   *
+   * Two id-spaces reach this store and their attaches are different messages, so the knowledge
+   * belongs with the reporter rather than in the marker: a `process.*` pane takes
+   * `process:attach`, a pty-space one takes `pty:foreground`. Absent, the marker falls back to
+   * the `process.*` path, which is what every pre-existing reporter used.
+   */
+  retry?: () => void;
+  /**
+   * Retires the record behind one session when the user dismisses it. Optional: a reporter with
+   * nothing persisted (a live process held by another window) has nothing to retire, and passing
+   * a no-op would be indistinguishable from forgetting to.
+   *
+   * This is what stops a tombstone coming back on every reload: the marker is rendered from a
+   * layout record that will still not be alive next time, so dismissing has to remove the record,
+   * not just the marker.
+   */
+  retire?: (sessionId: string) => void;
+  /**
+   * The desktop process whose pane holds these sessions, when the reporter knows it. This is
+   * what lets the process's dock card carry the loss: the card knows its process id and nothing
+   * about inline sessions, so without the owner the ring reads "ready" over a dead pane.
+   */
+  ownerProcessId?: string;
+  /**
+   * Starts the lost session's command again in the same pane, for `daemon-restarted`. The
+   * reporter supplies it because only the reporter knows the command, its owner and its host;
+   * the marker just offers it. Restarting also retires the record, as a dismiss would.
+   */
+  restart?: (sessionId: string) => void;
   at: Date;
 }
 
+/**
+ * Bounded. An interruption is a moment, and a page that reconnects against a dead daemon reports
+ * one per attachment per attempt — unbounded growth for the life of the tab, in a list whose
+ * only reader shows the most recent losses. Oldest are dropped first.
+ */
+const MAX_INTERRUPTIONS = 50;
+
 const REASON_TEXT: Record<InterruptionReason, string> = {
-  'daemon-restarted': 'the session daemon restarted'
+  'daemon-restarted': 'the session daemon restarted',
+  'daemon-stopped': 'the session daemon was stopped',
+  'held-elsewhere': 'another window holds it',
+  unverified: 'the connection dropped and it could not be verified'
 };
 
 /**
@@ -35,19 +134,46 @@ const REASON_TEXT: Record<InterruptionReason, string> = {
  * meaningless to the reader — the pane markers say which ones.
  */
 export function describeInterruption(i: Interruption): string {
+  // A daemon notice counts no sessions — it does not know which ones it took, and the honest
+  // statement is about the host, not a number. It also says plainly that retrying is pointless,
+  // because the generic "could not be reattached" wording reads as "try again", which is exactly
+  // the wrong instruction for a daemon somebody deliberately stopped.
+  if (i.reason === 'daemon-stopped') {
+    const host = i.what ?? i.sessionManagerId;
+    const why = i.detail ? ` (${i.detail})` : '';
+    return `The session daemon on ${host} was stopped${why}. Its sessions are gone — reconnecting will not bring them back.`;
+  }
   const n = i.sessionIds.length;
-  return `${n} ${n === 1 ? 'session' : 'sessions'} could not be reattached because ${REASON_TEXT[i.reason]}.`;
+  const noun = i.what ?? (n === 1 ? 'session' : 'sessions');
+  // "unverified" is deliberately phrased as an unknown, not a loss: saying it "could not be
+  // reattached" would report a session that is probably still running on the daemon as dead,
+  // which is the same mistake as routing it to pty:exited.
+  if (i.reason === 'unverified') {
+    return `${n} ${noun} may still be running, but ${REASON_TEXT[i.reason]}.`;
+  }
+  return `${n} ${noun} could not be reattached because ${REASON_TEXT[i.reason]}.`;
 }
 
 /** The marker written into an affected pane. */
-export function describeLostSession(reason: InterruptionReason): string {
-  return `session lost: ${REASON_TEXT[reason]}`;
+export function describeLostSession(reason: InterruptionReason, detail?: string): string {
+  const suffix = detail ? ` (${detail})` : '';
+  if (reason === 'held-elsewhere') return `session held elsewhere: ${REASON_TEXT[reason]}${suffix}`;
+  if (reason === 'unverified') return `session unverified: ${REASON_TEXT[reason]}${suffix}`;
+  return `session lost: ${REASON_TEXT[reason]}${suffix}`;
 }
 
 function createInterruptionStore() {
   let interruptions = $state<Interruption[]>([]);
   /** Session ids currently marked lost, so a pane can ask about itself in O(1). */
   let lostSessions = $state<Map<string, InterruptionReason>>(new Map());
+
+  /** Appends within the bound. Shared by every reporter so the cap has one implementation. */
+  function append(entry: Interruption) {
+    const appended = [...interruptions, entry];
+    interruptions = appended.length > MAX_INTERRUPTIONS
+      ? appended.slice(appended.length - MAX_INTERRUPTIONS)
+      : appended;
+  }
 
   return {
     get interruptions() {
@@ -60,10 +186,39 @@ function createInterruptionStore() {
     },
 
     /**
+     * The reason a process's pane is interrupted, for its dock card — the most actionable one
+     * when several apply. Only sessions still marked lost count: a dismissed or retried session
+     * no longer holds the card. Undefined when nothing under this process is interrupted.
+     */
+    forOwner(ownerProcessId: string): InterruptionReason | undefined {
+      let found: InterruptionReason | undefined;
+      for (const i of interruptions) {
+        if (i.ownerProcessId !== ownerProcessId) continue;
+        if (!i.sessionIds.some((id) => lostSessions.get(id) === i.reason)) continue;
+        // held-elsewhere and unverified offer an act (take over, retry); a restart offers only
+        // dismiss. When both apply, the one the user can do something about wins.
+        if (i.reason !== 'daemon-restarted') return i.reason;
+        found = i.reason;
+      }
+      return found;
+    },
+
+    /**
      * Records an interruption. A report with no sessions is dropped: an interruption nobody
      * noticed is not worth a banner, and an empty one would still render "0 sessions".
      */
-    report(input: { sessionManagerId: string; sessionIds: string[]; reason: InterruptionReason }) {
+    report(input: {
+      sessionManagerId: string;
+      sessionIds: string[];
+      reason: InterruptionReason;
+      what?: string;
+      holderClientId?: string;
+      detail?: string;
+      retry?: () => void;
+      retire?: (sessionId: string) => void;
+      ownerProcessId?: string;
+      restart?: (sessionId: string) => void;
+    }) {
       if (input.sessionIds.length === 0) return;
 
       const entry: Interruption = {
@@ -71,13 +226,20 @@ function createInterruptionStore() {
         sessionManagerId: input.sessionManagerId,
         sessionIds: [...input.sessionIds],
         reason: input.reason,
+        what: input.what,
+        holderClientId: input.holderClientId,
+        detail: input.detail,
+        retry: input.retry,
+        retire: input.retire,
+        ownerProcessId: input.ownerProcessId,
+        restart: input.restart,
         at: new Date()
       };
 
       const nextLost = new Map(lostSessions);
       for (const id of entry.sessionIds) nextLost.set(id, entry.reason);
 
-      interruptions = [...interruptions, entry];
+      append(entry);
       lostSessions = nextLost;
 
       // The banner rides the app's existing notification surface rather than a parallel one, so
@@ -94,9 +256,94 @@ function createInterruptionStore() {
       );
     },
 
+    /**
+     * The daemon on one host answered `server.shutdown` and is tearing down — somebody stopped it
+     * on purpose. Recorded as an interruption like any other so it lands on the same surfaces,
+     * but as a DAEMON notice: it names no sessions, marks none lost, and retires nothing.
+     *
+     * Three things it deliberately does not do. It does not delete layout state — AGENTS.md is
+     * explicit that a failed reattach must never delete state, and a deliberate stop is still
+     * "these sessions are gone", not "forget this desktop". It does not overwrite a casualty
+     * report: whatever restore found missing is a separate, per-session record with its own
+     * markers, and this notice sits alongside it. And it does not repeat: a daemon broadcasts
+     * once, but the GUI may hear it on more than one bridge to the same host, and a second
+     * banner for a death the user has already been told about is noise.
+     */
+    noticeDaemonStopped(input: {
+      sessionManagerId: string;
+      /** The daemon's own words for why (`--stop-local`, `install`, …), when it gave any. */
+      detail?: string;
+      daemonInstanceId?: string;
+      /** A human name for the host, when the caller has one. Falls back to the id. */
+      what?: string;
+    }) {
+      // Attribution is the point of the message: a GUI attached to two hosts has to say WHICH
+      // daemon stopped. An unattributable notice is dropped rather than shown against nothing —
+      // and an empty id would compare equal to another empty one, which is the null-match trap
+      // (.claude/rules/correlation-ids.md).
+      if (!input.sessionManagerId) return;
+
+      const already = interruptions.some(
+        (i) => i.reason === 'daemon-stopped'
+          && i.sessionManagerId === input.sessionManagerId
+          && i.daemonInstanceId === input.daemonInstanceId
+      );
+      if (already) return;
+
+      const entry: Interruption = {
+        id: crypto.randomUUID(),
+        sessionManagerId: input.sessionManagerId,
+        sessionIds: [],
+        reason: 'daemon-stopped',
+        what: input.what,
+        detail: input.detail,
+        daemonInstanceId: input.daemonInstanceId,
+        at: new Date()
+      };
+      append(entry);
+
+      // Its own groupKey: collapsing it into the casualty toast would replace "somebody stopped
+      // this daemon" with "N sessions could not be reattached", which is the symptom, not the
+      // cause — and the cause is the only half the user can act on.
+      notificationStore.showToast(
+        'Session daemon stopped',
+        describeInterruption(entry),
+        'warning',
+        { demand: 'Decide', groupKey: 'sessions:daemon-stopped' }
+      );
+    },
+
+    /** The interruption that claimed this session, for a pane marker's actions. */
+    entryFor(sessionId: string): Interruption | undefined {
+      return interruptions.find((i) => i.sessionIds.includes(sessionId));
+    },
+
     /** Dismisses one banner. The pane markers stay: the panes are still dead. */
     dismiss(id: string) {
       interruptions = interruptions.filter((i) => i.id !== id);
+    },
+
+    /**
+     * The user acknowledged ONE session: drop its marker, and retire whatever record produced it
+     * so a reload does not report the same loss again. An interruption left holding no sessions
+     * goes with it — its banner would say "0 sessions".
+     */
+    dismissSession(sessionId: string) {
+      const entry = interruptions.find((i) => i.sessionIds.includes(sessionId));
+      entry?.retire?.(sessionId);
+      interruptions = interruptions
+        .map((i) => (i.sessionIds.includes(sessionId)
+          ? { ...i, sessionIds: i.sessionIds.filter((s) => s !== sessionId) }
+          : i))
+        // A daemon notice never held sessions, so the "emptied out" sweep is not about it.
+        // Without this guard, acknowledging any unrelated pane silently deleted the only
+        // statement of WHY everything died.
+        .filter((i) => i.sessionIds.length > 0 || DAEMON_NOTICE_REASONS.has(i.reason));
+      if (lostSessions.has(sessionId)) {
+        const next = new Map(lostSessions);
+        next.delete(sessionId);
+        lostSessions = next;
+      }
     },
 
     /**
@@ -119,3 +366,47 @@ function createInterruptionStore() {
 }
 
 export const interruptions = createInterruptionStore();
+
+/**
+ * `sm:daemon-stopped` — the GUI's relay of the daemon's `server.shuttingDown` broadcast
+ * (SmHandler's notification map). Consumed here rather than by a reporter because there is no
+ * session, no pane and no request behind it: it is a statement about a host, and this store is
+ * where statements about lost live state already live.
+ *
+ * The id: `BridgeNotificationRouter` injects the bridge's session-manager id as `sessionId`
+ * (`CorrelationTuple`), which is the field-name confusion `RequestIds.RoutingSessionId` exists
+ * for on the backend — so read `sessionManagerId` first and fall back to `sessionId`, and treat
+ * a payload with neither as unattributable rather than matching it against nothing.
+ *
+ * Subscribed at module load, never torn down: the store is a singleton for the life of the tab,
+ * and a daemon can stop at any moment, including while no desktop is mounted.
+ */
+try {
+  on<{
+    sessionManagerId?: string;
+    sessionId?: string;
+    reason?: string;
+    instanceId?: string;
+    pid?: number;
+  }>('sm:daemon-stopped', (payload) => {
+    const sessionManagerId = payload?.sessionManagerId || payload?.sessionId;
+    if (!sessionManagerId) return;
+    interruptions.noticeDaemonStopped({
+      sessionManagerId,
+      detail: typeof payload?.reason === 'string' ? payload.reason : undefined,
+      daemonInstanceId: typeof payload?.instanceId === 'string' ? payload.instanceId : undefined
+    });
+    // Mutating $state from a WebSocket callback: outside Svelte's event handling nothing flushes
+    // on its own, and the banner would appear only on the user's next click
+    // (.claude/rules/flush-sync.md). Flushed AFTER the mutation rather than wrapping it: under
+    // the SSR resolution vitest uses, `flushSync(fn)` never calls fn, so wrapping the mutation
+    // makes the notice unobservable in every unit test while working fine in the browser.
+    flushSync();
+  });
+} catch (err) {
+  // No message bus in this context (a unit test that stubs the module, SSR). The store still
+  // works for every direct reporter; only the daemon notice is unavailable. Logged rather than
+  // swallowed: silence here reads exactly like a daemon that never announced its stop.
+  // eslint-disable-next-line no-console
+  console.warn('[interruptions] could not subscribe to sm:daemon-stopped', err);
+}

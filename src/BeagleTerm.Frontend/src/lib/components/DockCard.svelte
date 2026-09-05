@@ -12,6 +12,7 @@
    */
   import type { DesktopProcess } from '$lib/types/desktop';
   import { resolveActivityState, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
   import StateRing from './StateRing.svelte';
 
   interface Props {
@@ -47,15 +48,35 @@
    * — but never `stalled`. Reporting a stall we cannot actually measure would be worse than
    * not reporting one, since `stalled` is precisely the state a user acts on.
    */
+  /**
+   * An interruption under this process — a pane whose session the daemon restart took, or that
+   * another window holds. The card is the one place a docked (hidden) process is visible, so a
+   * loss that only rendered in the pane was invisible for exactly the processes in the dock.
+   */
+  const interrupted = $derived(interruptions.forOwner(process.id));
+
   const state = $derived(
-    resolveActivityState({
-      connected: process.state !== 'exited',
-      busy: executing,
-      blockedOnUser: false,
-      lastActivityAt: Date.now(),
-      now: Date.now()
-    })
+    interrupted === 'daemon-restarted'
+      // The pane's session is gone; the only act is to dismiss it. Disconnected, like a dead
+      // transport, because that is what it is from the user's side.
+      ? 'disconnected'
+      : interrupted
+        // held-elsewhere / unverified: the pane offers Take over / Retry — a decision is waiting.
+        ? 'needs-input'
+        : resolveActivityState({
+            connected: process.state !== 'exited',
+            busy: executing,
+            blockedOnUser: false,
+            lastActivityAt: Date.now(),
+            now: Date.now()
+          })
   );
+
+  const INTERRUPTION_LABEL: Record<string, string> = {
+    'daemon-restarted': 'session lost',
+    'held-elsewhere': 'held elsewhere',
+    unverified: 'unverified'
+  };
 
   const sourceKind = $derived(process.source?.kind ?? 'local');
 
@@ -70,6 +91,7 @@
   const title = $derived(
     `${process.name}${process.command ? ` — ${process.command}` : ''}` +
       `\n${ACTIVITY_STATE_LABEL[state]}` +
+      (interrupted ? ` — ${INTERRUPTION_LABEL[interrupted] ?? interrupted}` : '') +
       (process.state === 'exited' && process.exitCode !== undefined
         ? ` (exit ${process.exitCode})`
         : '')
@@ -82,6 +104,8 @@
   class:collapsed
   class:has-error={hasError}
   class:exited={process.state === 'exited'}
+  class:interrupted={!!interrupted}
+  data-interrupted={interrupted ?? null}
   role="button"
   tabindex="0"
   {title}
@@ -102,7 +126,9 @@
   {#if !collapsed}
     <span class="dock-body">
       <span class="dock-name">{process.name}</span>
-      {#if process.state === 'exited'}
+      {#if interrupted}
+        <span class="dock-detail interrupted">{INTERRUPTION_LABEL[interrupted] ?? interrupted}</span>
+      {:else if process.state === 'exited'}
         <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
       {:else if process.source?.cwd}
         <span class="dock-detail">{process.source.cwd}</span>
@@ -154,6 +180,15 @@
 
   .dock-card.exited {
     opacity: 0.65;
+  }
+
+  .dock-card.interrupted {
+    border-left: 2px dashed var(--fg-muted, currentColor);
+  }
+
+  .dock-detail.interrupted {
+    opacity: 0.9;
+    color: var(--accent-yellow, inherit);
   }
 
   .dock-card.collapsed {

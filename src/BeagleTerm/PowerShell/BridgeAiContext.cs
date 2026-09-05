@@ -77,7 +77,7 @@ internal sealed class BridgeAiContext
 
     public async Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
-        string? initialPrompt, CancellationToken ct = default)
+        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("copilot.create", new
@@ -86,7 +86,8 @@ internal sealed class BridgeAiContext
             correlationId,
             model,
             systemPrompt,
-            initialPrompt
+            initialPrompt,
+            resumeSessionId
         }, ct);
 
         if (response.IsError)
@@ -193,7 +194,7 @@ internal sealed class BridgeAiContext
 
     public async Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? resumeAgentSessionId = null)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.create", new
@@ -202,12 +203,16 @@ internal sealed class BridgeAiContext
             correlationId,
             command,
             cwd,
-            initialPrompt
+            initialPrompt,
+            resumeAgentSessionId
         }, ct);
 
+        // The daemon's error text is already allowlisted (RpcErrorScrub, or an
+        // AcpUserFacingException composed there), so it is carried as user-facing rather than
+        // re-wrapped in a type the GUI's sanitizer would replace with a generic sentence — which
+        // is how "run `opencode auth login`" became "The request failed on the backend".
         if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote acp.create failed: {response.Error!.Message} (code {response.Error.Code})");
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     /// <summary>
@@ -220,8 +225,7 @@ internal sealed class BridgeAiContext
         var response = await bridge.SendRequestAsync("acp.list", new { }, ct);
 
         if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote acp.list failed: {response.Error!.Message} (code {response.Error.Code})");
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
 
         return response.Result;
     }
@@ -238,8 +242,7 @@ internal sealed class BridgeAiContext
         var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId }, ct);
 
         if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote acp.attach failed: {response.Error!.Message} (code {response.Error.Code})");
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     public async Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)
@@ -248,33 +251,40 @@ internal sealed class BridgeAiContext
         var response = await bridge.SendRequestAsync("acp.input", new { sessionId, content }, ct);
 
         if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote acp.input failed: {response.Error!.Message} (code {response.Error.Code})");
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     public async Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)
     {
         var bridge = await _getBridge(ct);
-        await bridge.SendRequestAsync("acp.close", new { sessionId }, ct);
+        var response = await bridge.SendRequestAsync("acp.close", new { sessionId }, ct);
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     public async Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default)
     {
         var bridge = await _getBridge(ct);
-        await bridge.SendRequestAsync("acp.abort", new { sessionId }, ct);
+        var response = await bridge.SendRequestAsync("acp.abort", new { sessionId }, ct);
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     public async Task RespondAcpPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled, CancellationToken ct = default)
     {
         var bridge = await _getBridge(ct);
-        await bridge.SendRequestAsync("acp.permissionResponse", new
+        var response = await bridge.SendRequestAsync("acp.permissionResponse", new
         {
             sessionId,
             requestId,
             optionId,
             cancelled
         }, ct);
+        // A refusal (foreign owner) or "nothing to answer" (stale request id) must reach the
+        // chat, which has already dismissed its dialog on the assumption the click landed.
+        if (response.IsError)
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 
     public async Task SetAcpConfigOptionAsync(
@@ -289,7 +299,6 @@ internal sealed class BridgeAiContext
         }, ct);
 
         if (response.IsError)
-            throw new InvalidOperationException(
-                $"Remote acp.setConfigOption failed: {response.Error!.Message} (code {response.Error.Code})");
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
     }
 }

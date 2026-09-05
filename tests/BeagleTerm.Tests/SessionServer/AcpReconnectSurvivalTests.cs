@@ -169,10 +169,21 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         await first.DisposeAsync();
 
         var second = await ConnectAsync();
-        var listed = await RequestAsync(second, "acp.list");
 
-        var sessions = listed.GetProperty("result").GetProperty("sessions").EnumerateArray().ToList();
-        var session = Assert.Single(sessions, s => s.GetProperty("sessionId").GetString() == "survive-1");
+        // The daemon learns of the disconnect when its read loop sees EOF, which is not
+        // synchronous with the client's dispose; the second client's list can land first. Poll
+        // for the detach rather than assert the race — what is pinned is that it HAPPENS, and
+        // that the agent is still there when it does.
+        JsonElement session = default;
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            var listed = await RequestAsync(second, "acp.list");
+            var sessions = listed.GetProperty("result").GetProperty("sessions").EnumerateArray().ToList();
+            session = Assert.Single(sessions, s => s.GetProperty("sessionId").GetString() == "survive-1");
+            if (!session.GetProperty("attached").GetBoolean() || DateTime.UtcNow > deadline) break;
+            await Task.Delay(50);
+        }
         Assert.False(session.GetProperty("attached").GetBoolean(), "it must be detached, not owned by a dead client");
         Assert.False(session.GetProperty("exited").GetBoolean(), "the agent must still be running");
     }
@@ -266,7 +277,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     public async Task AttachingASessionThatDoesNotExist_ReportsNotFound()
     {
         var conn = await ConnectAsync();
-        await using var _ = conn;
+        await using var connLifetime = conn;
 
         var response = await RequestAsync(conn, "acp.attach", new { sessionId = "never-existed" });
 
@@ -280,7 +291,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     public async Task AttachingWithoutASessionId_ReportsInvalidParams()
     {
         var conn = await ConnectAsync();
-        await using var _ = conn;
+        await using var connLifetime = conn;
 
         var response = await RequestAsync(conn, "acp.attach", new { });
 
@@ -294,10 +305,254 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     public async Task ListingWithNoSessions_AnswersWithAnEmptyList()
     {
         var conn = await ConnectAsync();
-        await using var _ = conn;
+        await using var connLifetime = conn;
 
         var response = await RequestAsync(conn, "acp.list");
 
         Assert.Empty(response.GetProperty("result").GetProperty("sessions").EnumerateArray());
+    }
+
+    // --- A turn must never hold the request chain ---------------------------------------------
+    // Every acp.* request for a session is dispatched on one serial chain. acp.input used to
+    // await the whole turn before replying, and a turn blocks for as long as a permission prompt
+    // goes unanswered — so the permission reply, the abort and the close all queued behind the
+    // very turn they were needed to unblock. The first turn (from acp.create) was fired without
+    // awaiting, which is why this only ever bit the SECOND prompt and looked intermittent.
+
+    private static string PermissionRequestId(IEnumerable<JsonElement> stream)
+    {
+        var req = stream.First(e => e.TryGetProperty("method", out var m) && m.GetString() == "acp.permissionRequest");
+        var raw = req.GetProperty("params").GetProperty("request").GetString()!;
+        return JsonDocument.Parse(raw).RootElement.GetProperty("requestId").GetString()!;
+    }
+
+    private static List<string> Deltas(IEnumerable<JsonElement> stream) => stream
+        .Where(e => e.TryGetProperty("method", out var m) && m.GetString() == "acp.delta")
+        .Select(e => e.GetProperty("params").GetProperty("content").GetString() ?? "")
+        .ToList();
+
+    [SkippableFact]
+    public async Task APermissionAskedByASecondTurn_CanBeAnsweredWhileThatTurnIsRunning()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "perm-1", correlationId = "corr-1", command, cwd = AppContext.BaseDirectory,
+        });
+
+        // The request that carries the prompt is answered when the agent ACCEPTS it, not when
+        // the turn ends — the turn is about to block on us.
+        var accepted = await RequestAsync(conn, "acp.input", new { sessionId = "perm-1", content = "/permission" });
+        Assert.False(accepted.TryGetProperty("error", out _), "input must be accepted, not awaited to the end");
+
+        var requestId = PermissionRequestId(await ReadUntilAsync(conn, "acp.permissionRequest"));
+
+        // This is the request that used to queue behind acp.input forever.
+        var answered = await RequestAsync(conn, "acp.permissionResponse",
+            new { sessionId = "perm-1", requestId, optionId = "allow" });
+        Assert.False(answered.TryGetProperty("error", out _), "the answer must be delivered");
+
+        var stream = await ReadUntilAsync(conn, "acp.idle");
+        // The mock reports the reply's outcome ("ok" for any non-error reply) — see mock-acp.js.
+        Assert.Contains(Deltas(stream), d => d.Contains("PERMISSION: ok", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task AbortWhileATurnIsBlockedOnAPermission_EndsTheTurn()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "abort-1", correlationId = "corr-1", command, cwd = AppContext.BaseDirectory,
+        });
+        await RequestAsync(conn, "acp.input", new { sessionId = "abort-1", content = "/permission" });
+        await ReadUntilAsync(conn, "acp.permissionRequest");
+
+        var aborted = await RequestAsync(conn, "acp.abort", new { sessionId = "abort-1" });
+        Assert.False(aborted.TryGetProperty("error", out _));
+
+        // The released permission lets the mock finish its turn; idle proves the chain moved.
+        await ReadUntilAsync(conn, "acp.idle");
+    }
+
+    [SkippableFact]
+    public async Task ASecondPromptWhileOneIsRunning_IsRefusedWithoutDisturbingTheFirst()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "busy-1", correlationId = "corr-1", command, cwd = AppContext.BaseDirectory,
+        });
+        await RequestAsync(conn, "acp.input", new { sessionId = "busy-1", content = "/permission" });
+        var requestId = PermissionRequestId(await ReadUntilAsync(conn, "acp.permissionRequest"));
+
+        var refused = await RequestAsync(conn, "acp.input", new { sessionId = "busy-1", content = "second" });
+        Assert.True(refused.TryGetProperty("error", out var error), "ACP allows one prompt per session");
+        Assert.Contains("still answering", error.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+
+        await RequestAsync(conn, "acp.permissionResponse", new { sessionId = "busy-1", requestId, optionId = "allow" });
+        var stream = await ReadUntilAsync(conn, "acp.idle");
+        Assert.DoesNotContain(Deltas(stream), d => d.Contains("Echo: second", StringComparison.Ordinal));
+
+        // And the session is free again once the first turn ended.
+        var next = await RequestAsync(conn, "acp.input", new { sessionId = "busy-1", content = "third" });
+        Assert.False(next.TryGetProperty("error", out _));
+    }
+
+    [SkippableFact]
+    public async Task AnsweringAPermissionThatIsNoLongerWaiting_IsAnError()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "stale-1", correlationId = "corr-1", command, cwd = AppContext.BaseDirectory,
+        });
+        await RequestAsync(conn, "acp.input", new { sessionId = "stale-1", content = "/permission" });
+        var requestId = PermissionRequestId(await ReadUntilAsync(conn, "acp.permissionRequest"));
+        await RequestAsync(conn, "acp.permissionResponse", new { sessionId = "stale-1", requestId, optionId = "allow" });
+        await ReadUntilAsync(conn, "acp.idle");
+
+        // A second click on a prompt already answered: the chat has dismissed its dialog, and
+        // "ok" would tell it something happened when nothing did.
+        var again = await RequestAsync(conn, "acp.permissionResponse", new { sessionId = "stale-1", requestId, optionId = "allow" });
+        Assert.True(again.TryGetProperty("error", out var error));
+        Assert.Contains("no longer waiting", error.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    // --- Reattach restates what is live ---------------------------------------------------------
+    // The replay is history: a permission request in it was answered long ago, an idle in it
+    // ended a turn that may since have restarted. acp.attached, after the replay, is the one
+    // statement of the present — whether a turn is running, and which prompts still wait.
+
+    [SkippableFact]
+    public async Task ReattachingMidTurn_RestatesTheOpenPermissionAndTheRunningTurn()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var first = await ConnectAsync();
+        await RequestAsync(first, "acp.create", new
+        {
+            sessionId = "live-1", correlationId = "corr-1", command, cwd = AppContext.BaseDirectory,
+        });
+        await RequestAsync(first, "acp.input", new { sessionId = "live-1", content = "/permission" });
+        var requestId = PermissionRequestId(await ReadUntilAsync(first, "acp.permissionRequest"));
+        await first.DisposeAsync();
+
+        var second = await ConnectAsync();
+        await using var secondLifetime = second;
+        await RequestAsync(second, "acp.attach", new { sessionId = "live-1", correlationId = "corr-2" });
+        var stream = await ReadUntilAsync(second, "acp.attached");
+
+        var attached = stream.Last(e => e.GetProperty("method").GetString() == "acp.attached").GetProperty("params");
+        Assert.Equal("corr-2", attached.GetProperty("correlationId").GetString());
+        Assert.True(attached.GetProperty("busy").GetBoolean(), "the turn is still blocked on the prompt");
+        Assert.Contains(requestId, attached.GetProperty("pendingPermissionIds").EnumerateArray().Select(e => e.GetString()));
+
+        // The replayed request precedes it — history first, then the present.
+        var order = stream.Select(e => e.GetProperty("method").GetString()).ToList();
+        Assert.True(order.IndexOf("acp.permissionRequest") < order.IndexOf("acp.attached"));
+
+        // And the new owner can answer it.
+        var answered = await RequestAsync(second, "acp.permissionResponse", new { sessionId = "live-1", requestId, optionId = "allow" });
+        Assert.False(answered.TryGetProperty("error", out _));
+        await ReadUntilAsync(second, "acp.idle");
+    }
+
+    [SkippableFact]
+    public async Task ReattachingAnIdleSession_ReportsNothingPending()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var first = await ConnectAsync();
+        await RequestAsync(first, "acp.create", new
+        {
+            sessionId = "idle-1", correlationId = "corr-1", command, cwd = AppContext.BaseDirectory,
+        });
+        await RequestAsync(first, "acp.input", new { sessionId = "idle-1", content = "/permission" });
+        var requestId = PermissionRequestId(await ReadUntilAsync(first, "acp.permissionRequest"));
+        await RequestAsync(first, "acp.permissionResponse", new { sessionId = "idle-1", requestId, optionId = "allow" });
+        await ReadUntilAsync(first, "acp.idle");
+        await first.DisposeAsync();
+
+        var second = await ConnectAsync();
+        await using var secondLifetime = second;
+        await RequestAsync(second, "acp.attach", new { sessionId = "idle-1", correlationId = "corr-2" });
+        var stream = await ReadUntilAsync(second, "acp.attached");
+
+        // The answered prompt is replayed (it is history) but not restated as live.
+        Assert.Contains(stream, e => e.GetProperty("method").GetString() == "acp.permissionRequest");
+        var attached = stream.Last(e => e.GetProperty("method").GetString() == "acp.attached").GetProperty("params");
+        Assert.False(attached.GetProperty("busy").GetBoolean());
+        Assert.Empty(attached.GetProperty("pendingPermissionIds").EnumerateArray());
+    }
+
+    [SkippableFact]
+    public async Task AnAgentThatDiesDuringItsHandshake_ReportsAUserFacingError()
+    {
+        // `node -e "process.exit(3)"` exits before answering initialize — the shape of a CLI
+        // that is installed but broken. The error names nothing about the host.
+        Skip.If(MockAcpCommand() is null, "Node is unavailable");
+
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        var created = await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "dead-1", correlationId = "corr-1",
+            command = "node -e process.exit(3)", cwd = AppContext.BaseDirectory,
+        });
+
+        Assert.True(created.TryGetProperty("error", out _), "the handshake must fail rather than hang");
+        var listed = await RequestAsync(conn, "acp.list");
+        Assert.DoesNotContain(listed.GetProperty("result").GetProperty("sessions").EnumerateArray(),
+            s => s.GetProperty("sessionId").GetString() == "dead-1");
+    }
+
+    [SkippableFact]
+    public async Task ACommandThatDoesNotExist_IsNamedInTheError()
+    {
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        var created = await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "missing-1", correlationId = "corr-1",
+            command = "no-such-acp-agent-xyz", cwd = AppContext.BaseDirectory,
+        });
+
+        Assert.True(created.TryGetProperty("error", out var error));
+        // The command is the user's own text: naming it is the entire message.
+        Assert.Contains("no-such-acp-agent-xyz", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AWorkingDirectoryThatDoesNotExist_IsNamedInTheError()
+    {
+        var conn = await ConnectAsync();
+        await using var connLifetime = conn;
+        var missing = Path.Combine(AppContext.BaseDirectory, "no-such-dir-" + Guid.NewGuid().ToString("N"));
+        var created = await RequestAsync(conn, "acp.create", new
+        {
+            sessionId = "nodir-1", correlationId = "corr-1", command = "node", cwd = missing,
+        });
+
+        Assert.True(created.TryGetProperty("error", out var error));
+        Assert.Contains("does not exist", error.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 }

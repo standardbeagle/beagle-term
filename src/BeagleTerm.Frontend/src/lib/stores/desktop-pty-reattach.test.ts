@@ -26,6 +26,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn(() => () => {}),
   getConnectionStatus: vi.fn(() => 'connected')
 }));
@@ -41,6 +42,9 @@ const mockCreateSessionManager = vi.fn((..._args: any[]) =>
 );
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
+    // Scoped connect-progress text (see session-manager.svelte.ts): the desktop facade reads it
+    // per session rather than as one global string, so the mock must answer per session too.
+    connectingMessageFor: () => null,
     get sessionManagers() { return new Map(); },
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
@@ -126,7 +130,7 @@ describe('inline PTY reattach on restore', () => {
     await Promise.resolve();
 
     const listCalls = sent('sm:list-processes');
-    expect(listCalls).toContainEqual({ sessionManagerId: 'sm-wsl' });
+    expect(listCalls.map((p) => p.sessionManagerId)).toContain('sm-wsl');
   });
 
   it('reattaches a survivor into the owning desktop process', async () => {
@@ -285,5 +289,260 @@ describe('inline PTY reattach on restore', () => {
     await Promise.resolve();
 
     expect(sent('sm:list-processes')).toHaveLength(0);
+  });
+
+  /**
+   * After a daemon restart the transcript that most needs its history — the daemon persisted it
+   * for exactly this — is the one whose pane already holds a tombstone by the time `sm:history`
+   * answers. The fill treats tombstones as restore's own, not the user's: history lands ahead of
+   * them, marked recovered, and the loss stays visible after it.
+   */
+  it('fills the history ahead of a restart tombstone instead of refusing the non-empty transcript', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-top', command: 'top', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The list answers first: p-top is gone, and the daemon that answers is a different one.
+    emit('sm:processes', { sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [] });
+    const afterList = desktopStore.executionsForDesktop('d1');
+    expect(afterList.map((e) => e.lostSessionId)).toEqual(['p-top']);
+    expect(interruptions.entryFor('p-top')?.ownerProcessId).toBe('proc-ps');
+
+    emit('sm:history', {
+      sessionManagerId: 'sm-wsl',
+      entries: [
+        { id: 'h1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: 'Get-Date', executionId: 'x1' },
+        { id: 'h2', seq: 2, timestamp: '2026-09-05T00:00:01Z', kind: 'complete', data: 0, executionId: 'x1' }
+      ],
+      recovered: { throughSeq: 2, previousDaemonInstanceId: 'daemon-A' }
+    });
+
+    const executions = desktopStore.executionsForDesktop('d1');
+    expect(executions.map((e) => [e.command, e.recovered ?? false, e.lostSessionId ?? null])).toEqual([
+      ['Get-Date', true, null],
+      ['top', false, 'p-top']
+    ]);
+  });
+
+  it('offers a restart that spawns the lost command again in the same pane', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-top', command: '/x htop -d 5', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', { sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [] });
+
+    interruptions.entryFor('p-top')?.restart?.('p-top');
+
+    // A fresh block, bound to nothing yet (no attachSessionId — it spawns), carrying the command
+    // and its arguments on the pane's own host. The tombstone is still there; the marker's own
+    // dismiss removes it.
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.command).toBe('/x htop -d 5');
+    expect(spawned?.outputs[0]).toMatchObject({
+      type: 'pty', command: 'htop', args: ['-d', '5'], sessionManagerId: 'sm-wsl'
+    });
+    expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+  });
+
+  it('still refuses to overwrite a transcript the user has already typed into', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    restoreWslDesktopWithPtys([{ sessionId: 'p-top', command: 'top', ownerProcessId: 'proc-ps' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl',
+      processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }]
+    });
+    const before = desktopStore.executionsForDesktop('d1').map((e) => e.id);
+    expect(before).toHaveLength(1);
+
+    emit('sm:history', {
+      sessionManagerId: 'sm-wsl',
+      entries: [
+        { id: 'h1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: 'Get-Date', executionId: 'x1' }
+      ]
+    });
+
+    expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toEqual(before);
+  });
+});
+
+/**
+ * Detaching keeps everything the page holds for a desktop — its process state, its session
+ * managers, its inline PTY blocks — because closing a tab is a detach, not a shutdown. The
+ * reattach reply then arrives in a page that still has all of it, and re-running the cold restore
+ * bootstrap on top connected a SECOND session manager under the same key and appended a second
+ * block for every recorded terminal, which promptly took the first one over: detach a desktop
+ * running `top`, click Reattach, get two blocks and one dead terminal.
+ */
+describe('detaching and reattaching in the same page', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockAdoptProcess.mockClear();
+    mockGetSessionManager.mockReset();
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    mockCreateSessionManager.mockClear();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-wsl' });
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+  });
+
+  /** Restores d1 with one live inline PTY block, then detaches it. Returns the reattach reply. */
+  async function detachWithLivePty() {
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-top', command: 'top', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl',
+      processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }]
+    });
+    emit('sm:history', { sessionManagerId: 'sm-wsl', entries: [] });
+
+    // The blocks as they stood while d1 was still a tab: executionsForDesktop reads the tab set,
+    // so once detached there is nothing to ask — which is the point. The state is kept, not shown.
+    const blocks = desktopStore.executionsForDesktop('d1')
+      .filter((e) => e.command === 'top')
+      .map((e) => e.id);
+
+    // A second desktop, so detaching d1 is allowed to leave a tab behind.
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+    return blocks;
+  }
+
+  /** The backend's answer to `desktop:reattach` — the same desktop, still with its attachment. */
+  function reattachedPayload(correlationId: unknown) {
+    return {
+      id: 'd1',
+      correlationId,
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: 'proc-ps',
+        processes: [{
+          id: 'proc-ps', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu-24.04'
+        }],
+        attachments: [{
+          id: 'p-top', kind: 'pty', command: 'top',
+          ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A'
+        }]
+      }]
+    };
+  }
+
+  it('rebinds to the sessions it kept instead of connecting a second manager', async () => {
+    await detachWithLivePty();
+
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', reattachedPayload(req.correlationId));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(desktopStore.desktops.map((d) => d.id)).toContain('d1');
+    // The manager for proc-ps is still connected; connecting again would give the tab a second
+    // runspace and orphan the first.
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+    // And nothing was re-verified: the terminal never went away, so there is nothing to prove.
+    expect(sent('sm:list-processes')).toHaveLength(0);
+    expect(sent('createSession')).toHaveLength(0);
+    expect(sent('workspace:openTab')).toHaveLength(0);
+  });
+
+  it('brings the desktop back with exactly one block per terminal', async () => {
+    const before = await detachWithLivePty();
+    expect(before).toHaveLength(1);
+
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', reattachedPayload(req.correlationId));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const after = desktopStore.executionsForDesktop('d1').filter((e) => e.command === 'top');
+    expect(after.map((e) => e.id)).toEqual(before);
+  });
+
+  it('re-points the process at the session it never let go of', async () => {
+    await detachWithLivePty();
+
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', reattachedPayload(req.correlationId));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const proc = desktopStore.desktops.find((d) => d.id === 'd1')?.processes[0];
+    expect(proc).toMatchObject({ id: 'proc-ps', state: 'running', sessionManagerId: 'sm-wsl' });
+  });
+
+  it('makes the reattached desktop active on the backend too', async () => {
+    await detachWithLivePty();
+
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', reattachedPayload(req.correlationId));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Without this the backend's active flag still names the other tab, so the next reload
+    // lands somewhere the user did not leave off.
+    expect(sent('desktop:setActive')).toContainEqual({ id: 'd1' });
+  });
+
+  /**
+   * The warm path only applies to a page that still holds the desktop. A window that never had
+   * it — a second window, or this one after a reload — must run the full cold bootstrap.
+   */
+  it('cold-starts a desktop this page never detached', async () => {
+    // d-elsewhere arrives already detached — another window left it that way — so this page
+    // holds nothing for it.
+    emit('desktop:restored', {
+      desktops: [
+        {
+          id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+          foregroundProcessId: null, processes: [], attachments: []
+        },
+        {
+          id: 'd-elsewhere', name: 'Elsewhere', sortOrder: 1, isActive: false,
+          detachedAt: new Date().toISOString(), foregroundProcessId: null, processes: [], attachments: []
+        }
+      ]
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+
+    desktopStore.reattachDesktop('d-elsewhere');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', {
+      id: 'd-elsewhere',
+      correlationId: req.correlationId,
+      desktops: [{
+        id: 'd-elsewhere', name: 'Elsewhere', sortOrder: 1, isActive: true,
+        foregroundProcessId: 'proc-far',
+        processes: [{
+          id: 'proc-far', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu-24.04'
+        }],
+        attachments: []
+      }]
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
   });
 });

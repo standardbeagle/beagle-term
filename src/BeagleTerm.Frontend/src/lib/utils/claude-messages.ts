@@ -78,6 +78,8 @@ export interface ClaudeSystemMessage {
   type: 'system';
   subtype?: string;
   model?: string;
+  /** The CLI's own conversation id (`session_id` on the init message); `--resume` takes it. */
+  sessionId?: string;
 }
 
 export interface ClaudeAssistantMessage {
@@ -166,6 +168,7 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         type: 'system',
         subtype: typeof raw.subtype === 'string' ? raw.subtype : undefined,
         model: typeof raw.model === 'string' ? raw.model : undefined,
+        ...(typeof raw.session_id === 'string' ? { sessionId: raw.session_id } : {}),
       };
     case 'assistant':
       return { type: 'assistant', message: parseAssistantBody(raw.message) };

@@ -23,13 +23,27 @@ export interface HistoryEntryWire {
   executionId?: string | null;
 }
 
+/**
+ * The daemon's statement that the timeline was seeded from a previous daemon's transcript.
+ * `throughSeq` is the last recovered entry: a command at or below it ran before the restart.
+ */
+export interface HistoryRecoveryWire {
+  previousDaemonInstanceId?: string | null;
+  lastActivity?: string;
+  at?: string;
+  throughSeq: number;
+  entries?: number;
+}
+
 export function rebuildExecutionsFromHistory(
   entries: HistoryEntryWire[],
   sessionId: string,
-  sessionManagerId: string
+  sessionManagerId: string,
+  recovery?: HistoryRecoveryWire | null
 ): Execution[] {
   const executions: Execution[] = [];
   const byId = new Map<string, Execution>();
+  const recoveredThrough = recovery?.throughSeq ?? -1;
 
   for (const entry of entries) {
     const execId = entry.executionId;
@@ -46,6 +60,9 @@ export function rebuildExecutionsFromHistory(
         startTime: new Date(entry.timestamp),
         outputs: []
       };
+      // Marked at the command, which is what the user reads: the daemon that ran this is gone,
+      // and its outputs below are a record, not a live stream.
+      if (entry.seq <= recoveredThrough) exec.recovered = true;
       byId.set(execId, exec);
       executions.push(exec);
       continue;

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
+using System.Text;
 using System.Text.Json;
 
 namespace BeagleTerm.Acp;
@@ -15,13 +17,19 @@ namespace BeagleTerm.Acp;
 /// </summary>
 public sealed class AcpService : IAsyncDisposable
 {
-    /// <summary>Default agent command when neither the request nor BEAGLE_ACP_COMMAND overrides it.</summary>
     /// <summary>
     /// What bare <c>/acp</c> launches. Named WITHOUT activation arguments so the flags come from
     /// <see cref="AcpAgentRegistry"/> — one place decides how a given CLI is put into ACP mode,
     /// and the default cannot drift from what <c>/acp opencode</c> does.
     /// </summary>
     public const string DefaultAgentCommand = "opencode";
+
+    /// <summary>
+    /// Cap on what <c>fs/read_text_file</c> returns and <c>fs/write_text_file</c> accepts. The
+    /// same figure as <c>FileRpcHandler.MaxFileBytes</c>: every path that moves a file through
+    /// the daemon is bounded, so no one of them is the cheap way to make it allocate 2 GB.
+    /// </summary>
+    public const long MaxFsBytes = 50L * 1024 * 1024;
 
     private readonly ConcurrentDictionary<string, AcpSession> _sessions = new();
     private readonly Action<string>? _logger;
@@ -71,6 +79,12 @@ public sealed class AcpService : IAsyncDisposable
     /// caller are authoritative: if any are present the spec is used verbatim, so an explicit
     /// invocation can always override or bypass the registry.
     /// </para>
+    /// <para>
+    /// The spec is tokenized shell-style (see <see cref="SplitCommandLine"/>), so a quoted
+    /// executable path with a space in it — <c>"C:\Program Files\Agent\agent.exe" --serve</c> —
+    /// is one token. A plain whitespace split turned that into a command named
+    /// <c>"C:\Program</c>, and the resolver then reported it missing.
+    /// </para>
     /// </summary>
     public static (string command, string[] args) ResolveAgentCommand(string? overrideSpec)
     {
@@ -80,9 +94,9 @@ public sealed class AcpService : IAsyncDisposable
                 ? env
                 : DefaultAgentCommand;
 
-        var parts = spec.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length == 0)
-            throw new InvalidOperationException("Empty ACP agent command");
+        var parts = SplitCommandLine(spec);
+        if (parts.Length == 0 || string.IsNullOrWhiteSpace(parts[0]))
+            throw new AcpUserFacingException("Empty ACP agent command");
 
         var command = parts[0];
         var args = parts[1..];
@@ -96,13 +110,90 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Splits a command line into tokens the way a POSIX shell would for the common cases:
+    /// whitespace separates, double and single quotes group, a backslash escapes the next
+    /// character inside double quotes or outside quotes. No expansion of any kind — the text
+    /// is never handed to a shell, so there is nothing to inject into.
+    /// </summary>
+    public static string[] SplitCommandLine(string spec)
+    {
+        var tokens = new List<string>();
+        var current = new StringBuilder();
+        var inToken = false;
+        char? quote = null;
+
+        for (var i = 0; i < spec.Length; i++)
+        {
+            var c = spec[i];
+
+            if (quote is { } q)
+            {
+                if (c == q) { quote = null; continue; }
+                if (c == '\\' && q == '"' && i + 1 < spec.Length && (spec[i + 1] == '"' || spec[i + 1] == '\\'))
+                {
+                    current.Append(spec[++i]);
+                    continue;
+                }
+                current.Append(c);
+                continue;
+            }
+
+            if (c == '"' || c == '\'')
+            {
+                quote = c;
+                inToken = true;
+                continue;
+            }
+
+            if (c == '\\' && i + 1 < spec.Length && char.IsWhiteSpace(spec[i + 1]))
+            {
+                // "\ " — an escaped space, the other way a path with a space gets typed.
+                current.Append(spec[++i]);
+                inToken = true;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(c))
+            {
+                if (inToken)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                    inToken = false;
+                }
+                continue;
+            }
+
+            current.Append(c);
+            inToken = true;
+        }
+
+        if (inToken) tokens.Add(current.ToString());
+        return tokens.ToArray();
+    }
+
+    /// <summary>
     /// Launches the agent and performs the ACP handshake. When <paramref name="sendInitialPrompt"/>
     /// is true the initial prompt is sent automatically (local channel); the remote RPC handler
     /// sets it false so it can order the <c>acp.created</c> notification before any prompt output.
     /// </summary>
+    /// <summary>
+    /// The agent's own id for a session (from <c>session/new</c> or <c>session/load</c>), or null
+    /// when unknown. This is the id a later <c>session/load</c> resumes by — distinct from
+    /// <paramref name="sessionId"/>, which is the client's name for the chat.
+    /// </summary>
+    public string? AgentSessionIdOf(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.AcpSessionId : null;
+
+    /// <param name="resumeAgentSessionId">
+    /// An agent session id to resume via <c>session/load</c> instead of starting a new one. Used
+    /// only when the agent advertises <c>loadSession</c> at initialize; otherwise a new session is
+    /// started and the caller's recovered transcript is all the continuity there is.
+    /// </param>
     public async Task<string> CreateSessionAsync(
         string? initialPrompt, string? cwd, string? command, string sessionId,
-        bool sendInitialPrompt = true, CancellationToken ct = default)
+        bool sendInitialPrompt = true, CancellationToken ct = default,
+        string? resumeAgentSessionId = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
@@ -121,22 +212,36 @@ public sealed class AcpService : IAsyncDisposable
         }
 
         var workdir = cwd!;
-        var conn = AcpConnection.Launch(cmd, args, workdir, _logger);
-        var session = new AcpSession(sessionId, conn, workdir);
 
+        // Checked here rather than left to Process.Start, whose failure for a missing directory
+        // is a Win32Exception naming nothing the user can act on. The directory was named by the
+        // client (it is the session's own cwd), so echoing it back reveals nothing new.
+        if (!Directory.Exists(workdir))
+        {
+            throw new AcpUserFacingException(
+                $"The working directory '{workdir}' does not exist on the host that runs this agent.");
+        }
+
+        AcpSession? session = null;
+        AcpConnection conn;
+        try
+        {
+            // Exit wiring goes through Launch so it is in place before the process starts. The
+            // session object does not exist yet, so the handler resolves it by id when it fires.
+            conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ => OnAgentExited(sessionId));
+        }
+        catch (Win32Exception ex)
+        {
+            // ENOENT / "The system cannot find the file specified": the executable itself. The
+            // command is the user's own text, so naming it is safe and is the whole message.
+            throw new AcpUserFacingException(
+                $"The agent command '{cmd}' was not found on the host that runs this session " +
+                "(it must be on that host's PATH, or given as a full path).", ex);
+        }
+
+        session = new AcpSession(sessionId, conn, workdir);
         conn.OnNotification = (method, prm) => HandleNotification(session, method, prm);
         conn.OnRequest = (method, prm) => HandleRequestAsync(session, method, prm);
-        conn.Exited += exitCode =>
-        {
-            if (_sessions.TryRemove(sessionId, out var exited))
-            {
-                // The agent is gone, so nothing will ever answer these — and nothing will ever
-                // read the answer either. Released so the awaiting handlers unwind instead of
-                // being held by a session that no longer exists.
-                ReleasePendingPermissions(exited, "the agent exited");
-                SessionExited?.Invoke(sessionId);
-            }
-        };
 
         if (!_sessions.TryAdd(sessionId, session))
         {
@@ -158,26 +263,58 @@ public sealed class AcpService : IAsyncDisposable
             // with "Run `opencode auth login` in the terminal", which is the entire fix.
             session.AuthMethods = ParseAuthMethods(initRes);
 
+            // session/load is optional in ACP: the agent says at initialize whether it can. When it
+            // can and the caller names a session, the conversation resumes on the agent's side
+            // and its history arrives as ordinary session/update notifications. When it cannot,
+            // fall through to a fresh session rather than fail — the recovered transcript the
+            // caller already holds is the continuity, and a refusal would take even that.
+            var canLoad = initRes.TryGetProperty("agentCapabilities", out var caps)
+                && caps.ValueKind == JsonValueKind.Object
+                && caps.TryGetProperty("loadSession", out var loadEl)
+                && loadEl.ValueKind == JsonValueKind.True;
+            var resuming = canLoad && !string.IsNullOrEmpty(resumeAgentSessionId);
+
             JsonElement newRes;
             try
             {
+                newRes = resuming
+                    ? await conn.RequestAsync("session/load", new
+                    {
+                        sessionId = resumeAgentSessionId,
+                        cwd = workdir,
+                        mcpServers = Array.Empty<object>()
+                    }, ct).ConfigureAwait(false)
+                    : await conn.RequestAsync("session/new", new
+                    {
+                        cwd = workdir,
+                        mcpServers = Array.Empty<object>()
+                    }, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (resuming && ex is not OperationCanceledException)
+            {
+                // The agent no longer has that session (its own store aged it out, or a different
+                // install). Start fresh instead of reporting the resume as the failure of the chat.
+                _logger($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
+                resuming = false;
                 newRes = await conn.RequestAsync("session/new", new
                 {
                     cwd = workdir,
                     mcpServers = Array.Empty<object>()
                 }, ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (session.AuthMethods.Count > 0)
+            catch (Exception ex) when (session.AuthMethods.Count > 0 && ex is not OperationCanceledException)
             {
-                throw new InvalidOperationException(
-                    $"{ex.Message} — this agent reports it needs authentication: " +
+                // User-facing on purpose: the agent addressed these instructions to its user.
+                throw new AcpUserFacingException(
+                    "The agent could not start a session and reports it needs authentication: " +
                     string.Join("; ", session.AuthMethods.Select(m =>
                         string.IsNullOrWhiteSpace(m.Description) ? m.Name : m.Description)), ex);
             }
 
+            // session/load's result carries no sessionId — the one we asked for IS the session.
             session.AcpSessionId = newRes.TryGetProperty("sessionId", out var sidEl)
                 ? sidEl.GetString()
-                : null;
+                : resuming ? resumeAgentSessionId : null;
 
             if (session.AcpSessionId is null)
                 throw new InvalidOperationException("session/new returned no sessionId");
@@ -203,16 +340,65 @@ public sealed class AcpService : IAsyncDisposable
             ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
 
         if (sendInitialPrompt && !string.IsNullOrEmpty(initialPrompt))
-            _ = SendMessageAsync(sessionId, initialPrompt!);
+        {
+            try { _ = StartTurn(sessionId, initialPrompt!); }
+            catch (Exception ex) { ErrorOccurred?.Invoke(sessionId, ex.Message); }
+        }
 
         return sessionId;
     }
 
-    public async Task SendMessageAsync(string sessionId, string content)
+    private void OnAgentExited(string sessionId)
+    {
+        if (!_sessions.TryRemove(sessionId, out var exited)) return;
+
+        // The agent is gone, so nothing will ever answer these — and nothing will ever read the
+        // answer either. Released so the awaiting handlers unwind instead of being held by a
+        // session that no longer exists.
+        ReleasePendingPermissions(exited, "the agent exited");
+        SessionExited?.Invoke(sessionId);
+    }
+
+    /// <summary>
+    /// Sends a prompt and waits for the turn to end. Kept for callers that want the whole turn
+    /// as one awaitable; RPC handlers use <see cref="StartTurn"/> so the request that carried
+    /// the prompt can be answered as soon as the agent has ACCEPTED it — see there for why.
+    /// </summary>
+    public Task SendMessageAsync(string sessionId, string content) => StartTurn(sessionId, content);
+
+    /// <summary>
+    /// Begins a turn. Validation — unknown session, a turn already running — throws HERE,
+    /// synchronously, so a handler can answer its request with a real error; the returned task
+    /// is the turn itself and completes when the agent ends it.
+    /// <para>
+    /// A turn is long: <c>session/prompt</c> resolves only when the agent has finished answering,
+    /// and it can block for minutes on a permission prompt. The daemon serialises every
+    /// <c>acp.*</c> request for one session on one chain, so a handler that AWAITED the turn
+    /// before replying held that chain for the whole turn — and the permission reply, the abort
+    /// and the close all queued behind the very request they were needed to unblock. The turn
+    /// was waiting on the user and the user's answer was waiting on the turn. Answering
+    /// "accepted" immediately and letting <c>acp.idle</c> / <c>acp.error</c> report the end is
+    /// what frees the chain.
+    /// </para>
+    /// <para>
+    /// ACP allows one prompt in flight per session, so a second one is refused rather than sent:
+    /// the agent would reject it with a message about its own state, and the first turn's output
+    /// would be attributed to the wrong question.
+    /// </para>
+    /// </summary>
+    public Task StartTurn(string sessionId, string content)
     {
         if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
+        if (Interlocked.CompareExchange(ref s.TurnInFlight, 1, 0) != 0)
+            throw new AcpUserFacingException("The agent is still answering the previous prompt; wait for it to finish or stop it first.");
+
+        return RunTurnAsync(s, content);
+    }
+
+    private async Task RunTurnAsync(AcpSession s, string content)
+    {
         try
         {
             await s.Connection.RequestAsync("session/prompt", new
@@ -222,13 +408,28 @@ public sealed class AcpService : IAsyncDisposable
             }).ConfigureAwait(false);
 
             // session/prompt resolves when the turn ends.
-            SessionIdle?.Invoke(sessionId);
+            SessionIdle?.Invoke(s.Id);
         }
         catch (Exception ex)
         {
-            ErrorOccurred?.Invoke(sessionId, ex.Message);
+            // Both: the error is what happened, idle is that the turn is over. A client that got
+            // only the error kept its spinner up for a turn that would never end.
+            ErrorOccurred?.Invoke(s.Id, ex.Message);
+            SessionIdle?.Invoke(s.Id);
+        }
+        finally
+        {
+            Volatile.Write(ref s.TurnInFlight, 0);
         }
     }
+
+    /// <summary>Whether a prompt is in flight for the session (false for an unknown session).</summary>
+    public bool IsTurnInFlight(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) && Volatile.Read(ref s.TurnInFlight) == 1;
+
+    /// <summary>The ids of permission requests the agent is still blocked on, for the session.</summary>
+    public IReadOnlyList<string> PendingPermissionRequestIds(string sessionId)
+        => _sessions.TryGetValue(sessionId, out var s) ? s.PendingPermissions.Keys.ToList() : [];
 
     public void Abort(string sessionId)
     {
@@ -241,7 +442,10 @@ public sealed class AcpService : IAsyncDisposable
         ReleasePendingPermissions(s, "the turn was aborted");
 
         if (s.AcpSessionId is not null)
-            s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId });
+        {
+            try { s.Connection.Notify("session/cancel", new { sessionId = s.AcpSessionId }); }
+            catch (Exception ex) { _logger?.Invoke($"[ACP] cancel could not be sent: {ex.Message}"); }
+        }
     }
 
     /// <summary>
@@ -266,12 +470,23 @@ public sealed class AcpService : IAsyncDisposable
         if (!_sessions.TryGetValue(sessionId, out var s) || s.AcpSessionId is null)
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
-        var result = await s.Connection.RequestAsync("session/set_config_option", new
+        JsonElement result;
+        try
         {
-            sessionId = s.AcpSessionId,
-            configId = optionId,
-            value
-        }, ct).ConfigureAwait(false);
+            result = await s.Connection.RequestAsync("session/set_config_option", new
+            {
+                sessionId = s.AcpSessionId,
+                configId = optionId,
+                value
+            }, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("ACP error:", StringComparison.Ordinal))
+        {
+            // The agent refused the value. Its message is addressed to us about our request
+            // ("Invalid params", "unknown model"), and the option/value are the user's own.
+            throw new AcpUserFacingException(
+                $"The agent did not accept '{value}' for '{optionId}': {ex.Message["ACP error:".Length..].Trim()}", ex);
+        }
 
         var updated = ParseConfigOptions(result);
         if (updated.Count > 0)
@@ -281,15 +496,20 @@ public sealed class AcpService : IAsyncDisposable
         }
     }
 
-    public void RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
+    /// <summary>
+    /// Answers a permission request. Returns false when there was nothing to answer — an id
+    /// already answered, released by an abort, or never issued — so a caller can say so rather
+    /// than report success for a click that changed nothing.
+    /// </summary>
+    public bool RespondPermission(string sessionId, string requestId, string? optionId, bool cancelled)
     {
-        if (!_sessions.TryGetValue(sessionId, out var s)) return;
-        if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return;
+        if (!_sessions.TryGetValue(sessionId, out var s)) return false;
+        if (!s.PendingPermissions.TryRemove(requestId, out var tcs)) return false;
 
         object outcome = cancelled || optionId is null
             ? new { outcome = "cancelled" }
             : new { outcome = "selected", optionId };
-        tcs.TrySetResult(new { outcome });
+        return tcs.TrySetResult(new { outcome });
     }
 
     public bool CloseSession(string sessionId)
@@ -357,7 +577,8 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>Auth methods from the initialize result; empty when the agent needs none.</summary>
     private static IReadOnlyList<AcpAuthMethod> ParseAuthMethods(JsonElement initResult)
     {
-        if (!initResult.TryGetProperty("authMethods", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        if (initResult.ValueKind != JsonValueKind.Object
+            || !initResult.TryGetProperty("authMethods", out var arr) || arr.ValueKind != JsonValueKind.Array)
             return [];
 
         var methods = new List<AcpAuthMethod>();
@@ -384,14 +605,15 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     private static IReadOnlyList<AcpConfigOption> ParseConfigOptions(JsonElement source)
     {
-        if (!source.TryGetProperty("configOptions", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        if (source.ValueKind != JsonValueKind.Object
+            || !source.TryGetProperty("configOptions", out var arr) || arr.ValueKind != JsonValueKind.Array)
             return [];
 
         var result = new List<AcpConfigOption>();
         foreach (var el in arr.EnumerateArray())
         {
             if (el.ValueKind != JsonValueKind.Object) continue;
-            if (!el.TryGetProperty("id", out var idEl) || idEl.GetString() is not { } id) continue;
+            if (!el.TryGetProperty("id", out var idEl) || idEl.ValueKind != JsonValueKind.String || idEl.GetString() is not { } id) continue;
 
             var choices = new List<AcpConfigOptionChoice>();
             if (el.TryGetProperty("options", out var optArr) && optArr.ValueKind == JsonValueKind.Array)
@@ -399,11 +621,11 @@ public sealed class AcpService : IAsyncDisposable
                 foreach (var opt in optArr.EnumerateArray())
                 {
                     if (opt.ValueKind != JsonValueKind.Object) continue;
-                    if (!opt.TryGetProperty("value", out var vEl) || vEl.GetString() is not { } v) continue;
+                    if (!opt.TryGetProperty("value", out var vEl) || vEl.ValueKind != JsonValueKind.String || vEl.GetString() is not { } v) continue;
                     choices.Add(new AcpConfigOptionChoice
                     {
                         Value = v,
-                        Name = opt.TryGetProperty("name", out var nEl) ? nEl.GetString() : null
+                        Name = GetString(opt, "name")
                     });
                 }
             }
@@ -411,10 +633,18 @@ public sealed class AcpService : IAsyncDisposable
             result.Add(new AcpConfigOption
             {
                 Id = id,
-                Name = el.TryGetProperty("name", out var nameEl) ? nameEl.GetString() : null,
-                Category = el.TryGetProperty("category", out var catEl) ? catEl.GetString() : null,
-                Type = el.TryGetProperty("type", out var typeEl) ? typeEl.GetString() : null,
-                CurrentValue = el.TryGetProperty("currentValue", out var curEl) ? curEl.GetString() : null,
+                Name = GetString(el, "name"),
+                Category = GetString(el, "category"),
+                Type = GetString(el, "type"),
+                // A non-string current value (a number, a bool) is still a value; render it as text.
+                CurrentValue = el.TryGetProperty("currentValue", out var curEl)
+                    ? curEl.ValueKind switch
+                    {
+                        JsonValueKind.String => curEl.GetString(),
+                        JsonValueKind.Null or JsonValueKind.Undefined => null,
+                        _ => curEl.GetRawText(),
+                    }
+                    : null,
                 Options = choices
             });
         }
@@ -424,9 +654,10 @@ public sealed class AcpService : IAsyncDisposable
 
     private void HandleNotification(AcpSession session, string method, JsonElement? prm)
     {
-        if (method != "session/update" || prm is not { } p)
+        if (method != "session/update" || prm is not { } p || p.ValueKind != JsonValueKind.Object)
             return;
-        if (!p.TryGetProperty("update", out var update) || !update.TryGetProperty("sessionUpdate", out var kindEl))
+        if (!p.TryGetProperty("update", out var update) || update.ValueKind != JsonValueKind.Object
+            || !update.TryGetProperty("sessionUpdate", out var kindEl))
             return;
 
         var kind = kindEl.GetString() ?? "";
@@ -485,16 +716,14 @@ public sealed class AcpService : IAsyncDisposable
                 return await HandlePermissionRequestAsync(session, prm).ConfigureAwait(false);
 
             case "fs/read_text_file":
-            {
-                var path = ResolvePath(session, GetString(prm, "path"));
-                var content = await File.ReadAllTextAsync(path).ConfigureAwait(false);
-                return new { content };
-            }
+                return await ReadTextFileAsync(session, prm).ConfigureAwait(false);
 
             case "fs/write_text_file":
             {
                 var path = ResolvePath(session, GetString(prm, "path"));
                 var content = GetString(prm, "content") ?? "";
+                if ((long)content.Length * sizeof(char) > MaxFsBytes)
+                    throw new InvalidOperationException($"content exceeds the {MaxFsBytes} byte limit");
                 var dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 await File.WriteAllTextAsync(path, content).ConfigureAwait(false);
@@ -506,14 +735,56 @@ public sealed class AcpService : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// <c>fs/read_text_file</c> with the protocol's optional <c>line</c> (1-based) and
+    /// <c>limit</c> (line count). Both were ignored, so an agent that asked for twenty lines of a
+    /// log got the whole log — into its context window, and into this process's memory with no
+    /// bound at all. The byte cap applies after slicing and is the same one every other file
+    /// path in the daemon enforces.
+    /// </summary>
+    private static async Task<object?> ReadTextFileAsync(AcpSession session, JsonElement? prm)
+    {
+        var path = ResolvePath(session, GetString(prm, "path"));
+        var startLine = GetInt(prm, "line");
+        var limit = GetInt(prm, "limit");
+
+        var info = new FileInfo(path);
+        if (!info.Exists)
+            throw new FileNotFoundException("File not found", path);
+
+        // Whole-file, no slice: reject up front rather than allocate and then discard.
+        if (startLine is null && limit is null && info.Length > MaxFsBytes)
+            throw new InvalidOperationException($"file exceeds the {MaxFsBytes} byte limit");
+
+        if (startLine is null && limit is null)
+            return new { content = await File.ReadAllTextAsync(path).ConfigureAwait(false) };
+
+        var first = Math.Max(1, startLine ?? 1);
+        var remaining = limit is > 0 ? limit.Value : int.MaxValue;
+        var sb = new StringBuilder();
+        var lineNo = 0;
+        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        string? line;
+        while (remaining > 0 && (line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
+        {
+            lineNo++;
+            if (lineNo < first) continue;
+            sb.Append(line).Append('\n');
+            remaining--;
+            if ((long)sb.Length * sizeof(char) > MaxFsBytes)
+                throw new InvalidOperationException($"requested range exceeds the {MaxFsBytes} byte limit");
+        }
+        return new { content = sb.ToString() };
+    }
+
     private Task<object?> HandlePermissionRequestAsync(AcpSession session, JsonElement? prm)
     {
         var requestId = Guid.NewGuid().ToString();
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
         session.PendingPermissions[requestId] = tcs;
 
-        var optionsJson = prm is { } p && p.TryGetProperty("options", out var opts) ? opts.GetRawText() : "[]";
-        var toolCallJson = prm is { } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
+        var optionsJson = prm is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("options", out var opts) ? opts.GetRawText() : "[]";
+        var toolCallJson = prm is { ValueKind: JsonValueKind.Object } p2 && p2.TryGetProperty("toolCall", out var tc) ? tc.GetRawText() : "null";
 
         // Forward to the frontend as opaque JSON so the dialog can render options + tool.
         var payload = $"{{\"requestId\":{JsonSerializer.Serialize(requestId)},\"options\":{optionsJson},\"toolCall\":{toolCallJson}}}";
@@ -542,18 +813,27 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     private static string? GetString(JsonElement? el, string prop)
-        => el is { } e && e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+        => el is { ValueKind: JsonValueKind.Object } e && e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString()
             : null;
 
+    private static int? GetInt(JsonElement? el, string prop)
+        => el is { ValueKind: JsonValueKind.Object } e && e.TryGetProperty(prop, out var v)
+           && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i)
+            ? i
+            : null;
+
     private static string? GetString(JsonElement el, string prop)
-        => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         foreach (var (_, session) in _sessions)
+        {
+            ReleasePendingPermissions(session, "the service shut down");
             session.Connection.Dispose();
+        }
         _sessions.Clear();
         await Task.CompletedTask;
     }
@@ -564,6 +844,8 @@ public sealed class AcpService : IAsyncDisposable
         public AcpConnection Connection { get; }
         public string Cwd { get; }
         public string? AcpSessionId { get; set; }
+        /// <summary>1 while a session/prompt is outstanding. See <see cref="StartTurn"/>.</summary>
+        public int TurnInFlight;
         /// <summary>Agent settings as last reported by the agent (session/new, then updates).</summary>
         public IReadOnlyList<AcpConfigOption> ConfigOptions { get; set; } = [];
         /// <summary>What the agent said at initialize about how to authenticate.</summary>

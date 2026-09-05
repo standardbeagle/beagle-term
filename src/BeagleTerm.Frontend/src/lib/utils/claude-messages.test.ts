@@ -184,6 +184,13 @@ describe('classifyClaudeMessage', () => {
 		expect(msg).toEqual({ type: 'system', subtype: 'init', model: 'claude-3' });
 	});
 
+	it('keeps the init message\'s session_id — what --resume takes after a daemon restart', () => {
+		const msg = classifyClaudeMessage({
+			type: 'system', subtype: 'init', model: 'claude-3', session_id: 'sess-42'
+		});
+		expect(msg).toEqual({ type: 'system', subtype: 'init', model: 'claude-3', sessionId: 'sess-42' });
+	});
+
 	it('classifies an assistant message with text and tool_use blocks', () => {
 		const msg = classifyClaudeMessage({
 			type: 'assistant',

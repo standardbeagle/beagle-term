@@ -32,6 +32,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["process.output"] = "process:output",
             ["process.exited"] = "process:exited",
+            // The daemon telling THIS bridge that another client took a process it held. This is
+            // the only way a client learns it was displaced — the GUI has no detach command of
+            // its own (process:detach was a dead message and is gone); a disconnect detaches.
+            ["process.displaced"] = "process:displaced",
         });
     }
 
@@ -43,9 +47,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:kill", HandleProcessKillAsync);
         register("process:background", HandleProcessBackgroundAsync);
         register("process:foreground", HandleProcessForegroundAsync);
-        register("process:detach", HandleProcessDetachAsync);
+        // process:detach and process:list are gone: no frontend sent either
+        // (.claude/rules/message-naming.md, dead messages). A client disconnect is what detaches,
+        // and the process inventory comes from sm:list-processes. The daemon-side process.detach /
+        // process.list RPCs are untouched — this removes the GUI relay, not the capability.
         register("process:attach", HandleProcessAttachAsync);
-        register("process:list", HandleProcessListAsync);
+        register("process:transcript", HandleProcessTranscriptAsync);
     }
 
     private async Task<ISessionBridge?> GetLocalBridgeAsync(string? correlationId = null)
@@ -59,9 +66,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Log($"[ProcessHandler] GetLocalBridgeAsync failed: {ex}");
             _sender.Send("process:error", new
             {
-                error = $"Session bridge not available: {ex.Message}",
+                error = $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}",
                 correlationId
             });
             return null;
@@ -100,9 +108,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 }
                 catch (Exception ex)
                 {
+                    DiagnosticLog.Log($"[ProcessHandler] GetBridgeForSessionAsync failed: {ex}");
                     _sender.Send("process:error", new
                     {
-                        error = $"Remote session bridge not available: {ex.Message}",
+                        error = $"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}",
                         sessionManagerId,
                         correlationId
                     });
@@ -369,36 +378,6 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
     }
 
-    private async Task HandleProcessDetachAsync(JsonElement payload)
-    {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
-        var processId = payload.TryGetProperty("processId", out var pidEl)
-            ? pidEl.GetString() : null;
-
-        if (string.IsNullOrEmpty(processId))
-        {
-            _sender.Send("process:error", new { error = "Missing required 'processId' parameter" });
-            return;
-        }
-
-        var response = await bridge.SendRequestAsync("process.detach", new { processId });
-
-        if (response.IsError)
-        {
-            _sender.Send("process:error", new { error = response.Error?.Message ?? "process.detach failed", processId });
-            return;
-        }
-
-        if (response.Result is { } result)
-        {
-            _sender.Send("process:detached", JsonSerializer.Deserialize<object>(result.GetRawText())!);
-        }
-    }
-
     private async Task HandleProcessAttachAsync(JsonElement payload)
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
@@ -422,12 +401,35 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?> { ["processId"] = processId };
         if (cols is not null) rpcParams["cols"] = cols;
         if (rows is not null) rpcParams["rows"] = rows;
+        // Forwarded only as a STRING naming the holder to displace (see the daemon's
+        // AttachTakeover): the daemon ignores a bare `true`, and the frontend no longer sends one —
+        // a reload re-attaches through this same bridge client, so no takeover is needed, and a
+        // foreign live holder is meant to be refused, not stolen from.
+        if (payload.TryGetProperty("takeover", out var takeoverEl) && takeoverEl.ValueKind == JsonValueKind.String
+            && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
+            rpcParams["takeover"] = takeoverHolder;
 
         var response = await bridge.SendRequestAsync("process.attach", rpcParams);
 
         if (response.IsError)
         {
-            _sender.Send("process:error", new { error = response.Error?.Message ?? "process.attach failed", processId });
+            // A refusal names the live holder in `data.holderClientId`. Surface it as its own
+            // code so the frontend can tell "held by another window" (the process is alive, keep
+            // the block and say so) from "gone" (forget the linkage).
+            var holder = response.Error?.Data is { ValueKind: JsonValueKind.Object } data
+                && data.TryGetProperty("holderClientId", out var holderEl)
+                && holderEl.ValueKind == JsonValueKind.String
+                ? holderEl.GetString() : null;
+            if (holder is not null)
+                _sender.Send("process:error", new
+                {
+                    error = response.Error!.Message,
+                    code = "held-elsewhere",
+                    holderClientId = holder,
+                    processId
+                });
+            else
+                _sender.Send("process:error", new { error = response.Error?.Message ?? "process.attach failed", processId });
             return;
         }
 
@@ -437,32 +439,52 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         }
     }
 
-    private async Task HandleProcessListAsync(JsonElement payload)
+    /// <summary>
+    /// The persisted stream of a pipes process the daemon no longer runs (a /claude chat that
+    /// died with a previous daemon), or — with <c>forget: true</c> — its deletion. A request /
+    /// reply pair: the frontend awaits <c>process:transcript:result</c> / <c>:error</c> through
+    /// <c>rpc.ts</c>, so every id the request carried is echoed.
+    /// </summary>
+    private async Task HandleProcessTranscriptAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
         var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
-        if (string.IsNullOrEmpty(sessionManagerId))
+        if (bridge is null)
         {
-            _sender.Send("process:error", new { error = "No session manager available. Call sm:connect first." });
+            _sender.ReplyError("process:transcript", ids, "Session bridge is not available");
             return;
         }
 
-        var response = await bridge.SendRequestAsync("process.list",
-            new { sessionManagerId });
+        var processId = payload.TryGetProperty("processId", out var pidEl) ? pidEl.GetString() : null;
+        if (string.IsNullOrEmpty(processId))
+        {
+            _sender.ReplyError("process:transcript", ids, "Missing required 'processId' parameter");
+            return;
+        }
 
+        var rpcParams = new Dictionary<string, object?> { ["processId"] = processId };
+        if (payload.TryGetProperty("forget", out var forgetEl) && forgetEl.ValueKind == JsonValueKind.True)
+            rpcParams["forget"] = true;
+
+        var response = await bridge.SendRequestAsync("process.transcript", rpcParams);
         if (response.IsError)
         {
-            _sender.Send("process:error", new { error = response.Error?.Message ?? "process.list failed" });
+            _sender.ReplyError("process:transcript", ids, response.Error?.Message ?? "process.transcript failed");
+            return;
+        }
+        if (response.Result is not { } result)
+        {
+            _sender.ReplyError("process:transcript", ids, "process.transcript returned no result");
             return;
         }
 
-        if (response.Result is { } result)
+        _sender.Reply("process:transcript", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            _sender.Send("process:listed", JsonSerializer.Deserialize<object>(result.GetRawText())!);
-        }
+            ["sessionManagerId"] = sessionManagerId,
+            ["result"] = JsonSerializer.Deserialize<object>(result.GetRawText())!
+        });
     }
 
     /// <summary>

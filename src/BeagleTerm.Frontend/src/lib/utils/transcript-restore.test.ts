@@ -88,4 +88,49 @@ describe('rebuildExecutionsFromHistory', () => {
     expect(rebuilt[0].cancelled).toBe(true);
     expect(rebuilt[0].endTime).toBeUndefined();
   });
+
+  /**
+   * After a daemon restart the timeline is seeded from the previous daemon's transcript and the
+   * reply names the cut (`recovered.throughSeq`). Executions whose command lies at or before it
+   * ran on a runspace that no longer exists; the block renders them with a marker so a command
+   * from before the restart is never mistaken for one this daemon ran.
+   */
+  it('marks executions at or before the recovery cut, and only those', () => {
+    const before = entry('command', 'Get-Date', 'old');
+    const beforeDone = entry('complete', 0, 'old');
+    const after = entry('command', 'whoami', 'new');
+    const afterDone = entry('complete', 0, 'new');
+
+    const rebuilt = rebuildExecutionsFromHistory(
+      [before, beforeDone, after, afterDone], 'sm-1', 'sm-1',
+      { throughSeq: beforeDone.seq, previousDaemonInstanceId: 'd-1' }
+    );
+
+    expect(rebuilt.map((e) => [e.command, e.recovered ?? false])).toEqual([
+      ['Get-Date', true],
+      ['whoami', false]
+    ]);
+    // A recovered command keeps its own outcome: it finished, on the daemon that is gone.
+    expect(rebuilt[0].exitCode).toBe(0);
+    expect(rebuilt[0].cancelled).toBeUndefined();
+  });
+
+  it('marks nothing when the reply carries no recovery', () => {
+    const rebuilt = rebuildExecutionsFromHistory(
+      [entry('command', 'ls', 'x'), entry('complete', 0, 'x')], 'sm-1', 'sm-1', null
+    );
+    expect(rebuilt[0].recovered).toBeUndefined();
+  });
+
+  it('closes a recovered execution the previous daemon died under as cancelled', () => {
+    // The daemon appends an Error entry naming the restart and no Complete; the rebuild keeps
+    // the error visible and the outcome honest.
+    const cmd = entry('command', 'sleep 999', 'x');
+    const err = entry('error', 'Interrupted: the session server restarted before this command finished.', 'x');
+    const rebuilt = rebuildExecutionsFromHistory([cmd, err], 'sm-1', 'sm-1', { throughSeq: err.seq });
+
+    expect(rebuilt[0].recovered).toBe(true);
+    expect(rebuilt[0].cancelled).toBe(true);
+    expect(rebuilt[0].outputs).toEqual([{ type: 'error', message: err.data }]);
+  });
 });

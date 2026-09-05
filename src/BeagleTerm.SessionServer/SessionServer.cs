@@ -47,6 +47,18 @@ public sealed class SessionServer : IAsyncDisposable
     private static readonly TimeSpan ExitedProcessTtl = TimeSpan.FromMinutes(10);
     private Timer? _abandonedSweepTimer;
 
+    /// <summary>
+    /// Whether the "kept abandoned" line has been logged for <paramref name="id"/> since it was
+    /// last attached. Test seam. The state is <see cref="SessionManagerInstance.KeptAbandonedLoggedAt"/>
+    /// on the manager itself, so a swept or closed manager takes it along and nothing here has
+    /// to be reconciled against <c>_sessionManagers</c>.
+    /// </summary>
+    internal bool WasKeptAbandonedLogged(string id)
+        => _sessionManagers.TryGetValue(id, out var sm) && sm.KeptAbandonedLoggedAt is not null;
+
+    /// <summary>How many "kept abandoned" lines the sweep has emitted in total. Test seam.</summary>
+    internal int KeptAbandonedLogEmissions { get; private set; }
+
     // Idle self-shutdown: when the client count has been 0 continuously for _idleShutdown, the
     // server invokes _onIdleShutdown (cancels the run loop) and exits. Guards a persistent local
     // daemon against being orphaned by a hard GUI crash, and keeps tests from leaving daemons.
@@ -54,6 +66,10 @@ public sealed class SessionServer : IAsyncDisposable
     private TimeSpan _idleShutdown = TimeSpan.Zero;
     private Action? _onIdleShutdown;
     private long _idleSinceTicks; // UTC ticks when the server last became client-less; 0 = has clients
+
+    // Graceful stop requested over the wire (server.shutdown). Set by the host process, because
+    // the host — not this object — owns the run loop that has to end.
+    private Action<string>? _onShutdownRequested;
     private readonly AiSessionManager _aiManager = new();
     private readonly SessionRpcHandler _sessionHandler;
     private readonly PsRpcHandler _psHandler;
@@ -68,7 +84,22 @@ public sealed class SessionServer : IAsyncDisposable
 #pragma warning disable CS0618 // SessionServer runs on remote hosts where KDL is still the persistence layer
     private readonly SessionRegistry _registry;
 #pragma warning restore CS0618
+    /// <summary>
+    /// Durable transcripts — console timelines, agent chats, pipes streams — so a daemon restart
+    /// loses the processes but not the record of what they did. Null when switched off. An
+    /// in-process test daemon (nonzero port) gets a private temp directory that is removed on
+    /// dispose, so a test never reads, or leaves, a developer's real transcripts — the same trap
+    /// <c>SessionStore()</c> fell into with the live database.
+    /// </summary>
+    private readonly TranscriptStore? _transcripts;
+    private readonly string? _isolatedTranscriptRoot;
     private readonly string _socketPath;
+    /// <summary>
+    /// Whether this instance actually bound <see cref="_socketPath"/>. False when startup refused
+    /// the path because a live daemon held it — see the dispose path, which must not unlink a
+    /// socket it never owned.
+    /// </summary>
+    private bool _boundSocket;
     private readonly string _pidPath;
     private readonly string _authKeyPath;
 
@@ -102,13 +133,14 @@ public sealed class SessionServer : IAsyncDisposable
         _registry = new SessionRegistry();
 #pragma warning restore CS0618
         AuthKey = TerminalSocketAuth.GenerateKey();
+        _transcripts = OpenTranscripts();
         _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
         _fileHandler = new FileRpcHandler();
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
-        _copilotHandler = new CopilotRpcHandler(_clients);
-        _acpHandler = new AcpRpcHandler(_clients);
-        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients);
-        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex);
+        _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
+        _acpHandler = new AcpRpcHandler(_clients, _transcripts);
+        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
+        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
@@ -139,13 +171,23 @@ public sealed class SessionServer : IAsyncDisposable
         _registry = new SessionRegistry();
 #pragma warning restore CS0618
         AuthKey = string.Empty;
+        if (port == 0)
+        {
+            _transcripts = OpenTranscripts();
+        }
+        else
+        {
+            _isolatedTranscriptRoot = Path.Combine(Path.GetTempPath(), "beagleterm-transcripts",
+                $"local-{port}-{Environment.ProcessId}");
+            _transcripts = new TranscriptStore(_isolatedTranscriptRoot);
+        }
         _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
         _fileHandler = new FileRpcHandler();
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
-        _copilotHandler = new CopilotRpcHandler(_clients);
-        _acpHandler = new AcpRpcHandler(_clients);
-        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients);
-        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex);
+        _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
+        _acpHandler = new AcpRpcHandler(_clients, _transcripts);
+        _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
+        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
@@ -169,12 +211,12 @@ public sealed class SessionServer : IAsyncDisposable
                 }
             }
 
-            if (File.Exists(_socketPath))
-                File.Delete(_socketPath);
+            await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
             _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
             _listener.Listen(10);
+            _boundSocket = true;
 
             if (!OperatingSystem.IsWindows())
             {
@@ -188,7 +230,9 @@ public sealed class SessionServer : IAsyncDisposable
             _acceptCts = new CancellationTokenSource();
             _acceptTask = AcceptLoopAsync(_acceptCts.Token);
             StartAbandonedSweep();
-            PrewarmPowerShellEngine();
+            // No runspace prewarm here. The daemon's Program warms a COMPLETE PowerShellHost in
+            // the background (WarmPowerShellInBackground, gated by PowerShellWarmup); a bare
+            // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
 
             ServerLog.Log($"StartAsync bound socket {_socketPath}, accept loop running");
         }
@@ -219,12 +263,12 @@ public sealed class SessionServer : IAsyncDisposable
             }
         }
 
-        if (File.Exists(_socketPath))
-            File.Delete(_socketPath);
+        await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         _listener.Bind(new UnixDomainSocketEndPoint(_socketPath));
         _listener.Listen(10);
+        _boundSocket = true;
 
         if (!OperatingSystem.IsWindows())
         {
@@ -241,34 +285,6 @@ public sealed class SessionServer : IAsyncDisposable
         await Task.CompletedTask;
     }
 
-    /// <summary>
-    /// Opens (and discards) a PowerShell runspace in the background right after the
-    /// socket binds, so the process-wide PowerShell engine — assembly load, type/format
-    /// data, module init — is hot before the first real use. Cold first-runspace open on
-    /// WSL was measured at ~10s (≈4-5s warm); paying that lazily on the first `health`
-    /// probe blew the GUI's bridge-health timeout on connect/restore, and paying it on the
-    /// first command made simple listings (e.g. ls) feel slow. Best-effort and fire-and-forget:
-    /// failures here never affect serving, they just forfeit the warm-up.
-    /// </summary>
-    private void PrewarmPowerShellEngine()
-    {
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                ServerLog.Log("PowerShell engine pre-warm starting");
-                // ProbeReadiness opens+closes a runspace and caches the ("ok") result, so a
-                // health probe arriving shortly after can return from cache instead of
-                // opening its own cold runspace.
-                var (status, _) = ProbeReadiness();
-                ServerLog.Log($"PowerShell engine pre-warm complete: {status}");
-            }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"PowerShell engine pre-warm failed (non-fatal): {ex.Message}");
-            }
-        });
-    }
 
     /// <summary>Starts the periodic sweep that reaps detached-but-never-reattached SMs.</summary>
     private void StartAbandonedSweep()
@@ -283,14 +299,39 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>
     /// Disposes session managers that have been detached longer than
     /// <see cref="AbandonedSessionTtl"/>, cleaning the URI index so reattach keys don't leak.
+    ///
+    /// <para>
+    /// A manager that still owns live work is never swept, however long it has been detached.
+    /// <see cref="SessionManagerInstance.Dispose"/> kills every process under it and tears down
+    /// its runspace, and a detached-but-running process (a <c>/claude</c> pipe, an htop left in
+    /// a closed tab) or a <c>ps.exec</c> / job still running there is the thing detach exists to
+    /// keep alive — "ownership is not lifetime". <see cref="SessionManagerInstance.HasLiveWork"/>
+    /// is the judge; such a manager is reconsidered on every sweep and reaped once its last
+    /// process has exited and its runspace is idle.
+    /// </para>
     /// </summary>
     internal void SweepAbandonedSessionManagers()
     {
         var cutoff = DateTime.UtcNow - AbandonedSessionTtl;
         foreach (var (id, sm) in _sessionManagers)
         {
-            if (sm.DisconnectedAt is { } at && at < cutoff
-                && _sessionManagers.TryRemove(id, out var dead))
+            if (sm.DisconnectedAt is not { } at || at >= cutoff)
+                continue; // Reattach clears KeptAbandonedLoggedAt itself
+
+            if (sm.HasLiveWork)
+            {
+                if (sm.KeptAbandonedLoggedAt is null)
+                {
+                    sm.KeptAbandonedLoggedAt = DateTime.UtcNow;
+                    KeptAbandonedLogEmissions++;
+                    ServerLog.Log($"Kept abandoned session manager {id}: detached > " +
+                        $"{AbandonedSessionTtl.TotalMinutes:F0}min but it still owns running work " +
+                        "(a process, an executing command or a job; logged once, reconsidered on every sweep)");
+                }
+                continue;
+            }
+
+            if (_sessionManagers.TryRemove(id, out var dead))
             {
                 // Remove by the namespaced IndexKey the session was registered under (set at
                 // connect). The old raw-ConnectionUri removal missed sessionKey-keyed sessions
@@ -331,6 +372,21 @@ public sealed class SessionServer : IAsyncDisposable
 
             if (reaped > 0)
                 ServerLog.Log($"Reaped {reaped} exited process(es) from session manager {id}");
+        }
+
+        // The session.* id-space holds its PTYs in the same way and leaked them the same way:
+        // an exited ManagedSession had no removal path but session.close, so a shell that exited
+        // on its own stayed resident — fd open, screen and ring retained — for the daemon's life.
+        // Same TTL, same reason for it: a reattaching GUI still learns the exit code.
+        try
+        {
+            var reapedSessions = _sessionHandler.ReapExitedSessions(cutoff);
+            if (reapedSessions > 0)
+                ServerLog.Log($"Reaped {reapedSessions} exited PTY session(s)");
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Exited-session sweep failed: {ex.GetType().Name}: {ex.Message}");
         }
 
         // Backstop for index entries whose process died without an exit event reaching the
@@ -384,6 +440,30 @@ public sealed class SessionServer : IAsyncDisposable
     public void SaveState()
     {
         _registry.Save(_sessionHandler.GetSessionInfos());
+        // The transcripts are written continuously; this only drains what is still queued, so a
+        // signal-driven exit does not lose the last few seconds of every session.
+        _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3));
+    }
+
+    /// <summary>
+    /// Opens the production transcript store and sweeps what nobody came back for. Failure to
+    /// open is logged and leaves the daemon memory-only: persistence is never a reason not to
+    /// serve sessions.
+    /// </summary>
+    private static TranscriptStore? OpenTranscripts()
+    {
+        var store = TranscriptStore.OpenDefault();
+        if (store is null) return null;
+        try
+        {
+            var swept = store.SweepStale();
+            ServerLog.Log($"Transcript store at {store.Root}" + (swept > 0 ? $" (swept {swept} stale)" : ""));
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Transcript sweep failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        return store;
     }
 
     /// <summary>
@@ -418,10 +498,88 @@ public sealed class SessionServer : IAsyncDisposable
         if (since == 0) return;
         if (DateTime.UtcNow - new DateTime(since, DateTimeKind.Utc) < _idleShutdown) return;
 
+        // "No clients" is not "no work". A detached agent chat is exactly what the journal keeps
+        // alive across a GUI that is gone, and shutting down here would kill it — the one loss
+        // the detach contract exists to prevent. The clock restarts so a chat that exits later
+        // still lets the daemon reap itself after the window.
+        if (_acpHandler.HasRunningAgents || _copilotHandler.HasRunningAgents)
+        {
+            Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks);
+            return;
+        }
+
         ServerLog.Log("Idle self-shutdown: no clients for the configured window — exiting.");
         try { _idleTimer?.Dispose(); } catch { /* best effort */ }
         _idleTimer = null;
         _onIdleShutdown?.Invoke();
+    }
+
+    /// <summary>
+    /// Registers the host's graceful-stop hook, which ends the run loop so the normal shutdown
+    /// path (SaveState, DisposeAsync, socket + discovery cleanup) runs.
+    ///
+    /// <para>
+    /// This exists because a daemon can only be stopped from outside by killing it, and a kill
+    /// runs none of that. On Unix a SIGTERM at least reaches the signal handler; on WINDOWS there
+    /// is no SIGTERM at all, so <c>Process.Kill</c> was the only stop and every session's state
+    /// died unsaved with it, with no word to the GUI still attached. An RPC is the only graceful
+    /// path that works on both.
+    /// </para>
+    /// </summary>
+    public void EnableRemoteShutdown(Action<string> onShutdown) => _onShutdownRequested = onShutdown;
+
+    /// <summary>
+    /// Ends this daemon on request: tells every attached client first, saves state, then hands
+    /// the run loop to the host's stop hook.
+    ///
+    /// <para>
+    /// The notification carries the daemon's <see cref="InstanceId"/> because a client cannot
+    /// otherwise tell a stop it was told about from a crash it inferred: a reconnect landing on a
+    /// different instance id means "the daemon restarted, its sessions are gone" (see
+    /// <see cref="InstanceId"/>), and knowing which instance went away is what lets the GUI report
+    /// an interruption instead of silently erasing a desktop.
+    /// </para>
+    /// <para>
+    /// Reply BEFORE the teardown: the caller waits on it to decide whether the graceful path
+    /// worked or it has to fall back to a kill, and a reply written after the socket is being
+    /// torn down never arrives. <c>stopping:false</c> is an honest answer, not an error — an
+    /// in-process host (the tests) has no run loop to end, and the caller then knows to kill.
+    /// </para>
+    /// </summary>
+    private async Task HandleServerShutdown(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var reason = request.GetStringParam("reason") ?? "shutdown requested";
+        var handler = _onShutdownRequested;
+
+        ServerLog.Log($"server.shutdown requested by client={client.Id[..8]}: {reason} " +
+            $"(stopping={handler is not null})");
+
+        if (!request.IsNotification)
+        {
+            await client.WriteResponseAsync(request.Id,
+                new { stopping = handler is not null, instanceId = InstanceId, pid = Environment.ProcessId },
+                cancellationToken);
+        }
+
+        if (handler is null) return;
+
+        var notification = JsonRpcProtocol.SerializeNotification("server.shuttingDown", new
+        {
+            reason,
+            instanceId = InstanceId,
+            pid = Environment.ProcessId,
+        });
+
+        foreach (var (_, other) in _clients)
+        {
+            // Best effort per client: one wedged GUI must not keep the others uninformed, nor
+            // hold up a stop the user asked for.
+            try { await other.WriteLineAsync(notification, cancellationToken); } catch { }
+        }
+
+        SaveState();
+        handler(reason);
     }
 
     private async Task AcceptLoopAsync(CancellationToken cancellationToken)
@@ -498,8 +656,17 @@ public sealed class SessionServer : IAsyncDisposable
                 // (a PTY's keystrokes, a session's command queue, one agent conversation) and
                 // lets unrelated streams proceed. See ClientDispatchScheduler.
                 var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated);
+                // The heartbeat starts HERE, at enqueue, not inside DispatchAsync. A request that
+                // is queued behind another on the same ordering key has not started running, and
+                // it is exactly as slow from the client's side as one that has — but a heartbeat
+                // begun at dispatch time is silent for the whole wait, so the client's silence
+                // deadline fails a request on a perfectly healthy daemon. That is the very bug
+                // RequestProgress exists to prevent, relocated from per-client to per-chain when
+                // ClientDispatchScheduler landed. "Deadlines are on silence, not duration" only
+                // holds if the daemon is never silent while it owes an answer.
+                var progress = RequestProgress.Begin(client, request, cancellationToken);
                 scheduler.Run(orderingKey,
-                    () => DispatchAsync(client, request, cancellationToken));
+                    () => DispatchAsync(client, request, cancellationToken, progress));
             }
         }
         finally
@@ -613,11 +780,23 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     internal Func<JsonRpcRequest, Task>? DispatchFaultHookForTest { get; set; }
 
+    /// <param name="progress">
+    /// The heartbeat for this request, already ticking since it was ENQUEUED (see
+    /// <see cref="HandleClientAsync"/>). Passed in rather than started here so a request waiting
+    /// behind a chain is not silent. Null means "nobody started one" — the direct-call test seam
+    /// and any future in-process caller — in which case one is started here so the behaviour
+    /// degrades to the old dispatch-time heartbeat rather than to no heartbeat at all.
+    /// </param>
     internal async Task DispatchAsync(ServerClient client, JsonRpcRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, RequestProgress? progress = null)
     {
         if (request.Method is not "session.input" and not "ai.input") // Don't log high-frequency input
             ServerLog.Log($"<< {request.Method} id={request.Id} client={client.Id[..8]}");
+
+        // Take ownership of the enqueue-time heartbeat (or start one if this is a direct call),
+        // and dispose it on EVERY exit from dispatch — the auth rejection below included, which a
+        // heartbeat declared further down would have leaked a ticker for.
+        await using var heartbeat = progress ?? RequestProgress.Begin(client, request, cancellationToken);
 
         // In local mode all clients are trusted — auto-authenticate on first request.
         // LOAD-BEARING: this skips the auth handshake entirely, so it is only safe while the local
@@ -638,11 +817,6 @@ public sealed class SessionServer : IAsyncDisposable
             return;
         }
 
-        // Heartbeat for the whole dispatch, not for a list of known-slow methods: any handler can
-        // block this client's request loop (dispatch is sequential per client), and a client with
-        // a fixed deadline cannot otherwise distinguish that from a dead daemon.
-        await using var progress = RequestProgress.Begin(client, request, cancellationToken);
-
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
@@ -653,6 +827,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case "auth":
                     await HandleAuth(client, request, cancellationToken);
+                    break;
+                case "server.shutdown":
+                    await HandleServerShutdown(client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("session."):
                     await _sessionHandler.HandleAsync(m, client, request, cancellationToken);
@@ -734,13 +911,13 @@ public sealed class SessionServer : IAsyncDisposable
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId },
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId },
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id },
                 cancellationToken);
         }
     }
@@ -748,48 +925,97 @@ public sealed class SessionServer : IAsyncDisposable
     private static readonly object _probeLock = new();
     private static (string Status, string? Reason)? _lastProbeResult;
     private static DateTime _lastProbeTime = DateTime.MinValue;
+    private static Task<(string Status, string? Reason)>? _probeInFlight;
     private static readonly TimeSpan ProbeCacheTtl = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Probes whether the server can actually create new sessions by attempting
-    /// to open and immediately close a PowerShell runspace. Returns ("ok", null)
-    /// when healthy, or ("degraded", reason) when the process is alive but unable
-    /// to serve new sessions (e.g., runspace pool exhausted).
-    /// Results are cached for 5 seconds to avoid the expensive runspace open/close
-    /// on every health check call.
+    /// Probes whether the server can actually create new sessions by opening and immediately
+    /// closing a PowerShell runspace. Returns ("ok", null) when healthy, or ("degraded", reason)
+    /// when the process is alive but unable to serve new sessions (e.g., runspace pool exhausted).
+    /// Results are cached for 5 seconds so the open/close is not paid on every health call.
+    ///
+    /// <para>
+    /// The open runs through <see cref="PowerShellWarmup.Serialize"/>, because opening a runspace
+    /// alongside a host under construction (the daemon's prewarm, or an early <c>sm.connect</c>)
+    /// contends with it. That gate can be held for seconds, and a health answer must not be: while
+    /// a probe is in flight, the call answers immediately from the last completed probe — or,
+    /// before any has completed, "ok" — since a host being BUILT in this process is liveness,
+    /// not degradation. The probe keeps running and caches its result for the next call. Only
+    /// one probe is ever in flight, and no caller ever waits on it.
+    /// </para>
     /// </summary>
     internal static (string Status, string? Reason) ProbeReadiness()
     {
+        Task<(string Status, string? Reason)> probe;
+        (string Status, string? Reason)? lastKnown;
+        bool started;
         lock (_probeLock)
         {
             if (_lastProbeResult.HasValue && DateTime.UtcNow - _lastProbeTime < ProbeCacheTtl)
             {
                 return _lastProbeResult.Value;
             }
+
+            lastKnown = _lastProbeResult;
+            started = _probeInFlight is null || _probeInFlight.IsCompleted;
+            if (started)
+            {
+                _probeInFlight = Task.Run(RunReadinessProbe);
+                _probeWaitLogged = false;
+            }
+            probe = _probeInFlight!;
         }
 
-        Runspace? probe = null;
+        // A completed probe answers directly. RunReadinessProbe never throws (it maps faults to
+        // "degraded"), so Result is safe here. An in-flight one is NOT waited for: health is on
+        // the null ordering key precisely so it never parks a dispatch thread, and a watchdog
+        // polling it through a 6.5s cold prewarm used to pin one thread-pool thread per caller
+        // for ProbeWaitBudget each and log the same "still waiting" line every time.
+        if (probe.IsCompleted)
+            return probe.Result;
+
+        (string Status, string? Reason) answer = lastKnown ?? ("ok", (string?)null);
+        bool log;
+        lock (_probeLock)
+        {
+            log = !_probeWaitLogged;
+            _probeWaitLogged = true;
+        }
+        if (log)
+        {
+            ServerLog.Log("health probe still waiting on host construction; answering " +
+                $"'{answer.Status}' from {(lastKnown is null ? "liveness" : "the last completed probe")} " +
+                "until it completes (logged once per probe)");
+        }
+        return answer;
+    }
+
+    // Whether the "still waiting" line has been logged for the current in-flight probe.
+    private static bool _probeWaitLogged;
+
+    private static (string Status, string? Reason) RunReadinessProbe()
+    {
         try
         {
-            probe = RunspaceFactory.CreateRunspace();
-            probe.Open();
+            PowerShellWarmup.Serialize("probe", () =>
+            {
+                using var runspace = RunspaceFactory.CreateRunspace();
+                runspace.Open();
+                try { runspace.Close(); } catch { }
+                return true;
+            });
             var result = ("ok", (string?)null);
             CacheProbeResult(result);
             return result;
         }
         catch (Exception ex)
         {
-            var result = ("degraded", $"Runspace creation failed: {ex.Message}");
+            // Opaque reason on the wire; the exception text (paths, loader internals) stays in
+            // the server log — health is answered to any authenticated client.
+            RpcErrorScrub.LogFault("health probe", ex);
+            var result = ("degraded", (string?)"Runspace creation failed");
             CacheProbeResult(result);
             return result;
-        }
-        finally
-        {
-            if (probe is not null)
-            {
-                try { probe.Close(); } catch { }
-                probe.Dispose();
-            }
         }
     }
 
@@ -902,11 +1128,30 @@ public sealed class SessionServer : IAsyncDisposable
 
         // Clean up the socket (both modes now bind a Unix domain socket); pid + auth key files
         // exist only in the primary (remote) mode.
-        try { if (!string.IsNullOrEmpty(_socketPath) && File.Exists(_socketPath)) File.Delete(_socketPath); } catch { }
-        if (!_localMode)
+        //
+        // Only if WE bound it. A server that refused to start because a live daemon already owned
+        // the path (SocketInUseException) must not delete that daemon's socket on the way out —
+        // that would turn a clean refusal into the very state-split the refusal prevents, one
+        // dispose later.
+        if (_boundSocket)
+        {
+            try { if (!string.IsNullOrEmpty(_socketPath) && File.Exists(_socketPath)) File.Delete(_socketPath); } catch { }
+        }
+        if (!_localMode && _boundSocket)
         {
             try { if (File.Exists(_pidPath)) File.Delete(_pidPath); } catch { }
             try { if (File.Exists(_authKeyPath)) File.Delete(_authKeyPath); } catch { }
+        }
+
+        // Last: every handler above may still have enqueued a final line while disposing.
+        if (_transcripts is not null)
+        {
+            try { await _transcripts.DisposeAsync(); } catch { }
+            if (_isolatedTranscriptRoot is not null)
+            {
+                try { if (Directory.Exists(_isolatedTranscriptRoot)) Directory.Delete(_isolatedTranscriptRoot, recursive: true); }
+                catch { /* a test's temp dir; the OS reclaims it */ }
+            }
         }
     }
 }
@@ -949,7 +1194,21 @@ internal sealed class ManagedSession : IDisposable
     private volatile ServerClient? _attachedClient;
     private int _disposed;
     private int _isRunning = 1;
+    private readonly object _exitLock = new();
     private int? _pendingExitCode;
+
+    /// <summary>
+    /// The PTY exit code once known. Written by <see cref="OnProcessExited"/> on the event thread
+    /// and read by <see cref="ReadOutputAsync"/> on the read-loop thread. A bare non-volatile
+    /// <c>int?</c> gave no memory barrier, so the poll could miss the write and synthesize
+    /// exitCode=0 over a real one. Every access goes through <see cref="_exitLock"/>, exactly as
+    /// <c>ManagedProcess.PendingExitCode</c> does.
+    /// </summary>
+    private int? PendingExitCode
+    {
+        get { lock (_exitLock) return _pendingExitCode; }
+        set { lock (_exitLock) _pendingExitCode = value; }
+    }
 
     public string Id { get; }
     public string Name { get; set; }
@@ -958,6 +1217,13 @@ internal sealed class ManagedSession : IDisposable
     public int Pid => _connection.Pid;
     public bool IsRunning => Volatile.Read(ref _isRunning) == 1;
     public int? ExitCode { get; private set; }
+
+    /// <summary>
+    /// UTC time the exit was finalised (exit code known, <see cref="Exited"/> about to fire).
+    /// Null while running. The exited-session sweep keys its TTL on this, so a session is
+    /// retained long enough for a reattaching GUI to learn the exit code before it is disposed.
+    /// </summary>
+    public DateTime? ExitedAt { get; private set; }
     public DateTime Created { get; } = DateTime.UtcNow;
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _attachedClient?.Id;
@@ -1009,7 +1275,7 @@ internal sealed class ManagedSession : IDisposable
         // If process already exited before reading started, OnProcessExited
         // called _readCts?.CancelAfter() which was a no-op (CTS didn't exist yet).
         // Apply the drain timeout now.
-        if (_pendingExitCode is not null)
+        if (PendingExitCode is not null)
             _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
@@ -1032,18 +1298,75 @@ internal sealed class ManagedSession : IDisposable
     /// true and never calls <see cref="ReplayBufferedOutputAsync"/> stalls this session's output.
     /// </para>
     /// </param>
-    public void Attach(ServerClient client, bool expectPaint = true)
+    /// <param name="takeover">
+    /// The id of the live holder the caller expects to displace, or null to refuse when one
+    /// exists. The refusal exists to stop a SECOND GUI from silently stealing a terminal, so a
+    /// takeover has to be INFORMED: the caller names the holder (the daemon-side client id of
+    /// its own lost bridge, learned from <c>health</c>), and only that holder is displaced. A
+    /// name that does not match the current holder is refused exactly like no name at all — a
+    /// bare "yes, take it" flag was honoured unconditionally, and on the shared default instance
+    /// two windows restoring the same desktop stole every PTY from each other on every reload.
+    /// The case this exists for: after an SSH VPN drop the sshd on the host keeps the forwarded
+    /// socket open, so the daemon-side client of the lost bridge is never faulted and a plain
+    /// re-attach from the replacement bridge is refused. The displaced holder is detached (it
+    /// stops receiving output) and is told so with a <c>session.displaced</c> notification, so it
+    /// does not sit there looking stalled; the session is not closed.
+    /// </param>
+    /// <returns>
+    /// False when a live, healthy client other than <paramref name="client"/> already holds the
+    /// session and <paramref name="takeover"/> does not name it; nothing is changed in that case,
+    /// and <see cref="AttachedClientId"/> tells the caller who does hold it. Same rule as
+    /// <c>ManagedProcess.AttachAsync</c>: one GUI must not be able to silently steal another's
+    /// terminal. A null or faulted holder (a GUI that died without its disconnect cleanup having
+    /// run yet) is taken over, and re-attaching the client that already holds the session is
+    /// always allowed.
+    /// </returns>
+    public bool Attach(ServerClient client, bool expectPaint = true, string? takeover = null)
     {
         // Publish the client under the same lock that guards the buffer, so a live append racing
         // the attach cannot observe a half-published state (fixes the out-of-order / stranded-chunk
         // races). Actual delivery of buffered output happens in ReplayBufferedOutputAsync below.
+        ServerClient? displaced = null;
         lock (_bufferLock)
         {
+            var holder = _attachedClient;
+            if (holder is not null && !holder.IsFaulted && !ReferenceEquals(holder, client))
+            {
+                if (takeover is null || !string.Equals(takeover, holder.Id, StringComparison.Ordinal))
+                    return false; // someone live already holds it, and the caller did not name them
+                displaced = holder;
+            }
+
             _attachedClient = client;
             OwnerClientId = client.Id;
             LastAttached = DateTime.UtcNow;
             _paintPending = expectPaint;
         }
+
+        // Outside the lock: ServerLog does file IO under its own lock, and the notification is
+        // a socket write.
+        if (displaced is not null)
+        {
+            ServerLog.Log($"Session {Id}: client {client.Id} took over from live holder {displaced.Id}");
+            NotifyDisplaced(displaced, client.Id);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Tells a holder that another client took its session. Without this the displaced side just
+    /// stopped receiving output, which is indistinguishable from a stalled shell. Fire-and-forget:
+    /// a dead holder swallows it (WriteLineAsync faults the client rather than throwing).
+    /// </summary>
+    private void NotifyDisplaced(ServerClient displaced, string byClientId)
+    {
+        var notification = JsonRpcProtocol.SerializeNotification("session.displaced", new
+        {
+            sessionId = Id,
+            reason = "takeover",
+            byClientId
+        });
+        _ = displaced.WriteLineAsync(notification, CancellationToken.None);
     }
 
     /// <summary>
@@ -1333,34 +1656,37 @@ internal sealed class ManagedSession : IDisposable
         // The read loop may exit (via EIO/EOF) before OnProcessExited fires —
         // the PTY slave closes before Porta.Pty delivers the exit event.
         // Wait briefly for the exit event to arrive (skip if we're being disposed).
-        if (_pendingExitCode is null && !cancellationToken.IsCancellationRequested)
+        if (PendingExitCode is null && !cancellationToken.IsCancellationRequested)
         {
-            for (int i = 0; i < 50 && _pendingExitCode is null; i++)
+            for (int i = 0; i < 50 && PendingExitCode is null; i++)
                 await Task.Delay(100);
         }
 
         // Fire exit AFTER all output has been drained — this guarantees
         // clients receive all output notifications before session.exited.
-        if (_pendingExitCode is null)
+        if (PendingExitCode is null)
         {
             // ProcessExited event never fired (common on Windows ConPTY for
             // short-lived processes). Check if the process actually exited
             // and synthesize the exit notification so clients aren't left waiting.
+            // ??= under the lock: a real exit code arriving concurrently must never be
+            // clobbered by the synthesized 0.
             try
             {
                 if (_connection.WaitForExit(0))
                 {
                     ServerLog.Log($"Session {Id} process exited but ProcessExited event never fired — synthesizing exit code 0");
-                    _pendingExitCode = 0;
+                    lock (_exitLock) _pendingExitCode ??= 0;
                     Volatile.Write(ref _isRunning, 0);
                 }
             }
             catch { /* WaitForExit may throw if already disposed */ }
         }
 
-        if (_pendingExitCode is { } exitCode)
+        if (PendingExitCode is { } exitCode)
         {
             ExitCode = exitCode;
+            ExitedAt = DateTime.UtcNow;
             ServerLog.Log($"Session {Id} firing Exited (deferred) with code {exitCode}");
             Exited?.Invoke(Id, exitCode);
         }
@@ -1373,7 +1699,7 @@ internal sealed class ManagedSession : IDisposable
     private void OnProcessExited(object? sender, PtyExitedEventArgs e)
     {
         ServerLog.Log($"Session {Id} process exited with code {e.ExitCode}");
-        _pendingExitCode = e.ExitCode;
+        PendingExitCode = e.ExitCode;
         Volatile.Write(ref _isRunning, 0);
         // Don't fire Exited here — ReadOutputAsync will fire it after
         // draining all remaining output from the PTY stream.
@@ -1594,6 +1920,17 @@ internal sealed class ServerClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var json = JsonRpcProtocol.SerializeErrorResponse(id, code, message);
+        await WriteLineAsync(json, cancellationToken);
+    }
+
+    /// <summary>
+    /// Error with a structured <c>data</c> member. <paramref name="data"/> is for facts the caller
+    /// can act on (an id, a state), never for exception text — the message stays allowlisted.
+    /// </summary>
+    public async Task WriteErrorAsync(object? id, int code, string message, object? data,
+        CancellationToken cancellationToken)
+    {
+        var json = JsonRpcProtocol.SerializeErrorResponse(id, code, message, data);
         await WriteLineAsync(json, cancellationToken);
     }
 

@@ -199,6 +199,19 @@ export interface Execution {
   /** Render state that survives component unmount/remount on desktop switch.
    *  See ExecutionRenderState for details. */
   renderState?: ExecutionRenderState;
+  /**
+   * This block is a TOMBSTONE for the session named here — a terminal that did not come back
+   * because the daemon that owned it restarted. The id is what lets the block offer a Dismiss
+   * that retires the layout record: without it the tombstone is rendered again on every reload,
+   * since the record is still not alive and the daemon id is still different.
+   */
+  lostSessionId?: string;
+  /**
+   * This execution was read back from a transcript a PREVIOUS session daemon persisted: the
+   * runspace that ran it is gone, and only its record came back. Rendered with a marker so a
+   * command from before the restart is never mistaken for one this daemon ran.
+   */
+  recovered?: boolean;
 }
 
 export type TerminalOutput =

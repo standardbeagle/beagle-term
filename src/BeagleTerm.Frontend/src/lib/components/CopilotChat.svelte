@@ -1,10 +1,11 @@
 <script lang="ts">
   import { tick, flushSync } from 'svelte';
   import { send, on } from '$lib/stores/messages';
+  import { silenceDeadline } from '$lib/stores/rpc';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
-  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { daemonInstanceIdFor, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import type {
     CopilotDeltaPayload,
@@ -37,13 +38,17 @@
      * it produced while the GUI was away — same contract as AcpChat's attachSessionId.
      */
     attachSessionId?: string;
+    /** The SDK session to resume — a restart of a recovered chat (the daemon names SDK sessions by our id). */
+    resumeSessionId?: string;
+    /** Reopens this chat from the overlay stack with what a restart should carry. */
+    onRestart?: (init: { model?: string; resumeSessionId?: string }) => void;
     onClose?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, initialPrompt, model, sessionManagerId, desktopId, attachSessionId,
-        onClose, onBackground, onInsertCommand }: Props = $props();
+        resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
     title: 'Copilot',
@@ -85,23 +90,73 @@
     send('copilot:abort', { sessionId: session.sessionId });
   }
 
+  /** Silence budget for a reattach — see the same constant and reasoning in AcpChat. */
+  const ATTACH_SILENCE_MS = 20_000;
+
+  let reattachFailure = $state<{ message: string; onRetry: () => void } | null>(null);
+
+  /** See AcpChat: set when `copilot:attached` says the transcript is a previous daemon's. */
+  let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
+  let clearAttachDeadline: (() => void) | null = null;
+
+  function settleAttach() {
+    clearAttachDeadline?.();
+    clearAttachDeadline = null;
+  }
+
+  /**
+   * Reattach: the session is already running on its host. The daemon answers with
+   * `copilot:created` bound to this correlation id, then replays everything it produced while
+   * detached. If it answers neither that nor `copilot:error`, the deadline turns an eternal
+   * "Starting…" into a stated failure with a Retry — and never into a forgotten attachment.
+   */
+  function sendAttach(sess: AiChatSession, sessionId: string) {
+    reattachFailure = null;
+    settleAttach();
+    send('copilot:attach', { sessionId, correlationId: sess.correlationId, sessionManagerId });
+    clearAttachDeadline = silenceDeadline(sess.correlationId, ATTACH_SILENCE_MS, () => {
+      clearAttachDeadline = null;
+      flushSync(() => {
+        sess.updateStatus('Could not reattach', sess.lastResponse);
+        reattachFailure = {
+          message: 'Could not reattach this chat — the host did not answer.',
+          onRetry: () => sendAttach(sess, sessionId)
+        };
+      });
+    });
+  }
+
+  /**
+   * The session id this component bound, kept outside the store: `close()` clears the store's
+   * id together with `init`, so the cleanup below could never see it — and never sent
+   * `copilot:close`. Same fix as AcpChat.
+   */
+  let boundSessionId: string | null = null;
+
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
+    if (sess.sessionId) boundSessionId = sess.sessionId;
     const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
       if (payload.correlationId !== sess.correlationId) return;
+      if (sess.sessionId) return;
+      settleAttach();
+      reattachFailure = null;
+      boundSessionId = payload.sessionId;
       // Tell the backend which desktop owns this chat, so a reload can reattach rather than
       // stranding a running session nobody can reach — the same linkage AcpChat records.
       // owner/source are null for the same reason as there: a chat is a per-DESKTOP overlay
       // with no owning process, and its host is recovered at restore from the desktop's
       // session manager rather than from a value frozen here.
+      // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
         send('desktop:recordAttachment', {
           desktopId,
           id: payload.sessionId,
           kind: 'copilot',
           command: selectedModel || model || '',
-          ownerProcessId: null,
-          sourceKind: null,
-          sourceUri: null
+          ownerProcessId: undefined,
+          sourceKind: undefined,
+          sourceUri: undefined,
+          daemonInstanceId: daemonInstanceIdFor(sessionManagerId)
         });
       }
 
@@ -182,8 +237,41 @@
       });
     });
 
-    const unsubError = on<CopilotErrorPayload>('copilot:error', (payload) => {
-      if (sess.sessionId !== null && payload.sessionId !== sess.sessionId) return;
+    /**
+     * The daemon's closing statement after an attach replay — what is live NOW. A recovered
+     * transcript replays exactly like a live one, so this is the only way the chat learns the
+     * session it just watched is a previous daemon's record with no agent behind it.
+     */
+    const unsubAttached = on<{
+      sessionId: string; exited?: boolean; recovered?: boolean;
+    }>('copilot:attached', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      if (!payload.recovered && !payload.exited) return;
+      // flushSync: status mutated from a WS handler — paint now.
+      flushSync(() => {
+        if (payload.recovered) {
+          // The daemon creates SDK sessions under our id, so the recovered id is the SDK's own
+          // and Resume hands it back; the SDK keeps its state on disk, past the daemon.
+          const resume = boundSessionId ?? sess.sessionId ?? undefined;
+          recoveredNotice = {
+            message: 'Recovered transcript — this session ended when the session daemon restarted. '
+              + 'Resume asks Copilot to continue this conversation.',
+            ...(onRestart ? {
+              onRestart: () => onRestart({ model: selectedModel || model, resumeSessionId: resume }),
+              restartLabel: 'Resume'
+            } : {})
+          };
+        }
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        helpers.setActiveTool(null);
+        sess.updateStatus(payload.recovered ? 'Recovered (read-only)' : 'Exited', sess.lastResponse);
+      });
+    });
+
+    const unsubError = on<CopilotErrorPayload & { correlationId?: string }>('copilot:error', (payload) => {
+      if (!sess.isOurReply(payload, attachSessionId)) return;
+      settleAttach();
 
       // A reattach that failed names a session the host no longer has — it died between the
       // liveness check and this call. Drop the desktop linkage so the next reload does not try
@@ -291,15 +379,7 @@
       // it, doubling every token. Re-registering the handlers above is all a live session needs.
       send('copilot:listModels', {});
     } else if (attachSessionId) {
-      // Reattach: the session is already running on its host. The daemon answers with
-      // copilot:created bound to this correlation id, then replays everything it produced while
-      // detached, so the ordinary handlers above rebuild the conversation with no
-      // restore-specific rendering.
-      send('copilot:attach', {
-        sessionId: attachSessionId,
-        correlationId: sess.correlationId,
-        sessionManagerId
-      });
+      sendAttach(sess, attachSessionId);
       send('copilot:listModels', {});
     } else {
       send('copilot:create', {
@@ -307,15 +387,18 @@
         model: selectedModel || model,
         correlationId: sess.correlationId,
         sessionManagerId,
+        resumeSessionId,
       });
       send('copilot:listModels', {});
     }
 
     return () => {
+      settleAttach();
       unsubCreated();
       unsubDelta();
       unsubIdle();
       unsubExited();
+      unsubAttached();
       unsubError();
       unsubToolStart();
       unsubToolComplete();
@@ -332,9 +415,12 @@
       // session there is what makes a running chat disappear on reload. Detached is the resting
       // state; the host detaches on its own when the connection drops. Same guard as
       // AcpChat.svelte — see .claude/rules/cleanup-on-destroy.md.
-      if (sess.sessionId && !sess.active) {
-        send('copilot:close', { sessionId: sess.sessionId });
-        send('desktop:forgetAttachment', { id: sess.sessionId });
+      // `sess.closing`, not `!sess.active`: teardown sees pre-batch signal values, so `active`
+      // is still true here — see AiChatSession.closing.
+      const closing = boundSessionId ?? sess.sessionId;
+      if (closing && sess.closing) {
+        send('copilot:close', { sessionId: closing });
+        send('desktop:forgetAttachment', { id: closing });
       }
     };
   }
@@ -362,6 +448,8 @@
 
 <AiChat
   {session}
+  {reattachFailure}
+  {recoveredNotice}
   {desktopId}
   provider={providerConfig}
   onSetup={setup}

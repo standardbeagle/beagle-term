@@ -4,6 +4,7 @@ using BeagleTerm.App.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Store;
+using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
@@ -33,6 +34,14 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
 
     /// <summary>
+    /// Test seam: the CTS currently tracked for a session manager, or null. Exposed because the
+    /// defect it guards — a superseded attempt evicting its successor's entry — is invisible from
+    /// outside until a later <c>sm:cancel-reconnect</c> silently does nothing.
+    /// </summary>
+    internal CancellationTokenSource? TrackedReconnect(string sessionManagerId)
+        => _reconnectCts.TryGetValue(sessionManagerId, out var cts) ? cts : null;
+
+    /// <summary>
     /// Forwards server-side sm.* notifications to frontend sm:* messages.
     /// </summary>
     private readonly BridgeNotificationRouter _notificationRouter;
@@ -57,6 +66,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ["job.removed"] = "job:removed",
             ["job.outputAvailable"] = "job:outputAvailable",
             ["filetree.event"] = "filetree:event",
+            // The daemon announcing its own deliberate stop (`server.shutdown` → a
+            // `server.shuttingDown` broadcast to every attached client, carrying
+            // { reason, instanceId, pid }). Nothing consumed it before, so a `tman stop-daemon`,
+            // an install or an explicit replace surfaced only as a health-watchdog timeout —
+            // a generic disconnect with no cause, indistinguishable from a crash or a dropped
+            // network. Routed on this path deliberately: BridgeNotificationRouter injects the
+            // bridge's sessionManagerId as `sessionId` (DESIGN-1a), which is what makes the
+            // notice attributable when a GUI is attached to two hosts. A daemon that stopped
+            // because it was told to is NOT something a retry fixes, so the frontend renders it
+            // distinctly from a restart casualty (lib/stores/interruptions.svelte.ts).
+            ["server.shuttingDown"] = "sm:daemon-stopped",
         });
     }
 
@@ -72,8 +92,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         register("sm:exec", HandleSmExecAsync);
         register("sm:cancel", HandleSmCancelAsync);
         register("sm:disconnect", HandleSmDisconnectAsync);
-        register("sm:get-env", HandleSmGetEnvAsync);
-        register("sm:reconcile", HandleSmReconcileAsync);
+        // sm:get-env and sm:reconcile are gone: no frontend sent either, only their own unit
+        // tests did (.claude/rules/message-naming.md, dead messages). The daemon-side
+        // sm.get-env / sm.reconcile RPCs are untouched — this removes the GUI relay, not the
+        // capability.
         register("sm:get-history", HandleSmGetHistoryAsync);
         register("sm:list-processes", HandleSmListProcessesAsync);
         register("sm:completions", HandleSmCompletionsAsync);
@@ -83,7 +105,73 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         register("sm:list-active", HandleSmListActiveAsync);
     }
 
-    private async Task<ISessionBridge?> GetLocalBridgeAsync()
+    /// <summary>
+    /// Fails an sm:* request on <c>sm:error</c>, echoing every id it carried plus the session
+    /// manager it addressed, so the frontend settles the right pending request instead of the
+    /// broadcast it used to get.
+    /// </summary>
+    private void SendSmError(RequestIds ids, string? sessionManagerId, string error)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
+        // Absent, not null, when unknown: a null id would compare equal to another null on the
+        // frontend (the correlation-ids rule).
+        if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
+        ids.MergeInto(fields);
+        _sender.Send("sm:error", fields);
+    }
+
+    /// <summary>
+    /// Fails an <c>sm:exec</c> request on <c>sm:exec:error</c> — the event the pending execution
+    /// listens on, and the one the daemon's own <c>sm.error</c> notification maps to — with the
+    /// same <c>{ executionId, sessionId, error }</c> shape. It used to go out as <c>sm:error</c>
+    /// with no correlation id, which nothing was listening for: the execution spun forever.
+    /// </summary>
+    private void SendExecError(RequestIds ids, string? sessionManagerId, string error)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
+        if (ids.ExecutionId is not null) fields["executionId"] = ids.ExecutionId;
+        // `sessionId` here IS the session-manager id — the historical spelling the execution
+        // store keys on (it matches the daemon's own sm.error notification, which carries the
+        // manager id as `sessionId`). This is the ambiguity RequestIds.RoutingSessionId exists to
+        // absorb; keep the field for the consumer, and treat it as a manager id when reading.
+        if (sessionManagerId is not null) fields["sessionId"] = sessionManagerId;
+        ids.MergeInto(fields);
+        _sender.Send("sm:exec:error", fields);
+    }
+
+    /// <summary>
+    /// Fails a request on the channel its caller is actually waiting on. <c>sm:exec</c> has its
+    /// own (<see cref="SendExecError"/>); a request issued through the frontend's
+    /// <c>tryRequest</c> awaits <c>{method}:error</c> (<c>sm:completions:error</c>,
+    /// <c>sm:children:error</c>) and nothing else — those used to fail onto <c>sm:error</c>,
+    /// which only <c>sm:connect</c> listens on, so tab completion and tree expansion sat for
+    /// the full silence timeout when the bridge was down. Everything else keeps <c>sm:error</c>.
+    /// </summary>
+    private void SendRequestError(RequestIds ids, string? sessionManagerId, string error, bool forExec,
+        string? method = null)
+    {
+        if (forExec) SendExecError(ids, sessionManagerId, error);
+        else if (method is not null) SendMethodError(method, ids, sessionManagerId, error);
+        else SendSmError(ids, sessionManagerId, error);
+    }
+
+    /// <summary>
+    /// The allowlisted text for "the RPC succeeded and carried no result". A daemon of a slightly
+    /// different build answers <c>result: null</c>, which is not <c>IsError</c>: every route used
+    /// to skip its success path and send NOTHING, which the caller cannot tell from a lost reply.
+    /// The method name is ours, not the exception's — no internals leak.
+    /// </summary>
+    internal static string NoResult(string rpcMethod) => $"The host returned no result for {rpcMethod}";
+
+    private void SendMethodError(string method, RequestIds ids, string? sessionManagerId, string error)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
+        if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
+        ids.MergeInto(fields);
+        _sender.Send(MessageSenderReplyExtensions.ErrorType(method), fields);
+    }
+
+    private async Task<ISessionBridge?> GetLocalBridgeAsync(RequestIds ids, bool forExec, string? method = null)
     {
         try
         {
@@ -96,15 +184,35 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             Console.Error.WriteLine($"[SmHandler] Local bridge unavailable: {ex}");
             DiagnosticLog.Log($"[SmHandler] Local bridge unavailable: {ex}");
-            _sender.Send("sm:error", new { error = $"Session bridge not available: {ex.Message}" });
+            SendRequestError(ids, null, $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}", forExec, method);
             return null;
         }
     }
 
-    private async Task<ISessionBridge?> GetBridgeForSessionAsync(string? sessionManagerId)
+    /// <summary>
+    /// Resolves the bridge for a session manager: a non-local registered transport routes
+    /// through its own bridge manager, anything else (unregistered, or local) through the local
+    /// bridge. Mirrors <see cref="ProcessHandler"/>'s lookup exactly — the two had drifted, and
+    /// this copy routed a LocalTransportConfig through the resolver instead of the local manager.
+    /// </summary>
+    /// <param name="ids">
+    /// The request being served, echoed on any error emitted here. A bridge that will not
+    /// connect is the common failure on WSL/SSH, and an unstamped error settles nothing.
+    /// </param>
+    /// <param name="forExec">
+    /// True for <c>sm:exec</c>, whose failures must reach the pending execution on
+    /// <c>sm:exec:error</c> rather than the generic <c>sm:error</c>.
+    /// </param>
+    /// <param name="method">
+    /// The request method when its caller awaits <c>{method}:error</c> (the frontend
+    /// <c>tryRequest</c> contract); null keeps the historical <c>sm:error</c> channel.
+    /// </param>
+    private async Task<ISessionBridge?> GetBridgeForSessionAsync(string? sessionManagerId, RequestIds ids,
+        bool forExec = false, string? method = null)
     {
         if (sessionManagerId != null &&
-            _registry.TryGet(sessionManagerId, out var config))
+            _registry.TryGet(sessionManagerId, out var config) &&
+            config is not LocalTransportConfig)
         {
             var manager = _transportResolver.GetBridgeManager(config);
             if (manager != null)
@@ -121,15 +229,24 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                 {
                     Console.Error.WriteLine($"[SmHandler] Remote bridge unavailable: {ex}");
                     DiagnosticLog.Log($"[SmHandler] Remote bridge unavailable: {ex}");
-                    _sender.Send("sm:error",
-                        new { error = $"Remote session bridge not available: {ex.Message}" });
+                    SendRequestError(ids, sessionManagerId,
+                        $"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}", forExec, method);
                     return null;
                 }
             }
         }
 
-        return await GetLocalBridgeAsync();
+        return await GetLocalBridgeAsync(ids, forExec, method);
     }
+
+    /// <summary>
+    /// The session manager a request addresses: the one it names, else the default. Accepts the
+    /// historical <c>sessionId</c> spelling through <see cref="RequestIds.RoutingSessionId"/>, as
+    /// <c>docs/api/messages.md</c> promises — reading only <c>sessionManagerId</c> silently ran
+    /// a request that named its session against the default manager.
+    /// </summary>
+    private string? ResolveSessionManagerId(RequestIds ids)
+        => ids.RoutingSessionId ?? _registry.DefaultSessionManagerId;
 
     /// <summary>
     /// Wires notification forwarding for a bridge without a session manager context.
@@ -168,8 +285,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ? cwdEl.GetString() : null;
         var sessionKey = payload.TryGetProperty("sessionKey", out var skEl)
             ? skEl.GetString() : null;
-        var correlationId = payload.TryGetProperty("correlationId", out var cidEl)
-            ? cidEl.GetString() : null;
+        // One parse, one echo policy: every sm:connect failure below goes out through SendSmError
+        // with the same id set as every other sm:* route, instead of a hand-composed
+        // { correlationId, error } that echoed a different subset than its siblings.
+        var ids = RequestIds.From(payload);
+        var correlationId = ids.CorrelationId;
 
         // Determine the transport config for this connection kind
         TransportConfig? transportConfig = connectionKind?.ToLowerInvariant() switch
@@ -197,7 +317,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                   "Use workspace:// (SSH + session server) or wsl:// — ssh:// and docker:// are raw PTY only."
                 : $"'{connectionUri}' is not a recognized connection URI.";
 
-            _sender.Send("sm:error", new { correlationId, error = reason });
+            SendSmError(ids, null, reason);
             DiagnosticLog.Log($"sm:connect refused: {reason}");
             return;
         }
@@ -205,29 +325,40 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // Get the appropriate bridge for the connection.
         // Note: do NOT call WireIfNeeded here — we wire after the sm.connect response
         // so we can pass the sessionManagerId for DESIGN-1a correlation tuple injection.
-        ISessionBridge? bridge;
-        if (transportConfig is LocalTransportConfig)
+        //
+        // A local function, because it may have to run TWICE. The bridge a shared connection
+        // hands out can be dying: another client's daemon was just killed (a redeploy, a
+        // `--stop-local`, a reset), and for the ~10s until the health watchdog notices, the
+        // manager still answers with the old connection. A connect that arrived in that window
+        // got its `sm.connect` failed with "Session bridge disconnected" — and the dispatcher's
+        // catch-all answered on a channel the connect request does not listen on, so the tab
+        // sat out its whole silence deadline and then reported a failure that the very next
+        // attempt would not have had. Re-acquiring goes through the manager's connect lock,
+        // which the reconnect loop holds, so the retry lands on the NEW daemon.
+        ISessionBridgeManager? managerUsed = null;
+        async Task<ISessionBridge?> AcquireBridgeAsync()
         {
-            try
+            if (transportConfig is LocalTransportConfig)
             {
-                bridge = await _localBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig());
+                try
+                {
+                    managerUsed = _localBridgeManager;
+                    return await _localBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig());
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[SmHandler] sm:connect local bridge failed: {ex}");
+                    DiagnosticLog.Log($"[SmHandler] sm:connect local bridge failed: {ex}");
+                    SendSmError(ids, null, $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                    return null;
+                }
             }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[SmHandler] sm:connect local bridge failed: {ex}");
-                DiagnosticLog.Log($"[SmHandler] sm:connect local bridge failed: {ex}");
-                _sender.Send("sm:error", new { error = $"Session bridge not available: {ex.Message}", correlationId });
-                return;
-            }
-        }
-        else
-        {
+
             var manager = _transportResolver.GetBridgeManager(transportConfig);
             if (manager == null)
             {
-                _sender.Send("sm:error",
-                    new { error = $"No bridge manager available for {connectionKind} connections", correlationId });
-                return;
+                SendSmError(ids, null, $"No bridge manager available for {connectionKind} connections");
+                return null;
             }
 
             try
@@ -236,18 +367,19 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                     ? new SyncProgress<ConnectionProgress>(p =>
                         _sender.Send("sm:connecting", new { correlationId, stage = p.Stage, message = p.Message }))
                     : (IProgress<ConnectionProgress>?)null;
-                bridge = await manager.GetOrCreateBridgeAsync(transportConfig!, progress: progress);
+                managerUsed = manager;
+                return await manager.GetOrCreateBridgeAsync(transportConfig!, progress: progress);
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[SmHandler] sm:connect remote bridge failed: {ex}");
                 DiagnosticLog.Log($"[SmHandler] sm:connect remote bridge failed: {ex}");
-                _sender.Send("sm:error",
-                    new { error = $"Session bridge not available: {ex.Message}", correlationId });
-                return;
+                SendSmError(ids, null, $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                return null;
             }
         }
 
+        var bridge = await AcquireBridgeAsync();
         if (bridge is null) return;
 
         var rpcParams = new Dictionary<string, object?>();
@@ -274,52 +406,85 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var defaultRc = ResolveDefaultPsBashRc();
         if (defaultRc is not null) rpcParams["defaultPsBashRc"] = defaultRc;
 
-        var response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+        JsonRpcResponse response;
+        try
+        {
+            response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+        }
+        catch (IOException ex)
+        {
+            // The bridge died under us — see AcquireBridgeAsync. Ride the manager's reconnect
+            // rather than re-acquiring at once: the read loop reports the death a few
+            // milliseconds before the manager has processed it, and an immediate re-acquire
+            // (measured: 40ms later) was handed the SAME dead connection. Then the request is
+            // answered on the connect's own error channel either way; never left to the
+            // dispatcher's catch-all, which the frontend cannot match to this request.
+            DiagnosticLog.Log($"[SmHandler] sm.connect hit a dead bridge; riding the reconnect: {ex.Message}");
+            _sender.Send("sm:connecting", new { correlationId, stage = "bridge:reacquire", message = "The session server went away; reconnecting" });
+            bridge = await WaitForReplacementBridgeAsync(managerUsed, bridge) ?? await AcquireBridgeAsync();
+            if (bridge is null) return;
+            try
+            {
+                response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+            }
+            catch (IOException retryEx)
+            {
+                DiagnosticLog.Log($"[SmHandler] sm.connect failed again after re-acquire: {retryEx}");
+                SendSmError(ids, null, "The session server went away while connecting; try again");
+                return;
+            }
+        }
 
         if (response.IsError)
         {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.connect failed", correlationId });
+            SendSmError(ids, null, response.Error?.Message ?? "sm.connect failed");
             return;
         }
 
-        if (response.Result is { } result)
+        if (response.Result is not { } result)
         {
-            // Track default session manager ID for backward-compat routing.
-            // Wire the bridge with the sessionManagerId so DESIGN-1a correlation
-            // tuple injection fires on all subsequent sm.output / sm.object notifications.
-            string? connectedSmId = null;
-            if (result.TryGetProperty("sessionManagerId", out var smIdEl))
-            {
-                connectedSmId = smIdEl.GetString();
-                if (connectedSmId is not null)
-                {
-                    _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig());
-                    // DESIGN-1a: wire with session ID so every forwarded notification carries it.
-                    WireIfNeeded(bridge, connectedSmId);
-                }
-            }
+            // A shape the handler did not anticipate must not be indistinguishable from silence:
+            // sending nothing left the caller waiting out its silence deadline and reporting a
+            // connect failure that never happened. See NoResult.
+            SendSmError(ids, null, NoResult("sm.connect"));
+            return;
+        }
 
-            // Merge correlationId from the original request so the frontend can match responses
-            var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
-            if (correlationId is not null)
-                merged["correlationId"] = correlationId;
-
-            _sender.Send("sm:connected", merged);
-
-            // Capability plane: on connect success the GUI negotiates the host's advertised
-            // set so feature UI can enable/disable per session (tmux-style, survives reconnect).
-            // NegotiateCapabilitiesAsync rethrows OperationCanceledException so the reconnect
-            // loop (HandleSmReconnect) can observe cancellation; the initial connect path has no
-            // such loop, so catch it here to avoid an unobserved task exception if the connect is
-            // cancelled mid-negotiation (consistent with the logged-not-fatal policy above).
-            try
+        // Track default session manager ID for backward-compat routing.
+        // Wire the bridge with the sessionManagerId so DESIGN-1a correlation
+        // tuple injection fires on all subsequent sm.output / sm.object notifications.
+        string? connectedSmId = null;
+        if (result.TryGetProperty("sessionManagerId", out var smIdEl))
+        {
+            connectedSmId = smIdEl.GetString();
+            if (connectedSmId is not null)
             {
-                await NegotiateCapabilitiesAsync(bridge, connectedSmId);
+                _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig());
+                // DESIGN-1a: wire with session ID so every forwarded notification carries it.
+                WireIfNeeded(bridge, connectedSmId);
             }
-            catch (OperationCanceledException)
-            {
-                DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
-            }
+        }
+
+        // Merge correlationId from the original request so the frontend can match responses
+        var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
+        if (correlationId is not null)
+            merged["correlationId"] = correlationId;
+
+        _sender.Send("sm:connected", merged);
+
+        // Capability plane: on connect success the GUI negotiates the host's advertised
+        // set so feature UI can enable/disable per session (tmux-style, survives reconnect).
+        // NegotiateCapabilitiesAsync rethrows OperationCanceledException so the reconnect
+        // loop (HandleSmReconnect) can observe cancellation; the initial connect path has no
+        // such loop, so catch it here to avoid an unobserved task exception if the connect is
+        // cancelled mid-negotiation (consistent with the logged-not-fatal policy above).
+        try
+        {
+            await NegotiateCapabilitiesAsync(bridge, connectedSmId);
+        }
+        catch (OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
         }
     }
 
@@ -353,15 +518,14 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
     private async Task HandleSmExecAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids, forExec: true);
         if (bridge is null) return;
 
         var command = payload.TryGetProperty("command", out var cmdEl)
             ? cmdEl.GetString() : null;
-        var executionId = payload.TryGetProperty("executionId", out var eidEl)
-            ? eidEl.GetString() : null;
+        var executionId = ids.ExecutionId;
         var cwd = payload.TryGetProperty("cwd", out var cwdEl)
             ? cwdEl.GetString() : null;
         var bashMode = !payload.TryGetProperty("bashMode", out var bashEl)
@@ -369,14 +533,18 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (string.IsNullOrEmpty(command))
         {
-            _sender.Send("sm:error", new { error = "Missing required 'command' parameter" });
+            // Without an executionId there is no pending execution to fail, so the request
+            // itself is what gets the answer.
+            SendRequestError(ids, sessionManagerId, "Missing required 'command' parameter",
+                forExec: executionId is not null);
             return;
         }
 
         // Clearing the screen is a VIEW action, not something to run in the session.
-        // TerminalExecutionHandler has an identical branch, but execution moved to this
-        // session-manager path, so that one is dead code and `cls` was being executed for
-        // real — Clear-Host then reached a PowerShell host with no console and threw
+        // TerminalExecutionHandler's legacy `execute` route had an identical branch, but
+        // execution moved to this session-manager path (that route is gone now), so `cls`
+        // was being executed for real — Clear-Host then reached a PowerShell host with no
+        // console and threw
         // "Exception setting CursorPosition: ... does not support user interaction",
         // leaving the error on screen and clearing nothing.
         var trimmed = command.Trim().ToLowerInvariant();
@@ -422,12 +590,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                     errorMessage = response.Error?.Message,
                 });
             }
-            _sender.Send("sm:error", new
-            {
-                error = response.Error?.Message ?? "sm.exec failed",
-                executionId,
-                sessionManagerId
-            });
+            SendExecError(ids, sessionManagerId, response.Error?.Message ?? "sm.exec failed");
             return;
         }
 
@@ -450,13 +613,18 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                 started["clientExecutionId"] = executionId;
             _sender.Send("sm:exec:started", started);
         }
+        else
+        {
+            // The pending execution would otherwise spin forever. See NoResult.
+            SendExecError(ids, sessionManagerId, NoResult("sm.exec"));
+        }
     }
 
     private async Task HandleSmCancelAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids);
         if (bridge is null) return;
 
         var executionId = payload.TryGetProperty("executionId", out var eidEl)
@@ -479,88 +647,18 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.cancel failed" });
+            SendSmError(ids, sessionManagerId, response.Error?.Message ?? "sm.cancel failed");
             return;
         }
 
         _sender.Send("sm:cancelled", new { sessionManagerId, executionId });
     }
 
-    private async Task HandleSmGetEnvAsync(JsonElement payload)
-    {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
-        if (string.IsNullOrEmpty(sessionManagerId))
-        {
-            _sender.Send("sm:error", new { error = "No session manager available. Call sm:connect first." });
-            return;
-        }
-
-        var response = await bridge.SendRequestAsync("sm.get-env",
-            new { sessionManagerId });
-
-        if (response.IsError)
-        {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.get-env failed" });
-            return;
-        }
-
-        if (response.Result is { } result)
-        {
-            var serverDict = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
-            var envPayload = new Dictionary<string, object?>
-            {
-                ["sessionManagerId"] = sessionManagerId,
-                ["cwd"] = serverDict.GetValueOrDefault("cwd") ?? ""
-            };
-
-            var env = new Dictionary<string, object?>();
-            if (serverDict.TryGetValue("user", out var user))
-                env["user"] = user;
-            if (serverDict.TryGetValue("hostname", out var hostname))
-                env["hostname"] = hostname;
-            if (serverDict.TryGetValue("home", out var home))
-                env["home"] = home;
-            if (serverDict.TryGetValue("platform", out var platform))
-                env["platform"] = platform;
-
-            envPayload["env"] = env;
-            _sender.Send("sm:env", envPayload);
-        }
-    }
-
-    private async Task HandleSmReconcileAsync(JsonElement payload)
-    {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
-        var rpcParams = new Dictionary<string, object?>();
-        if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
-
-        var response = await bridge.SendRequestAsync("sm.reconcile", rpcParams);
-
-        if (response.IsError)
-        {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.reconcile failed" });
-            return;
-        }
-
-        if (response.Result is { } result)
-        {
-            _sender.Send("sm:reconciled", JsonSerializer.Deserialize<object>(result.GetRawText())!);
-        }
-    }
-
     private async Task HandleSmGetHistoryAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids);
         if (bridge is null) return;
 
         var rpcParams = new Dictionary<string, object?>();
@@ -570,29 +668,44 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.getHistory failed" });
+            SendSmError(ids, sessionManagerId, response.Error?.Message ?? "sm.getHistory failed");
             return;
         }
 
-        if (response.Result is { } result
-            && result.TryGetProperty("entries", out var entriesEl))
+        if (response.Result is not { } result)
         {
-            // sessionManagerId is echoed so a caller with several hosts open can tell the
-            // replies apart — same contract as sm:processes and acp:sessions. The raw daemon
-            // result carried no discriminator at all.
-            _sender.Send("sm:history", new
-            {
-                sessionManagerId,
-                entries = JsonSerializer.Deserialize<object>(entriesEl.GetRawText())!
-            });
+            // The transcript restore subscriber has no timeout by design, so sending nothing left
+            // a tab with a blank scrollback and no explanation, forever. See NoResult.
+            SendSmError(ids, sessionManagerId, NoResult("sm.getHistory"));
+            return;
         }
+
+        // sessionManagerId is echoed so a caller with several hosts open can tell the
+        // replies apart — same contract as sm:processes and acp:sessions. The raw daemon
+        // result carried no discriminator at all.
+        //
+        // A result without `entries` settles the subscriber with an empty transcript rather than
+        // with silence: "this host has no history for you" is an answer; nothing is not.
+        _sender.Send("sm:history", new
+        {
+            sessionManagerId,
+            entries = result.TryGetProperty("entries", out var entriesEl)
+                ? JsonSerializer.Deserialize<object>(entriesEl.GetRawText())!
+                : Array.Empty<object>(),
+            // Present only when the daemon seeded this timeline from a previous daemon's
+            // transcript: names the cut (throughSeq) so the frontend can mark what came back.
+            recovered = result.TryGetProperty("recovered", out var recoveredEl)
+                && recoveredEl.ValueKind == JsonValueKind.Object
+                ? JsonSerializer.Deserialize<object>(recoveredEl.GetRawText())
+                : null
+        });
     }
 
     private async Task HandleSmListProcessesAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids);
         if (bridge is null) return;
 
         var rpcParams = new Dictionary<string, object?>();
@@ -602,28 +715,60 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.listProcesses failed" });
+            SendSmError(ids, sessionManagerId, response.Error?.Message ?? "sm.listProcesses failed");
             return;
         }
 
-        if (response.Result is { } result)
+        if (response.Result is not { } result)
         {
-            // Stamp the session manager onto the reply. sm.listProcesses returns only
-            // { processes }, so two managers listing concurrently produce replies the
-            // frontend cannot tell apart — restore reattaches against a specific
-            // manager and must not act on another one's process list.
-            var processes = result.TryGetProperty("processes", out var procsEl)
-                ? JsonSerializer.Deserialize<object>(procsEl.GetRawText())
-                : null;
-            _sender.Send("sm:processes", new { sessionManagerId, processes });
+            // Restore waits on this list; nothing at all is indistinguishable from a lost reply,
+            // and the frontend must not read "could not verify" as "gone". See NoResult.
+            SendSmError(ids, sessionManagerId, NoResult("sm.listProcesses"));
+            return;
         }
+
+        // Stamp the session manager onto the reply. sm.listProcesses returns only
+        // { processes }, so two managers listing concurrently produce replies the
+        // frontend cannot tell apart — restore reattaches against a specific
+        // manager and must not act on another one's process list.
+        var processes = result.TryGetProperty("processes", out var procsEl)
+            ? JsonSerializer.Deserialize<object>(procsEl.GetRawText())
+            : null;
+
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["processes"] = processes,
+        };
+        // Forwarded verbatim when the host sends it, ABSENT when it does not (an older daemon).
+        // A recorded attachment missing from this list is only forgotten when the list proves it
+        // came from the same daemon that recorded it; unknown on either side keeps the old
+        // behaviour rather than inventing proof of a restart.
+        var daemonInstanceId = DaemonInstanceId(result);
+        if (daemonInstanceId is not null) fields["daemonInstanceId"] = daemonInstanceId;
+
+        _sender.Send("sm:processes", fields);
+    }
+
+    /// <summary>
+    /// The daemon's per-process instance id off an RPC result, read defensively: absent, a
+    /// non-string, or blank all mean "unknown", which callers must treat as "cannot prove a
+    /// restart" rather than as a mismatch.
+    /// </summary>
+    internal static string? DaemonInstanceId(JsonElement result)
+    {
+        if (result.ValueKind != JsonValueKind.Object) return null;
+        if (!result.TryGetProperty("daemonInstanceId", out var el)) return null;
+        if (el.ValueKind != JsonValueKind.String) return null;
+        var value = el.GetString();
+        return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
     private async Task HandleSmDisconnectAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids);
         if (bridge is null) return;
 
         var rpcParams = new Dictionary<string, object?>();
@@ -633,7 +778,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
-            _sender.Send("sm:error", new { error = response.Error?.Message ?? "sm.disconnect failed" });
+            SendSmError(ids, sessionManagerId, response.Error?.Message ?? "sm.disconnect failed");
             return;
         }
 
@@ -647,9 +792,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
     private async Task HandleSmCompletionsAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids, method: "sm:completions");
         if (bridge is null) return;
 
         var input = payload.TryGetProperty("input", out var inEl)
@@ -671,7 +816,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
-            _sender.Send("completions:result", new { requestId, result = (object?)null });
+            SendMethodError("sm:completions", ids, sessionManagerId,
+                response.Error?.Message ?? "sm.getCompletions failed");
             return;
         }
 
@@ -680,6 +826,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
             if (requestId is not null) merged["requestId"] = requestId;
             _sender.Send("completions:result", merged);
+        }
+        else
+        {
+            SendMethodError("sm:completions", ids, sessionManagerId, NoResult("sm.getCompletions"));
         }
     }
 
@@ -749,16 +899,23 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             }
             catch (Exception ex)
             {
+                DiagnosticLog.Log($"[SmHandler] HandleSmReconnectAsync failed: {ex}");
                 _sender.Send("sm:state-changed", new
                 {
                     sessionManagerId,
                     state = "failed",
-                    failureReason = ex.Message
+                    failureReason = ErrorSanitizer.ForClient(ex)
                 });
             }
             finally
             {
-                _reconnectCts.TryRemove(sessionManagerId, out _);
+                // Remove THIS entry only. A by-key removal evicts whatever is registered under the
+                // id now — which, after a second sm:reconnect superseded this one, is the
+                // SUCCESSOR's CTS: it then runs untracked, sm:cancel-reconnect finds nothing to
+                // cancel, and a third reconnect races it. Same reasoning, same shape, as
+                // RemoteConnectionManagerBase.StartReconnect.
+                ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
+                    .Remove(new KeyValuePair<string, CancellationTokenSource>(sessionManagerId, cts));
                 cts.Dispose();
             }
         }, cts.Token);
@@ -807,9 +964,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
     private async Task HandleSmChildrenAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids, method: "sm:children");
         if (bridge is null) return;
 
         var path = payload.TryGetProperty("path", out var pathEl)
@@ -828,7 +985,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
-            _sender.Send("children:result", new { requestId, path, children = Array.Empty<object>() });
+            SendMethodError("sm:children", ids, sessionManagerId,
+                response.Error?.Message ?? "sm.getChildren failed");
             return;
         }
 
@@ -839,6 +997,47 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             if (path is not null) merged["path"] = path;
             _sender.Send("children:result", merged);
         }
+        else
+        {
+            SendMethodError("sm:children", ids, sessionManagerId, NoResult("sm.getChildren"));
+        }
+    }
+
+    /// <summary>
+    /// How long a connect that landed on a dying bridge waits for the manager to reconnect it
+    /// before re-acquiring on its own. Generous: a WSL redeploy is measured at ~10s and the
+    /// reconnect loop backs off between attempts; the request's own heartbeat keeps the
+    /// frontend's silence deadline alive throughout. Internal so tests can shorten it.
+    /// </summary>
+    internal TimeSpan DeadBridgeReconnectWait { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Waits for <paramref name="manager"/> to announce a replacement for <paramref name="dead"/>
+    /// (matched by host), or for it to give up. Returns null on give-up or timeout so the caller
+    /// falls back to a plain re-acquire — the reconnect may also have finished before this
+    /// subscribed, which the probe after subscribing catches.
+    /// </summary>
+    private async Task<ISessionBridge?> WaitForReplacementBridgeAsync(ISessionBridgeManager? manager, ISessionBridge dead)
+    {
+        if (manager is null) return null;
+
+        var replaced = new TaskCompletionSource<ISessionBridge?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<SessionBridgeReconnectedEventArgs> onReconnected = (_, e) =>
+        {
+            if (string.Equals(e.NewBridge.Host, dead.Host, StringComparison.Ordinal))
+                replaced.TrySetResult(e.NewBridge);
+        };
+        EventHandler<SessionBridgeReconnectFailedEventArgs> onFailed = (_, _) => replaced.TrySetResult(null);
+
+        using var tracker = new EventSubscriptionTracker();
+        tracker.Track(() => manager.BridgeReconnected += onReconnected, () => manager.BridgeReconnected -= onReconnected);
+        tracker.Track(() => manager.BridgeReconnectFailed += onFailed, () => manager.BridgeReconnectFailed -= onFailed);
+
+        var completed = await Task.WhenAny(replaced.Task, Task.Delay(DeadBridgeReconnectWait));
+        if (completed == replaced.Task) return await replaced.Task;
+
+        DiagnosticLog.Log($"[SmHandler] no reconnect announced for {dead.Host} within {DeadBridgeReconnectWait.TotalSeconds:F0}s; re-acquiring");
+        return null;
     }
 
     public void Dispose() => _notificationRouter.Dispose();

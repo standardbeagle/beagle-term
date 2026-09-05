@@ -41,9 +41,15 @@ export const MAX_EXECUTIONS = 500;
  *
  * Live executions are never evicted: one still running (`activeExecutionIds`) or still awaiting
  * its server-assigned id (`pendingCommandQueue`) is an active routing target for in-flight
- * output, so dropping it would strand that output.
+ * output, so dropping it would strand that output. An execution `isPinned` says is live — a
+ * block holding a running inline PTY — is kept for the same reason: evicting it would orphan the
+ * process, since eviction removes the block without ending what it held.
  */
-export function appendExecution(state: TabState, execution: Execution): void {
+export function appendExecution(
+  state: TabState,
+  execution: Execution,
+  isPinned?: (executionId: string) => boolean
+): void {
   state.executions.push(execution);
 
   let overflow = state.executions.length - MAX_EXECUTIONS;
@@ -53,6 +59,7 @@ export function appendExecution(state: TabState, execution: Execution): void {
     if (overflow <= 0) return true;
     if (state.activeExecutionIds.includes(e.id)) return true;
     if (state.pendingCommandQueue.includes(e.id)) return true;
+    if (isPinned?.(e.id)) return true;
     overflow--;
     return false;
   });
@@ -97,6 +104,12 @@ export interface RecordedAgentSession {
   ownerProcessId?: string | null;
   sourceKind?: string | null;
   sourceUri?: string | null;
+  /**
+   * The daemon that owned the chat when it was recorded. Restore compares it against the daemon
+   * it then reaches: a missing session on the SAME daemon exited, one on a DIFFERENT daemon is a
+   * restart casualty. Same contract as {@link RecordedPtySession}.
+   */
+  daemonInstanceId?: string | null;
 }
 
 /**
@@ -108,6 +121,11 @@ export interface PendingAgentRestore {
   kind: string;
   command?: string;
   sessionManagerId: string;
+  /**
+   * The agent died with a previous session daemon; only its transcript survives, in the host's
+   * transcript store. The chat opens read-only over that transcript instead of a live agent.
+   */
+  recovered?: boolean;
 }
 
 /**
@@ -133,6 +151,12 @@ export interface DetachedDesktop {
   detachedAt: string;
   /** How much is still running on it — what makes shutting it down a considered decision. */
   processCount: number;
+  /**
+   * A `desktop:reattach` is in flight. The entry stays in the list until the reply renders the
+   * desktop as a tab: removing it early left the id in neither list, which the OverlayManager
+   * reads as "forgotten" and answers by closing the desktop's editor, viewer and chats.
+   */
+  reattaching?: boolean;
 }
 
 export interface DesktopContext {
@@ -184,6 +208,16 @@ export interface DesktopContext {
   registerInlinePtyCorrelation(correlationId: string): void;
   consumeInlinePtyCorrelation(correlationId: string): boolean;
 
+  // Inline PTYs still running inside an execution block, by execution id.
+  //
+  // The store keeps this rather than the Terminal component because the paths that REMOVE
+  // executions live in the store (`clear`, `terminal:clear`, retention eviction) and each of them
+  // must end the PTY an execution held — once the block is gone there is nothing to re-attach the
+  // process to, so it would run on unseen. `take` removes the entry as it reads it, so a kill is
+  // issued once. An unmount never touches this: it is a detach, and the next mount re-attaches.
+  getLiveInlinePtySession(executionId: string): string | undefined;
+  takeLiveInlinePtySession(executionId: string): string | undefined;
+
   // Agent chats that survived a reload, waiting to be reopened.
   //
   // A handoff rather than a direct call, because overlay state lives in the OverlayManager
@@ -196,6 +230,10 @@ export interface DesktopContext {
 
   // Persistence
   persistDesktops(): void;
+
+  // Renders a `desktop:reattached` reply — this window's, matched by correlation id in
+  // core.reattachDesktop — through the restore pipeline, scoped to that one desktop.
+  renderReattachedDesktop(id: string, desktops: unknown[]): void;
 
   // Output append (fast path)
   findDesktopIdByProcessId(processId: string): string | undefined;

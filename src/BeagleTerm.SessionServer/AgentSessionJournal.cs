@@ -35,6 +35,9 @@ internal static class AgentTranscriptLimits
 /// <param name="LastActivity">Last notification recorded for it (UTC).</param>
 /// <param name="BufferedNotifications">Transcript entries held for replay.</param>
 /// <param name="DroppedNotifications">Entries evicted by the caps, cumulative.</param>
+/// <param name="Recovered">True when the transcript was read back from a PREVIOUS daemon's
+/// store: the agent is gone with that daemon, but the conversation is not.</param>
+/// <param name="RecoveredFromDaemonInstanceId">The daemon that wrote it, when it said.</param>
 internal readonly record struct AgentSessionSummary(
     string SessionId,
     string? Command,
@@ -44,7 +47,10 @@ internal readonly record struct AgentSessionSummary(
     DateTime Created,
     DateTime LastActivity,
     int BufferedNotifications,
-    long DroppedNotifications);
+    long DroppedNotifications,
+    bool Recovered = false,
+    string? RecoveredFromDaemonInstanceId = null,
+    string? AgentSessionId = null);
 
 /// <summary>
 /// Detach/attach bookkeeping and transcript buffering for agent chat sessions — ACP, Claude
@@ -87,10 +93,19 @@ internal readonly record struct AgentSessionSummary(
 internal sealed class AgentSessionJournal
 {
     private readonly string _kind;
+    private readonly TranscriptStore? _store;
     private readonly ConcurrentDictionary<string, AgentSessionEntry> _entries = new();
 
     /// <param name="kind">Surface name for logs, e.g. <c>acp</c>, <c>ai</c>, <c>copilot</c>.</param>
-    public AgentSessionJournal(string kind) => _kind = kind;
+    /// <param name="store">
+    /// Where transcripts are mirrored so they outlive this daemon; null keeps them memory-only.
+    /// The kind doubles as the store's namespace.
+    /// </param>
+    public AgentSessionJournal(string kind, TranscriptStore? store = null)
+    {
+        _kind = kind;
+        _store = store;
+    }
 
     public string Kind => _kind;
 
@@ -98,8 +113,49 @@ internal sealed class AgentSessionJournal
     public AgentSessionEntry Register(string sessionId, string ownerClientId, string? command, string? cwd)
     {
         var entry = new AgentSessionEntry(sessionId, command, cwd) { OwnerClientId = ownerClientId };
+        if (_store is { } store)
+        {
+            store.Begin(_kind, sessionId, new TranscriptHeader
+            {
+                Command = command,
+                Cwd = cwd,
+                DaemonInstanceId = SessionServer.InstanceId,
+            });
+            entry.Persist = line => store.Append(_kind, sessionId, line);
+        }
         _entries[sessionId] = entry;
         return entry;
+    }
+
+    /// <summary>
+    /// Loads every transcript a previous daemon left in the store as an exited, detached,
+    /// <see cref="AgentSessionEntry.Recovered"/> session. Call once at daemon start, before any
+    /// client can register a session under a recycled id.
+    ///
+    /// <para>
+    /// A recovered session cannot be talked to — its agent died with the daemon that ran it —
+    /// but it CAN be attached: the replay hands the client the conversation, and the attach's
+    /// live-state notification says the agent is gone. That is the difference between a chat
+    /// that comes back read-only and a toast that says "lost". It is not swept by the exited
+    /// TTL (that window exists so a client learns of an exit it missed, and ten minutes is not
+    /// long enough for someone to come back after a restart); it goes when the user closes it or
+    /// when the store's retention does.
+    /// </para>
+    /// </summary>
+    public int RecoverFromStore()
+    {
+        if (_store is null) return 0;
+        var count = 0;
+        foreach (var t in _store.LoadAll(_kind))
+        {
+            var sessionId = t.Header.Key;
+            if (string.IsNullOrEmpty(sessionId) || _entries.ContainsKey(sessionId)) continue;
+            var entry = AgentSessionEntry.FromTranscript(sessionId, t);
+            if (_entries.TryAdd(sessionId, entry)) count++;
+        }
+        if (count > 0)
+            ServerLog.Log($"Recovered {count} {_kind} transcript(s) from a previous session server");
+        return count;
     }
 
     public bool TryGet(string sessionId, out AgentSessionEntry entry)
@@ -138,6 +194,18 @@ internal sealed class AgentSessionJournal
         => _entries.TryGetValue(sessionId, out var e) ? e.OwnerClientId : null;
 
     /// <summary>
+    /// Records the provider's own id for a session, once the provider has answered with one, and
+    /// amends the persisted header so a recovered entry can offer a resume.
+    /// </summary>
+    public void SetAgentSessionId(string sessionId, string? agentSessionId)
+    {
+        if (string.IsNullOrEmpty(agentSessionId)) return;
+        if (!_entries.TryGetValue(sessionId, out var entry)) return;
+        entry.AgentSessionId = agentSessionId;
+        _store?.UpdateHeader(_kind, sessionId, h => h with { AgentSessionId = agentSessionId });
+    }
+
+    /// <summary>
     /// Records a notification against a session and reports the client it should be sent to
     /// live, or null when it must only be buffered (nobody attached, or a replay in flight).
     /// </summary>
@@ -152,10 +220,28 @@ internal sealed class AgentSessionJournal
     /// session is unknown — a caller must answer "not found" rather than inventing one.
     /// </summary>
     public AgentSessionEntry? Attach(string sessionId, string clientId)
+        => Attach(sessionId, clientId, out _);
+
+    /// <summary>
+    /// <see cref="Attach(string,string)"/>, also reporting whether a replay to this SAME client
+    /// was still draining. That is a retry of an attach whose reply was slow, not a second
+    /// client, and it must not be answered with a second copy of the transcript — the first is
+    /// still arriving, and both land in the one chat. The caller replies and skips the replay.
+    /// </summary>
+    public AgentSessionEntry? Attach(string sessionId, string clientId, out bool replayAlreadyInFlight)
     {
+        replayAlreadyInFlight = false;
         if (!_entries.TryGetValue(sessionId, out var entry)) return null;
-        entry.Attach(clientId);
+        replayAlreadyInFlight = entry.Attach(clientId);
         return entry;
+    }
+
+    /// <summary>Whether any session's agent is still running, attached or not.</summary>
+    public bool HasRunningSessions()
+    {
+        foreach (var (_, entry) in _entries)
+            if (entry.ExitedAt is null) return true;
+        return false;
     }
 
     /// <summary>
@@ -173,8 +259,16 @@ internal sealed class AgentSessionJournal
         return released ?? (IReadOnlyList<string>)[];
     }
 
-    /// <summary>Drops a session from the journal (the user closed the chat).</summary>
-    public bool Forget(string sessionId) => _entries.TryRemove(sessionId, out _);
+    /// <summary>
+    /// Drops a session from the journal AND its persisted transcript (the user closed the chat —
+    /// the one act that means "I am done with this conversation").
+    /// </summary>
+    public bool Forget(string sessionId)
+    {
+        var removed = _entries.TryRemove(sessionId, out _);
+        _store?.Delete(_kind, sessionId);
+        return removed;
+    }
 
     /// <summary>
     /// Marks a session's agent as gone WITHOUT dropping it, so a client that was disconnected at
@@ -195,9 +289,14 @@ internal sealed class AgentSessionJournal
         var pruned = 0;
         foreach (var (sessionId, entry) in _entries)
         {
+            // A recovered transcript is not "an exit the client missed"; see RecoverFromStore.
+            if (entry.Recovered) continue;
             if (entry.ExitedAt is not { } at || at >= cutoff) continue;
             if (_entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry)))
+            {
+                _store?.Delete(_kind, sessionId);
                 pruned++;
+            }
         }
         return pruned;
     }
@@ -233,8 +332,40 @@ internal sealed class AgentSessionEntry
     public string SessionId { get; }
     public string? Command { get; }
     public string? Cwd { get; }
-    public DateTime Created { get; } = DateTime.UtcNow;
+    public DateTime Created { get; private init; } = DateTime.UtcNow;
     public DateTime LastActivity { get; private set; } = DateTime.UtcNow;
+
+    /// <summary>Mirrors each recorded notification to durable storage. Null keeps it memory-only.</summary>
+    public Action<string>? Persist { get; set; }
+
+    /// <summary>True when this entry was rebuilt from a previous daemon's transcript.</summary>
+    public bool Recovered { get; private init; }
+
+    /// <summary>The daemon whose transcript this is, when it said. Null for a live session.</summary>
+    public string? RecoveredFromDaemonInstanceId { get; private init; }
+
+    /// <summary>The provider's own id for the conversation, when it can be resumed by one.</summary>
+    public string? AgentSessionId { get; set; }
+
+    /// <summary>
+    /// Rebuilds an entry from a persisted transcript: detached, exited as of the transcript's
+    /// last write, and holding its lines (under the same caps a live one has) ready for replay.
+    /// </summary>
+    public static AgentSessionEntry FromTranscript(string sessionId, RecoveredTranscript transcript)
+    {
+        var entry = new AgentSessionEntry(sessionId, transcript.Header.Command, transcript.Header.Cwd)
+        {
+            Created = transcript.Header.Created,
+            Recovered = true,
+            RecoveredFromDaemonInstanceId = transcript.Header.DaemonInstanceId,
+            AgentSessionId = transcript.Header.AgentSessionId,
+        };
+        foreach (var line in transcript.Lines) entry.Append(line);
+        entry.LastActivity = transcript.LastWriteUtc;
+        entry.DetachedAt = transcript.LastWriteUtc;
+        entry.ExitedAt = transcript.LastWriteUtc;
+        return entry;
+    }
 
     /// <summary>The attached client, or null when detached. Ownership, never lifetime.</summary>
     public string? OwnerClientId { get; set; }
@@ -264,12 +395,17 @@ internal sealed class AgentSessionEntry
     /// </summary>
     public string? Record(string notification)
     {
+        string? owner;
         lock (_lock)
         {
             LastActivity = DateTime.UtcNow;
             Append(notification);
-            return _replayingFor is null ? OwnerClientId : null;
+            owner = _replayingFor is null ? OwnerClientId : null;
         }
+        // Outside the lock: the sink only enqueues, and nothing here should wait on it.
+        try { Persist?.Invoke(notification); }
+        catch (Exception ex) { ServerLog.Log($"Agent transcript persist failed for {SessionId}: {ex.GetType().Name}: {ex.Message}"); }
+        return owner;
     }
 
     private void Append(string notification)
@@ -288,14 +424,20 @@ internal sealed class AgentSessionEntry
         _bufferedBytes += bytes;
     }
 
-    /// <summary>Claims the session for a client and opens a replay window.</summary>
-    public void Attach(string clientId)
+    /// <summary>
+    /// Claims the session for a client and opens a replay window. Returns true when a replay to
+    /// this same client was already open — the window is left as it is, so the in-flight drain
+    /// finishes exactly once rather than being restarted alongside a second copy.
+    /// </summary>
+    public bool Attach(string clientId)
     {
         lock (_lock)
         {
+            var alreadyReplaying = _replayingFor == clientId && OwnerClientId == clientId;
             OwnerClientId = clientId;
             DetachedAt = null;
-            _replayingFor = clientId;
+            if (!alreadyReplaying) _replayingFor = clientId;
+            return alreadyReplaying;
         }
     }
 
@@ -366,7 +508,8 @@ internal sealed class AgentSessionEntry
                 Exited: ExitedAt is not null,
                 Created, LastActivity,
                 BufferedNotifications: _transcript.Count,
-                DroppedNotifications: _dropped);
+                DroppedNotifications: _dropped,
+                Recovered, RecoveredFromDaemonInstanceId, AgentSessionId);
         }
     }
 }

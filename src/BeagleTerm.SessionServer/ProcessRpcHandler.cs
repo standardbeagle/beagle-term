@@ -33,12 +33,18 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     // Unlike the index, this IS client-scoped.
     private readonly ConcurrentDictionary<string, string> _processOwners = new();
 
+    // Where a pipes process's stream outlives the daemon; null when persistence is off.
+    private readonly TranscriptStore? _transcripts;
+
     public ProcessRpcHandler(
         ConcurrentDictionary<string, SessionManagerInstance> sessionManagers,
-        ConcurrentDictionary<string, ServerClient> clients)
+        ConcurrentDictionary<string, ServerClient> clients,
+        TranscriptStore? transcripts = null)
     {
         _sessionManagers = sessionManagers;
         _clients = clients;
+        _transcripts = transcripts;
+        Register("process.transcript", HandleProcessTranscript);
 
         Register("process.run", HandleProcessRun);
         Register("process.spawn", HandleProcessSpawn);
@@ -100,20 +106,55 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             _processIndex.TryAdd(managed.Id, managed);
             _processOwners[managed.Id] = client.Id;
 
-            // Attach client and start reading output
-            managed.AttachAndStartReading(client);
-
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId}");
 
+            // Reply BEFORE attaching and reading, as session.create does: a fast child's first
+            // process.output must not overtake the spawn reply that tells the client which
+            // processId those bytes belong to.
+            var replyLanded = true;
             if (!request.IsNotification)
             {
-                await client.WriteResponseAsync(request.Id, new
+                try
                 {
-                    processId = managed.Id,
-                    pid = managed.Model.Pid,
-                    sessionManagerId
-                }, cancellationToken);
+                    await client.WriteResponseAsync(request.Id, new
+                    {
+                        processId = managed.Id,
+                        pid = managed.Model.Pid,
+                        sessionManagerId
+                    }, cancellationToken);
+                    // WriteLineAsync swallows transport errors and marks the client faulted
+                    // instead of throwing, so a "successful" write can still have gone nowhere.
+                    replyLanded = !client.IsFaulted;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    replyLanded = false;
+                    RpcErrorScrub.LogFault("process.spawn reply", ex);
+                }
             }
+
+            if (!replyLanded)
+            {
+                // The client never learned this processId, so it must not become the holder: a
+                // process bound to a dead client is what a later attach then has to fight, and
+                // a second reply to a client whose first write just failed is noise. It is NOT
+                // an error path for the process — the read loop still starts (this is the only
+                // place it is ever started, and a process with no reader is a silent leak) and
+                // output buffers into the ring for whoever attaches next.
+                //
+                // Known consequences, deliberate: the process is left Running with no holder
+                // and no owner, so process.list reports it as reattachable (correct — it is),
+                // and if it exits before anyone attaches its process.exited is addressed to
+                // nobody. The exit is not lost: the exit code lands in the model and Reconcile
+                // / process.list report it to the next client that asks; only the push
+                // notification has no recipient.
+                _processOwners.TryRemove(managed.Id, out _);
+                ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
+                managed.AttachAndStartReading(null);
+                return;
+            }
+
+            managed.AttachAndStartReading(client);
         }
         catch (Exception ex)
         {
@@ -166,7 +207,14 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             });
         }
 
-        await client.WriteResponseAsync(request.Id, new { processes }, cancellationToken);
+        // daemonInstanceId on the LIST, not only on health/sm.connect. "A recorded session
+        // missing from the live list means one of two opposite things" (it exited -> forget it;
+        // or the daemon that owned it is gone -> keep it and say so), and correlating a separate
+        // health call with this reply cannot decide that: a daemon restarting BETWEEN the two
+        // answers a fresh instance id and then a list that legitimately lacks the session, and
+        // the client concludes "exited". One field makes the answer atomic.
+        await client.WriteResponseAsync(request.Id,
+            new { processes, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
     }
 
     private async Task HandleProcessKill(ServerClient client, JsonRpcRequest request,
@@ -189,7 +237,21 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Owner-checked: kill ends the process for everyone, and on the shared default instance
+        // one window could otherwise kill another's terminal or /claude chat by id. A DETACHED
+        // process has no holder and stays killable by anyone — the reattach contract, not a hole.
+        // See OwnershipGuard.
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
         managed.Kill();
+        // The user ended it, so its persisted stream (a /claude chat's) goes with it. An exit
+        // the CLI chose for itself keeps the file until retention: nothing asks for it, but
+        // nothing said the user was done with it either.
+        managed.DeleteTranscript();
 
         if (!request.IsNotification)
         {
@@ -200,6 +262,83 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             }, cancellationToken);
         }
     }
+
+    /// <summary>
+    /// Hands back the persisted stream of a pipes process this daemon is NOT running — the way
+    /// a /claude conversation survives the daemon that hosted it. A live process is refused:
+    /// its stream is delivered by <c>process.attach</c>, and answering both ways would hand a
+    /// client the same bytes twice. Nothing on this path attaches, claims, or resurrects.
+    /// </summary>
+    private async Task HandleProcessTranscript(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request.IsNotification) return;
+
+        var processId = request.GetStringParam("processId");
+        if (string.IsNullOrEmpty(processId))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'processId' parameter", cancellationToken);
+            return;
+        }
+
+        if (_processIndex.ContainsKey(processId))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"Process '{processId}' is live on this session server; attach to it instead",
+                cancellationToken);
+            return;
+        }
+
+        // `forget`: the user closed the recovered chat. For a live process that act is
+        // process.kill, which also drops the stream; a dead one has only its file to drop.
+        if (request.GetParam("forget") is { ValueKind: System.Text.Json.JsonValueKind.True })
+        {
+            ForgetTranscript(processId);
+            await client.WriteResponseAsync(request.Id, new { processId, forgotten = true }, cancellationToken);
+            return;
+        }
+
+        RecoveredTranscript? transcript = null;
+        if (_transcripts is { } store)
+        {
+            try { transcript = await store.LoadAsync(ManagedProcess.TranscriptKind, processId, cancellationToken); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"Pipes transcript load failed for {processId}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        if (transcript is null)
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                processId,
+                found = false,
+                daemonInstanceId = SessionServer.InstanceId,
+            }, cancellationToken);
+            return;
+        }
+
+        await client.WriteResponseAsync(request.Id, new
+        {
+            processId,
+            found = true,
+            command = transcript.Header.Command,
+            cwd = transcript.Header.Cwd,
+            created = transcript.Header.Created.ToString("O"),
+            lastActivity = transcript.LastWriteUtc.ToString("O"),
+            recoveredFromDaemonInstanceId = transcript.Header.DaemonInstanceId,
+            daemonInstanceId = SessionServer.InstanceId,
+            // The ring's own encoding: base64 per chunk, in order, so a client feeds them
+            // through the same decoder a live process.output goes through.
+            chunks = transcript.Lines,
+        }, cancellationToken);
+    }
+
+    /// <summary>Drops a process's persisted stream; the user closed the chat that owned it.</summary>
+    internal void ForgetTranscript(string processId)
+        => _transcripts?.Delete(ManagedProcess.TranscriptKind, processId);
 
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -438,12 +577,27 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
+        // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and
+        // AttachTakeover). Absent, or the legacy `true`: a live foreign holder keeps the refusal.
+        var takeover = AttachTakeover.Parse(request);
 
-        if (!await managed.AttachAsync(client, cols, rows))
+        // Claim first, reply, THEN replay. ManagedProcess.ResumeAfterAttachAsync replays a pipes
+        // process's entire retained transcript (a /claude chat), and the GUI binds its processId
+        // on this reply and drops notifications for processes it has not heard of — so a replay
+        // that overtook the reply was discarded silently and a restored panel came back empty.
+        // Matches session.attach and acp.attach, which have always ordered it this way.
+        if (!managed.TryClaim(client, cols, rows, takeover))
         {
             if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    $"Cannot attach process in state '{managed.Model.State}'", cancellationToken);
+            {
+                var holder = managed.AttachedClientId;
+                if (holder is not null && managed.Model.State != ProcessModelState.Exited)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        AttachTakeover.RefusedMessage, new { holderClientId = holder }, cancellationToken);
+                else
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        $"Cannot attach process in state '{managed.Model.State}'", cancellationToken);
+            }
             return;
         }
 
@@ -458,9 +612,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
                 processId,
                 state = managed.Model.State.ToString(),
                 cols = managed.Model.Cols,
-                rows = managed.Model.Rows
+                rows = managed.Model.Rows,
+                daemonInstanceId = SessionServer.InstanceId
             }, cancellationToken);
         }
+
+        await managed.ResumeAfterAttachAsync(client);
     }
 
     private void OnProcessExited(string sessionManagerId, string processId, int exitCode)

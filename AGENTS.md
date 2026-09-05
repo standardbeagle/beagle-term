@@ -25,9 +25,15 @@ tman run --name frontend --replace --alias frontend   # :5273 (binds IPv4 on pur
 tman fixtures                              # Docker SSH auth-matrix + PTY fixtures
 tman run --name backend --replace --alias backend-e2e   # backend + SSH fixture aliases
 tman e2e                                   # full suite, in batches with health-gated restarts
-tman e2e1 -- tests/pty.spec.ts             # one spec (args forwarded to playwright)
+tman e2e1 tests/pty.spec.ts                # one spec (args forwarded to playwright; no --)
 
-tman testf -- "FullyQualifiedName~FileTree"    # focused unit filter
+# Opt-in chaos scenarios in tests/connect-restore-robustness.spec.ts (each kills or fails
+# something every sibling spec depends on, so run them ALONE):
+#   BEAGLE_E2E_DAEMON_RESTART=1 tman e2e1 tests/connect-restore-robustness.spec.ts -g "daemon restart"
+#   start the backend with BEAGLE_E2E_FAIL_RESTORE=3 (fails the first 3 desktop:restore
+#   requests, then recovers), then BEAGLE_E2E_FAIL_RESTORE=3 tman e2e1 ... -g "failed desktop:restore"
+
+tman testf "FullyQualifiedName~FileTree"       # focused unit filter (no --)
 tman unlock                                    # free Debug DLL locks
 tman stop-daemon                               # stop the persistent local SessionServer
 
@@ -89,11 +95,26 @@ afterwards: the scrollback had already been truncated and the run was gone. `Sel
 question you cannot answer from a green run.
 
 **The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
-`.Acp.`). A criterion "proven" by a filter that excludes its own tests is false assurance —
+`.Acp.`, `.PowerShell.Git.`) and the `Integration` category. Note that the daemon tests under
+`tests/BeagleTerm.Tests/SessionServer/` are in namespace `BeagleTerm.Tests.Sessions`, so the
+`.SessionServer.` exclusion matches nothing; those of them WITHOUT `[Trait("Category",
+"Integration")]` run in the gate, the in-process TCP server ones run under `tman test`. The
+namespace exclusions exist for the SDK-backed suites, so **a pure-logic test must not be put in
+`.Copilot.` or `.Acp.`** — it silently never runs (`AgentExecutableResolverTests` sat there
+ungated until it was moved to `BeagleTerm.Tests.AgentResolver`). `.PowerShell.Git.` is split:
+the security suites (`GitRpcHandlerTests`, `GitProxyTests`, `GitServiceTests`,
+`ProcessRunnerSecurityTests`) and `GitFunctionIntegrationTests` run under `tman security`; the
+whole namespace runs under `tman test`. Run the excluded ones with
+`tman testf 'FullyQualifiedName~.Copilot.|FullyQualifiedName~.Acp.'`
+(no `--` — tman forwards it literally and `dotnet test` then prints its help). A criterion "proven" by a filter that excludes its own tests is false assurance —
 run the specific filter too and confirm a nonzero count.
 
 **SSH E2E needs `backend-e2e`, not `backend`.** It supplies two things a plain dev backend
-lacks. `-SshTestState` points at `tests/playwright/.ssh-test-state/` so `beagle-test-ssh*`
+lacks, plus `BEAGLE_AUTO_REPLACE_SERVER=1`: a connect that finds a WSL/SSH daemon running a
+DIFFERENT build asks the user before replacing it (`IServerReplacementConfirmer`), and a headless
+run has nobody to answer, so after any rebuild every remote connect timed out on the question,
+declined, and attached to the stale daemon — the tests were green against last build's server.
+The switch is the documented headless auto-approve; never set it for a real user. `-SshTestState` points at `tests/playwright/.ssh-test-state/` so `beagle-test-ssh*`
 resolves — `playwright.config.ts` injects those vars only for the backend *it* starts (CI
 webServer) — and never touches user/system SSH files. `-IsolatedRuntime` gives the run its own
 **instance** (`BEAGLETERM_INSTANCE=e2e`), which is both its own socket namespace and its own
@@ -176,7 +197,9 @@ Recipe: DTO in `BeagleTerm.Capabilities` → handler in `SessionServer/Capabilit
 *and* parse) → thin proxy in `BeagleTerm/Capabilities/` → renderer. **Zero transport edits.**
 Handlers/proxies never name `LocalSessionBridge`/`WslConnection`/`WorkspaceConnection`, and
 feature code never branches on `IsRemote`/`IsLocal`. Enforced by
-`CapabilityBoundaryInvariantTests` in the fast gate.
+`CapabilityBoundaryInvariantTests` in the fast gate: it fails on the three transport type names
+and on `IsRemote`/`IsLocal`/`ConnectionKey` used as a condition, with comments stripped first
+(a DTO *property* named `IsRemote` is allowed; branching on one is not).
 
 **Transports.** `WorkspaceConnection` (SSH, Tmds.Ssh) and `WslConnection` share
 `RemoteConnectionBase` (bridge/watchdog/verify) and `RemoteConnectionManagerBase`
@@ -250,6 +273,53 @@ panels that return with the right labels and no live pipes. Casualties now land 
 terminal was. **Never make a failed reattach delete state**; the timeout path already had this
 right ("could not VERIFY is not the same as dead") and the restart path now matches it.
 
+**What a restart keeps is the record, never the process.** The daemon mirrors three things into
+`TranscriptStore` (`<data dir>/transcripts/<kind>/<sha256(key)>.jsonl`, on the host that owns the
+session — a remote session's history belongs to the remote host, the same reasoning as the
+PSReadLine history file): the console timeline behind `sm.getHistory` (kind `console`, keyed by
+the session manager's **index key**, because the id is minted per connect and the index key is
+what a reconnecting GUI presents), each agent journal's notification transcript (kinds `acp` /
+`copilot`, keyed by session id), and a pipes process's ring (kind `pipes`, keyed by process id —
+a `/claude` chat's JSONL; a PTY's ring is a hand-off buffer behind a screen and is not kept). On
+the next `sm.connect` under the same key the new `ConsoleProcess` is seeded from the file, open
+executions get an Error entry naming the restart, a System entry marks the cut, and the reply to
+`sm.getHistory` carries `recovered.throughSeq` so the frontend can badge the executions that ran
+before it (`Execution.recovered`). The journals read their files back at daemon start as
+exited-and-`recovered` entries: `*.list` reports them, `*.attach` replays them, and the closing
+`acp.attached` / `copilot.attached` says `recovered: true` so the chat opens read-only over the
+conversation with a standing notice instead of a "lost" toast. `/claude` has no journal, so
+restore reopens a proven casualty over `process.transcript` instead. A recovered chat is not swept
+by the exited TTL — that window is for a client that missed an exit by minutes — it goes when the
+user closes it (`acp.close` / `copilot.kill` / `process.transcript {forget}` delete the file) or
+when the store's retention (`BEAGLE_TRANSCRIPT_RETENTION_DAYS`, 7) does. The user's own end of a
+session is the only other delete: `sm.disconnect` (close process / shut down desktop) and
+`process.kill`. The abandonment sweep never deletes a transcript.
+
+Writes go through one bounded channel and one writer task — every hot path enqueues and returns;
+a full queue drops the write and counts it, never blocks a PTY read loop. Files are capped
+(`BEAGLE_TRANSCRIPT_FILE_BYTES`, 8 MB) and compacted to their newer half; file names are hashes of
+the key, never the key (an index key or a client-supplied id is not a path component). Switch it
+off with `BEAGLE_TRANSCRIPT_DIR=off`, or point it elsewhere with a path. An in-process test daemon
+(nonzero port) gets a private temp directory removed on dispose — the `SessionStore()` trap, not
+repeated. Interruptions now carry `ownerProcessId`, so a docked process's card (`DockCard`) shows
+the loss its pane holds: `disconnected` for a restart, `needs-input` for held-elsewhere/unverified.
+
+**Restart is the reporter's act, offered by the marker.** A `daemon-restarted` interruption carries
+`restart(sessionId)` from the reporter that knows the command, its owner process and its host —
+the pane marker only renders the button. For an inline PTY it spawns the recorded command line
+(`/x pwsh -NoLogo` → `pwsh`, `['-NoLogo']`) as a fresh block under the same owner, then dismisses
+the tombstone. A recovered agent chat offers its restart through the shared shell's notice
+(`recoveredNotice.onRestart`), and the overlay stack performs it (close, `tick`, open) because only
+it can. Where the provider kept the conversation the restart RESUMES rather than starts over, and
+the button says which: Claude re-spawns with `--resume <session_id>` (the id is on the CLI's init
+message, live or replayed); Copilot sessions are created under the GUI's own id (`SessionConfig.
+SessionId`) precisely so a recovered id is the SDK's, and `copilot.create {resumeSessionId}` calls
+`ResumeSessionAsync`; ACP records the agent's `session/new` id in the transcript header
+(`AgentSessionId`, amended after the agent answers) and `acp.create {resumeAgentSessionId}` sends
+`session/load` when the agent advertised `loadSession` at initialize. Every resume falls through to
+a fresh session when the provider refuses — the replayed transcript is the fallback continuity, and
+refusing the chat would take even that.
+
 **Deadlines are on silence, not duration.** A request that is slow must never be reported as a
 request that is dead. The daemon heartbeats `$/progress` for every in-flight request
 (`RequestProgress`, wrapping `SessionServer.DispatchAsync` — generic, so it covers every method) and
@@ -259,10 +329,17 @@ ticks `rpc:progress` for every message that carries a correlation id, and `lib/s
 restarts on it. Both hops are needed: they are separate wires with separate deadlines, and the
 frontend would otherwise fail a request underneath a bridge that was waiting patiently.
 
-Dispatch is **sequential per client**, so one slow handler stalls everything behind it — which is
-why a ~10s cold `sm.connect` surfaced as a timed-out `htop`, an empty command history, and an `ls`
-that appeared to do nothing. Raising a fixed deadline only moves that cliff. If you add a
-long-running RPC, it is already covered; if you add a *new wire*, carry the heartbeat across it.
+Dispatch used to be **sequential per client**, so one slow handler stalled everything behind it —
+which is why a ~10s cold `sm.connect` surfaced as a timed-out `htop`, an empty command history,
+and an `ls` that appeared to do nothing. Since `ClientDispatchScheduler` (commit 6bab3c6) requests
+are grouped by **ordering key** (`DispatchOrdering.KeyFor`): one serial chain per stream — a PTY,
+a session's command queue, one agent conversation, one `db.*` connection — and no chain at all for
+requests that own no stream, which run immediately. A stuck agent turn now blocks exactly one
+conversation. The consequence for new RPCs: a method that touches per-client mutable state MUST
+declare an ordering key, or two of its requests will race on that state; a method that is
+stateless must return null so it is not queued behind an unrelated stream. Raising a fixed
+deadline only moves the cliff either way. If you add a long-running RPC, the heartbeat already
+covers it; if you add a *new wire*, carry the heartbeat across it.
 
 **The frontend↔GUI hop has one request/response layer: `lib/stores/rpc.ts`.** The bus underneath it
 (`messages.ts`) is fire-and-forget pub/sub, which is right for output streams and wrong for the
@@ -283,7 +360,13 @@ same reason Disconnect and Close are separate on a widget panel. Closing a tab u
 desktop while its sessions kept running in the daemon — work you could then neither see nor stop.
 Now `desktop:close` sets `detached_at`: the desktop keeps its processes, attachments and layout,
 stops being a tab, and appears in the sidebar's Detached list, from which `desktop:reattach` brings
-it back whole. `desktop:shutdown` is the deliberate, confirmed one: the client stops each session
+it back whole. The reattach is answered with `desktop:reattached` — that one desktop in the
+`desktop:restored` shape — and the frontend renders it through the same restore path a reload
+uses, scoped to that desktop (`renderRestoredLayout(..., { only })`). **Nothing in the frontend
+consumes the `desktop:layout` broadcast**; every layout mutation is optimistic-local plus a
+granular command, so a mutation that needs the backend's contents (reattach does: processes,
+attachments, transcript) must get an explicit reply. Reattach was silently broken for as long as
+it relied on the broadcast — the Detached entry vanished and no tab appeared. `desktop:shutdown` is the deliberate, confirmed one: the client stops each session
 (`closeSession` + `sm:disconnect` — closing the session alone leaves the manager holding the
 runspace) and only then tells the layout to forget the desktop. Order matters: stop the work before
 forgetting what it was.
@@ -438,8 +521,11 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    file to infer its size — use `file.stat`. `ServerClient.ReadLineAsync` frames lines by hand and
    bounds the accumulation at `MaxFrameChars`, because `StreamReader.ReadLineAsync` would let a
    newline-less frame grow until the daemon OOMs and takes every live PTY session with it.
-3. **Never leak internals in errors.** Public RPC errors are allowlisted; bridge errors are
-   sanitized at the GUI boundary. Return an allowlisted message, log the detail.
+3. **Never leak internals in errors.** Public RPC errors are allowlisted (`RpcErrorScrub` in the
+   daemon); the GUI dispatcher's catch-all replies with `ErrorSanitizer.ForClient(ex)` and logs
+   the exception. Handlers that catch their own exceptions must do the same — reply with an
+   allowlisted message via `ReplyError`, never `ex.Message` — and must echo the request's ids
+   (`RequestIds.From(payload)`), or the frontend sees a silence timeout instead of the error.
 4. **Never touch user/system SSH files.** Test fixtures write only to
    `tests/playwright/.ssh-test-state/`; the app is pointed there via
    `BEAGLETERM_SSH_KNOWN_HOSTS` (`SshPtyTransport.ApplyIsolatedKnownHosts`).
@@ -483,7 +569,14 @@ Non-obvious invariants live in `.claude/rules/`. Read the one that matches befor
   tman in the first place prevents the accumulation that causes this.
 - Restarting the dev server does **not** reload the session server → `tman stop-daemon`
   (`--stop-local` is a SessionServer mode; running it on BeagleTerm.exe launches the GUI).
-- `ExecuteAsync_AddsToHistory` always fails locally (reads real PS history).
+  It asks the daemon to stop gracefully first (`server.shutdown`: SaveState, then a
+  `server.shuttingDown` notification to every attached client) and kills only after a grace
+  period. It stops the CURRENT instance only; `--all-instances` (what the `stop-daemon` alias
+  passes) crosses namespaces, so it also reaps an E2E instance's daemon.
+- `ExecuteAsync_AddsToHistory` is excluded from the gate filter by name (`.tman.kdl`), which is
+  why it never appears in `failures.jsonl`. It takes a temp `historyFilePath`, and the daemon
+  honours `BEAGLE_HISTORY_FILE` (`PowerShellHost.HistoryFileOverrideEnvVar`); run it with
+  `tman testf "FullyQualifiedName~ExecuteAsync_AddsToHistory"` before assuming it still fails.
 - **The GUI takes a hidden console at startup on purpose** (`HiddenConsole.ClaimHidden`, first
   statement in `Main`). Creating a local PTY allocates a classic console host in-process — a
   `conhost.exe 0x4` appears alongside the pseudoconsole's own

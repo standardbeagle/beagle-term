@@ -2,15 +2,23 @@
   import OutputBlock from './OutputBlock.svelte';
   import ObjectTable from './ObjectTable.svelte';
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
+  import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import type { Execution, TerminalOutput, ObjectData } from '$lib/types';
 
-  type OutputGroup =
+  /**
+   * `key` is the group's identity for the keyed {#each}: its type plus the index of the
+   * FIRST output it covers. Outputs are only ever appended, so an existing group keeps its
+   * key when a later one is inserted — without a key, Svelte retyped the item in place and an
+   * appended group after a PTY destroyed the InlinePtyTerminal (and its live session view).
+   */
+  type OutputGroup = { key: string } & (
     | { type: 'text'; block: TerminalOutput & { type: 'text' } }
     | { type: 'objects'; objects: ObjectData[] }
     | { type: 'error'; message: string }
     | { type: 'info'; message: string }
     | { type: 'pty'; command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string }
-    | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } };
+    | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
+  );
 
   let copyLabel = $state('Copy');
 
@@ -23,12 +31,18 @@
     onPtyBlur?: () => void;
     onPtySessionCreated?: (executionId: string, sessionId: string) => void;
     onPtySessionExited?: (executionId: string, exitCode: number | null, sessionId?: string) => void;
+    /**
+     * Server-side id of this execution's inline PTY if it has already been spawned and is still
+     * running — supplied by Terminal.svelte, which outlives this block. A remount (foreground tab
+     * switch) then re-attaches to that session instead of spawning a second process.
+     */
+    liveSessionId?: string;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited
+    onPtySessionCreated, onPtySessionExited, liveSessionId
   }: Props = $props();
 
   let collapsed = $state(false);
@@ -45,35 +59,40 @@
     const groups: OutputGroup[] = [];
     let currentObjects: ObjectData[] = [];
     let currentKind: string | null = null;
+    let currentStart = 0;
 
-    for (const output of outputs) {
+    function flushObjects() {
+      if (currentObjects.length > 0) {
+        groups.push({ key: `objects:${currentStart}`, type: 'objects', objects: currentObjects });
+        currentObjects = [];
+        currentKind = null;
+      }
+    }
+
+    for (let i = 0; i < outputs.length; i++) {
+      const output = outputs[i];
       if (output.type === 'object') {
         const kind = output.data.kind;
         const hasColumns = !!output.data.columns?.length;
         const canGroup = hasColumns && (currentKind === null || currentKind === kind);
         if (canGroup) {
+          if (currentObjects.length === 0) currentStart = i;
           currentObjects.push(output.data);
           currentKind = kind;
         } else {
-          if (currentObjects.length > 0) {
-            groups.push({ type: 'objects', objects: currentObjects });
-            currentObjects = [];
-            currentKind = null;
-          }
+          flushObjects();
           if (hasColumns) {
+            currentStart = i;
             currentObjects.push(output.data);
             currentKind = kind;
           } else {
-            groups.push({ type: 'objects', objects: [output.data] });
+            groups.push({ key: `objects:${i}`, type: 'objects', objects: [output.data] });
           }
         }
       } else if (output.type === 'pty') {
-        if (currentObjects.length > 0) {
-          groups.push({ type: 'objects', objects: currentObjects });
-          currentObjects = [];
-          currentKind = null;
-        }
+        flushObjects();
         groups.push({
+          key: `pty:${i}`,
           type: 'pty',
           command: output.command,
           args: output.args,
@@ -83,26 +102,20 @@
           sessionManagerId: output.sessionManagerId
         });
       } else {
-        if (currentObjects.length > 0) {
-          groups.push({ type: 'objects', objects: currentObjects });
-          currentObjects = [];
-          currentKind = null;
-        }
+        flushObjects();
         if (output.type === 'text') {
-          groups.push({ type: 'text', block: output });
+          groups.push({ key: `text:${i}`, type: 'text', block: output });
         } else if (output.type === 'error') {
-          groups.push({ type: 'error', message: output.message });
+          groups.push({ key: `error:${i}`, type: 'error', message: output.message });
         } else if (output.type === 'info') {
-          groups.push({ type: 'info', message: output.message });
+          groups.push({ key: `info:${i}`, type: 'info', message: output.message });
         } else if (output.type === 'ai-response') {
-          groups.push({ type: 'ai-response', output });
+          groups.push({ key: `ai-response:${i}`, type: 'ai-response', output });
         }
       }
     }
 
-    if (currentObjects.length > 0) {
-      groups.push({ type: 'objects', objects: currentObjects });
-    }
+    flushObjects();
 
     // Skip caching when an ai-response is still streaming — its content
     // is mutated in place and the cache would serve stale data.
@@ -114,7 +127,7 @@
   }
 </script>
 
-<div class="execution-block" class:fullscreen={isFullscreen}>
+<div class="execution-block" class:fullscreen={isFullscreen} class:recovered={!!execution.recovered}>
   <div class="command-header">
     <button
       type="button"
@@ -139,6 +152,18 @@
     {:else if execution.endTime}
       <span class="badge exit-unknown">&#x2014;</span>
     {/if}
+    {#if execution.recovered}
+      <!--
+        Read back from a transcript the previous session daemon persisted. Additive to the
+        outcome badge: a recovered command still has its exit code, it just ran on a runspace
+        that no longer exists.
+      -->
+      <span
+        class="badge recovered"
+        data-testid="recovered-execution"
+        title="Recovered from the previous session daemon's transcript — this ran before the daemon restarted"
+      >recovered</span>
+    {/if}
     <div class="controls">
       {#if hasPty}
         {#if isFullscreen}
@@ -155,13 +180,14 @@
   </div>
 
   <!--
-    Collapse hides the content via CSS rather than unmounting it. Unmounting tears down
-    InlinePtyTerminal, whose cleanup kills a still-running process (claude/vim) — collapsing a
-    live inline PTY must not destroy it. Non-PTY outputs are cheap to keep mounted while hidden.
+    Collapse hides the content via CSS rather than unmounting it. An unmount no longer kills the
+    process (InlinePtyTerminal re-attaches on remount), but keeping the xterm mounted while
+    collapsed is still cheaper than a re-attach round trip and a screen repaint on expand.
+    Non-PTY outputs are cheap to keep mounted while hidden.
   -->
   {#if hasPty || !collapsed}
     <div class="content" class:collapsed={collapsed} class:pty-fullscreen-content={hasPty && isFullscreen}>
-      {#each groupOutputs(execution.outputs) as group}
+      {#each groupOutputs(execution.outputs) as group (group.key)}
         {#if group.type === 'text'}
           <OutputBlock block={group.block.block} />
         {:else if group.type === 'objects'}
@@ -191,7 +217,7 @@
             args={group.args}
             host={group.host}
             psSessionId={group.psSessionId}
-            attachSessionId={group.attachSessionId}
+            attachSessionId={group.attachSessionId ?? liveSessionId}
             sessionManagerId={group.sessionManagerId}
             executionId={execution.id}
             isFullscreen={isFullscreen}
@@ -204,6 +230,17 @@
           />
         {/if}
       {/each}
+      <!--
+        A tombstone for a session the daemon restart took. The error text says what was lost; this
+        is the only thing that can retire the record behind it, without which the same tombstone
+        is drawn again on every reload for the life of the desktop.
+      -->
+      {#if execution.lostSessionId}
+        <PaneInterruptionMarker
+          sessionId={execution.lostSessionId}
+          sessionManagerId={execution.sessionManagerId}
+        />
+      {/if}
       {#if execution.endTime && execution.outputs.length === 0 && !execution.backgrounded}
         <div class="no-output">(no output)</div>
       {/if}
@@ -291,6 +328,20 @@
 
   .badge.exit-unknown {
     color: var(--fg-muted);
+  }
+
+  .badge.recovered {
+    color: var(--fg-muted);
+    font-size: 0.75em;
+    padding: 0 0.4em;
+    border: 1px dashed var(--fg-muted);
+    border-radius: 3px;
+    letter-spacing: 0.02em;
+  }
+
+  .execution-block.recovered {
+    border-left: 2px dashed var(--fg-muted);
+    padding-left: var(--spacing-xs, 4px);
   }
 
   .controls {

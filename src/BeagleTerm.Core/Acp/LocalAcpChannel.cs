@@ -102,7 +102,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         try
         {
             await _service.CreateSessionAsync(
-                request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct)
+                request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct,
+                resumeAgentSessionId: request.ResumeAgentSessionId)
                 .ConfigureAwait(false);
         }
         catch
@@ -119,13 +120,15 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     /// A session server's own <see cref="LocalAcpChannel"/> is the case where this matters, and
     /// there the host outlives the GUI.
     /// </summary>
-    public Task<IReadOnlyList<AcpSessionSummary>> ListSessionsAsync(CancellationToken ct = default)
+    public Task<AcpSessionListing> ListSessionsAsync(CancellationToken ct = default)
     {
         IReadOnlyList<AcpSessionSummary> sessions = _service.ListSessions()
             .Select(s => new AcpSessionSummary(s.SessionId, Command: null, s.Cwd,
                 Attached: true, Exited: false))
             .ToList();
-        return Task.FromResult(sessions);
+        // No daemon answered this, so there is no instance to compare against: unknown, which
+        // callers read as "cannot prove a restart".
+        return Task.FromResult(new AcpSessionListing(sessions, DaemonInstanceId: null));
     }
 
     /// <summary>
@@ -143,7 +146,17 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         if (!_service.HasSession(sessionId))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
 
-        Emit("acp:created", new { sessionId, correlationId });
+        Emit("acp:created", new { sessionId, correlationId }, sessionId);
+        // Same contract as the daemon's attach: after the (here, empty) history, one statement
+        // of what is live now. The chat holds replayed events as history until it hears this.
+        Emit("acp:attached", new
+        {
+            sessionId,
+            correlationId,
+            exited = false,
+            busy = _service.IsTurnInFlight(sessionId),
+            pendingPermissionIds = _service.PendingPermissionRequestIds(sessionId),
+        }, sessionId);
         return Task.CompletedTask;
     }
 
@@ -178,49 +191,53 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     private string? Correlation(string sessionId)
         => _correlationIds.TryGetValue(sessionId, out var c) ? c : null;
 
-    private void Emit(string type, object payload) => Event?.Invoke(new AcpChannelEvent(type, payload));
+    private void Emit(string type, object payload, string? sessionId = null)
+        => Event?.Invoke(new AcpChannelEvent(type, payload, sessionId));
 
     private void OnSessionCreated(string sessionId)
     {
         // Consume the correlation id: it binds exactly one acp:created to one open chat.
         _correlationIds.TryRemove(sessionId, out var correlationId);
-        Emit("acp:created", new { sessionId, correlationId });
+        Emit("acp:created", new { sessionId, correlationId }, sessionId);
     }
 
     private void OnDelta(string sessionId, string content)
-        => Emit("acp:delta", new { sessionId, content });
+        => Emit("acp:delta", new { sessionId, content }, sessionId);
 
     private void OnReasoning(string sessionId, string content)
-        => Emit("acp:reasoning", new { sessionId, content });
+        => Emit("acp:reasoning", new { sessionId, content }, sessionId);
 
-    private void OnIdle(string sessionId) => Emit("acp:idle", new { sessionId });
+    private void OnIdle(string sessionId) => Emit("acp:idle", new { sessionId }, sessionId);
 
     private void OnError(string sessionId, string error)
-        => Emit("acp:error", new { sessionId, correlationId = Correlation(sessionId), error });
+        => Emit("acp:error", new { sessionId, correlationId = Correlation(sessionId), error }, sessionId);
 
     // Field names are the frontend's, not the service's: AcpChat reads `toolName` and
     // `result`. Renaming them here would silently blank the tool display — the payload still
     // arrives, the property is just undefined, so nothing errors and nothing shows.
     private void OnToolStart(string sessionId, string toolCallId, string title, string argsJson)
-        => Emit("acp:toolStart", new { sessionId, toolCallId, toolName = title, args = argsJson });
+        => Emit("acp:toolStart", new { sessionId, toolCallId, toolName = title, args = argsJson }, sessionId);
 
     private void OnToolComplete(string sessionId, string toolCallId, string title, string status)
-        => Emit("acp:toolComplete", new { sessionId, toolCallId, toolName = title, result = status });
+        => Emit("acp:toolComplete", new { sessionId, toolCallId, toolName = title, result = status }, sessionId);
 
     private void OnPermission(string sessionId, string requestJson)
-        => Emit("acp:permissionRequest", new { sessionId, request = requestJson });
+        => Emit("acp:permissionRequest", new { sessionId, request = requestJson }, sessionId);
 
-    private void OnExited(string sessionId) => Emit("acp:exited", new { sessionId });
+    // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
+    // yet and would otherwise drop the one event telling it the agent is gone.
+    private void OnExited(string sessionId)
+        => Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
 
     private void OnConfigOptions(string sessionId, IReadOnlyList<AcpConfigOption> options)
-        => Emit("acp:configOptions", new { sessionId, options });
+        => Emit("acp:configOptions", new { sessionId, options }, sessionId);
 
     /// <summary>
     /// Every session update, raw. The renderer needs the parts the typed events never carried —
     /// a tool call's status and streamed content, the plan, the agent's commands and mode.
     /// </summary>
     private void OnSessionUpdate(string sessionId, string kind, System.Text.Json.JsonElement update)
-        => Emit("acp:update", new { sessionId, kind, update });
+        => Emit("acp:update", new { sessionId, kind, update }, sessionId);
 
     public void Dispose()
     {

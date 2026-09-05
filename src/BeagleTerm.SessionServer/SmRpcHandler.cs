@@ -33,15 +33,26 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // sessionId -> the executionId currently holding its session's exec gate (running on the runspace).
     private readonly ConcurrentDictionary<string, string> _runningExecutionBySession = new();
     private readonly ConcurrentDictionary<string, byte> _jobEventsWired = new();
+    // Per-index-key sm.connect gate: makes check-build-publish atomic for one reattach key so
+    // two clients racing the same key produce ONE session manager (the second reattaches the
+    // first's) instead of two runspaces and a permanently orphaned loser. Entries are never
+    // removed: an index key is a desktop's identity for the daemon's life, the value is a
+    // SemaphoreSlim(1,1), and the count is bounded by the number of desktops ever connected.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _connectGates = new();
+
+    // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
+    private readonly TranscriptStore? _transcripts;
 
     public SmRpcHandler(
         ConcurrentDictionary<string, SessionManagerInstance> sessionManagers,
         ConcurrentDictionary<string, HashSet<string>> clientPsSessions,
-        ConcurrentDictionary<string, string> reattachIndex)
+        ConcurrentDictionary<string, string> reattachIndex,
+        TranscriptStore? transcripts = null)
     {
         _sessionManagers = sessionManagers;
         _clientPsSessions = clientPsSessions;
         _reattachIndex = reattachIndex;
+        _transcripts = transcripts;
 
         Register("sm.connect", HandleSmConnect);
         Register("sm.reconcile", HandleSmReconcile);
@@ -109,11 +120,54 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             ? "key:" + sessionKey
             : "uri:" + connectionUri;
 
+        // Serialise check-build-publish per index key. The lookup and the
+        // `_reattachIndex[indexKey] = sessionId` publish are separated by the slowest operation
+        // in the process — `new SessionManagerInstance(...)`, ~2s warm and ~6.5s cold. Two
+        // bridges racing for one key (two windows on the shared `default` instance, or an old
+        // bridge whose sm.connect is still in flight when its replacement connects) both missed
+        // the index, both built a runspace, and last-writer-wins on the index left the loser in
+        // _sessionManagers holding a runspace behind a stale IndexKey that no sweep would ever
+        // match — while the two windows held DIFFERENT sessionManagerIds for one desktop, with
+        // divergent cwd, env and history. The same-client case was already safe (an id-less
+        // sm.connect keys to sm:<default>, so one client's connects serialise); this covers the
+        // two-client case, which is the one that actually happens.
+        var gate = _connectGates.GetOrAdd(indexKey, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            await ConnectUnderKeyAsync(client, request, indexKey, connectionKind, connectionUri,
+                cancellationToken);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// The check-build-publish half of <c>sm.connect</c>, run under this index key's gate. Split
+    /// out only so the gate can wrap it without re-indenting the body.
+    /// </summary>
+    private async Task ConnectUnderKeyAsync(ServerClient client, JsonRpcRequest request,
+        string indexKey, ConnectionKind connectionKind, string connectionUri,
+        CancellationToken cancellationToken)
+    {
         // Check for an existing session manager by index key (reattach case)
         if (_reattachIndex.TryGetValue(indexKey, out var existingId) &&
             _sessionManagers.TryGetValue(existingId, out var existing))
         {
+            // Hand the manager over from whoever held it. Dropping it from the PREVIOUS owner's
+            // set is not bookkeeping tidiness: that set is what CleanupClient walks when the old
+            // socket finally faults, and a manager left in it is a manager the old client's late
+            // cleanup still tries to detach or dispose. The id check in CleanupClient makes that
+            // harmless; removing it here stops the stale sets accumulating at all.
+            var previousOwner = existing.ClientId;
             existing.Reattach(client.Id);
+            if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal)
+                && _clientPsSessions.TryGetValue(previousOwner, out var previousSessions))
+            {
+                lock (previousSessions) { previousSessions.Remove(existingId); }
+            }
 
             var sessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
             lock (sessions) { sessions.Add(existingId); }
@@ -145,8 +199,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                $"Failed to create session manager: {ex.Message}", cancellationToken);
+            // A runspace construction failure carries host paths and module names; log it, and
+            // answer with the allowlisted opaque error (security rule 3).
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex,
+                cancellationToken);
             return;
         }
 
@@ -164,6 +220,29 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
 
         sm.IndexKey = indexKey;
+
+        // The timeline is keyed on the INDEX key, which is what a reconnecting GUI presents, so
+        // a session rebuilt after a daemon restart is seeded from the one the old daemon kept.
+        // Under the connect gate for this key, so two clients racing the same key cannot both
+        // seed (the loser reattaches the winner's manager and never reaches here).
+        if (_transcripts is { } transcripts)
+        {
+            try
+            {
+                await sm.Console.BindPersistenceAsync(transcripts, indexKey, new TranscriptHeader
+                {
+                    Command = connectionKind.ToString(),
+                    Cwd = sm.Cwd,
+                    DaemonInstanceId = SessionServer.InstanceId,
+                }, cancellationToken);
+                sm.Transcripts = transcripts;
+            }
+            catch (Exception ex)
+            {
+                // Persistence is an add-on to a session that already works; never fail the connect.
+                ServerLog.Log($"Console transcript binding failed for {indexKey}: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
 
         if (!_sessionManagers.TryAdd(sessionId, sm))
         {
@@ -187,6 +266,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             shell = info.PsVersion,
             warning,
             reattached = false,
+            recoveredHistory = sm.Console.Recovery is not null,
             daemonInstanceId = SessionServer.InstanceId
         }, cancellationToken);
     }
@@ -206,9 +286,16 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         if (!_sessionManagers.TryGetValue(sessionManagerId, out var sm))
         {
-            // Session manager not found -- it was lost (server restart or cleanup)
+            // `known: false`, not three empty arrays. Empty arrays are indistinguishable from
+            // "this manager exists and is running nothing", which is the one answer a restoring
+            // client must never confuse with "the manager is gone": the first means idle, the
+            // second means every process recorded against it is a casualty to be reported, not
+            // forgotten. daemonInstanceId says WHICH daemon is answering, so the client can tell
+            // a restart from a close.
             await client.WriteResponseAsync(request.Id, new
             {
+                known = false,
+                daemonInstanceId = SessionServer.InstanceId,
                 alive = Array.Empty<object>(),
                 exited = Array.Empty<object>(),
                 lost = Array.Empty<object>()
@@ -220,6 +307,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         await client.WriteResponseAsync(request.Id, new
         {
+            known = true,
+            daemonInstanceId = SessionServer.InstanceId,
             alive = alive.Select(p => new
             {
                 id = p.Id,
@@ -281,7 +370,29 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        var sessionId = request.GetStringParam("sessionId") ?? client.Id;
+        // A NAMED session manager must exist. Auto-creating one under a client-supplied id is a
+        // silent success in the worst place: a GUI that survived a daemon restart (or lost its
+        // manager to a late disconnect cleanup) still holds the previous instance's
+        // sessionManagerId, and every other sm.* method answers "not found" for it —
+        // sm.getHistory, sm.listProcesses, sm.get-env all do. Only sm.exec built a fresh
+        // runspace: default cwd, empty history, no IndexKey (so never in _reattachIndex, disposed
+        // on the next disconnect). The user's command ran, looked fine, and executed in the wrong
+        // directory with none of their session state. The unnamed default path below keeps its
+        // auto-create — that id is the client's own and has no prior meaning to contradict.
+        var namedSessionId = request.GetStringParam("sessionId");
+        if (!string.IsNullOrEmpty(namedSessionId) && !_sessionManagers.ContainsKey(namedSessionId))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Session manager not found",
+                    // The instance id lets the caller tell "the daemon restarted, reconnect" from
+                    // "that manager was closed" without a second, non-atomic health round trip.
+                    new { sessionManagerId = namedSessionId, daemonInstanceId = SessionServer.InstanceId },
+                    cancellationToken);
+            return;
+        }
+
+        var sessionId = namedSessionId ?? client.Id;
         var cwd = request.GetStringParam("cwd");
         var bashModeParam = request.GetParam("bashMode");
         var bashMode = bashModeParam?.ValueKind != JsonValueKind.False;
@@ -510,7 +621,22 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             executionId = e.ExecutionId
         }).ToArray();
 
-        await client.WriteResponseAsync(request.Id, new { entries }, cancellationToken);
+        // `recovered` names the cut: entries up to throughSeq came from a transcript a previous
+        // daemon wrote, everything after happened here. The client draws the line; without it a
+        // recovered command and one run a minute ago are indistinguishable.
+        var recovery = sm.Console.Recovery;
+        await client.WriteResponseAsync(request.Id, new
+        {
+            entries,
+            recovered = recovery is null ? null : new
+            {
+                previousDaemonInstanceId = recovery.PreviousDaemonInstanceId,
+                lastActivity = recovery.LastActivity.ToString("O"),
+                at = recovery.RecoveredAt.ToString("O"),
+                throughSeq = recovery.ThroughSeq,
+                entries = recovery.Entries,
+            }
+        }, cancellationToken);
     }
 
     private async Task HandleSmGetEnv(ServerClient client, JsonRpcRequest request,
@@ -589,7 +715,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             });
         }
 
-        await client.WriteResponseAsync(request.Id, new { processes }, cancellationToken);
+        // See ProcessRpcHandler.HandleProcessList: the instance id rides on the LIST so a client
+        // can tell "this session exited" from "the daemon that owned it restarted" without a
+        // second, non-atomic health round trip.
+        await client.WriteResponseAsync(request.Id,
+            new { processes, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
     }
 
     private async Task HandleSmDisconnect(ServerClient client, JsonRpcRequest request,
@@ -629,6 +759,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
 
         sm.Dispose();
+
+        // sm.disconnect is the user ending the session (closing the process, shutting the desktop
+        // down), never a transport loss — the abandonment sweep disposes without coming here. So
+        // this is the one place the timeline is deleted rather than kept for recovery.
+        if (indexKey is not null)
+            _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey);
 
         _jobEventsWired.TryRemove(sessionManagerId, out _);
 

@@ -10,12 +10,22 @@ namespace BeagleTerm.App.Handlers;
 /// <summary>
 /// Bridges frontend <c>acp:*</c> messages to an <see cref="IAcpChannel"/>.
 /// <para>
-/// A session's channel is chosen ONCE — at <c>acp:create</c>, or at <c>acp:attach</c> for one
-/// that outlived the GUI — and recorded in <see cref="_sessionChannels"/>. Every operation after
-/// that is a straight call on that channel. The previous shape re-decided it inside each method,
-/// which is the <c>IsRemote</c> branching <c>.claude/rules/session-bridge-first.md</c> bans —
-/// and it had already cost real behaviour: each new capability had to be threaded through two
-/// paths, so remote sessions quietly lacked what local ones had.
+/// WHERE a session lives is decided ONCE — at <c>acp:create</c>, or at <c>acp:attach</c> for one
+/// that outlived the GUI — and recorded in <see cref="_sessionHosts"/> as the session manager it
+/// belongs to. Every operation after that resolves the channel for that host through
+/// <see cref="ResolveChannel"/>, the single place the bridge-or-in-process choice is made. The
+/// previous shape re-decided it inside each method, which is the <c>IsRemote</c> branching
+/// <c>.claude/rules/session-bridge-first.md</c> bans — and it had already cost real behaviour:
+/// each new capability had to be threaded through two paths, so remote sessions quietly lacked
+/// what local ones had.
+/// </para>
+/// <para>
+/// The host is recorded rather than the channel object itself because a channel is bound to one
+/// <see cref="BridgeSessionContext"/>, and the context manager disposes and replaces a context when
+/// a session manager reconnects. A session pinned to the old channel could still SEND (the bridge
+/// underneath is shared) but its events were subscribed on a context whose handlers had been
+/// detached — a chat that could ask and never hear the answer. Resolving by host finds the
+/// current context, and <see cref="PruneDeadChannels"/> drops the channels of the disposed ones.
 /// </para>
 /// <para>
 /// <c>acp:list</c> is the one message that resolves a channel WITHOUT owning a session: it is
@@ -34,8 +44,11 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     private readonly AcpService _acpService;
     private readonly SessionContextManager _contextManager;
 
-    /// <summary>The channel that owns each live session, chosen at create time.</summary>
-    private readonly ConcurrentDictionary<string, IAcpChannel> _sessionChannels = new();
+    /// <summary>
+    /// The session manager each live session belongs to, chosen at create/attach time. An empty
+    /// string is the in-process channel (no session manager was named).
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _sessionHosts = new();
 
     /// <summary>
     /// One channel per remote context, reused across sessions: each wires a notification
@@ -66,14 +79,24 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             // the request instead of starting the agent somewhere arbitrary.
             var channel = new LocalAcpChannel(
                 _acpService, (scope, ct) => SessionCwd.ResolveAsync(_contextManager, scope, ct));
-            _tracker.Track(() => channel.Event += ForwardEvent,
-                           () => channel.Event -= ForwardEvent);
+            Subscribe(channel);
             return channel;
         });
     }
 
+    /// <summary>Wires a channel's events to the forwarder, tagged with the channel they came from.</summary>
+    private void Subscribe(IAcpChannel channel)
+    {
+        Action<AcpChannelEvent> handler = e => ForwardEvent(channel, e);
+        _tracker.Track(() => channel.Event += handler, () => channel.Event -= handler);
+    }
+
     /// <summary>
-    /// Channel events are already frontend-shaped; forward without inspection.
+    /// Channel events are already frontend-shaped; forward without inspection — but only from
+    /// the channel that SERVES the session. Every channel on a bridge hears every notification on
+    /// it, and a bridge can carry more than one channel: a page reload registers a new local
+    /// session context while the old one stays alive, and two channels then forwarded the same
+    /// replay, so every token of a restored conversation arrived twice ("Echo: xEcho: x").
     ///
     /// <para>
     /// Every event is traced, because until it was, an agent session produced NO record at all.
@@ -84,8 +107,16 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// payload.
     /// </para>
     /// </summary>
-    private void ForwardEvent(AcpChannelEvent e)
+    private void ForwardEvent(IAcpChannel source, AcpChannelEvent e)
     {
+        if (e.SessionId is { } sessionId
+            && _sessionHosts.TryGetValue(sessionId, out var host)
+            && ResolveChannel(host) is { } serving
+            && !ReferenceEquals(serving, source))
+        {
+            return;
+        }
+
         // Deltas and reasoning are per-token and logged by name only; everything else carries its
         // payload. The type alone was not enough: "acp:update" 43 times says nothing about whether
         // a tool completed, a plan advanced or the agent went quiet, and answering that meant
@@ -135,48 +166,121 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// local session server could not be started, or the caller named no session. That path still
     /// works, and still dies with the GUI; it is a degraded mode, not a peer.
     /// </para>
+    /// <para>
+    /// A request that NAMES a session manager the context manager does not know gets null, not
+    /// the in-process fallback. That case is a stale desktop record or a daemon that restarted
+    /// underneath the GUI, and answering it with a GUI-hosted agent is "named a session, got a
+    /// different one" — the substitution <c>SessionContextManager.GetContextForSession</c> was
+    /// changed to forbid — with the wrong lifetime on top (the agent would die with the GUI).
+    /// Callers report <see cref="UnknownSessionManagerError"/> on their own error channel.
+    /// </para>
     /// </summary>
-    private IAcpChannel ResolveChannel(string? sessionManagerId)
+    private IAcpChannel? ResolveChannel(string? sessionManagerId)
     {
-        if (!string.IsNullOrEmpty(sessionManagerId)
-            && _contextManager.TryGetContext(sessionManagerId) is BridgeSessionContext ctx)
+        if (string.IsNullOrEmpty(sessionManagerId))
+            return _localChannel.Value;
+
+        if (_contextManager.TryGetContext(sessionManagerId) is BridgeSessionContext ctx && !ctx.IsDisposed)
         {
             return _remoteChannels.GetOrAdd(ctx, c =>
             {
+                PruneDeadChannels();
                 var channel = new RemoteAcpChannel(c);
-                _tracker.Track(() => channel.Event += ForwardEvent,
-                               () => channel.Event -= ForwardEvent);
+                Subscribe(channel);
                 return channel;
             });
         }
 
-        return _localChannel.Value;
+        DiagnosticLog.Log($"[AcpMessageHandler] no session context for sessionManagerId={sessionManagerId}; refusing local fallback");
+        return null;
     }
+
+    /// <summary>
+    /// How long a request that names a session manager waits for its context to appear before
+    /// giving up. The frontend's restore sends <c>createSession</c> — which registers the local
+    /// context, after an await on the bridge — and <c>acp:list</c> back to back, and the dispatcher
+    /// runs handlers concurrently, so the list regularly arrived a few milliseconds before the
+    /// context it needed. Waiting turns that race into a short delay; the bound keeps a genuinely
+    /// unknown id from hanging the request.
+    /// </summary>
+    internal TimeSpan ContextWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// <see cref="ResolveChannel"/>, waiting up to <see cref="ContextWait"/> for a session manager
+    /// that is not registered yet. Used by the requests that establish a session's host (create,
+    /// attach, list); operations on an already-bound session resolve immediately.
+    /// </summary>
+    private async Task<IAcpChannel?> ResolveChannelAsync(string? sessionManagerId)
+    {
+        var channel = ResolveChannel(sessionManagerId);
+        if (channel is not null || string.IsNullOrEmpty(sessionManagerId)) return channel;
+
+        var deadline = DateTime.UtcNow + ContextWait;
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+            if (_disposed == 1) return null;
+            channel = ResolveChannel(sessionManagerId);
+            if (channel is not null) return channel;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Drops channels whose context has been disposed (a session manager reconnected and was
+    /// re-registered). Their subscriptions are dead already; this stops them accumulating one per
+    /// reconnect for the life of the window.
+    /// </summary>
+    private void PruneDeadChannels()
+    {
+        foreach (var (ctx, channel) in _remoteChannels)
+        {
+            if (!ctx.IsDisposed) continue;
+            if (_remoteChannels.TryRemove(ctx, out _))
+                (channel as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>Allowlisted text for a request that named a session manager the GUI does not hold.</summary>
+    internal const string UnknownSessionManagerError =
+        "The session this agent was asked to run in is not connected";
+
+    /// <summary>Allowlisted text for an operation on a session this window is no longer bound to.</summary>
+    internal const string UnboundSessionError =
+        "This chat is no longer bound to its agent session; reopen it to reattach";
 
     private async Task HandleCreateAsync(JsonElement payload)
     {
         var sessionId = Guid.NewGuid().ToString();
-        var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+        var correlationId = GetString(payload, "correlationId");
+        var sessionManagerId = GetString(payload, "sessionManagerId");
 
         // The agent belongs to the session the command was typed in. An explicit cwd is not a
         // parameter alongside it — it derives a side session from it, so both cases resolve
         // down one path. See SessionScope.
         var scope = SessionScope.For(sessionManagerId ?? string.Empty);
-        if (payload.TryGetProperty("cwd", out var cw) && cw.GetString() is { Length: > 0 } explicitCwd)
+        if (GetString(payload, "cwd") is { Length: > 0 } explicitCwd)
             scope = scope.DeriveAt(explicitCwd);
 
         var request = new AcpCreateRequest
         {
             SessionId = sessionId,
             CorrelationId = correlationId,
-            Command = payload.TryGetProperty("command", out var c) ? c.GetString() : null,
-            InitialPrompt = payload.TryGetProperty("initialPrompt", out var p) ? p.GetString() : null,
+            Command = GetString(payload, "command"),
+            InitialPrompt = GetString(payload, "initialPrompt"),
             Scope = scope,
+            // A restart of a recovered chat names the agent's own session id so the agent can
+            // pick the conversation up (session/load) where the daemon restart cut it.
+            ResumeAgentSessionId = GetString(payload, "resumeAgentSessionId"),
         };
 
-        var channel = ResolveChannel(sessionManagerId);
-        _sessionChannels[sessionId] = channel;
+        var channel = await ResolveChannelAsync(sessionManagerId);
+        if (channel is null)
+        {
+            _sender.Send("acp:error", new { sessionId, correlationId, error = UnknownSessionManagerError });
+            return;
+        }
+        _sessionHosts[sessionId] = sessionManagerId ?? string.Empty;
 
         try
         {
@@ -184,12 +288,13 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sessionChannels.TryRemove(sessionId, out _);
+            DiagnosticLog.Log($"[AcpMessageHandler] HandleCreateAsync failed: {ex}");
+            _sessionHosts.TryRemove(sessionId, out _);
             _sender.Send("acp:error", new
             {
                 sessionId,
                 correlationId,
-                error = $"Failed to start ACP agent: {ex.Message}"
+                error = $"Failed to start ACP agent: {ErrorSanitizer.ForClient(ex)}"
             });
         }
     }
@@ -202,33 +307,61 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task HandleListAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
-        var channel = ResolveChannel(sessionManagerId);
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = GetString(payload, "sessionManagerId");
+        var channel = await ResolveChannelAsync(sessionManagerId);
+        if (channel is null)
+        {
+            // An ERROR, never an empty list. The caller is a restore path and an empty answer
+            // means "these chats are gone" — it deletes their layout rows. But no channel means
+            // the GUI is not holding a context for that host, which is not the same as the host
+            // holding nothing: on a reload the restore sends `createSession` (which registers the
+            // local context) and `acp:list` back to back, and the dispatcher runs them
+            // concurrently, so this branch was reached by every local restore that lost the race
+            // and it deleted the records of agents that were still running. "Could not verify"
+            // keeps them and offers the retry.
+            _sender.ReplyErrorAs("acp:error", ids, UnknownSessionManagerError);
+            return;
+        }
 
         try
         {
-            var sessions = await channel.ListSessionsAsync();
-            _sender.Send("acp:sessions", new
+            var listing = await channel.ListSessionsAsync();
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                sessionManagerId,
-                sessions = sessions.Select(x => new
+                ["sessionManagerId"] = sessionManagerId,
+                ["sessions"] = listing.Sessions.Select(x => new
                 {
                     sessionId = x.SessionId,
                     command = x.Command,
                     cwd = x.Cwd,
                     attached = x.Attached,
                     exited = x.Exited,
-                }).ToList()
-            });
+                    recovered = x.Recovered,
+                    agentSessionId = x.AgentSessionId,
+                }).ToList(),
+            };
+            // Forwarded verbatim, and ABSENT when the host reported none: restore forgets a
+            // recorded chat only when the list proves it came from the same daemon that recorded
+            // it, and an unknown id must keep the pre-migration behaviour rather than fabricate
+            // proof of a restart.
+            if (listing.DaemonInstanceId is { } daemonInstanceId)
+                fields["daemonInstanceId"] = daemonInstanceId;
+
+            ids.MergeInto(fields);
+            _sender.Send("acp:sessions", fields);
         }
         catch (Exception ex)
         {
-            // An empty list, not a missing reply: the caller is a restore path waiting on this,
-            // and leaving it waiting strands the chats it was trying to bring back.
-            DiagnosticLog.Log($"acp:list failed for sm={sessionManagerId}: {ex.Message}");
-            _sender.Send("acp:sessions", new { sessionManagerId, sessions = Array.Empty<object>() });
+            // NEVER an empty list. A transient RPC failure is "could not verify", and only an
+            // error reply can say that.
+            DiagnosticLog.Log($"acp:list failed for sm={sessionManagerId}: {ex}");
+            _sender.ReplyErrorAs("acp:error", ids, ListFailedError);
         }
     }
+
+    /// <summary>Allowlisted <c>acp:error</c> text for a list that could not be answered.</summary>
+    internal const string ListFailedError = "Could not list the agent sessions on that host";
 
     /// <summary>
     /// Reattaches to a session that outlived the GUI. The channel emits <c>acp:created</c> with
@@ -237,14 +370,19 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task HandleAttachAsync(JsonElement payload)
     {
-        var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
+        var sessionId = GetString(payload, "sessionId");
         if (string.IsNullOrEmpty(sessionId)) return;
 
-        var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+        var correlationId = GetString(payload, "correlationId");
+        var sessionManagerId = GetString(payload, "sessionManagerId");
 
-        var channel = ResolveChannel(sessionManagerId);
-        _sessionChannels[sessionId] = channel;
+        var channel = await ResolveChannelAsync(sessionManagerId);
+        if (channel is null)
+        {
+            _sender.Send("acp:error", new { sessionId, correlationId, error = UnknownSessionManagerError });
+            return;
+        }
+        _sessionHosts[sessionId] = sessionManagerId ?? string.Empty;
 
         try
         {
@@ -252,38 +390,73 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sessionChannels.TryRemove(sessionId, out _);
+            DiagnosticLog.Log($"[AcpMessageHandler] HandleAttachAsync failed: {ex}");
+            _sessionHosts.TryRemove(sessionId, out _);
             _sender.Send("acp:error", new
             {
                 sessionId,
                 correlationId,
-                error = $"Could not reattach to the agent session: {ex.Message}"
+                error = $"Could not reattach to the agent session: {ErrorSanitizer.ForClient(ex)}"
             });
         }
     }
 
     /// <summary>
-    /// Resolves the channel that owns a live session. Returns null once the session is gone,
-    /// which is normal for a late message after close and not worth reporting.
+    /// Resolves the channel that currently serves a live session, or null when the session is
+    /// unknown here (closed, or never bound in this window). Callers that act on the user's
+    /// behalf report the null — a click that silently did nothing is how a permission dialog
+    /// disappeared while the agent stayed blocked on it.
     /// </summary>
     private IAcpChannel? ChannelFor(string sessionId)
-        => _sessionChannels.TryGetValue(sessionId, out var channel) ? channel : null;
+        => _sessionHosts.TryGetValue(sessionId, out var host) ? ResolveChannel(host) : null;
+
+    /// <summary>
+    /// Reads the session id every mutate message carries. A missing one is a malformed message,
+    /// reported on the error channel rather than thrown — the dispatcher's catch-all replies on the
+    /// method channel, which these fire-and-forget messages never listen on.
+    /// </summary>
+    private string? RequireSessionId(JsonElement payload, string method)
+    {
+        var sessionId = GetString(payload, "sessionId");
+        if (!string.IsNullOrEmpty(sessionId)) return sessionId;
+        DiagnosticLog.Log($"[AcpMessageHandler] {method} without a sessionId");
+        _sender.ReplyErrorAs("acp:error", RequestIds.From(payload), $"{method} needs a sessionId");
+        return null;
+    }
+
+    private void ReportUnbound(JsonElement payload, string sessionId)
+        => _sender.Send("acp:error", new { sessionId, correlationId = GetString(payload, "correlationId"), error = UnboundSessionError });
 
     private async Task HandleInputAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        var content = payload.GetProperty("content").GetString() ?? "";
+        if (RequireSessionId(payload, "acp:input") is not { } sessionId) return;
+        var content = GetString(payload, "content") ?? "";
 
-        if (ChannelFor(sessionId) is not { } channel) return;
+        if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
 
         try { await channel.SendMessageAsync(sessionId, content); }
-        catch (Exception ex) { _sender.SendError($"Failed to send to ACP session {sessionId}: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[AcpMessageHandler] acp:input failed for {sessionId}: {ex}");
+            // acp:error, not acp:input:error: the chat listens on its own error channel (keyed by
+            // sessionId), and a failed send to a running agent was invisible on the method channel.
+            _sender.Send("acp:error", new
+            {
+                sessionId,
+                correlationId = GetString(payload, "correlationId"),
+                error = $"Failed to send to the agent: {ErrorSanitizer.ForClient(ex)}"
+            });
+        }
     }
 
     private async Task HandleCloseAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        if (!_sessionChannels.TryRemove(sessionId, out var channel)) return;
+        if (RequireSessionId(payload, "acp:close") is not { } sessionId) return;
+        // Logged whether or not it is bound: "was the close ever sent" is the first question
+        // when a closed chat comes back after a reload, and the trace had no answer.
+        DiagnosticLog.Log($"[acp] acp:close {sessionId}");
+        if (!_sessionHosts.TryRemove(sessionId, out var host)) return;
+        if (ResolveChannel(host) is not { } channel) return;
 
         try { await channel.CloseSessionAsync(sessionId); }
         catch (Exception ex) { DiagnosticLog.Log($"acp:close failed for {sessionId}: {ex.Message}"); }
@@ -291,33 +464,58 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 
     private async Task HandleAbortAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        if (ChannelFor(sessionId) is not { } channel) return;
+        if (RequireSessionId(payload, "acp:abort") is not { } sessionId) return;
+        if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
 
         try { await channel.AbortAsync(sessionId); }
-        catch (Exception ex) { DiagnosticLog.Log($"acp:abort failed for {sessionId}: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:abort failed for {sessionId}: {ex.Message}");
+            _sender.Send("acp:error", new { sessionId, error = $"Could not stop the agent: {ErrorSanitizer.ForClient(ex)}" });
+        }
     }
 
     private async Task HandlePermissionResponseAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        var requestId = payload.GetProperty("requestId").GetString()!;
-        var optionId = payload.TryGetProperty("optionId", out var o) ? o.GetString() : null;
+        if (RequireSessionId(payload, "acp:permissionResponse") is not { } sessionId) return;
+        var requestId = GetString(payload, "requestId");
+        if (string.IsNullOrEmpty(requestId))
+        {
+            _sender.Send("acp:error", new { sessionId, error = "acp:permissionResponse needs a requestId" });
+            return;
+        }
+        var optionId = GetString(payload, "optionId");
         var cancelled = payload.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True;
 
-        if (ChannelFor(sessionId) is not { } channel) return;
+        if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
 
         try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled); }
-        catch (Exception ex) { DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {ex.Message}"); }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {ex.Message}");
+            // The chat dismissed its dialog when it clicked; it has to hear that the click did
+            // not land, or the agent sits blocked behind a panel that says "Responding...".
+            _sender.Send("acp:error", new
+            {
+                sessionId,
+                requestId,
+                error = $"The permission answer was not delivered: {ErrorSanitizer.ForClient(ex)}"
+            });
+        }
     }
 
     private async Task HandleSetConfigOptionAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        var optionId = payload.GetProperty("optionId").GetString()!;
-        var value = payload.GetProperty("value").GetString() ?? "";
+        if (RequireSessionId(payload, "acp:setConfigOption") is not { } sessionId) return;
+        var optionId = GetString(payload, "optionId");
+        if (string.IsNullOrEmpty(optionId))
+        {
+            _sender.Send("acp:error", new { sessionId, error = "acp:setConfigOption needs an optionId" });
+            return;
+        }
+        var value = GetString(payload, "value") ?? "";
 
-        if (ChannelFor(sessionId) is not { } channel) return;
+        if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
 
         try
         {
@@ -325,15 +523,22 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Log($"[AcpMessageHandler] HandleSetConfigOptionAsync failed: {ex}");
             // Surfaced, not swallowed: a silently ignored model switch looks like the agent
             // obeying and then answering as the wrong model.
             _sender.Send("acp:error", new
             {
                 sessionId,
-                error = $"Failed to set {optionId}: {ex.Message}"
+                error = $"Failed to set {optionId}: {ErrorSanitizer.ForClient(ex)}"
             });
         }
     }
+
+    private static string? GetString(JsonElement payload, string name)
+        => payload.ValueKind == JsonValueKind.Object
+           && payload.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : null;
 
     public void Dispose()
     {
@@ -348,6 +553,6 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         if (_localChannel.IsValueCreated)
             (_localChannel.Value as IDisposable)?.Dispose();
 
-        _sessionChannels.Clear();
+        _sessionHosts.Clear();
     }
 }

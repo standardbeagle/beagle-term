@@ -54,6 +54,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             ["copilot.compactionStart"] = "copilot:compactionStart",
             ["copilot.compactionComplete"] = "copilot:compactionComplete",
             ["copilot.inputRequest"] = "copilot:inputRequest",
+            // The daemon's closing statement after an attach replay: what is live NOW (exited,
+            // recovered from a previous daemon). Same role as acp.attached.
+            ["copilot.attached"] = "copilot:attached",
         };
 
     // No SessionManager. It was here only to reach GetOrCreateDefaultSession() for a cwd, and a
@@ -101,8 +104,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         register("copilot:input", HandleCopilotInputAsync);
         register("copilot:close", HandleCopilotCloseAsync);
         register("copilot:abort", HandleCopilotAbortAsync);
-        register("copilot:listModels", _ => HandleCopilotListModelsAsync());
-        register("copilot:authStatus", _ => HandleCopilotAuthStatusAsync());
+        register("copilot:listModels", HandleCopilotListModelsAsync);
+        register("copilot:authStatus", HandleCopilotAuthStatusAsync);
         register("copilot:list", HandleCopilotListAsync);
         register("copilot:attach", HandleCopilotAttachAsync);
         register("ai:localFallback", HandleLocalFallbackAsync);
@@ -122,28 +125,44 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task HandleCopilotListAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
         var remote = ResolveRemoteContext(sessionManagerId);
 
         try
         {
             object sessions = Array.Empty<object>();
-            if (remote is not null
-                && await remote.ListCopilotSessionsAsync() is { } result
-                && result.TryGetProperty("sessions", out var sessionsEl))
+            string? daemonInstanceId = null;
+            if (remote is not null && await remote.ListCopilotSessionsAsync() is { } result)
             {
-                sessions = JsonSerializer.Deserialize<object>(sessionsEl.GetRawText())!;
+                if (result.TryGetProperty("sessions", out var sessionsEl))
+                    sessions = JsonSerializer.Deserialize<object>(sessionsEl.GetRawText())!;
+                daemonInstanceId = SmHandler.DaemonInstanceId(result);
             }
-            _sender.Send("copilot:sessions", new { sessionManagerId, sessions });
+
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionManagerId"] = sessionManagerId,
+                ["sessions"] = sessions,
+            };
+            // Verbatim when the host sent it, absent otherwise — see acp:sessions for why an
+            // unknown id must not be read as a mismatch.
+            if (daemonInstanceId is not null) fields["daemonInstanceId"] = daemonInstanceId;
+            ids.MergeInto(fields);
+            _sender.Send("copilot:sessions", fields);
         }
         catch (Exception ex)
         {
-            // An empty list, not a missing reply: the caller is a restore path waiting on this,
-            // and leaving it waiting strands the chats it was trying to bring back.
-            DiagnosticLog.Log($"copilot:list failed for sm={sessionManagerId}: {ex.Message}");
-            _sender.Send("copilot:sessions", new { sessionManagerId, sessions = Array.Empty<object>() });
+            // NEVER an empty list — that reads as "these chats are gone" and restore then deletes
+            // the layout rows of chats still running in the daemon. A failure is "could not
+            // verify", and only an error reply can say so. See the acp:list twin.
+            DiagnosticLog.Log($"copilot:list failed for sm={sessionManagerId}: {ex}");
+            _sender.ReplyErrorAs("copilot:error", ids, ListFailedError);
         }
     }
+
+    /// <summary>Allowlisted <c>copilot:error</c> text for a list that could not be answered.</summary>
+    internal const string ListFailedError = "Could not list the Copilot sessions on that host";
 
     /// <summary>
     /// Reattaches to a Copilot session that outlived the GUI. The daemon emits
@@ -181,11 +200,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAttachAsync failed: {ex}");
             _remoteSessions.TryRemove(sessionId, out _);
             _sender.Send("copilot:error", new
             {
                 sessionId,
-                error = $"Could not reattach to the Copilot session: {ex.Message}"
+                error = $"Could not reattach to the Copilot session: {ErrorSanitizer.ForClient(ex)}"
             });
         }
     }
@@ -216,6 +236,21 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         return _contextManager.TryGetContext(sessionManagerId) as BridgeSessionContext;
     }
 
+    /// <summary>
+    /// True when the request NAMED a session manager the GUI does not hold. That is a stale
+    /// desktop record or a daemon that restarted underneath the GUI, and it must fail rather
+    /// than fall through to the in-GUI SDK: "named a session, got a different one" is the
+    /// substitution <c>SessionContextManager.GetContextForSession</c> forbids, and the fallback
+    /// would also give the agent the GUI's lifetime instead of the daemon's. A request that
+    /// names NO session still takes the local path — that is what the local path is for.
+    /// </summary>
+    private bool IsUnknownSessionManager(string? sessionManagerId)
+        => !string.IsNullOrEmpty(sessionManagerId) && _contextManager.TryGetContext(sessionManagerId) is null;
+
+    /// <summary>Allowlisted text for a request that named a session manager the GUI does not hold.</summary>
+    internal const string UnknownSessionManagerError =
+        "The session this agent was asked to run in is not connected";
+
     private async Task HandleCopilotCreateAsync(JsonElement payload)
     {
         var initialPrompt = payload.TryGetProperty("initialPrompt", out var promptElement)
@@ -235,6 +270,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             : null;
 
         var sessionId = Guid.NewGuid().ToString();
+        if (IsUnknownSessionManager(sessionManagerId))
+        {
+            DiagnosticLog.Log($"[AiChatMessageHandler] copilot:create named unknown sessionManagerId={sessionManagerId}; refusing local fallback");
+            _sender.Send("copilot:error", new { sessionId, correlationId, error = UnknownSessionManagerError });
+            return;
+        }
         var remote = ResolveRemoteContext(sessionManagerId);
 
         if (remote is not null)
@@ -256,13 +297,19 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                 }
                 catch { /* Non-critical */ }
 
-                await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt);
+                // A restart of a recovered chat resumes the SDK session by its id (the daemon
+                // names its Copilot sessions by the GUI's id, so the recovered id is the SDK's).
+                var resumeSessionId = payload.TryGetProperty("resumeSessionId", out var resumeEl)
+                    && resumeEl.ValueKind == JsonValueKind.String ? resumeEl.GetString() : null;
+                await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
+                    resumeSessionId: resumeSessionId);
             }
             catch (Exception ex)
             {
+                DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotCreateAsync failed: {ex}");
                 _remoteSessions.TryRemove(sessionId, out _);
                 // Surface a typed failure so the frontend can offer "Run locally instead?".
-                _sender.Send("copilot:bridgeFailed", new { correlationId, provider = "copilot", reason = ex.Message });
+                _sender.Send("copilot:bridgeFailed", new { correlationId, provider = "copilot", reason = ErrorSanitizer.ForClient(ex) });
             }
             return;
         }
@@ -278,8 +325,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotCreateAsync failed: {ex}");
             _correlationIds.TryRemove(sessionId, out _);
-            _sender.SendError($"Failed to create Copilot session: {ex.Message}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to create Copilot session: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
@@ -314,8 +362,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleLocalFallbackAsync failed: {ex}");
             _correlationIds.TryRemove(sessionId, out _);
-            _sender.SendError($"Failed to create local Copilot session: {ex.Message}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to create local Copilot session: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
@@ -395,7 +444,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.SendError($"Failed to send to Copilot session {sessionId}: {ex.Message}");
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotInputAsync failed: {ex}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to send to Copilot session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
@@ -412,7 +462,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.SendError($"Failed to close Copilot session {sessionId}: {ex.Message}");
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotCloseAsync failed: {ex}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to close Copilot session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
@@ -429,11 +480,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.SendError($"Failed to abort Copilot session {sessionId}: {ex.Message}");
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAbortAsync failed: {ex}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to abort Copilot session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
-    private async Task HandleCopilotListModelsAsync()
+    private async Task HandleCopilotListModelsAsync(JsonElement payload)
     {
         try
         {
@@ -445,11 +497,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.SendError($"Failed to list Copilot models: {ex.Message}");
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotListModelsAsync failed: {ex}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to list Copilot models: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
-    private async Task HandleCopilotAuthStatusAsync()
+    private async Task HandleCopilotAuthStatusAsync(JsonElement payload)
     {
         try
         {
@@ -462,7 +515,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.SendError($"Failed to get Copilot auth status: {ex.Message}");
+            DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAuthStatusAsync failed: {ex}");
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to get Copilot auth status: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 

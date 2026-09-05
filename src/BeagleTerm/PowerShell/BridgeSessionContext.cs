@@ -41,6 +41,13 @@ public sealed class BridgeSessionContext : ISessionContext
     private bool _disposed;
 
     /// <summary>
+    /// True once <see cref="Dispose"/> has run. A holder keyed on this instance (a channel map, a
+    /// cache) can be replaced underneath by re-registration; this is how it tells a live context
+    /// from one whose notification handlers are already gone.
+    /// </summary>
+    public bool IsDisposed => _disposed;
+
+    /// <summary>
     /// Cached session location, with a real invalidation contract rather than a hope.
     ///
     /// <para>
@@ -681,8 +688,8 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     public Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
-        string? initialPrompt, CancellationToken ct = default)
-        => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct);
+        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null)
+        => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct, resumeSessionId);
 
     /// <summary>
     /// Sends a message to a Copilot session on the remote host.
@@ -798,8 +805,8 @@ public sealed class BridgeSessionContext : ISessionContext
     /// <summary>Creates an ACP agent session on the remote host via the session bridge.</summary>
     public Task CreateAcpSessionAsync(
         string sessionId, string? correlationId, string? command, string? cwd, string? initialPrompt,
-        CancellationToken ct = default)
-        => _aiContext.CreateAcpSessionAsync(sessionId, correlationId, command, cwd, initialPrompt, ct);
+        CancellationToken ct = default, string? resumeAgentSessionId = null)
+        => _aiContext.CreateAcpSessionAsync(sessionId, correlationId, command, cwd, initialPrompt, ct, resumeAgentSessionId);
 
     /// <summary>Sends a message to an ACP session on the remote host.</summary>
     public Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)

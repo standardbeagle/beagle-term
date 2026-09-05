@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { renderMarkdown, handleMarkdownClick } from '$lib/utils/markdown';
   import { attentionStore } from '$lib/stores/attention.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import {
     resolveActivityState, demandsAttention, ACTIVITY_STATE_LABEL
@@ -75,6 +74,32 @@
      * user type; it changes nothing about how the message travels.
      */
     slashCommands?: { name: string; description?: string; input?: { hint?: string } | null }[];
+    /**
+     * A reattach that never completed, and the way out of it.
+     *
+     * Lives in the SHELL rather than in each provider because all three chats have the same
+     * failure: the attach is sent, the host answers neither a created nor an error, and the panel
+     * sits on "Starting…" forever with Close — the deliberate kill — as the only control. The
+     * user's escape from a stuck reattach must not be ending an agent that is probably still
+     * running.
+     */
+    reattachFailure?: { message: string; onRetry: () => void } | null;
+    /**
+     * The transcript on screen was read back from a previous session daemon's store: the agent
+     * that produced it is gone, and nothing typed here can reach it. Shown as a standing notice
+     * (not an alert — nothing failed just now) with Close as the act that retires the record.
+     * In the shell, like reattachFailure, because all three chats recover the same way.
+     */
+    recoveredNotice?: {
+      message: string;
+      /**
+       * Starts the conversation again — resumed on the provider's side when it can be (a Claude
+       * `--resume`, an ACP `session/load`, a Copilot resume), a fresh one otherwise. The label
+       * says which. Absent when the provider offers neither.
+       */
+      onRestart?: () => void;
+      restartLabel?: string;
+    } | null;
   }
 
   let {
@@ -83,7 +108,7 @@
     desktopId, needsInput = false,
     onClose, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays, toolBatch,
-    slashCommands = []
+    slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
 
   let inputRef: HTMLTextAreaElement;
@@ -95,8 +120,13 @@
     setActiveTool: (tool) => { activeTool = tool; },
   };
 
+  // Autoscroll on every change to the transcript's SIZE or its LAST message's text. Depending on
+  // the array alone was not enough: providers stream by mutating `.content` in place on the last
+  // message, which never touches the array signal, so the view only caught up when the turn
+  // went idle and the array was rebuilt.
   $effect(() => {
-    session.messages;
+    session.messages.length;
+    session.messages[session.messages.length - 1]?.content;
     tick().then(() => {
       if (messagesRef) {
         messagesRef.scrollTop = messagesRef.scrollHeight;
@@ -163,6 +193,30 @@
   }
 
   /**
+   * This chat's identity in the attention store, minted once and never derived from anything that
+   * moves.
+   *
+   * It used to be `chat:${session.sessionId ?? provider.title}`. Closing a chat nulls the session
+   * id, so the key changed underneath the effect: the raise had been recorded under the session
+   * key and the clear went to the title key, leaving a pending source nobody could name. Every
+   * later tab switch relit it and fired the OS flash for a chat that no longer existed. The store
+   * keys by (desktop, source) and the overlay holds one chat per kind per desktop, so a value
+   * fixed for this component's lifetime is both stable and unique.
+   */
+  const attentionSource = untrack(() => `chat:${provider.title}:${crypto.randomUUID()}`);
+
+  /**
+   * Whatever this chat raised goes down when the chat goes away. Kept apart from the effect below
+   * so the teardown fires on DESTROY (and on a desktop change), not before every re-run of it —
+   * a clear/re-request cycle on each state tick would re-fire the OS signal.
+   */
+  $effect(() => {
+    const id = desktopId;
+    if (!id) return;
+    return () => attentionStore.clear(id, attentionSource);
+  });
+
+  /**
    * Escalate to the desktop tab (and the OS) when the agent has stopped and cannot continue
    * without the user. `idleAwaitsUser` is true because an idle AGENT is waiting for your next
    * prompt — the turn ended and the ball is in your court — which is exactly as invisible from
@@ -170,18 +224,29 @@
    */
   $effect(() => {
     if (!desktopId) return;
-    const source = `chat:${session.sessionId ?? provider.title}`;
+    const source = attentionSource;
 
     // Idle with no session yet is the empty panel the user just opened, not an agent that
     // finished something. Nothing has happened, so there is nothing to be told about.
     const wants = demandsAttention(panelState, { idleAwaitsUser: session.sessionId != null });
 
-    if (wants) {
-      attentionStore.request(desktopId, source, ACTIVITY_STATE_LABEL[panelState],
-        { visible: desktopId === desktopStore.activeDesktopId });
-    } else {
-      attentionStore.clear(desktopId, source);
-    }
+    // untrack: the trigger is THIS chat's state transition (working → idle / needs-input), not
+    // whether the desktop is active or the window focused. Visibility is the store's business:
+    // it is told the open tab (App's noteActiveDesktop effect) and the window focus, decides
+    // whether to light the tab from those, and re-lights a still-pending source itself when the
+    // user looks away. Reading them here would only re-run this effect for no new information.
+    untrack(() => {
+      if (wants) {
+        // Only a blocking prompt is durable. An idle agent is news once: made durable it would
+        // relight on every departure from this desktop for the rest of the session, and nothing
+        // ever answers idleness, so nothing would ever clear it.
+        attentionStore.request(desktopId, source, ACTIVITY_STATE_LABEL[panelState], {
+          durable: panelState === 'needs-input'
+        });
+      } else {
+        attentionStore.clear(desktopId, source);
+      }
+    });
   });
 
   async function sendMessage() {
@@ -417,6 +482,28 @@
       </div>
     {/if}
   </div>
+
+  {#if reattachFailure}
+    <div class="reattach-failure" role="alert" data-testid="reattach-failure">
+      <span>{reattachFailure.message}</span>
+      <button type="button" class="reattach-retry" onclick={reattachFailure.onRetry}>Retry</button>
+    </div>
+  {/if}
+
+  {#if recoveredNotice}
+    <div class="recovered-notice" role="status" data-testid="recovered-transcript">
+      <span class="recovered-glyph" aria-hidden="true">⟲</span>
+      <span class="recovered-text">{recoveredNotice.message}</span>
+      {#if recoveredNotice.onRestart}
+        <button
+          type="button"
+          class="reattach-retry"
+          data-testid="restart-recovered"
+          onclick={recoveredNotice.onRestart}
+        >{recoveredNotice.restartLabel ?? 'Restart'}</button>
+      {/if}
+    </div>
+  {/if}
 
   {#if belowMessages}
     {@render belowMessages()}
@@ -942,6 +1029,51 @@
   .empty-state .hint {
     font-size: 0.85em;
     opacity: 0.7;
+  }
+
+  .reattach-failure {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-sm);
+    margin: 0 var(--spacing-sm) var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    border: 1px solid var(--color-warning, #b58900);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    font-size: 0.85em;
+  }
+
+  .reattach-retry {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 2px 10px;
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .recovered-notice {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    margin: 0 var(--spacing-sm) var(--spacing-xs);
+    padding: var(--spacing-xs) var(--spacing-sm);
+    border: 1px dashed var(--fg-muted, var(--text-secondary));
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    font-size: 0.85em;
+  }
+
+  .recovered-glyph {
+    font-size: 1.1em;
+    line-height: 1;
+  }
+
+  .recovered-text {
+    flex: 1;
   }
 
   .input-area {

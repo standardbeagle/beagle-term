@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Sessions;
@@ -49,6 +51,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// correct index entry.
     /// </summary>
     public string? IndexKey { get; set; }
+
+    /// <summary>
+    /// Where this manager's pipes processes persist their protocol stream, when the daemon has a
+    /// store. Set by <c>sm.connect</c> alongside <see cref="IndexKey"/>; null keeps them memory-only.
+    /// </summary>
+    public TranscriptStore? Transcripts { get; set; }
     public SessionManagerState State { get; private set; } = SessionManagerState.Connected;
     public DateTime Created { get; }
     public PowerShellHost Host => _host;
@@ -369,6 +377,37 @@ internal sealed class SessionManagerInstance : IDisposable
     }
 
     /// <summary>
+    /// Marks this manager detached iff <paramref name="clientId"/> is still the attached client.
+    ///
+    /// <para>
+    /// Id-checked for exactly the reason <c>ManagedSession.DetachIf</c>,
+    /// <c>ManagedProcess.DetachIf</c> and <c>AgentSessionEntry.DetachIf</c> are: disconnect
+    /// cleanup runs asynchronously after the socket dies, and a reconnecting GUI can
+    /// <c>sm.connect</c>/<c>Reattach</c> in between. Unconditional, the late cleanup of the OLD
+    /// client stamped <c>DisconnectedAt</c> on a manager the NEW client is actively using — and
+    /// <see cref="SessionServer.SweepAbandonedSessionManagers"/> then disposed a live runspace out
+    /// from under a connected GUI ~10 minutes later. This was the one cleanup step in the whole
+    /// disconnect sequence that was not id-checked.
+    /// </para>
+    /// </summary>
+    /// <returns>true if this call detached the manager; false if a newer client owns it.</returns>
+    public bool MarkDisconnectedIf(string clientId)
+    {
+        if (!string.Equals(ClientId, clientId, StringComparison.Ordinal)) return false;
+        MarkDisconnected();
+        return true;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="clientId"/> is still the attached client. The dispose branch of
+    /// disconnect cleanup consults this for the same reason <see cref="MarkDisconnectedIf"/>
+    /// exists: disposing a non-reattachable manager that a newer client has already claimed
+    /// destroys its runspace immediately, not merely ten minutes later.
+    /// </summary>
+    public bool IsOwnedBy(string clientId)
+        => string.Equals(ClientId, clientId, StringComparison.Ordinal);
+
+    /// <summary>
     /// Reattaches a client to this session manager after reconnect.
     /// Transitions state back to Connected and updates the client binding.
     /// </summary>
@@ -377,8 +416,46 @@ internal sealed class SessionManagerInstance : IDisposable
         ClientId = clientId;
         State = SessionManagerState.Connected;
         DisconnectedAt = null;
+        KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
         return true;
     }
+
+    /// <summary>
+    /// When the abandonment sweep last logged that this detached manager was kept because it
+    /// still owns live work, or null if that has not been logged since it was last attached.
+    /// The sweep runs every two minutes and a detached manager with a live <c>/claude</c> pipe
+    /// can stay in that state for days; without this the same line was written hundreds of
+    /// times per manager. Lives here rather than in a parallel map on the server because it is
+    /// per-manager state with the manager's lifetime: it goes when the manager goes, and
+    /// <see cref="Reattach"/> clears it.
+    /// </summary>
+    public DateTime? KeptAbandonedLoggedAt { get; set; }
+
+    /// <summary>
+    /// Whether a command is currently executing on this manager's runspace. The exec gate is
+    /// held for exactly the duration of <see cref="ExecuteAsync"/>.
+    /// </summary>
+    public bool IsExecuting => _execGate.CurrentCount == 0;
+
+    /// <summary>Whether any background job started on this manager is still running.</summary>
+    public bool HasRunningJobs
+    {
+        get
+        {
+            try { return _jobManager.GetJobs(BeagleJobState.Running).Count > 0; }
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
+    /// Whether disposing this manager would end work someone may still want: a live PTY process
+    /// (<see cref="HasLiveProcesses"/>), a command still executing on the runspace, or a running
+    /// job. The sweep and the disconnect path consult THIS, not <see cref="HasLiveProcesses"/>
+    /// alone: guarding only <c>process.*</c> children let a <c>ps.exec</c> or job that was still
+    /// running in a closed tab's manager be disposed with the host — the same
+    /// ownership-is-not-lifetime violation, in the runspace instead of the PTY.
+    /// </summary>
+    public bool HasLiveWork => HasLiveProcesses || IsExecuting || HasRunningJobs;
 
     /// <summary>
     /// Transitions this session manager to a new state.
@@ -511,6 +588,19 @@ internal sealed class SessionManagerInstance : IDisposable
             throw new InvalidOperationException("Failed to register process");
         }
 
+        // A pipes process's ring IS its transcript (a /claude chat's JSONL), so it is the one
+        // process kind whose bytes are worth keeping past the daemon. A PTY's ring is a hand-off
+        // buffer behind a screen that cannot be rebuilt from bytes, so it is not persisted.
+        if (!usePty && Transcripts is { } store)
+        {
+            managed.BindTranscriptPersistence(store, new TranscriptHeader
+            {
+                Command = command,
+                Cwd = cwd,
+                DaemonInstanceId = SessionServer.InstanceId,
+            });
+        }
+
         return managed;
     }
 
@@ -526,6 +616,25 @@ internal sealed class SessionManagerInstance : IDisposable
     /// Returns all managed processes for this session manager.
     /// </summary>
     public IEnumerable<ManagedProcess> GetAllProcesses() => _processes.Values;
+
+    /// <summary>
+    /// Whether any process spawned under this session manager is still running (or detached /
+    /// backgrounded — anything but exited). The abandonment sweep consults this before disposing
+    /// a detached manager: <see cref="Dispose"/> kills every owned process, and a detached-but-
+    /// running one (a <c>/claude</c> pipe, an htop) is precisely what detach exists to keep alive.
+    /// </summary>
+    public bool HasLiveProcesses
+    {
+        get
+        {
+            foreach (var process in _processes.Values)
+            {
+                if (process.Model.State != ProcessModelState.Exited)
+                    return true;
+            }
+            return false;
+        }
+    }
 
     /// <summary>
     /// Disposes and removes processes that exited before <paramref name="cutoff"/>.
@@ -721,7 +830,143 @@ internal sealed class ConsoleProcess
     private readonly Queue<HistoryEntryModel> _history = new();
     private long _nextSeq = 1;
 
+    /// <summary>The store this timeline is mirrored into, once bound; null keeps it memory-only.</summary>
+    private TranscriptStore? _store;
+    private string? _storeKey;
+
+    private static readonly JsonSerializerOptions PersistJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>The on-disk shape of one entry. <c>Data</c> stays a JsonElement on the way back.</summary>
+    private sealed record PersistedEntry(
+        string Id, long Seq, DateTime Timestamp, string Kind, JsonElement? Data, string? ExecutionId);
+
+    internal const string TranscriptKind = "console";
+
     public ProcessModel Model { get; }
+
+    /// <summary>
+    /// Set when this timeline was seeded from a transcript a PREVIOUS daemon wrote. The
+    /// <c>ThroughSeq</c> is the last recovered entry's seq, so a client can draw the line
+    /// between what happened before the restart and what happened after.
+    /// </summary>
+    public ConsoleRecovery? Recovery { get; private set; }
+
+    /// <summary>
+    /// Mirrors this timeline into <paramref name="store"/> under <paramref name="key"/>, first
+    /// seeding it with whatever an earlier daemon left there.
+    ///
+    /// <para>
+    /// The key is the session manager's reattach index key, not its id: the id is minted per
+    /// connect and means nothing after a restart, while the index key (a desktop's sessionKey,
+    /// or a remote host's URI) is exactly what the GUI reconnects with. A transcript keyed on it
+    /// is therefore found by the very <c>sm.connect</c> that would otherwise start the session
+    /// from a blank timeline.
+    /// </para>
+    /// <para>
+    /// Recovered executions that never completed get an explicit Error entry: the previous
+    /// daemon died under them, and a Command with no Complete otherwise reads as "still running
+    /// somewhere". Then a System entry records the restart itself, outside any execution, so
+    /// the timeline says when the cut was.
+    /// </para>
+    /// </summary>
+    public async Task BindPersistenceAsync(TranscriptStore store, string key, TranscriptHeader header,
+        CancellationToken ct = default)
+    {
+        RecoveredTranscript? recovered = null;
+        try { recovered = await store.LoadAsync(TranscriptKind, key, ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Console transcript load failed for {Model.SessionManagerId[..Math.Min(8, Model.SessionManagerId.Length)]}: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        List<string> snapshot;
+        lock (_lock)
+        {
+            if (recovered is not null && _history.Count == 0)
+                Seed(recovered);
+
+            _store = store;
+            _storeKey = key;
+            snapshot = _history.Select(Serialize).ToList();
+        }
+
+        // The file now reflects the timeline exactly — including the recovery markers — so a
+        // second restart recovers this one's view rather than the original file plus a suffix.
+        store.Reset(TranscriptKind, key, header, snapshot);
+    }
+
+    private void Seed(RecoveredTranscript recovered)
+    {
+        var entries = new List<HistoryEntryModel>(recovered.Lines.Count);
+        foreach (var line in recovered.Lines)
+        {
+            try
+            {
+                var p = JsonSerializer.Deserialize<PersistedEntry>(line, PersistJson);
+                if (p is null || !Enum.TryParse<HistoryEntryKind>(p.Kind, ignoreCase: true, out var kind)) continue;
+                entries.Add(new HistoryEntryModel
+                {
+                    Id = p.Id,
+                    Seq = p.Seq,
+                    Timestamp = p.Timestamp,
+                    Kind = kind,
+                    Data = p.Data,
+                    ExecutionId = p.ExecutionId
+                });
+            }
+            catch (JsonException) { /* one bad line does not cost the transcript */ }
+        }
+        if (entries.Count == 0) return;
+
+        // Newest MaxHistoryEntries only, re-sequenced from 1: the recovered seqs are only
+        // meaningful relative to one another, and a fresh monotonic run is what GetHistory promises.
+        var start = Math.Max(0, entries.Count - MaxHistoryEntries);
+        var open = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = start; i < entries.Count; i++)
+        {
+            var e = entries[i];
+            if (e.ExecutionId is { } xid)
+            {
+                if (e.Kind == HistoryEntryKind.Command) open.Add(xid);
+                else if (e.Kind == HistoryEntryKind.Complete) open.Remove(xid);
+            }
+            _history.Enqueue(new HistoryEntryModel
+            {
+                Id = e.Id, Seq = _nextSeq++, Timestamp = e.Timestamp, Kind = e.Kind,
+                Data = e.Data, ExecutionId = e.ExecutionId
+            });
+        }
+
+        foreach (var xid in open)
+            AppendLocked(HistoryEntryKind.Error,
+                "Interrupted: the session server restarted before this command finished.", xid);
+
+        var throughSeq = _nextSeq - 1;
+        var previous = recovered.Header.DaemonInstanceId;
+        var at = DateTime.UtcNow;
+        AppendLocked(HistoryEntryKind.System, new
+        {
+            @event = "daemon-restarted",
+            previousDaemonInstanceId = previous,
+            lastActivity = recovered.LastWriteUtc,
+            at,
+        });
+        Recovery = new ConsoleRecovery(previous, recovered.LastWriteUtc, at, throughSeq, _history.Count);
+        ServerLog.Log($"Console transcript recovered for {Model.SessionManagerId[..Math.Min(8, Model.SessionManagerId.Length)]}: " +
+                      $"{_history.Count} entries, {open.Count} interrupted, previous daemon {previous ?? "unknown"}");
+    }
+
+    private static string Serialize(HistoryEntryModel e) => JsonSerializer.Serialize(new
+    {
+        id = e.Id, seq = e.Seq, timestamp = e.Timestamp,
+        kind = e.Kind.ToString().ToLowerInvariant(),
+        data = e.Data, executionId = e.ExecutionId
+    }, PersistJson);
 
     public ConsoleProcess(string sessionManagerId)
     {
@@ -781,24 +1026,53 @@ internal sealed class ConsoleProcess
 
     private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null)
     {
+        HistoryEntryModel entry;
+        TranscriptStore? store;
+        string? key;
         lock (_lock)
         {
-            var entry = new HistoryEntryModel
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                Seq = _nextSeq++,
-                Timestamp = DateTime.UtcNow,
-                Kind = kind,
-                Data = data,
-                ExecutionId = executionId
-            };
-            _history.Enqueue(entry);
-            if (_history.Count > MaxHistoryEntries)
-                _history.Dequeue();
-            return entry;
+            entry = AppendLocked(kind, data, executionId);
+            store = _store;
+            key = _storeKey;
         }
+        // Outside the lock: the store only enqueues, but serializing a large object under the
+        // timeline lock would stall the next output chunk behind it.
+        if (store is not null && key is not null)
+        {
+            try { store.Append(TranscriptKind, key, Serialize(entry)); }
+            catch (Exception ex) { ServerLog.Log($"Console transcript append failed: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        return entry;
+    }
+
+    private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null)
+    {
+        var entry = new HistoryEntryModel
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Seq = _nextSeq++,
+            Timestamp = DateTime.UtcNow,
+            Kind = kind,
+            Data = data,
+            ExecutionId = executionId
+        };
+        _history.Enqueue(entry);
+        if (_history.Count > MaxHistoryEntries)
+            _history.Dequeue();
+        return entry;
     }
 }
+
+/// <summary>
+/// What a console timeline knows about having been seeded from a previous daemon's transcript.
+/// </summary>
+/// <param name="PreviousDaemonInstanceId">The daemon that wrote the recovered entries, if it said.</param>
+/// <param name="LastActivity">When that transcript last grew — the best estimate of when the cut was.</param>
+/// <param name="RecoveredAt">When this daemon seeded from it.</param>
+/// <param name="ThroughSeq">Seq of the last recovered entry; later seqs happened on this daemon.</param>
+/// <param name="Entries">How many entries came back.</param>
+internal sealed record ConsoleRecovery(
+    string? PreviousDaemonInstanceId, DateTime LastActivity, DateTime RecoveredAt, long ThroughSeq, int Entries);
 
 /// <summary>
 /// A PTY process owned by a SessionManagerInstance. Wraps an IPtyConnection
@@ -814,6 +1088,9 @@ internal sealed class ManagedProcess : IDisposable
     // under this lock, and delivery decisions are made under it too. That pairing is what stops a
     // snapshot taken during an attach from observing a half-applied chunk. All sections are short
     // and synchronous — no await is ever held across _bufferLock.
+    /// <summary>Id of the client currently holding this process, or null when detached.</summary>
+    public string? AttachedClientId { get { lock (_bufferLock) return _attachedClient?.Id; } }
+
     private readonly object _bufferLock = new();
     private readonly DetachOutputRing _outputBuffer;
 
@@ -854,6 +1131,12 @@ internal sealed class ManagedProcess : IDisposable
     private Task? _readTask;
     private volatile ServerClient? _attachedClient;
     private volatile bool _forwarding = true;
+    // Set when an attach/foreground has bound a client and a screen paint is about to follow;
+    // cleared once that paint has been attempted. While set, the live drain holds everything in
+    // the ring: a screen paint is only correct if the client has seen nothing yet, and the bind
+    // and the paint are separated by an await (a resize, and the attach RESPONSE). Same flag,
+    // same reason as ManagedSession._paintPending. Guarded by _bufferLock.
+    private bool _paintPending;
     private int _disposed;
     private readonly object _exitLock = new();
     private int? _pendingExitCode;
@@ -910,10 +1193,36 @@ internal sealed class ManagedProcess : IDisposable
         _connection.ProcessExited += OnProcessExited;
     }
 
+    internal const string TranscriptKind = "pipes";
+
+    /// <summary>The store the ring is mirrored into, keyed by process id. Pipes processes only.</summary>
+    private TranscriptStore? _transcripts;
+
+    /// <summary>
+    /// Mirrors every chunk this process emits into <paramref name="store"/> under its own id, as
+    /// the same base64 lines the ring holds. A restarted daemon cannot reattach the process, but
+    /// it can hand the stream back through <c>process.transcript</c>, which is what lets a
+    /// /claude conversation be read after the CLI that produced it is gone.
+    /// </summary>
+    internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header)
+    {
+        if (_hasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
+        _transcripts = store;
+        store.Begin(TranscriptKind, Model.Id, header);
+    }
+
+    /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
+    internal void DeleteTranscript() => _transcripts?.Delete(TranscriptKind, Model.Id);
+
     /// <summary>
     /// Attaches a client and starts reading PTY output. Call once after creation.
     /// </summary>
-    public void AttachAndStartReading(ServerClient client)
+    /// <param name="client">
+    /// The initial holder, or null to start reading with nobody attached — used when the spawn
+    /// reply could not be delivered, so the process must not be bound to a client that never
+    /// learned its id. Output then buffers into the ring until someone attaches.
+    /// </param>
+    public void AttachAndStartReading(ServerClient? client)
     {
         _attachedClient = client;
         _readCts = new CancellationTokenSource();
@@ -978,7 +1287,10 @@ internal sealed class ManagedProcess : IDisposable
             return false;
 
         lock (_bufferLock)
+        {
             _forwarding = false;
+            _paintPending = false;
+        }
         return true;
     }
 
@@ -999,6 +1311,7 @@ internal sealed class ManagedProcess : IDisposable
         {
             _forwarding = true;
             client = _attachedClient;
+            _paintPending = _hasScreen && client is not null;
         }
 
         await ResumeDeliveryAsync(client);
@@ -1026,6 +1339,7 @@ internal sealed class ManagedProcess : IDisposable
             if (!ReferenceEquals(_attachedClient, client)) return false;
             _attachedClient = null;
             _forwarding = false;
+            _paintPending = false;
         }
 
         // Best effort: a process mid-exit cannot go to Detached, and does not need to.
@@ -1046,6 +1360,7 @@ internal sealed class ManagedProcess : IDisposable
         {
             _forwarding = false;
             _attachedClient = null;
+            _paintPending = false;
         }
         return true;
     }
@@ -1063,20 +1378,59 @@ internal sealed class ManagedProcess : IDisposable
     /// GUI can beat the old connection's disconnect cleanup to the punch.
     /// </para>
     /// <para>
-    /// A live, healthy client is never displaced: that would let one GUI silently steal another's
-    /// terminal. Only a null or faulted one is taken over.
+    /// A live, healthy client is never displaced unless <paramref name="takeover"/> NAMES it: the
+    /// refusal stops a SECOND GUI from silently stealing a terminal, and a takeover has to be
+    /// informed — the caller passes the daemon-side client id of the holder it expects to displace
+    /// (its own lost bridge's id, learned from <c>health</c>), and a name that does not match the
+    /// current holder is refused like no name at all. A bare flag was honoured unconditionally,
+    /// and on the shared default instance two windows restoring the same desktop stole every PTY
+    /// from each other on every reload. The case this exists for: after an SSH VPN drop the
+    /// host's sshd keeps the forwarded socket open, so the lost bridge's daemon-side client stays
+    /// un-faulted and a plain re-attach from the replacement bridge would be refused. The
+    /// displaced holder is detached (it stops receiving output) and told so with a
+    /// <c>process.displaced</c> notification; the process is not touched. On refusal,
+    /// <see cref="AttachedClientId"/> tells the caller who does hold it.
     /// </para>
     /// </summary>
-    public async Task<bool> AttachAsync(ServerClient client, int? cols, int? rows)
+    public async Task<bool> AttachAsync(ServerClient client, int? cols, int? rows, string? takeover = null)
+    {
+        if (!TryClaim(client, cols, rows, takeover)) return false;
+        await ResumeAfterAttachAsync(client);
+        return true;
+    }
+
+    /// <summary>
+    /// The claim half of <see cref="AttachAsync"/>: everything except bringing the client up to
+    /// date. Paired with <see cref="ResumeAfterAttachAsync"/>, which must be called after it
+    /// succeeds.
+    ///
+    /// <para>
+    /// Split because the caller has to write its attach RESPONSE between the two.
+    /// <see cref="ResumeAfterAttachAsync"/> replays a pipes process's whole retained transcript
+    /// (a <c>/claude</c> chat), and the GUI binds its processId on the reply and drops
+    /// notifications for processes it has not heard of — so a replay that overtook the reply was
+    /// discarded silently and a restored panel came back empty. Both siblings already do it this
+    /// way and say why: <c>session.attach</c> writes the response then calls
+    /// <c>ReplayBufferedOutputAsync</c>, and <c>acp.attach</c> documents the same ordering.
+    /// </para>
+    /// </summary>
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null)
     {
         if (Model.State == ProcessModelState.Exited)
             return false;
 
+        ServerClient? displaced = null;
         lock (_bufferLock)
         {
             var stale = _attachedClient is null
                 || _attachedClient.IsFaulted
                 || ReferenceEquals(_attachedClient, client);
+            if (!stale && takeover is not null
+                && string.Equals(takeover, _attachedClient!.Id, StringComparison.Ordinal))
+            {
+                displaced = _attachedClient;
+                stale = true;
+            }
 
             if (Model.State == ProcessModelState.Running)
             {
@@ -1100,6 +1454,23 @@ internal sealed class ManagedProcess : IDisposable
 
             _attachedClient = client;
             _forwarding = true;
+            // Hold live delivery until ResumeDeliveryAsync has painted (screen mode only — a pipe
+            // has nothing to paint, and its replay IS the drain).
+            _paintPending = _hasScreen;
+        }
+
+        if (displaced is not null)
+        {
+            ServerLog.Log($"Process {Model.Id}: client {client.Id} took over from live holder {displaced.Id}");
+            // Tell the displaced side, or it just stops receiving output and reads as stalled.
+            // Fire-and-forget: a dead holder faults on the write rather than throwing here.
+            _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
+            {
+                processId = Model.Id,
+                sessionManagerId = Model.SessionManagerId,
+                reason = "takeover",
+                byClientId = client.Id
+            }), CancellationToken.None);
         }
 
         if (cols is > 0 && rows is > 0)
@@ -1111,9 +1482,14 @@ internal sealed class ManagedProcess : IDisposable
             catch { /* Process may have exited between state check and resize */ }
         }
 
-        await ResumeDeliveryAsync(client);
         return true;
     }
+
+    /// <summary>
+    /// The catch-up half of <see cref="AttachAsync"/>. Call after <see cref="TryClaim"/> returned
+    /// true and — for a request/response attach — after the response has been written.
+    /// </summary>
+    public Task ResumeAfterAttachAsync(ServerClient client) => ResumeDeliveryAsync(client);
 
     /// <summary>
     /// Brings <paramref name="client"/> up to date after it stopped receiving output — a
@@ -1133,42 +1509,56 @@ internal sealed class ManagedProcess : IDisposable
     /// </summary>
     private async Task ResumeDeliveryAsync(ServerClient? client)
     {
-        if (client is not null && TrySnapshotScreen() is { } snapshot)
+        // Hold the SAME gate the live drain uses. The snapshot is a delivery, and a delivery that
+        // is not ordered against the drain can land after live output it was meant to precede:
+        // the paint used to be sent outside the gate, so on a busy process the client could
+        // receive live chunks first and then the catch-up screen spliced in behind them — a
+        // duplicate and a reordering at once. Mirrors ManagedSession.ReplayBufferedOutputAsync.
+        await _deliverGate.WaitAsync();
+        try
         {
-            if (await TrySendOutputAsync(client, snapshot))
+            string? snapshot = null;
+            long watermark = -1;
+            // A pipe has no screen — see _hasScreen. No snapshot routes to the ring, which for a
+            // pipe holds the protocol stream itself. TrySerialize returns null rather than
+            // throwing, so a serializer fault degrades to draining the ring as well.
+            if (client is not null && _hasScreen)
             {
-                // The screen already reflects everything buffered, so drop it — otherwise the
-                // client is shown the same output twice, once painted and once as the transcript
-                // behind it.
                 lock (_bufferLock)
-                    _outputBuffer.Clear();
-                return;
+                {
+                    snapshot = _screen.TrySerialize();
+                    // Captured with the snapshot, under the lock that also guards Append and
+                    // _screen.Feed: it names exactly the chunks this snapshot reflects.
+                    watermark = _outputBuffer.NewestSeq;
+                }
             }
 
-            // Send failed: leave the ring intact so the next attempt can still deliver it.
+            if (client is not null && snapshot is not null && await TrySendOutputAsync(client, snapshot))
+            {
+                // Drop only what the snapshot actually covers. Clearing the whole ring here used
+                // to discard chunks appended DURING the send — the screen never showed them and
+                // the ring no longer held them, so they were simply lost.
+                lock (_bufferLock)
+                    _outputBuffer.DropThrough(watermark);
+            }
+
+            // Send failed: nothing is discarded, so the next attempt can still deliver the ring.
+        }
+        finally
+        {
+            // Cleared whether or not the paint landed. On failure the ring still holds everything
+            // and the drain below is the fallback delivery — leaving the flag set would stall the
+            // process's output permanently rather than degrading to a replay.
+            lock (_bufferLock)
+                _paintPending = false;
+            _deliverGate.Release();
         }
 
+        // Outside the gate, because DeliverBufferedOutputAsync takes it itself. Unconditional:
+        // after a successful paint the ring holds whatever arrived DURING it, and after a failed
+        // one it still holds everything — either way the remainder goes out after the paint
+        // rather than racing it.
         await DeliverBufferedOutputAsync();
-    }
-
-    /// <summary>
-    /// Serializes the emulator's current screen as a base64 <c>process.output</c> payload, or
-    /// null when it cannot be produced.
-    /// </summary>
-    /// <remarks>
-    /// Returns null rather than throwing: a snapshot is the fast path, and a fault in it must
-    /// degrade to draining the ring rather than leave the client with nothing. Scrollback is
-    /// included so the restored terminal has history to scroll through, not just the visible
-    /// screen.
-    /// </remarks>
-    private string? TrySnapshotScreen()
-    {
-        // A pipe has no screen — see _hasScreen. Null routes ResumeDeliveryAsync to the ring,
-        // which for a pipe holds the protocol stream itself.
-        if (!_hasScreen) return null;
-
-        lock (_bufferLock)
-            return _screen.TrySerialize();
     }
 
     /// <summary>
@@ -1196,6 +1586,8 @@ internal sealed class ManagedProcess : IDisposable
                     // Detached, backgrounded, or never attached: leave the buffer intact.
                     if (!_forwarding || _attachedClient is not { } attached)
                         return;
+                    if (_paintPending)
+                        return; // attached but not yet painted: the paint must land first
                     client = attached;
 
                     // Emit a truncation marker first if output was dropped since the last one, so
@@ -1320,10 +1712,13 @@ internal sealed class ManagedProcess : IDisposable
                     // Feed the screen from the same lock and the same chunk, so it and the ring
                     // can never disagree about what has been seen. A pipes process has no screen
                     // to keep — running its JSONL through a terminal emulator would only build
-                    // the wrapped, unusable "screen" that TrySnapshotScreen refuses to serve.
+                    // the wrapped, unusable "screen" that ResumeDeliveryAsync refuses to serve.
                     if (_hasScreen)
                         _screen.Feed(buffer.AsSpan(0, bytesRead));
                 }
+                // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
+                // slow disk can never stall delivery.
+                _transcripts?.Append(TranscriptKind, Model.Id, data);
                 await DeliverBufferedOutputAsync();
             }
         }

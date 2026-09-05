@@ -9,8 +9,23 @@
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
-  import { untrack } from 'svelte';
+  import { untrack, tick } from 'svelte';
   import { onMount } from 'svelte';
+
+  /**
+   * Restarts a chat: close the recovered one (its teardown forgets the transcript and the
+   * record), let the component unmount, then open a fresh one carrying the restart's init. The
+   * tick between is load-bearing — close and open in one turn would leave the same component
+   * mounted with a session it never set up.
+   */
+  async function restartChat(
+    chat: { close: () => void; open: (init: Record<string, unknown>) => void },
+    init: Record<string, unknown>
+  ) {
+    chat.close();
+    await tick();
+    chat.open(init);
+  }
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -326,6 +341,13 @@
       sessionManagerId={overlay.claude.init?.sessionManagerId as string | undefined}
       {desktopId}
       attachProcessId={overlay.claude.init?.attachProcessId as string | undefined}
+      recovered={overlay.claude.init?.recovered as boolean | undefined}
+      resumeSessionId={overlay.claude.init?.resumeSessionId as string | undefined}
+      onRestart={(init) => void restartChat(overlay.claude, {
+        args: init.args,
+        resumeSessionId: init.resumeSessionId,
+        sessionManagerId: overlay.claude.init?.sessionManagerId
+      })}
       onClose={() => overlay.claude.close()}
       onBackground={() => overlay.claude.background(() => overlay.terminalRef?.focusInput())}
     />
@@ -342,6 +364,12 @@
       sessionManagerId={overlay.copilot.init?.sessionManagerId as string | undefined}
       {desktopId}
       attachSessionId={overlay.copilot.init?.attachSessionId as string | undefined}
+      resumeSessionId={overlay.copilot.init?.resumeSessionId as string | undefined}
+      onRestart={(init) => void restartChat(overlay.copilot, {
+        model: init.model,
+        resumeSessionId: init.resumeSessionId,
+        sessionManagerId: overlay.copilot.init?.sessionManagerId
+      })}
       onClose={() => overlay.copilot.close()}
       onBackground={() => overlay.copilot.background(() => overlay.terminalRef?.focusInput())}
       onInsertCommand={onCopilotInsertCommand}
@@ -359,6 +387,13 @@
       sessionManagerId={overlay.acp.init?.sessionManagerId as string | undefined}
       {desktopId}
       attachSessionId={overlay.acp.init?.attachSessionId as string | undefined}
+      resumeAgentSessionId={overlay.acp.init?.resumeAgentSessionId as string | undefined}
+      onRestart={(init) => void restartChat(overlay.acp, {
+        command: init.command,
+        cwd: init.cwd,
+        resumeAgentSessionId: init.resumeAgentSessionId,
+        sessionManagerId: overlay.acp.init?.sessionManagerId
+      })}
       onClose={() => overlay.acp.close()}
       onBackground={() => overlay.acp.background(() => overlay.terminalRef?.focusInput())}
       onInsertCommand={onCopilotInsertCommand}

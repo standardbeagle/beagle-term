@@ -33,12 +33,14 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// stream to every connected client. Ownership is separate from LIFETIME: a disconnect
     /// releases the session instead of disposing it. See <see cref="AgentSessionJournal"/>.
     /// </summary>
-    private readonly AgentSessionJournal _journal = new("copilot");
+    private readonly AgentSessionJournal _journal;
     private int _disposed;
 
-    public CopilotRpcHandler(ConcurrentDictionary<string, ServerClient> clients)
+    public CopilotRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _clients = clients;
+        _journal = new AgentSessionJournal("copilot", transcripts);
+        _journal.RecoverFromStore();
 
         Register("copilot.create", HandleCreate);
         Register("copilot.send", HandleSend);
@@ -90,14 +92,81 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         var systemPrompt = request.GetStringParam("systemPrompt");
         var initialPrompt = request.GetStringParam("initialPrompt");
 
+        // A live journal entry is a collision even when the SDK map does not hold the id (a
+        // detached session is journal-only). Checked before the client is started so the refusal
+        // is immediate and cannot roll back — or overwrite — the other session's entry. An EXITED
+        // entry is only awaiting the sweep; reusing its id forgets it first.
+        if (_journal.TryGet(sessionId, out var existingEntry))
+        {
+            if (existingEntry.ExitedAt is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"Session ID collision: {sessionId}", cancellationToken);
+                return;
+            }
+            _journal.Forget(sessionId);
+        }
+
+        CopilotSession? session = null;
+        // Rollback below undoes only what THIS create did. Both maps are keyed by a
+        // client-chosen id, so a create that reuses a live session's id and then fails late
+        // (client start, CreateSessionAsync) must not tear down the OTHER session's entries:
+        // its SDK handle would keep running while copilot.list no longer showed it, attach said
+        // missing, and its notifications went nowhere.
+        var addedToSessions = false;
+        var registeredInJournal = false;
         try
         {
             await EnsureClientStartedAsync();
 
             var wrapper = new SessionWrapper(sessionId);
 
-            var session = await _client!.CreateSessionAsync(new SessionConfig
+            // The SDK requires a permission handler; auto-approve to match the
+            // non-interactive OnUserInputRequest posture on the server side.
+            Task<PermissionRequestResult> OnPermission(PermissionRequest req, PermissionInvocation invocation) =>
+                Task.FromResult(new PermissionRequestResult { Kind = PermissionRequestResultKind.Approved });
+            async Task<UserInputResponse> OnUserInput(UserInputRequest req, UserInputInvocation invocation)
             {
+                SendToOwner(sessionId, "copilot.inputRequest", new
+                {
+                    sessionId,
+                    question = req.Question ?? ""
+                });
+                var tcs = new TaskCompletionSource<UserInputResponse>();
+                Volatile.Write(ref wrapper.PendingInputRequest, tcs);
+                return await tcs.Task.ConfigureAwait(false);
+            }
+
+            // A restart of a recovered chat resumes the SDK's own persisted session — the CLI
+            // keeps its state on disk, which is what survives the daemon. Sessions are created
+            // under the GUI's id (SessionId below) precisely so the recovered id IS the SDK's.
+            // A resume the SDK refuses (aged out, different install) falls through to a fresh
+            // session rather than failing the chat: the replayed transcript is the fallback.
+            var resumeSessionId = request.GetStringParam("resumeSessionId");
+            if (!string.IsNullOrEmpty(resumeSessionId))
+            {
+                try
+                {
+                    session = await _client!.ResumeSessionAsync(resumeSessionId, new ResumeSessionConfig
+                    {
+                        Model = model,
+                        Streaming = true,
+                        InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
+                        OnPermissionRequest = OnPermission,
+                        OnUserInputRequest = OnUserInput,
+                    }).ConfigureAwait(false);
+                    ServerLog.Log($"Copilot session resumed: sdk={resumeSessionId} as id={sessionId}");
+                }
+                catch (Exception ex)
+                {
+                    ServerLog.Log($"Copilot resume of {resumeSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
+                    session = null;
+                }
+            }
+
+            session ??= await _client!.CreateSessionAsync(new SessionConfig
+            {
+                SessionId = sessionId,
                 Model = model ?? "gpt-4.1",
                 Streaming = true,
                 SystemMessage = new SystemMessageConfig
@@ -106,54 +175,106 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     Mode = SystemMessageMode.Append
                 },
                 InfiniteSessions = new InfiniteSessionConfig { Enabled = true },
-                // The SDK requires a permission handler; auto-approve to match the
-                // non-interactive OnUserInputRequest posture on the server side.
-                OnPermissionRequest = (req, invocation) =>
-                    Task.FromResult(new PermissionRequestResult { Kind = PermissionRequestResultKind.Approved }),
-                OnUserInputRequest = async (req, invocation) =>
-                {
-                    SendToOwner(sessionId, "copilot.inputRequest", new
-                    {
-                        sessionId,
-                        question = req.Question ?? ""
-                    });
-                    var tcs = new TaskCompletionSource<UserInputResponse>();
-                    Volatile.Write(ref wrapper.PendingInputRequest, tcs);
-                    return await tcs.Task.ConfigureAwait(false);
-                }
+                OnPermissionRequest = OnPermission,
+                OnUserInputRequest = OnUserInput,
             }).ConfigureAwait(false);
 
             wrapper.Session = session;
 
             if (!_sessions.TryAdd(sessionId, wrapper))
             {
-                await session.DisposeAsync().ConfigureAwait(false);
+                var duplicate = session;
+                session = null; // handed off; the catch below must not dispose it twice
+                await duplicate.DisposeAsync().ConfigureAwait(false);
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"Session ID collision: {sessionId}", cancellationToken);
                 return;
             }
+            addedToSessions = true;
 
             _journal.Register(sessionId, client.Id, model ?? "gpt-4.1", cwd: null);
+            registeredInJournal = true;
             WireSessionEvents(session, sessionId, wrapper);
 
             await client.WriteResponseAsync(request.Id, new { sessionId, correlationId },
                 cancellationToken);
 
             SendToOwner(sessionId, "copilot.created", new { sessionId, correlationId });
-
-            if (!string.IsNullOrWhiteSpace(initialPrompt))
-            {
-                await session.SendAsync(new MessageOptions { Prompt = initialPrompt })
-                    .ConfigureAwait(false);
-            }
         }
         catch (Exception ex)
         {
-            _sessions.TryRemove(sessionId, out _);
+            // Undo everything create did, not just the live-handle map: a journal entry with no
+            // session behind it would list, attach and replay as if the chat existed, and an
+            // undisposed SDK session is a leaked CLI-side conversation. Guarded on "we put it
+            // there": an unconditional Forget on an id collision forgot the live session.
+            if (addedToSessions) _sessions.TryRemove(sessionId, out _);
+            if (registeredInJournal) _journal.Forget(sessionId);
+            if (session is not null)
+            {
+                try { await session.DisposeAsync().ConfigureAwait(false); }
+                catch { /* best-effort */ }
+            }
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.create", ex,
                 cancellationToken);
+            return;
+        }
+
+        // The session exists and the client has been answered, so a failing initial prompt is a
+        // turn error on a live chat, not a failed create — it must not tear the session down or
+        // write a second reply to a request that already has one.
+        if (!string.IsNullOrWhiteSpace(initialPrompt))
+        {
+            try
+            {
+                await session!.SendAsync(new MessageOptions { Prompt = initialPrompt })
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RpcErrorScrub.LogFault("copilot.create initialPrompt", ex);
+                SendToOwner(sessionId, "copilot.error", new
+                {
+                    sessionId,
+                    error = "Initial prompt could not be sent"
+                });
+            }
         }
     }
+
+    /// <summary>
+    /// The SDK reported the session gone (<c>session.shutdown</c>). The live handle is dropped
+    /// and the journal entry marked exited — not forgotten — so a client that was disconnected at
+    /// that moment still learns of the exit on reattach, and the retention sweep can prune it
+    /// later. Until this existed nothing ever called <see cref="AgentSessionJournal.MarkExited"/>
+    /// for Copilot, so <see cref="PruneExitedSessions"/> pruned nothing and dead chats lived as
+    /// long as the daemon.
+    /// </summary>
+    private void OnSessionShutdown(string sessionId)
+    {
+        if (_sessions.TryRemove(sessionId, out var wrapper))
+        {
+            // A prompt the SDK is still awaiting would otherwise wait forever.
+            Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+
+            if (wrapper.Session is { } session)
+            {
+                // Off the event thread: this runs inside the session's own dispatcher.
+                _ = Task.Run(async () =>
+                {
+                    try { await session.DisposeAsync().ConfigureAwait(false); }
+                    catch { /* best-effort */ }
+                });
+            }
+        }
+
+        // Send BEFORE marking: the journal records the notification for a detached owner.
+        SendToOwner(sessionId, "copilot.exited", new { sessionId });
+        _journal.MarkExited(sessionId);
+        ServerLog.Log($"Copilot session exited: id={sessionId}");
+    }
+
+    /// <summary>Test seam: drives the same path a <c>session.shutdown</c> SDK event does.</summary>
+    internal void SimulateSessionShutdownForTest(string sessionId) => OnSessionShutdown(sessionId);
 
     private async Task HandleSend(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -252,6 +373,15 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         if (!_sessions.TryRemove(sessionId, out var wrapper))
         {
+            // No live handle, but the journal may still hold an EXITED entry (the SDK shut the
+            // session down and it is waiting for the retention sweep). Closing that chat is a
+            // valid request and simply forgets it.
+            if (_journal.Forget(sessionId))
+            {
+                await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
+                return;
+            }
+
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 _journal.DescribeMissing(sessionId), cancellationToken);
             return;
@@ -390,11 +520,17 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                         break;
 
                     case SessionErrorEvent err:
+                        // A turn-level error; the session itself is still usable, so this is
+                        // reported, not treated as an exit.
                         SendToOwner(sessionId, "copilot.error", new
                         {
                             sessionId,
                             error = err.Data.Message ?? "Unknown error"
                         });
+                        break;
+
+                    case SessionShutdownEvent:
+                        OnSessionShutdown(sessionId);
                         break;
                 }
             }
@@ -434,9 +570,13 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             lastActivity = s.LastActivity,
             bufferedNotifications = s.BufferedNotifications,
             droppedNotifications = s.DroppedNotifications,
+            recovered = s.Recovered,
+            recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
         }).ToList();
 
-        await client.WriteResponseAsync(request.Id, new { sessions }, cancellationToken);
+        // See AcpRpcHandler.HandleList.
+        await client.WriteResponseAsync(request.Id,
+            new { sessions, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
     }
 
     /// <summary>
@@ -472,6 +612,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             correlationId,
             model = summary.Command,
             exited = summary.Exited,
+            recovered = summary.Recovered,
+            recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
             replayCount = summary.BufferedNotifications,
             droppedNotifications = summary.DroppedNotifications,
         }, cancellationToken);
@@ -486,6 +628,19 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             cancellationToken);
 
         await AgentSessionAttach.ReplayAsync(entry, client, cancellationToken);
+
+        // What is live NOW, after the history — the same closing statement acp.attach makes. A
+        // recovered transcript replays like a live one, so without this the chat has no way to
+        // learn that the agent it just watched talk is gone with a previous daemon.
+        await client.WriteLineAsync(
+            JsonRpcProtocol.SerializeNotification("copilot.attached", new
+            {
+                sessionId,
+                correlationId,
+                exited = summary.Exited,
+                recovered = summary.Recovered,
+                recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
+            }), cancellationToken);
         ServerLog.Log($"Copilot session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
     }
 
@@ -518,6 +673,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>Drops sessions whose agent exited longer ago than <paramref name="cutoff"/>.</summary>
     internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
+
+    /// <summary>A detached-but-running chat keeps the daemon alive — see SessionServer.CheckIdle.</summary>
+    internal bool HasRunningAgents => _journal.HasRunningSessions();
 
     private async Task EnsureClientStartedAsync()
     {

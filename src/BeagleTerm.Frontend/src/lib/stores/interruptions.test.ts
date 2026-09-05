@@ -1,0 +1,242 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+/**
+ * The interruptions store finally has consumers — a pane marker and a tombstone — and both of
+ * them act on it rather than just reading it. That turns two of its properties into contracts:
+ * a dismissal has to RETIRE the record that produced the marker (or the same loss is reported
+ * again on the next reload, forever), and the list has to be bounded (a page reconnecting against
+ * a dead daemon reports one interruption per attachment per attempt).
+ */
+
+vi.mock('$lib/stores/notifications.svelte', () => ({
+  notificationStore: { showToast: vi.fn() }
+}));
+
+// The store subscribes to `sm:daemon-stopped` at module load, so the bus has to be stubbed
+// before the import below — vi.mock is hoisted, which is what makes that work.
+// vi.hoisted, not a plain const: the store subscribes while it is being imported, which happens
+// before this module's body runs — a plain const would still be in its temporal dead zone.
+const { handlers } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>()
+}));
+vi.mock('$lib/stores/messages', () => ({
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  })
+}));
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+import { interruptions, describeInterruption } from './interruptions.svelte';
+
+beforeEach(() => {
+  interruptions.reset();
+});
+
+describe('reporting', () => {
+  it('marks each session so its own pane can ask about itself', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted'
+    });
+
+    expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
+    expect(interruptions.reasonFor('p-2')).toBe('daemon-restarted');
+    expect(interruptions.reasonFor('p-3')).toBeUndefined();
+  });
+
+  it('carries the holder, so a marker can offer a takeover', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'held-elsewhere',
+      holderClientId: 'client-2'
+    });
+
+    expect(interruptions.entryFor('p-1')?.holderClientId).toBe('client-2');
+  });
+
+  it('drops a report with no sessions rather than rendering "0 sessions"', () => {
+    interruptions.report({ sessionManagerId: 'sm-1', sessionIds: [], reason: 'daemon-restarted' });
+    expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('is bounded — a page that reconnects in a loop cannot grow it forever', () => {
+    for (let i = 0; i < 120; i++) {
+      interruptions.report({
+        sessionManagerId: 'sm-1', sessionIds: [`p-${i}`], reason: 'daemon-restarted'
+      });
+    }
+
+    expect(interruptions.interruptions.length).toBeLessThanOrEqual(50);
+    // The newest survive: they describe the state the user is in now.
+    expect(interruptions.interruptions.at(-1)!.sessionIds).toEqual(['p-119']);
+  });
+});
+
+describe('dismissing one session', () => {
+  it('retires the record behind it, so a reload does not report it again', () => {
+    const retire = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', retire
+    });
+
+    interruptions.dismissSession('p-1');
+
+    expect(retire).toHaveBeenCalledWith('p-1');
+    expect(interruptions.reasonFor('p-1')).toBeUndefined();
+    expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('leaves the other casualties of the same interruption in place', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted'
+    });
+
+    interruptions.dismissSession('p-1');
+
+    expect(interruptions.reasonFor('p-1')).toBeUndefined();
+    expect(interruptions.reasonFor('p-2')).toBe('daemon-restarted');
+    expect(interruptions.interruptions).toHaveLength(1);
+  });
+
+  it('is a no-op for a session nobody reported', () => {
+    expect(() => interruptions.dismissSession('nothing')).not.toThrow();
+  });
+});
+
+/**
+ * A daemon that was stopped on purpose (`tman stop-daemon`, an install, a replace) broadcasts
+ * `server.shuttingDown` before it tears down, and the GUI relays it as `sm:daemon-stopped`.
+ * Until this existed the GUI learned of it only when the health watchdog timed out, and told the
+ * user "disconnected" — the same thing it says for a crash and for a dropped VPN, neither of
+ * which is true and both of which invite a retry that cannot work.
+ */
+describe('a daemon that was stopped deliberately', () => {
+  it('says why, and that a retry will not bring it back', () => {
+    emit('sm:daemon-stopped', {
+      sessionId: 'sm-1', reason: '--stop-local', instanceId: 'daemon-a'
+    });
+
+    expect(interruptions.interruptions).toHaveLength(1);
+    const entry = interruptions.interruptions[0];
+    expect(entry.reason).toBe('daemon-stopped');
+    expect(entry.detail).toBe('--stop-local');
+    expect(entry.daemonInstanceId).toBe('daemon-a');
+    const text = describeInterruption(entry);
+    expect(text).toContain('--stop-local');
+    expect(text).toContain('will not bring them back');
+  });
+
+  it('names the host that stopped, so a GUI on two of them is not ambiguous', () => {
+    emit('sm:daemon-stopped', { sessionId: 'sm-wsl', reason: 'install', instanceId: 'daemon-a' });
+    emit('sm:daemon-stopped', { sessionId: 'sm-ssh', reason: 'install', instanceId: 'daemon-b' });
+
+    expect(interruptions.interruptions.map((i) => i.sessionManagerId))
+      .toEqual(['sm-wsl', 'sm-ssh']);
+    // `sessionManagerId` wins over the injected `sessionId` when the payload carries both, the
+    // way RoutingSessionId resolves the same two names on the backend.
+    emit('sm:daemon-stopped', {
+      sessionManagerId: 'sm-real', sessionId: 'sm-injected', instanceId: 'daemon-c'
+    });
+    expect(interruptions.interruptions.at(-1)!.sessionManagerId).toBe('sm-real');
+  });
+
+  it('is dropped when nothing attributes it, rather than reported against no host', () => {
+    emit('sm:daemon-stopped', { reason: 'install', instanceId: 'daemon-a' });
+    expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('does not repeat itself for the same daemon', () => {
+    emit('sm:daemon-stopped', { sessionId: 'sm-1', reason: 'install', instanceId: 'daemon-a' });
+    emit('sm:daemon-stopped', { sessionId: 'sm-1', reason: 'install', instanceId: 'daemon-a' });
+
+    expect(interruptions.interruptions).toHaveLength(1);
+    // A genuinely different daemon on the same host is a second death, not a repeat.
+    emit('sm:daemon-stopped', { sessionId: 'sm-1', reason: 'install', instanceId: 'daemon-b' });
+    expect(interruptions.interruptions).toHaveLength(2);
+  });
+
+  it('leaves an existing casualty report and its pane markers alone', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', what: 'terminal'
+    });
+
+    emit('sm:daemon-stopped', { sessionId: 'sm-1', reason: 'install', instanceId: 'daemon-a' });
+
+    expect(interruptions.interruptions).toHaveLength(2);
+    expect(interruptions.reasonFor('p-1')).toBe('daemon-restarted');
+    expect(interruptions.entryFor('p-1')?.what).toBe('terminal');
+  });
+
+  it('survives the sweep that removes interruptions emptied by a dismissal', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted'
+    });
+    emit('sm:daemon-stopped', { sessionId: 'sm-1', reason: 'install', instanceId: 'daemon-a' });
+
+    interruptions.dismissSession('p-1');
+
+    // The casualty record is gone; the reason it happened is not.
+    expect(interruptions.interruptions).toHaveLength(1);
+    expect(interruptions.interruptions[0].reason).toBe('daemon-stopped');
+  });
+});
+
+/**
+ * The dock card is the one place a docked (hidden) process is visible, and it knows only its
+ * process id. A loss that rendered only in the pane was invisible for exactly the processes in
+ * the dock, so a report can name the owning process and the card asks by it.
+ */
+describe('forOwner', () => {
+  it('answers by the owning process, not by session id', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-a'
+    });
+
+    expect(interruptions.forOwner('proc-a')).toBe('daemon-restarted');
+    expect(interruptions.forOwner('proc-b')).toBeUndefined();
+  });
+
+  it('is undefined for a report that named no owner', () => {
+    interruptions.report({ sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted' });
+    expect(interruptions.forOwner('proc-a')).toBeUndefined();
+  });
+
+  it('clears once every session under the owner is dismissed', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-a'
+    });
+
+    interruptions.dismissSession('p-1');
+    expect(interruptions.forOwner('proc-a')).toBe('daemon-restarted');
+    interruptions.dismissSession('p-2');
+    expect(interruptions.forOwner('proc-a')).toBeUndefined();
+  });
+
+  it('carries the reporter\'s restart, so the marker can offer it', () => {
+    const restart = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-a', restart
+    });
+
+    interruptions.entryFor('p-1')?.restart?.('p-1');
+    expect(restart).toHaveBeenCalledWith('p-1');
+  });
+
+  it('prefers the reason the user can act on over a restart', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', ownerProcessId: 'proc-a'
+    });
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-2'], reason: 'held-elsewhere', ownerProcessId: 'proc-a',
+      holderClientId: 'c-2'
+    });
+
+    expect(interruptions.forOwner('proc-a')).toBe('held-elsewhere');
+  });
+});

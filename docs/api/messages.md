@@ -11,42 +11,91 @@ description: Complete reference of all frontend/backend message types exchanged 
 BeagleTerm communicates between the Svelte 5 frontend and .NET backend via a WebSocket transport. Every message is a JSON object with a `type` string and optional `payload` object:
 
 ```json
-{ "type": "execute", "payload": { "command": "Get-Process" } }
+{ "type": "sm:exec", "payload": { "command": "Get-Process", "sessionManagerId": "sm-1", "executionId": "exec-1", "correlationId": "c-1" } }
 ```
 
-Responses from the backend follow the same shape. Error responses use `type: "error"` with `{ message: string }`.
+Responses from the backend follow the same shape.
 
-## Terminal / Command Execution
+**Request/reply convention.** A request may carry a `correlationId` (payload-level); every reply
+and every error for that request echoes it, along with any `sessionId`, `sessionManagerId`,
+`executionId`, `desktopId` and `processId` the request carried (`RequestIds`). Replies are named
+`{method}:result` and failures `{method}:error` carrying `{ error: string }`, except where a
+bespoke event name is documented below. The frontend's `lib/stores/rpc.ts` is the one place that
+matches replies to requests; see `.claude/rules/correlation-ids.md`. Error text is allowlisted —
+a handler never forwards an exception message (AGENTS.md security requirement 3).
 
-Core command execution in the PowerShell SDK session.
+**Removed routes.** The following message types no longer exist. Sending one is answered with the
+structured `error` (`code: "unknown_type"`, see [Global Error](#global-error)):
+
+| Removed | Replacement |
+|---------|-------------|
+| `execute` | `sm:exec` |
+| `cancel` | `sm:cancel` |
+| `getCompletions` | `sm:completions` |
+| `getChildren` | `sm:children` |
+| `pty:create` | `process:spawn` (the daemon's `process.*` id-space; see [Processes](#processes-pty-and-pipes)) |
+| `pty:resize` | `process:resize` |
+| `pty:list` | `sm:list-processes` |
+| `pty:closeAll` | `closeAllSessions` |
+| `pty:analyzeCommand` | `pty:resolveCommand` |
+| `session:list` | `sm:list-active` (session managers) / `connection:listSessions` (remote sessions) |
+| `desktop:layout-changed` (bulk replace) | granular `desktop:*` commands; `desktop:reattach` is answered by `desktop:reattached` |
+| `claude:create` / `claude:input` / `claude:close` | `process:spawn` with `usePty: false` (a pipes process), `process:input`, `process:kill` |
+| `watchRule:list` / `watchRule:toggle` | none — watch rules have no frontend surface |
+| `pipeRoute:list` / `pipeRoute:create` / `pipeRoute:remove` | none — pipe routes have no frontend surface |
+
+## Session Manager / Command Execution
+
+Command execution runs in a **session manager** owned by the session server (local, WSL or SSH).
+The GUI proxies `sm:*` messages to the daemon's `sm.*` RPCs and streams its notifications back.
+`sessionManagerId` is assigned by `sm:connect`; on `sm:exec` and friends it may also arrive under
+the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts either).
 
 ### Frontend to Backend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `execute` | `{ command: string, sessionId?: string }` | Execute a PowerShell command |
-| `cancel` | `{ sessionId?: string }` | Cancel the running command in a session |
-| `getEnvironment` | *(none)* | Request environment info (cwd, git branch, etc.) |
-| `getHistory` | `{ sessionId?: string }` | Get command history for a session |
-| `getCompletions` | `{ input: string, cursorPosition: number, requestId?: string, sessionId?: string }` | Request tab completions |
-| `getChildren` | `{ path: string, requestId?: string, sessionId?: string }` | Get child items at a filesystem path |
+| `sm:connect` | `{ connectionKind: "local"\|"wsl"\|"ssh", connectionUri?: string, requestedCwd?: string, sessionKey?: string, correlationId?: string }` | Create or attach a session manager |
+| `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object` |
+| `sm:cancel` | `{ sessionManagerId: string, executionId?: string }` | Cancel the running command |
+| `sm:completions` | `{ input: string, cursorPosition: number, requestId?: string, sessionManagerId: string }` | Tab completions |
+| `sm:children` | `{ path: string, requestId?: string, sessionManagerId: string }` | Child items at a filesystem path |
+| `sm:get-history` | `{ sessionManagerId: string }` | Execution history recorded by the daemon (restore uses it to rebuild transcripts) |
+| `sm:list-processes` | `{ sessionManagerId: string }` | Live `process.*` entries for a session manager |
+| `sm:disconnect` | `{ sessionManagerId: string }` | Release the session manager (needed alongside `closeSession` to free its runspace) |
+| `sm:reconnect` | `{ sessionManagerId: string }` | Re-establish a dropped bridge |
+| `sm:cancel-reconnect` | `{ sessionManagerId: string }` | Stop a reconnect in progress |
+| `sm:list-active` | *(none)* | Session managers this GUI currently knows |
+| `getEnvironment` | `{ sessionId?: string, correlationId?: string }` | Environment info (cwd, git branch, …) for a session; the local one when unnamed |
+| `getHistory` | `{ sessionId?: string, correlationId?: string }` | Command history for a session; the local one when unnamed |
 
 ### Backend to Frontend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `terminal:started` | `{ executionId: string, command: string, sessionId: string }` | Command execution began |
-| `terminal:output` | `{ executionId: string, output: OutputBlock }` | Text output block from execution |
-| `terminal:object` | `{ executionId: string, obj: ObjectData }` | Rich object output from execution |
-| `terminal:error` | `{ executionId: string, error: string }` | Error output from execution |
-| `terminal:complete` | `{ executionId: string, exitCode: number, cancelled?: boolean }` | Execution finished |
-| `terminal:cancelled` | `{ sessionId: string }` | Cancellation acknowledged |
-| `terminal:clear` | `{}` | Terminal should clear its display |
+| `sm:connecting` | `{ correlationId?: string, sessionManagerId?: string, stage: string, message: string }` | Connect progress |
+| `sm:connected` | `{ sessionManagerId: string, correlationId?: string, ... }` | Session manager ready |
+| `sm:exec:started` | `{ sessionId: string, executionId: string, clientExecutionId?: string }` | Daemon accepted the command |
+| `sm:output` | `{ sessionId: string, executionId: string, ... }` | Text output block |
+| `sm:object` | `{ sessionId: string, executionId: string, ... }` | Rich object output |
+| `sm:complete` | `{ sessionId: string, executionId: string, exitCode: number, ... }` | Execution finished (daemon `sm.complete`) |
+| `sm:exec:complete` | `{ sessionId: string, executionId: string, exitCode: number }` | Completion synthesised by the GUI (e.g. `cls`, handled as a view action) |
+| `sm:exec:error` | `{ error: string, executionId?: string, sessionId?: string, ... }` | Execution failed (daemon `sm.error`, or the bridge was unavailable) |
+| `sm:error` | `{ error: string, sessionManagerId?: string, correlationId?: string }` | A non-exec `sm:*` request failed — including a reply that carried no result at all (`"The host returned no result for sm.…"`), which used to send nothing and be indistinguishable from a lost reply |
+| `sm:cancelled` | `{ sessionManagerId: string, executionId?: string }` | Cancellation acknowledged |
+| `sm:history` | `{ sessionManagerId: string, entries: [...], recovered?: { previousDaemonInstanceId?: string, lastActivity: string, at: string, throughSeq: number, entries: number } }` | Recorded execution history. `recovered` is present only when the daemon seeded this timeline from a transcript a **previous** daemon persisted; entries with `seq <= throughSeq` ran before the restart, and the frontend badges their executions (`Execution.recovered`) |
+| `sm:processes` | `{ sessionManagerId: string, processes: [...], daemonInstanceId?: string }` | Live processes. `daemonInstanceId` is forwarded verbatim from the host and **absent** when it reported none: a recorded attachment missing from the list is forgotten only when the id matches the recorded one; a different id is a daemon-restart casualty, and an unknown id on either side keeps the pre-migration behaviour |
+| `sm:disconnected` | `{ sessionManagerId: string }` | Released |
+| `sm:state-changed` | `{ sessionManagerId: string, state: string, failureReason?: string }` | Bridge state (reconnecting / failed / …) |
+| `sm:daemon-stopped` | `{ sessionId: string, reason: string, instanceId: string, pid: number }` | The daemon on that host answered `server.shutdown` and broadcast `server.shuttingDown` before tearing down — a `tman stop-daemon`, an install, an explicit replace. Relayed verbatim through `SmHandler`'s notification map, so `sessionId` is the bridge's **session manager id** injected by `CorrelationTuple` (read `sessionManagerId` first, then `sessionId`; the two names are interchanged on this path, see `RequestIds.RoutingSessionId`). Distinct from a crash or a dropped link on purpose: the sessions are gone and a retry cannot bring them back, so `lib/stores/interruptions.svelte.ts` records it as a daemon-wide `daemon-stopped` notice — attributed, deduplicated on `instanceId`, and never deleting layout state |
+| `sm:active-list` | `{ sessionManagers: { sessionManagerId, connectionKind, connectionUri }[] }` | Reply to `sm:list-active` |
+| `terminal:clear` | `{ sessionId: string }` | Terminal should clear its display |
 | `terminal:backgrounded` | `{ executionId: string, processId: string }` | Execution moved to background |
-| `environment:info` | `EnvironmentInfo` | Environment state update |
-| `completions:result` | `{ requestId: string, result: CompletionResult[] }` | Tab completion results |
+| `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`) |
+| `getEnvironment:error` / `getHistory:error` | `{ error: string, correlationId?: string }` | Unknown session, or "No local session available yet" during startup |
+| `completions:result` | `{ requestId: string, result: CompletionResult[] \| null }` | Tab completion results |
 | `children:result` | `{ requestId: string, path: string, children: ChildItem[] }` | Filesystem children |
-| `history:list` | `{ sessionId: string, history: string[] }` | Command history |
+| `history:list` | `{ sessionId: string, history: HistoryEntry[] }` | Command history |
 
 #### EnvironmentInfo Shape
 
@@ -66,21 +115,66 @@ Core command execution in the PowerShell SDK session.
 
 ## Session Management
 
-PowerShell session lifecycle.
+Local PowerShell session lifecycle (GUI-side registration of a session manager).
 
 ### Frontend to Backend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `createSession` | `{ name?: string }` | Create a new PowerShell session |
-| `closeSession` | `{ sessionId: string }` | Close a PowerShell session |
+| `createSession` | `{ name?: string, sessionManagerId?: string, processId?: string, correlationId?: string }` | Create a local session (waits for the local session server) |
+| `closeSession` | `{ sessionId: string }` | Close a session |
+| `closeAllSessions` | *(none)* | Close every session. Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
+| `session:rename` | `{ sessionId: string, name: string }` | Rename a session |
+| `session:reconcile` | `{ ... }` | Reconcile GUI process state against the daemon after a reconnect |
+| `bashMode:status` | `{ sessionId?: string }` | Whether bash-mode transpilation is on for a session |
 
 ### Backend to Frontend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `session:created` | `{ sessionId: string, name: string }` | Session was created |
+| `session:created` | `{ sessionId: string, name: string, processId?: string, correlationId?: string }` | Session was created |
+| `session:error` | `{ error: string, processId?: string, correlationId?: string }` | Creation failed (e.g. local session server unavailable) |
 | `session:closed` | `{ sessionId: string }` | Session was closed |
+| `sessions:allClosed` | `{}` | All sessions closed |
+| `session:reconciled` | *(result)* | Reconcile result |
+
+## Desktop Layout
+
+Desktops (tabs), their processes and attachments are owned by the backend `LayoutService` and
+persisted in `sessions.db`. The frontend renders `desktop:restored` on boot and issues granular
+commands; each command is optimistic-local on the frontend and persisted here. The
+`desktop:layout` broadcast after every mutation is not consumed by the frontend — a mutation that
+needs the backend's contents gets an explicit reply (`desktop:reattached`). The bulk
+`desktop:layout-changed` replace has been removed.
+
+### Frontend to Backend
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `desktop:restore` | `{ correlationId?: string }` | Full layout, restored shape. A correlated request (`rpc.ts`): the reply echoes the ids, and **every** failure is answered on `desktop:restore:error` — a lost restore used to leave an empty window with no error and nothing to retry |
+| `desktop:create` | `{ name?: string, id?: string }` | Create and activate a desktop. An existing id is a no-op that activates it only if it is attached; a **detached** id is left detached and not activated (reattaching is `desktop:reattach`, a separate explicit act) |
+| `desktop:close` | `{ id: string }` | **Detach** — the desktop stops being a tab but keeps its processes, attachments and sessions |
+| `desktop:reattach` | `{ id: string, correlationId?: string }` | Bring a detached desktop back as a tab |
+| `desktop:shutdown` | `{ id: string }` | Forget a desktop; the client has already stopped its work |
+| `desktop:rename` | `{ id: string, name: string }` | Rename |
+| `desktop:reorder` | `{ fromIndex: number, toIndex: number }` | Reorder among the attached tabs |
+| `desktop:setActive` | `{ id: string }` | Make a desktop the active tab (per GUI process) |
+| `desktop:addProcess` | `{ desktopId: string, process: DesktopProcess }` | Add or move a process onto a desktop |
+| `desktop:removeProcess` | `{ processId: string }` | Remove a process |
+| `desktop:setForeground` | `{ desktopId: string, processId: string }` | Set the foreground process |
+| `desktop:updateProcess` | `{ processId: string, state?: string, pid?: number, cwd?: string }` | Update mutable process fields |
+| `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: "pty"\|"acp"\|"copilot"\|"claude"\|"widget"\|"editor"\|"viewer", command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process |
+| `desktop:forgetAttachment` | `{ id: string }` | Drop an attachment's desktop linkage |
+
+### Backend to Frontend
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `desktop:restored` | `{ desktops: Desktop[], correlationId?: string }` | Reply to `desktop:restore`, echoing the request's ids |
+| `desktop:restore:error` | `{ error: "Could not load the saved desktop layout", correlationId?: string }` | The layout could not be read (a `SQLITE_BUSY` from two processes sharing one `sessions.db` is the routine cause). Retryable: nothing was changed. `BEAGLE_E2E_FAIL_RESTORE=1` on the backend forces this branch, so the error + Retry UI is testable — the real cause cannot be provoked on demand |
+| `desktop:layout` | `{ desktops: Desktop[], activeDesktopId: string }` | Broadcast after every mutation. **Nothing in the frontend consumes it** — a mutation needing the backend's contents gets an explicit reply (`desktop:reattached`) |
+| `desktop:reattached` | `{ id: string, desktops: [Desktop], correlationId?: string }` | Reply to a `desktop:reattach` that actually re-attached; the one desktop in the restored shape |
+| `desktop:reattach:error` | `{ error: "Unknown desktop" \| "Desktop is already attached" \| "desktop:reattach requires an id", correlationId?: string }` | The reattach did not happen; no tab is rebuilt |
 
 ## Background Processes
 
@@ -133,23 +227,52 @@ Native PowerShell job management.
 | `job:output` | `{ instanceId: string, outputs: Output[], hasMoreData: boolean, state: string }` | Job output data |
 | `job:stopped` | `{ instanceId: string, success: boolean }` | Job stop acknowledged |
 
-## PTY Sessions
+## Processes (PTY and pipes)
 
-Pseudo-terminal sessions for interactive programs.
+Interactive programs run as daemon-owned **processes** (`process.*` id-space), spawned in a
+session manager. This replaced `pty:create` / `pty:resize` / `pty:list`. A process is a PTY by
+default; `/claude` spawns a **pipes** process (`usePty: false`) whose stdio bytes are the line
+protocol. Every reply to a spawn echoes the request's `correlationId`, which is how a tile claims
+its own process when several spawn at once.
 
 ### Frontend to Backend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `pty:create` | `{ command?: string, args?: string[], cwd?: string, cols?: number, rows?: number, sessionId?: string, environment?: Record<string, string> }` | Create a PTY session |
-| `pty:input` | `{ sessionId: string, input: string }` | Send input to a PTY session |
-| `pty:resize` | `{ sessionId: string, cols: number, rows: number }` | Resize a PTY session |
+| `process:spawn` | `{ sessionManagerId: string, command: string, args?: string[], cols?: number, rows?: number, usePty?: boolean, correlationId: string }` | Spawn a process in a session manager |
+| `process:input` | `{ processId: string, data: string }` | Send input |
+| `process:resize` | `{ processId: string, cols: number, rows: number }` | Resize the PTY |
+| `process:kill` | `{ processId: string }` | Kill |
+| `process:background` | `{ processId: string }` | Stop delivering output to this client |
+| `process:foreground` | `{ processId: string }` | Resume delivery (repaints the current screen) |
+| `process:attach` | `{ processId: string, sessionManagerId?: string, cols?: number, rows?: number, takeover?: string }` | Attach to a running process (screen snapshot for a PTY, ring replay for pipes). A live holder other than this client is **refused** — the reply is `process:error` with `code: 'held-elsewhere'` and `holderClientId`. `takeover` is that holder's daemon-side client id, and the daemon displaces exactly that holder (the displaced side receives `process:displaced`); a boolean `true` is ignored. The frontend never sends it — a reload re-attaches through the same bridge client — only the transport does, naming its own dead bridge after a reconnect |
+| `process:transcript` | `{ processId: string, sessionManagerId?: string, forget?: boolean, correlationId }` | The persisted stream of a pipes process the daemon **no longer runs** (a `/claude` chat that died with a previous daemon). A request/reply pair through `rpc.ts`: answered with `process:transcript:result` `{ sessionManagerId, result: { processId, found: boolean, command?, cwd?, created?, lastActivity?, recoveredFromDaemonInstanceId?, daemonInstanceId, chunks?: string[] } }` — `chunks` are the ring's own base64 lines, in order — or `process:transcript:error`. A live process is refused (attach to it instead). `forget: true` deletes the stream instead (the user closed the recovered chat) and answers `{ result: { processId, forgotten: true } }` |
+
+### Backend to Frontend
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `process:spawned` | `{ correlationId: string, processId: string, pid: number, sessionManagerId: string }` | Spawn succeeded |
+| `process:resized` / `process:killed` / `process:backgrounded` / `process:foregrounded` / `process:attached` | `{ processId: string, ... }` | Acknowledgements |
+| `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
+| `process:displaced` | `{ processId: string, sessionManagerId: string, reason: 'takeover', byClientId: string }` | Another client named this one in a `takeover` and now holds the process. Detached from this client, not exited |
+
+## PTY Sessions (legacy id-space)
+
+The GUI-side PTY id-space (`pty:*`) still carries the per-session input and mode events that
+inline terminals render. Creation, resize and listing moved to `process:*` above.
+
+### Frontend to Backend
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `pty:input` | `{ sessionId: string, input: string, correlationId?: string }` | Send input to a PTY session |
 | `pty:background` | `{ sessionId: string }` | Background a PTY session |
 | `pty:foreground` | `{ sessionId: string }` | Foreground a PTY session |
+| `pty:reattach` | `{ sessionId: string, correlationId: string }` | Retry for a pane frozen by `pty:unverified`. Makes the transport re-run its `session.attach` against the manager's CURRENT bridge (reconnecting first if none is up, bounded at 30 s), naming the lost holder in `takeover`. Not `pty:foreground`, which only resolves an already-live session and cannot re-attach anything. Handled by `ConnectionHandler` — this is connection lifecycle, not terminal I/O |
+| `pty:detach` | `{ sessionId: string }` | Detach the client; the session keeps running |
 | `pty:close` | `{ sessionId: string }` | Close a PTY session |
-| `pty:closeAll` | *(none)* | Close all PTY sessions |
-| `pty:list` | *(none)* | List all PTY sessions |
-| `pty:analyzeCommand` | `{ command: string, requestId?: string }` | Analyze whether a command needs PTY mode |
+| `pty:resolveCommand` | `{ command: string, requestId?: string, sessionId?: string }` | Ask the backend whether a command needs PTY mode (single source of truth — the frontend keeps no TUI list) |
 | `pty:iframe:postMessage` | `{ sessionId: string, data: any }` | Forward a postMessage to a terminal socket client |
 | `pty:iframe:release` | `{ sessionId: string }` | Release iframe from frontend side |
 
@@ -157,43 +280,54 @@ Pseudo-terminal sessions for interactive programs.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `pty:created` | `{ sessionId: string, command: string, pid: number, cols: number, rows: number, cwd: string }` | PTY session created |
+| `pty:created` | `{ sessionId: string, command: string, pid: number, cols: number, rows: number, cwd: string, correlationId?: string }` | PTY session created (also the reply to `workspace:attach` — see the note below that table) |
 | `pty:sessionCreated` | `{ sessionId: string, command: string, pid: number }` | PTY session created (event-driven) |
 | `pty:output` | `{ sessionId: string, data: string }` | Raw PTY output data |
 | `pty:richOutput` | `{ sessionId: string, data: string }` | ANSI-stripped output for hybrid rendering |
-| `pty:exited` | `{ sessionId: string, exitCode: number }` | PTY session exited |
-| `pty:resized` | `{ sessionId: string, cols: number, rows: number }` | Resize acknowledged |
+| `pty:exited` | `{ sessionId: string, exitCode: number }` | PTY session exited — the daemon reported the process gone. The session record is REAPED |
+| `pty:unverified` | `{ sessionId: string, reason: string }` | The session could not be VERIFIED (refused/errored re-attach, or reconnect exhausted). NOT an exit: the session record is KEPT and the process may still be running on the daemon. Render as an interruption/tombstone with a retry, never as a close |
 | `pty:backgrounded` | `{ sessionId: string, command: string, pid: number, isRunning: boolean }` | PTY session backgrounded |
 | `pty:foregrounded` | `{ sessionId: string, command: string, pid: number, isRunning: boolean }` | PTY session foregrounded |
+| `pty:reattached` | `{ sessionId: string, pid: number, host: string, transport: string, isRunning: boolean, correlationId: string }` | The daemon handed the session back — the only proof that thaws a frozen pane. A distinct name from `pty:foregrounded` on purpose, so the frontend can tell a RECOVERED session from a merely foregrounded one |
+| `pty:reattach:error` | `{ error: string, sessionId?: string, correlationId: string }` | The re-attach did not happen (refused, held elsewhere, exited, unknown session, or a transport that cannot re-attach). `error` is allowlisted. A refusal also re-emits `pty:unverified`, so the pane stays frozen — never treat this as an exit |
+| `pty:detached` | `{ sessionId: string }` | Client detached |
 | `pty:closed` | `{ sessionId: string }` | PTY session closed |
-| `pty:allClosed` | `{}` | All PTY sessions closed |
 | `pty:modeChanged` | `{ sessionId: string, mode: string, reason: string }` | Terminal mode changed (e.g., "raw", "hybrid") |
-| `pty:list` | `{ sessions: PtySessionInfo[] }` | List of PTY sessions |
-| `pty:analyzeCommand:result` | `{ requestId: string, command: string, requiresInteraction: boolean, recommendPty: boolean, reason: string, commandName: string, missingParameters: string[], canBypassWithConfirm: boolean }` | Command analysis result |
+| `pty:input:error` | `{ error: string, sessionId: string, correlationId?: string }` | Input could not be written |
+| `pty:resolveCommand:progress` | `{ requestId: string, ... }` | Heartbeat while the resolve is in flight |
+| `pty:resolveCommand:result` | `{ requestId: string, command: string, recommendPty: boolean, resolvedCommand?: string, error?: string }` | Resolve result |
 | `pty:iframe:request` | `{ sessionId: string, mode: string, content?: string, url?: string, title?: string }` | Terminal socket client requests iframe |
 | `pty:iframe:release` | `{ sessionId: string }` | Iframe released |
 | `pty:iframe:message` | `{ sessionId: string, data: any }` | PostMessage from terminal socket client |
 
+**`workspace:attach` names the remote session `remoteSessionId`, and also accepts `sessionId`.**
+Payload: `{ host: string, remoteSessionId?: string, sessionId?: string, cols?: number, rows?: number }`,
+answered with `pty:created` or `workspace:error`. `remoteSessionId` is the documented spelling —
+it names an id in the DAEMON's space, not the GUI's — but the only producer
+(`pty.svelte.ts` `attachWorkspaceSession`) has always sent `sessionId`, so every attach it issued
+came back "requires a remoteSessionId" and attaching to a listed remote session never worked from
+the UI. `WorkspaceMessageHandler` reads `remoteSessionId` first and falls back to `sessionId`.
+
 ## Claude CLI
 
-Claude Code CLI session management.
+**Removed.** There is no `claude:*` message family. `/claude` runs the CLI as a pipes process
+(`process:spawn` with `usePty: false`) in the session manager of the desktop it was opened on —
+on a WSL workspace that is the WSL host — and `ClaudeChat.svelte` speaks `process:spawned` /
+`process:input` / `process:kill`. The desktop records it as an attachment of `kind: "claude"` and
+restore reattaches it with `process:attach` (see AGENTS.md, "restore covers all three agent chats").
 
-### Frontend to Backend
+## ACP Agents
 
-| Type | Payload | Description |
-|------|---------|-------------|
-| `claude:create` | `{ args?: string[], cwd?: string, sessionId?: string, initialPrompt?: string }` | Create a Claude CLI session |
-| `claude:input` | `{ sessionId: string, content: string }` | Send input to a Claude session |
-| `claude:close` | `{ sessionId: string }` | Close a Claude session |
+`/acp` speaks the Agent Client Protocol through `IAcpChannel` — `LocalAcpChannel` in the GUI when
+there is no bridge, `RemoteAcpChannel` over the session server otherwise. Its request family
+mirrors Copilot's (`acp:list` → `acp:sessions`, `acp:attach`, `acp:error`), documented row by row
+under [GitHub Copilot](#github-copilot). One notification has no Copilot counterpart:
 
 ### Backend to Frontend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `claude:created` | `{ sessionId: string, pid: number }` | Claude session created |
-| `claude:output` | `{ sessionId: string, data: string }` | Output from Claude session |
-| `claude:exited` | `{ sessionId: string, exitCode: number }` | Claude session exited |
-| `claude:closed` | `{ sessionId: string }` | Claude session closed |
+| `acp:attached` | `{ sessionId: string, correlationId?: string, exited: boolean, busy: boolean, pendingPermissionIds: string[] }` | Sent once after an `acp:attach` replay finishes, and the only trustworthy statement of what is live: every event before it is history the host is restating, so the chat holds replayed exits and permission prompts as transcript and acts only on what this row reports. It arrives behind the synthesized `acp:created` that carries the attach's `correlationId` — order is load bearing, the frontend binds on created and drops events for unknown sessions |
 
 ## GitHub Copilot
 
@@ -209,6 +343,8 @@ Copilot SDK integration (StreamJsonRpc over stdio).
 | `copilot:abort` | `{ sessionId: string }` | Abort current Copilot request |
 | `copilot:listModels` | *(none)* | List available Copilot models |
 | `copilot:authStatus` | *(none)* | Check Copilot authentication status |
+| `copilot:list` | `{ sessionManagerId?: string, correlationId?: string }` | What that host is still holding, for restore. `acp:list` → `acp:sessions` is the identical pair for ACP |
+| `copilot:attach` | `{ sessionId: string, sessionManagerId?: string, correlationId?: string }` | Reclaim a surviving session; the transcript replays behind a synthesized `copilot:created` |
 
 ### Backend to Frontend
 
@@ -219,8 +355,11 @@ Copilot SDK integration (StreamJsonRpc over stdio).
 | `copilot:reasoning` | `{ sessionId: string, content: string }` | Reasoning/thinking delta |
 | `copilot:idle` | `{ sessionId: string }` | Copilot finished processing (idle) |
 | `copilot:exited` | `{ sessionId: string }` | Copilot session exited |
+| `copilot:attached` | `{ sessionId: string, correlationId?: string, exited: boolean, recovered: boolean, recoveredFromDaemonInstanceId?: string }` | The daemon's closing statement after a `copilot:attach` replay — what is live NOW. `recovered: true` means the transcript was read back from a previous daemon's store and no agent is behind it; the chat renders read-only with a standing notice and a Resume. `acp:attached` carries the same two fields alongside its `busy` / `pendingPermissionIds`, plus `command`, `cwd` and `agentSessionId` (the agent's own `session/new` id) so a restart can resume it |
+| *(request fields)* `acp:create.resumeAgentSessionId`, `copilot:create.resumeSessionId` | `string` | A restart of a recovered chat. ACP: sent as `session/load` when the agent advertised `loadSession`, else a fresh session. Copilot: `ResumeSessionAsync` on the SDK's persisted session (the daemon creates sessions under the GUI's id, so the recovered id is the SDK's). Both fall through to a new session if the provider refuses. Claude has no message field: the chat re-spawns with `--resume <session_id>` from the CLI's init message |
 | `copilot:closed` | `{ sessionId: string }` | Copilot session closed |
-| `copilot:error` | `{ sessionId: string, error: string }` | Error in Copilot session |
+| `copilot:error` | `{ sessionId: string, error: string }` | Error in Copilot session. Also how a failed `copilot:list` is answered (`"Could not list the Copilot sessions on that host"`, ids echoed) — **never** an empty `copilot:sessions`, which restore would read as "these chats are gone" and delete still-live layout rows. `acp:error` is the same for `acp:list` |
+| `copilot:sessions` | `{ sessionManagerId?: string, sessions: [...], daemonInstanceId?: string }` | Reply to `copilot:list`. `daemonInstanceId` is forwarded verbatim and absent when the host reported none — same forget-only-if-it-matches rule as `sm:processes`. `acp:sessions` is identical. Each session may carry `recovered: true` (with `exited: true` and `recoveredFromDaemonInstanceId`): the daemon read its transcript back from the store at start, and restore reopens it read-only instead of reporting it lost |
 | `copilot:toolStart` | `{ sessionId: string, toolCallId: string, toolName: string, args: string }` | Tool execution started |
 | `copilot:toolComplete` | `{ sessionId: string, toolCallId: string, toolName: string, result: string }` | Tool execution completed |
 | `copilot:compactionStart` | `{ sessionId: string }` | Context compaction started |
@@ -380,6 +519,28 @@ Module management (install, import, update, remove, search).
 | `modules:remove:result` | `{ name: string, success: boolean, error?: string }` | Remove result |
 | `modules:search:result` | `{ results: SearchResult[], error?: string }` | Search results |
 
+## Authentication / Confirmation
+
+One request/response channel (`CredentialPromptService`, keyed by `requestId`), used both for SSH
+credentials and for the one question a connect must not answer on the user's behalf. Every
+non-answer is a refusal: the backend budgets 60s of silence, then a dismissal and a timeout are
+treated identically.
+
+### Backend to Frontend
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `auth:required` | `{ requestId: string, prompt: string }` | Password / key passphrase needed for an SSH or workspace connect |
+| `auth:confirm-required` | `{ requestId: string, connectionKey: string, localVersion: string, remoteVersion: string, question: string, timeoutMs: number, prompt: string }` | The remote session server on `connectionKey` is a different build and is currently serving; replacing it restarts the daemon and ends every terminal and agent chat it holds. Answered with `auth:response` — `credential` `"yes"` (also `"true"` / `"1"`) to replace, anything else to keep. An unanswered question keeps the running daemon; an explicit answer is remembered per (connection key, question, remote build) — a "no" for 10 minutes, a "yes" until the host moves to another build — so a reconnect storm asks once but two windows cannot replace each other's daemon under one cached approval; a timeout or dismissal is not remembered. `connectionKey` names the port for SSH. `timeoutMs` is the backend's own budget, which the dialog counts down from |
+| `auth:confirm-expired` | `{ requestId: string, connectionKey: string }` | The backend stopped waiting for `auth:confirm-required` (timeout or cancel) and went ahead with the running server; the dialog is taken down and a later answer for that `requestId` is ignored |
+
+### Frontend to Backend
+
+| Type | Payload | Description |
+|------|---------|-------------|
+| `auth:response` | `{ requestId: string, credential: string }` | The credential, or the yes/no answer to `auth:confirm-required` |
+| `auth:cancel` | `{ requestId: string }` | Dialog dismissed — cancels the credential prompt, refuses the replacement |
+
 ## Notifications
 
 Toast notifications and watch rule engine.
@@ -391,8 +552,6 @@ Toast notifications and watch rule engine.
 | `notification:dismiss` | `{ id: string }` | Dismiss a notification |
 | `notification:dismissAll` | *(none)* | Dismiss all (frontend-only, no-op on backend) |
 | `notification:list` | *(none)* | List recent notifications |
-| `watchRule:list` | *(none)* | List watch rules |
-| `watchRule:toggle` | `{ ruleId: string, enabled: boolean }` | Toggle a watch rule |
 
 ### Backend to Frontend
 
@@ -401,28 +560,11 @@ Toast notifications and watch rule engine.
 | `notification:new` | `Notification` | New notification from watch rules |
 | `notification:dismissed` | `{ id: string }` | Dismiss acknowledged |
 | `notification:list` | `{ notifications: Notification[] }` | Recent notifications |
-| `watchRule:list` | `{ rules: WatchRuleInfo[] }` | Watch rules list |
-| `watchRule:toggled` | `{ ruleId: string, enabled: boolean }` | Toggle acknowledged |
 
-## Pipe Routes
-
-Route notifications to PTY sessions, Claude, or commands.
-
-### Frontend to Backend
-
-| Type | Payload | Description |
-|------|---------|-------------|
-| `pipeRoute:list` | *(none)* | List pipe routes |
-| `pipeRoute:create` | `{ name: string, targetType: "pty"\|"claude"\|"command", targetSessionId?: string, commandTemplate?: string, minSeverity?: string, messageTemplate?: string }` | Create a pipe route |
-| `pipeRoute:remove` | `{ routeId: string }` | Remove a pipe route |
-
-### Backend to Frontend
-
-| Type | Payload | Description |
-|------|---------|-------------|
-| `pipeRoute:list` | `{ routes: PipeRouteInfo[] }` | All pipe routes |
-| `pipeRoute:created` | `{ id: string, name: string }` | Route created |
-| `pipeRoute:removed` | `{ routeId: string }` | Route removed |
+**Removed:** `watchRule:list` / `watchRule:toggle` (and their replies) — watch rules are persisted
+and evaluated on the backend (`WatchRuleHandler` is a persistence service, not a message handler)
+and have no frontend surface. The `pipeRoute:*` family (`list` / `create` / `remove`) is gone for
+the same reason.
 
 ## Plugins
 
@@ -460,8 +602,15 @@ Plugin messages use the format `plugin:<pluginName>:<messageType>`. When the bac
 
 ## Global Error
 
-Sent when any message handler encounters an unrecoverable error.
+Sent when a message cannot be dispatched, or a handler throws an exception it did not catch. The
+frontend routes `error` **only** by payload-level `correlationId` (`rpc.ts`), so an `error`
+without one reaches nobody; handlers therefore prefer their own `{method}:error` reply.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `error` | `{ message: string }` | Error message from backend |
+| `error` | `{ message: string, code: "unknown_type" \| "invalid_message" \| "invalid_json" \| "handler_error", correlationId?: string, requestId?: string, sessionId?: string, sessionManagerId?: string, executionId?: string, desktopId?: string, processId?: string }` | Structured error, stamped with every id the request carried |
+
+`unknown_type` is produced by one path whether or not a fallback handler is installed
+(`MessageDispatcher.ReplyUnknownType`). `handler_error` carries `ErrorSanitizer.ForClient(ex)`:
+the exception type name and a generic sentence, never the exception message — the detail goes to
+the diagnostic log.
