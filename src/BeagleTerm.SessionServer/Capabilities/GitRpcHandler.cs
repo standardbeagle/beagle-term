@@ -29,7 +29,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     };
     private readonly GitService _git;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
-    private readonly Func<string, CancellationToken, Task<string>> _authorizeCwd;
+    private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
 
     public override string CapabilityId => CapabilityIds.Git;
 
@@ -44,20 +44,54 @@ internal sealed class GitRpcHandler : CapabilityHandler
     internal GitRpcHandler(GitService git,
         Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> writeFile,
         Func<string, CancellationToken, Task<string>> authorizeCwd)
+        : this(git, writeFile, Lift(authorizeCwd), false) { }
+
+    internal GitRpcHandler(GitService git,
+        Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> writeFile,
+        Func<string, CancellationToken, Task<GitCwdAuthority?>> authorizeCwd)
         : this(git, writeFile, authorizeCwd, false) { }
 
     private GitRpcHandler(GitService git,
         Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> writeFile,
-        Func<string, CancellationToken, Task<string>>? authorizeCwd, bool useProductionAuthority)
+        Func<string, CancellationToken, Task<GitCwdAuthority?>>? authorizeCwd, bool useProductionAuthority)
     {
         _git = git;
         _writeFile = writeFile;
         _authorizeCwd = useProductionAuthority
-            ? (cwd, ct) => AuthorizeCwd(_git, cwd, ct)
-            : authorizeCwd ?? ((_, _) => Task.FromResult<string>(null!));
+            // async, not a direct return: Task<T> is invariant, so Task<GitCwdAuthority> does not
+            // convert to the nullable-returning delegate the test seam shares.
+            ? async (cwd, ct) => await AuthorizeCwdDetailed(_git, cwd, ct).ConfigureAwait(false)
+            : authorizeCwd ?? ((_, _) => Task.FromResult<GitCwdAuthority?>(null));
         foreach (var method in AllMethods)
             Register(method, Handle);
     }
+
+    /// <summary>Adapts the root-only test seam: no prefix (the cwd is taken as physical) and no index knowledge.</summary>
+    private static Func<string, CancellationToken, Task<GitCwdAuthority?>> Lift(
+        Func<string, CancellationToken, Task<string>> authorizeCwd)
+        => async (cwd, ct) =>
+        {
+            var root = await authorizeCwd(cwd, ct).ConfigureAwait(false);
+            return root is null ? null : new GitCwdAuthority(root, null, null);
+        };
+
+    /// <summary>
+    /// What <see cref="AuthorizeCwdDetailed"/> establishes about a request's <c>cwd</c>.
+    /// </summary>
+    /// <param name="Root">The worktree root every request runs in.</param>
+    /// <param name="Prefix">
+    /// <c>git rev-parse --show-prefix</c>: the cwd relative to <paramref name="Root"/>, as git
+    /// sees it (physical, trailing separator, empty at the root). Null when unknown.
+    /// </param>
+    /// <param name="KnownPaths">
+    /// Lazily lists every root-relative path the index or HEAD knows, so a path that no longer
+    /// exists on disk (a deletion, a rename source) can still be told root-relative from
+    /// cwd-relative. Null when unavailable.
+    /// </param>
+    internal sealed record GitCwdAuthority(
+        string Root,
+        string? Prefix,
+        Func<CancellationToken, Task<IReadOnlySet<string>>>? KnownPaths);
 
     internal static IReadOnlyList<string> AllMethods { get; } =
     [
@@ -239,13 +273,159 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var cwd = cwdNode?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(cwd)) return parameters;
 
-        var canonical = await _authorizeCwd(cwd, ct).ConfigureAwait(false);
-        if (canonical is null) return parameters; // Unit-test seam; production never returns null.
+        var authority = await _authorizeCwd(cwd, ct).ConfigureAwait(false);
+        if (authority is null) return parameters; // Unit-test seam; production never returns null.
+        var canonical = authority.Root;
+
+        // The cwd is being replaced by the worktree root, so relative path arguments — which
+        // the caller wrote against ITS cwd — have to be re-based first or they silently name a
+        // different file. Widget panels already send the root (RepoPath), so this is a no-op for
+        // them; GitMessageHandler's fallback to the session's cwd is the caller this is for.
+        //
+        // The origin is the cwd AS GIT SEES IT (root + --show-prefix), not Path.GetFullPath of
+        // what the caller sent: GetFullPath does not resolve symlinks and git prints the physical
+        // toplevel, so a cwd reaching the worktree through a link (a symlinked home, macOS /tmp,
+        // a WSL mount) never shared a prefix with the root and every relative path fell through
+        // unrebased — `git add -- x` in the root then staged <root>/x instead of <sub>/x.
+        var origin = PhysicalOrigin(cwd, authority);
+        await RebaseRelativePathsAsync(node!, origin, canonical, authority.KnownPaths, ct).ConfigureAwait(false);
+
         node!["cwd"] = canonical;
         return JsonSerializer.SerializeToElement(node, JsonOptions);
     }
 
+    /// <summary>The request cwd as a physical path under the root, or its full path when no prefix is known.</summary>
+    internal static string PhysicalOrigin(string requestCwd, GitCwdAuthority authority)
+    {
+        if (authority.Prefix is { } prefix)
+        {
+            var trimmed = prefix.Trim().TrimEnd('/', '\\');
+            var combined = trimmed.Length == 0 ? authority.Root : Path.Combine(authority.Root, trimmed);
+            try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(combined)); }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            { /* fall through to the caller's spelling */ }
+        }
+        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(requestCwd)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { return requestCwd; }
+    }
+
+    /// <summary>
+    /// Rewrites the <c>path</c> / <c>paths</c> arguments of a request whose <c>cwd</c> is about
+    /// to become <paramref name="root"/> so they still name the files the caller meant.
+    /// </summary>
+    /// <remarks>
+    /// A relative path is resolved against the ORIGINAL cwd (git's own pathspec semantics) and
+    /// re-expressed relative to the root. One deliberate exception: a string that names
+    /// something root-relative but nothing cwd-relative is left alone. That is the shape
+    /// <c>git status --porcelain=v2</c> produces — root-relative paths, which a panel spawned in
+    /// a subdirectory used to hand back with its subdirectory as cwd. "Names something" is
+    /// decided first on disk and then, for a path that no longer exists (a deletion, a rename
+    /// source), against what the index or HEAD knows via <paramref name="knownPaths"/>; before
+    /// that second step a deleted <c>sub/gone.txt</c> from a caller in <c>sub</c> became
+    /// <c>sub/sub/gone.txt</c> and <c>git rm</c> failed with "pathspec did not match". When
+    /// neither reading names anything the cwd reading wins, which is git's own rule. <c>..</c>
+    /// resolving exactly to the root becomes <c>.</c> — it is inside the worktree, and it used
+    /// to fall through and fail containment. Absolute paths and paths that resolve outside the
+    /// root are left untouched; containment and git itself reject them downstream exactly as
+    /// before.
+    /// </remarks>
+    /// <param name="origin">The caller's cwd as a physical path (see <see cref="PhysicalOrigin"/>).</param>
+    internal static async Task RebaseRelativePathsAsync(JsonObject node, string origin, string root,
+        Func<CancellationToken, Task<IReadOnlySet<string>>>? knownPaths, CancellationToken ct)
+    {
+        try { origin = Path.TrimEndingDirectorySeparator(Path.GetFullPath(origin)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { return; } // AuthorizeCwd already vetted it; nothing sane to do here if it is unparsable
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(origin, root, comparison)) return; // widget callers: cwd IS the root
+
+        // Declared before the first Rebase call: a local function's captures must be definitely
+        // assigned at the CALL site, not merely somewhere in the enclosing body.
+        IReadOnlySet<string>? known = null;
+
+        // Key lookup is case-insensitive to match the deserializer (JsonOptions has
+        // PropertyNameCaseInsensitive): a caller the DTOs accept with "Paths" must be rebased
+        // too, or its request is silently authorised against the wrong file.
+        var pathKey = KeyOf(node, "path");
+        if (pathKey is not null && node[pathKey] is JsonValue pathValue && pathValue.TryGetValue<string>(out var single))
+            node[pathKey] = await Rebase(single).ConfigureAwait(false);
+
+        var pathsKey = KeyOf(node, "paths");
+        if (pathsKey is not null && node[pathsKey] is JsonArray array)
+        {
+            for (var i = 0; i < array.Count; i++)
+            {
+                if (array[i] is JsonValue v && v.TryGetValue<string>(out var s))
+                    array[i] = await Rebase(s).ConfigureAwait(false);
+            }
+        }
+
+        static string? KeyOf(JsonObject obj, string name)
+        {
+            foreach (var kv in obj)
+                if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase)) return kv.Key;
+            return null;
+        }
+
+        async Task<IReadOnlySet<string>> Known()
+        {
+            if (known is not null) return known;
+            if (knownPaths is null) return known = new HashSet<string>();
+            try { known = await knownPaths(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { throw; }
+            catch { known = new HashSet<string>(); } // unknown is "not known", never a failed request
+            return known;
+        }
+
+        async Task<string> Rebase(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path)) return path;
+
+            string viaCwd, viaRoot;
+            try
+            {
+                viaCwd = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(origin, path)));
+                viaRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(root, path)));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            { return path; }
+
+            if (string.Equals(viaCwd, root, comparison)) return "."; // `..` up to the root: inside
+
+            var prefix = root + Path.DirectorySeparatorChar;
+            if (!viaCwd.StartsWith(prefix, comparison)) return path; // escapes the worktree: rejected downstream
+
+            var cwdReadingExists = File.Exists(viaCwd) || Directory.Exists(viaCwd);
+            if (cwdReadingExists) return Path.GetRelativePath(root, viaCwd);
+
+            var rootReadingExists = File.Exists(viaRoot) || Directory.Exists(viaRoot);
+            if (rootReadingExists) return path; // porcelain-shaped: already root-relative
+
+            // Neither is on disk: a deleted file or a rename source. Ask the index/HEAD.
+            var cwdRel = GitRelative(root, viaCwd);
+            var rootRel = viaRoot.StartsWith(prefix, comparison) ? GitRelative(root, viaRoot) : null;
+            var set = await Known().ConfigureAwait(false);
+            if (set.Contains(cwdRel)) return Path.GetRelativePath(root, viaCwd);
+            if (rootRel is not null && set.Contains(rootRel)) return path;
+            return Path.GetRelativePath(root, viaCwd); // git's own reading; it reports the miss
+        }
+
+        static string GitRelative(string root, string full)
+            => Path.GetRelativePath(root, full).Replace('\\', '/');
+    }
+
+    /// <summary>Synchronous, root-only form kept for callers with no git knowledge (tests).</summary>
+    internal static void RebaseRelativePaths(JsonObject node, string originalCwd, string root)
+        => RebaseRelativePathsAsync(node, originalCwd, root, null, CancellationToken.None)
+            .GetAwaiter().GetResult();
+
+    /// <summary>The worktree root for <paramref name="cwd"/>; see <see cref="AuthorizeCwdDetailed"/>.</summary>
     internal static async Task<string> AuthorizeCwd(GitService git, string cwd, CancellationToken ct)
+        => (await AuthorizeCwdDetailed(git, cwd, ct).ConfigureAwait(false)).Root;
+
+    internal static async Task<GitCwdAuthority> AuthorizeCwdDetailed(GitService git, string cwd, CancellationToken ct)
     {
         string canonical;
         try { canonical = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd)); }
@@ -255,11 +435,57 @@ internal sealed class GitRpcHandler : CapabilityHandler
         if (!Directory.Exists(canonical))
             throw new GitRequestValidationException("'cwd' must name an existing directory");
 
-        var probe = await git.RunGitAsync(["rev-parse", "--is-inside-work-tree"], canonical, ct)
+        // One probe answers three questions: line 1 is the worktree test, line 2 the toplevel,
+        // line 3 the cwd's prefix under it (empty at the root — so the split keeps empties).
+        // The AUTHORITY is the worktree root, not the requesting directory: `git status
+        // --porcelain=v2` reports root-relative paths, and a widget panel spawned from a
+        // subdirectory feeds those straight back into stage/unstage. Running `git add -- <path>`
+        // in the subdirectory then names a file that does not exist there. Canonicalizing to the
+        // root keeps every path the panel ever sees relative to one directory.
+        //
+        // This widens containment from the requesting directory to the whole worktree: a caller
+        // in /repo/sub may now name /repo/other/x. That is deliberate and consistent with the
+        // threat model (the daemon runs as the connecting user, who owns the whole worktree) and
+        // is pinned by GitRpcHandlerTests.ProductionAuthority_ContainmentIsTheWholeWorktree.
+        var probe = await git.RunGitAsync(
+                ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--show-prefix"], canonical, ct)
             .ConfigureAwait(false);
-        if (probe.ExitCode != 0 || !string.Equals(probe.Stdout.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+        var lines = probe.Stdout.Replace("\r", "").Split('\n');
+        if (probe.ExitCode != 0 || lines.Length < 2
+            || !string.Equals(lines[0].Trim(), "true", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(lines[1]))
             throw new GitRequestValidationException("'cwd' must be inside an existing Git worktree");
-        return canonical;
+
+        string root;
+        try { root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(lines[1].Trim())); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { throw new GitRequestValidationException("'cwd' must be inside an existing Git worktree", ex); }
+        if (!Directory.Exists(root))
+            throw new GitRequestValidationException("'cwd' must be inside an existing Git worktree");
+
+        var prefix = lines.Length >= 3 ? lines[2].Trim() : null;
+        return new GitCwdAuthority(root, prefix, token => KnownPathsAsync(git, root, token));
+    }
+
+    /// <summary>
+    /// Every root-relative path the index or HEAD knows, forward-slashed as git prints them.
+    /// Consulted only for a path that exists under neither reading, so it costs nothing on the
+    /// common path and one listing on a deletion.
+    /// </summary>
+    private static async Task<IReadOnlySet<string>> KnownPathsAsync(GitService git, string root, CancellationToken ct)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        var index = await git.RunGitAsync(["ls-files", "-z", "--full-name", "--cached"], root, ct).ConfigureAwait(false);
+        if (index.ExitCode == 0) Add(index.Stdout);
+        var head = await git.RunGitAsync(["ls-tree", "-r", "-z", "--name-only", "HEAD"], root, ct).ConfigureAwait(false);
+        if (head.ExitCode == 0) Add(head.Stdout); // fails on an unborn branch: nothing to add
+        return set;
+
+        void Add(string zList)
+        {
+            foreach (var entry in zList.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+                set.Add(entry);
+        }
     }
 
     private static T P<T>(JsonElement? p) where T : class
@@ -460,6 +686,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
             FileShare.Read, FileOptions.Asynchronous | FileOptions.SequentialScan);
         EnsureHandleRemainsContained(cwd, handle);
         await using var stream = new FileStream(handle, FileAccess.Read, 4096, isAsync: true);
+        // Security requirement 2: validate bounds before allocating. The conflict view is the
+        // only Git path that reads a whole host file, and without this cap it was the cheap way
+        // around FileRpcHandler.MaxFileBytes. The length is taken from the OPENED handle, after
+        // containment, so a swap between validation and open cannot change what is measured.
+        if (stream.Length > FileRpcHandler.MaxFileBytes)
+            throw new GitRequestValidationException(
+                $"File exceeds the {FileRpcHandler.MaxFileBytes / (1024 * 1024)} MB limit");
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true,
             bufferSize: 4096, leaveOpen: false);
         return await reader.ReadToEndAsync(ct).ConfigureAwait(false);

@@ -10,17 +10,30 @@ paths:
 
 檔肥則動頻。動頻則衝突。行為難思。
 
-## 當前之量（覈於 2026-08-11）
+## 當前之量（覈於 2026-09-02）
 
 | 檔 | 行 |
 |---|---|
-| `SessionServer.cs` | 1250 |
-| `Services/Code/CodeAnalysisService.cs` | 1143 |
-| `Core/PowerShell/SmartCompletionProvider.cs` | 1092 |
-| `SessionManagerInstance.cs` | 965 |
-| `components/ObjectTable.svelte` | 1020 |
-| `components/Terminal.svelte` | 1001 |
-| `stores/desktop.svelte.ts` | 862 |
+| `SessionServer.cs` | 1849 |
+| `SessionManagerInstance.cs` | 1531 |
+| `stores/desktop.svelte.ts` | 1211 |
+| `Services/Code/CodeAnalysisService.cs` | 1334 |
+| `components/Terminal.svelte` | 1184 |
+| `components/ObjectTable.svelte` | 1166 |
+| `components/widgets/GitStatusWidget.svelte` | 1140 |
+| `Pty/Transport/WorkspaceConnection.cs` | 1139 |
+| `components/CommandInput.svelte` | 1133 |
+| `Core/PowerShell/SmartCompletionProvider.cs` | 1112 |
+| `Pty/Transport/WslConnection.cs` | 1084 |
+| `Store/SessionStore.cs` | 1080 |
+| `components/AiChat.svelte` | 1046 |
+
+`SessionServer.cs` 與 `SessionManagerInstance.cs` 各持一 PTY id-space（`ManagedSession`、
+`ManagedProcess`），attach／paint／drain／sweep 之律手抄兩份，屢次漂移。當抽共基
+（`PtyEndpoint`），非再補一處。`desktop.svelte.ts` 之 `subscribeLifecycleEvents` 尚可自成一模。
+
+**已解者**：restore／reattach 管線已拆入 `stores/desktop-restore.ts`（755 行，`createDesktopRestore(deps)`），
+`desktop.svelte.ts` 自 1755 減至 1211。attach／takeover 之判已抽為 `SessionServer/AttachTakeover.cs`。
 
 **已解者**：`MessageRouter.cs` 昔二五一〇行，今二四二 — 已拆入 `App/Handlers/`。不復為神物。
 此表之數易朽。改此律前先量之，勿引舊數。

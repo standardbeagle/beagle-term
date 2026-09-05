@@ -148,9 +148,14 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
         Assert.Contains("BINARY=EXISTS", source);
         Assert.Contains("BINARY=MISSING", source);
 
-        // Probe must check socket status
-        Assert.Contains("SOCKET=RUNNING", source);
-        Assert.Contains("SOCKET=STOPPED", source);
+        // Probe must check socket status. The socket half of the probe moved to
+        // RemoteConnectionBase.RemoteSocketStateScript — one spelling for SSH and WSL, and the
+        // place the "kill a daemon the probe just proved alive" line was removed from — so the
+        // assertion follows it rather than being deleted.
+        var socketProbe = ReadSourceFileOrSkip("RemoteConnectionBase.cs");
+        Assert.Contains("SOCKET=RUNNING", socketProbe);
+        Assert.Contains("SOCKET=STOPPED", socketProbe);
+        Assert.Contains("RemoteSocketStateScript", source);
 
         // Probe must detect dotnet availability
         Assert.Contains("DOTNET_VERSION=", source);

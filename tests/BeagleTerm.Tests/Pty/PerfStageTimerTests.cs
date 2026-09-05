@@ -94,8 +94,8 @@ public sealed class PerfStageTimerTests : IDisposable
     public void Dispose_IsIdempotent()
     {
         var timer = PerfStageTimer.Wrap(new RecordingProgress(), "host-key");
-        ((IDisposable)timer).Dispose();
-        ((IDisposable)timer).Dispose();
+        ((IDisposable)timer!).Dispose();
+        ((IDisposable)timer!).Dispose();
 
         // A second dispose must not add a second connect.total — callers dispose in a
         // finally block that can run alongside other cleanup paths.

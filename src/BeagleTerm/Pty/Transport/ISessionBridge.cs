@@ -12,6 +12,14 @@ public interface ISessionBridge : IDisposable
     /// <summary>Display identifier for the connection (e.g., "user@host", "WSL:Ubuntu").</summary>
     string Host { get; }
 
+    /// <summary>
+    /// The id the daemon assigned to this connection's <c>ServerClient</c>, learned from the
+    /// <c>health</c> reply; null until the first health round trip. A session holder is recorded
+    /// under this id, so it is what an owner names in <c>takeover</c> when it re-attaches its own
+    /// session from a replacement bridge after the old one died.
+    /// </summary>
+    string? ClientId => null;
+
     /// <summary>Sends a JSON-RPC request and waits for the response.</summary>
     Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default);
 

@@ -170,4 +170,58 @@ test.describe('/acp command', () => {
     await expect(textarea(page)).toBeVisible();
     await expect(textarea(page)).toBeEnabled();
   });
+
+  // A permission asked on the SECOND turn. Every acp.* request for a session runs on one serial
+  // chain in the daemon, and acp.input used to hold that chain until the turn ended — a turn
+  // that was blocked waiting for this very answer. The first turn (acp.create's initial prompt)
+  // ran outside the chain, which is why a single-turn test never saw it: the Allow click was
+  // queued behind the turn it was meant to unblock, forever.
+  test('a permission asked on a second turn can be answered', async ({ localPage: page }) => {
+    await openAcp(page);
+
+    await acpChatInput(page).fill('first turn');
+    await acpChatInput(page).press('Enter');
+    await expect(acpChatMessages(page)).toContainText(/Echo: first turn/, { timeout: 30_000 });
+    await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+
+    // `/permission` is the mock's probe: it asks for permission and BLOCKS the turn on the answer.
+    await acpChatInput(page).fill('/permission');
+    await acpChatInput(page).press('Enter');
+
+    const allow = page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+    await expect(allow, 'the permission prompt never reached the chat').toBeVisible({ timeout: 30_000 });
+    await allow.click();
+
+    await expect(
+      acpChatMessages(page),
+      'the answer never reached the agent — it stayed blocked behind its own turn'
+    ).toContainText(/PERMISSION: ok/, { timeout: 30_000 });
+    await expect(acpChatInput(page), 'the turn did not end after the answer').toBeEnabled({ timeout: 15_000 });
+  });
+
+  // Closing the chat must close the AGENT, and a closed chat must stay closed. The component's
+  // cleanup read the session id from a store that `close()` had already cleared, so acp:close was
+  // never sent: the agent ran on, its layout record survived, and the next reload reopened the
+  // chat the user had just dismissed.
+  test('a closed chat does not come back after a reload', async ({ localPage: page }) => {
+    await openAcp(page);
+    const marker = `closed-for-good-${Date.now()}`;
+    await acpChatInput(page).fill(marker);
+    await acpChatInput(page).press('Enter');
+    await expect(acpChatMessages(page)).toContainText(marker, { timeout: 30_000 });
+
+    await acpChatCloseBtn(page).click();
+    await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+
+    // Restore path (no ?auto-session), the same one acp-reconnect.spec.ts proves DOES bring a
+    // still-open chat back.
+    await page.goto('/');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    // Give restore its full verification window before concluding nothing reopened.
+    await page.waitForTimeout(5_000);
+    await expect(
+      acpChat(page),
+      'the chat the user closed was reopened by restore — acp:close was never sent'
+    ).not.toBeVisible();
+  });
 });

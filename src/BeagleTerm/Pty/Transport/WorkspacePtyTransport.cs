@@ -11,12 +11,18 @@ namespace BeagleTerm.Pty.Transport;
 /// connections and WSL Process-based connections. Multiple instances can share
 /// one bridge, each filtering notifications by sessionId.
 /// </summary>
-public sealed class WorkspacePtyTransport : IPtyTransport
+public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTransport
 {
     private readonly TransportConfig _config;
     private readonly ISessionBridgeManager _manager;
     private readonly string _transportKind;
-    private readonly Pipe _outputPipe = new(new PipeOptions(pauseWriterThreshold: 65536, resumeWriterThreshold: 32768));
+    // Not readonly: a manual reattach (TryReattachAsync) has to REOPEN the output path that
+    // FinalizeDisconnect completed, and a completed PipeWriter cannot be revived.
+    private Pipe _outputPipe = NewOutputPipe();
+
+    private static Pipe NewOutputPipe() =>
+        new(new PipeOptions(pauseWriterThreshold: 65536, resumeWriterThreshold: 32768));
+
     private readonly object _writeLock = new();
 
     private ISessionBridge? _connection;
@@ -30,6 +36,14 @@ public sealed class WorkspacePtyTransport : IPtyTransport
     private int _pipeCompleted;
     private int _processExitedRaised;
     private TaskCompletionSource<int>? _exitTcs;
+    /// <summary>
+    /// Daemon-side client id of the bridge that died under this session, captured in
+    /// <see cref="OnDisconnected"/> before the bridge is dropped. It is what the reattach names in
+    /// <c>takeover</c>: the daemon displaces exactly that holder and no other.
+    /// </summary>
+    private string? _lostClientId;
+    /// <summary>Set once another client took this session; no reattach is attempted after that.</summary>
+    private int _displaced;
 
     public int Pid => _pid;
 
@@ -53,6 +67,20 @@ public sealed class WorkspacePtyTransport : IPtyTransport
 
     public event EventHandler<int>? ProcessExited;
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+    /// <summary>
+    /// The session could not be VERIFIED: a <c>session.attach</c> the daemon refused or errored,
+    /// or a reconnect that ran out of attempts. Distinct from <see cref="ProcessExited"/>, which
+    /// now means what it says — the daemon told us the process is gone
+    /// (<c>alive:false</c>, or a <c>session.exited</c> notification).
+    ///
+    /// <para>Both used to collapse into <c>ProcessExited(-1)</c>, so a refused takeover, a
+    /// transient daemon error, an RPC an upgraded daemon does not recognise, and a link that is
+    /// merely down all reported "the process exited". "Could not VERIFY is not the same as dead"
+    /// — and downstream, an exit deletes the session while an unverified one is kept and shown as
+    /// an interruption/tombstone.</para>
+    /// </summary>
+    public event EventHandler<TransportDisconnectedEventArgs>? SessionUnverified;
 
     private WorkspaceWriteStream? _writeStream;
 
@@ -119,15 +147,33 @@ public sealed class WorkspacePtyTransport : IPtyTransport
 
     public void Resize(int cols, int rows)
     {
-        if (_connection is { } connection && _sessionId is { } sessionId)
-        {
-            _lastCols = cols;
-            _lastRows = rows;
+        if (_sessionId is not { } sessionId)
+            throw new InvalidOperationException("Transport not started");
+
+        // Always remember the size: while the bridge is down (_connection nulled by
+        // OnDisconnected) the reattach replays _lastCols/_lastRows, so a resize during an
+        // outage is not lost, merely deferred.
+        _lastCols = cols;
+        _lastRows = rows;
+
+        if (_connection is { } connection)
             _ = ResizeAsync(connection, sessionId, cols, rows);
+    }
+
+    /// <summary>
+    /// Observes a fire-and-forget send so a faulted task (the bridge guards return one when
+    /// disconnected) never surfaces as an unobserved-task exception.
+    /// </summary>
+    private static void FireAndForget(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
             return;
         }
 
-        throw new InvalidOperationException("Transport not started");
+        task.ContinueWith(static t => { _ = t.Exception; },
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
     }
 
     private async Task ResizeAsync(ISessionBridge connection, string sessionId, int cols, int rows)
@@ -152,11 +198,98 @@ public sealed class WorkspacePtyTransport : IPtyTransport
         }
     }
 
+    /// <summary>
+    /// Set when <see cref="Kill"/> was asked for while no bridge was available to carry it. The
+    /// close is DEFERRED, not dropped: <see cref="FlushPendingKillAsync"/> replays it on the next
+    /// bridge. Dropping it meant a close issued during a VPN blip silently did nothing and the
+    /// reattach brought the session back alive, with <c>PtySession.Dispose</c> having spent its
+    /// 1s exit wait on a session nobody had asked to end. Resize already caches for the same
+    /// reason (<c>_lastCols</c>/<c>_lastRows</c>); this is the same rule for the close.
+    /// </summary>
+    private int _killPending;
+
+    /// <summary>
+    /// Sends a <c>session.close</c> that <see cref="Kill"/> could not deliver, if there is one.
+    /// Called by the reattach path with the bridge it has just attached through — the close must
+    /// be replayed AFTER the attach, since the daemon needs a holder to accept it, and before
+    /// this transport is treated as live again.
+    /// </summary>
+    /// <returns>True when a deferred close was sent.</returns>
+    internal async Task<bool> FlushPendingKillAsync(ISessionBridge bridge)
+    {
+        if (Interlocked.Exchange(ref _killPending, 0) == 0) return false;
+        if (_sessionId is null) return false;
+
+        try
+        {
+            await bridge.SendRequestAsync("session.close", new { sessionId = _sessionId })
+                .ConfigureAwait(false);
+            DiagnosticLog.Log(
+                $"[WorkspacePtyTransport] deferred session.close for {_sessionId} delivered after reattach");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // Re-arm: a close that could not be delivered on THIS bridge is still owed.
+            Interlocked.Exchange(ref _killPending, 1);
+            DiagnosticLog.Log(
+                $"[WorkspacePtyTransport] deferred session.close for {_sessionId} failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Hands a still-owed <c>session.close</c> to the manager so the next bridge for this
+    /// connection key delivers it, and clears it from this transport. No-op when nothing is owed
+    /// (the common case: <see cref="Kill"/> had a live bridge and sent it there and then).
+    /// </summary>
+    private void HandOffPendingClose()
+    {
+        if (Interlocked.Exchange(ref _killPending, 0) == 0) return;
+        if (_sessionId is not { } sessionId) return;
+
+        // A live bridge means Kill can still carry it itself.
+        if (_connection is { } connection)
+        {
+            try
+            {
+                FireAndForget(connection.SendRequestAsync("session.close", new { sessionId }));
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log(
+                    $"[WorkspacePtyTransport] owed session.close for {sessionId} not sent: {ex.Message}");
+            }
+            return;
+        }
+
+        DeferredSessionClose.Owe(_manager, _connectionKey, sessionId);
+    }
+
     public void Kill()
     {
-        if (_connection is null || _sessionId is null) return;
+        if (_sessionId is null) return;
 
-        _ = _connection.SendRequestAsync("session.close", new { sessionId = _sessionId });
+        if (_connection is null)
+        {
+            // The bridge is down (a VPN blip; OnDisconnected nulls it). Remember the close and
+            // replay it on reattach rather than reporting success for a request nobody carried.
+            Interlocked.Exchange(ref _killPending, 1);
+            DiagnosticLog.Log(
+                $"[WorkspacePtyTransport] session.close for {_sessionId} deferred — no bridge");
+            return;
+        }
+
+        try
+        {
+            FireAndForget(_connection.SendRequestAsync("session.close", new { sessionId = _sessionId }));
+        }
+        catch (Exception ex)
+        {
+            // Best effort — a bridge that cannot carry the close is one the session has
+            // already been lost from; Dispose must still run to completion.
+            DiagnosticLog.Log($"[WorkspacePtyTransport] session.close for {_sessionId} not sent: {ex.Message}");
+        }
     }
 
     public bool WaitForExit(int timeoutMs)
@@ -186,7 +319,35 @@ public sealed class WorkspacePtyTransport : IPtyTransport
                 DiagnosticLog.Log($"session.exited for {_sessionId}, exitCode={p}");
                 HandleExited(p);
                 break;
+            case "session.displaced":
+                HandleDisplaced(sender as ISessionBridge, p);
+                break;
         }
+    }
+
+    /// <summary>
+    /// Another client named this bridge in a <c>takeover</c> and the daemon handed it the
+    /// session. The session is alive but no longer ours: stop treating the bridge as its
+    /// transport, do not reattach when the bridge next reconnects, and surface a Disconnected so
+    /// the GUI stops reading an idle stream as a stalled shell. Nothing is killed: the process
+    /// belongs to whoever holds it now.
+    /// </summary>
+    private void HandleDisplaced(ISessionBridge? bridge, JsonElement p)
+    {
+        if (Interlocked.Exchange(ref _displaced, 1) == 1) return;
+        var by = p.TryGetProperty("byClientId", out var byEl) && byEl.ValueKind == JsonValueKind.String
+            ? byEl.GetString() : null;
+        DiagnosticLog.Log($"[WorkspacePtyTransport] Session {_sessionId} taken over by client {by ?? "?"}");
+
+        var held = bridge ?? _connection;
+        if (held is not null)
+        {
+            held.NotificationReceived -= OnNotification;
+            held.Disconnected -= OnDisconnected;
+            if (ReferenceEquals(_connection, held))
+                _connection = null;
+        }
+        Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("Session taken over by another client"));
     }
     private int _outputCount;
 
@@ -241,10 +402,24 @@ public sealed class WorkspacePtyTransport : IPtyTransport
 
     private void OnDisconnected(object? sender, TransportDisconnectedEventArgs e)
     {
-        if (_connection is not null)
+        // Unsubscribe from the bridge that actually raised the event, not from whatever
+        // _connection currently is: a late Disconnected from an already-replaced bridge must not
+        // strip the handlers off — or null out — the replacement that Reattach installed.
+        var dead = sender as ISessionBridge ?? _connection;
+        if (dead is not null)
         {
-            _connection.NotificationReceived -= OnNotification;
-            _connection.Disconnected -= OnDisconnected;
+            dead.NotificationReceived -= OnNotification;
+            dead.Disconnected -= OnDisconnected;
+            // The bridge is gone; nothing may be sent on it. Null it so Kill/Resize/Dispose
+            // take their no-bridge paths instead of failing against a dead one. Reattach
+            // installs the replacement.
+            if (ReferenceEquals(_connection, dead))
+            {
+                _lostClientId = dead.ClientId;
+                _connection = null;
+            }
+            else
+                return; // stale event from a superseded bridge; the live one is unaffected
         }
 
         _manager.BridgeReconnectFailed += OnManagerReconnectFailed;
@@ -254,37 +429,108 @@ public sealed class WorkspacePtyTransport : IPtyTransport
     private void OnManagerReconnected(object? sender, SessionBridgeReconnectedEventArgs e)
     {
         if (e.Key != _connectionKey || _sessionId is null) return;
-        if (_disposed == 1) return;
+        if (_disposed == 1 || Volatile.Read(ref _displaced) == 1) return;
 
         _ = ReattachSessionAsync(e.NewBridge);
     }
 
-    private async Task ReattachSessionAsync(ISessionBridge newBridge)
+    /// <summary>
+    /// The automatic path: the manager reconnected under us, so re-attach through the bridge it
+    /// handed us. A thin wrapper — the attach itself is <see cref="AttachToBridgeAsync"/>, shared
+    /// with the user-driven <see cref="TryReattachAsync"/>, because two copies of "re-attach,
+    /// name the lost holder in takeover, handle disposed / refused / exited-while-gone / deferred
+    /// close" is two places for those four cases to drift apart.
+    /// </summary>
+    private Task ReattachSessionAsync(ISessionBridge newBridge)
+        => AttachToBridgeAsync(newBridge, CancellationToken.None);
+
+    /// <summary>
+    /// Re-runs <c>session.attach</c> for this session against <paramref name="newBridge"/>.
+    /// Raises <see cref="SessionUnverified"/> (never <c>ProcessExited</c>) when the daemon refuses
+    /// or errors, and <c>ProcessExited</c> only when the daemon itself reports the process gone.
+    /// </summary>
+    /// <returns>True only when the session was handed back and is live on this transport again.</returns>
+    private async Task<bool> AttachToBridgeAsync(ISessionBridge newBridge, CancellationToken ct)
     {
         try
         {
-            var response = await newBridge.SendRequestAsync("session.attach", new
+            // Re-open what a previous FinalizeDisconnect completed. No-op on the automatic path
+            // (nothing has been finalized there), load-bearing on the manual one: without it the
+            // attach succeeds and not a byte of output can reach the reader again.
+            ReopenOutputPath();
+
+            // Subscribe BEFORE the attach round trip. A Disconnected raised by the new bridge
+            // while the RPC is in flight used to find no handler on it — OnDisconnected saw a
+            // sender that was not _connection and dropped it as stale — leaving the session on a
+            // dead bridge with no reconnect path. Handlers on a bridge we then fail to attach
+            // through are stripped again below.
+            //
+            // The paired `-=` first makes this idempotent: a manual retry can name the bridge this
+            // transport is ALREADY on (reconnect exhausted while the socket was fine), and a second
+            // bare `+=` would deliver every output notification twice for the rest of the session.
+            newBridge.NotificationReceived -= OnNotification;
+            newBridge.NotificationReceived += OnNotification;
+            newBridge.Disconnected -= OnDisconnected;
+            newBridge.Disconnected += OnDisconnected;
+
+            // takeover names the holder to displace: the daemon-side client of OUR dead bridge,
+            // which is typically still un-faulted (sshd keeps the forwarded socket open after a
+            // VPN drop), so without it the daemon refuses the attach as a second GUI stealing
+            // the terminal — which FinalizeDisconnect below then paints as an exited session
+            // that is in fact still running. Naming it, rather than asserting "take it", is
+            // what keeps a genuinely foreign holder safe: the daemon displaces that id or none.
+            var attachParams = new Dictionary<string, object?>
             {
-                sessionId = _sessionId,
-                cols = _lastCols,
-                rows = _lastRows
-            });
+                ["sessionId"] = _sessionId,
+                ["cols"] = _lastCols,
+                ["rows"] = _lastRows
+            };
+            if (_lostClientId is { Length: > 0 } lost)
+                attachParams["takeover"] = lost;
+
+            var response = await newBridge.SendRequestAsync("session.attach", attachParams, ct);
+
+            // Dispose can run while the attach round trip is in flight (the user closes the tile
+            // during a VPN blip). Dispose saw _connection == null — OnDisconnected nulled it — so
+            // it unsubscribed nothing from THIS bridge; publishing below would leave a disposed
+            // transport permanently subscribed to the long-lived shared bridge, receiving every
+            // notification for a session it no longer owns and never sending session.detach.
+            if (_disposed == 1)
+            {
+                newBridge.NotificationReceived -= OnNotification;
+                newBridge.Disconnected -= OnDisconnected;
+                if (!response.IsError && _sessionId is not null)
+                {
+                    FireAndForget(newBridge.SendNotificationAsync(
+                        "session.detach", new { sessionId = _sessionId }));
+                }
+                return false;
+            }
 
             if (response.IsError)
             {
+                newBridge.NotificationReceived -= OnNotification;
+                newBridge.Disconnected -= OnDisconnected;
                 Console.Error.WriteLine(
                     $"[WorkspacePtyTransport] Session re-attach failed for {_sessionId}: " +
                     $"{response.Error!.Message}");
-                FinalizeDisconnect();
-                return;
+                // NOT an exit: the daemon refused or errored the attach. The session may well
+                // still be running there.
+                FinalizeDisconnect(unverifiedReason:
+                    $"Could not re-attach to the session after reconnect: {response.Error.Message}");
+                return false;
             }
 
             _connection = newBridge;
-            _connection.NotificationReceived += OnNotification;
-            _connection.Disconnected += OnDisconnected;
+            _lostClientId = null;
             _writeStream = new WorkspaceWriteStream(_connection, _sessionId!);
 
             _manager.BridgeReconnectFailed -= OnManagerReconnectFailed;
+            // Re-arm the automatic path. FinalizeDisconnect unsubscribed it, so a session that was
+            // recovered by a manual retry would otherwise never react to the NEXT bridge loss —
+            // one Retry and then permanent silence. Paired `-=` keeps it a single subscription.
+            _manager.BridgeReconnected -= OnManagerReconnected;
+            _manager.BridgeReconnected += OnManagerReconnected;
 
             // Check if the session exited while we were disconnected
             var result = response.Result!.Value;
@@ -300,27 +546,119 @@ public sealed class WorkspacePtyTransport : IPtyTransport
                 _exitTcs?.TrySetResult(exitCode);
                 CompletePipeWriter();
                 RaiseProcessExitedOnce(exitCode);
-                return;
+                // Attached, but to a corpse. Not a reattach — the caller must not paint this live.
+                return false;
             }
+
+            // A close issued while the bridge was down was deferred, not dropped. Replay it now,
+            // after the attach (the daemon needs a holder to accept it) — otherwise this reattach
+            // silently resurrects a session the user asked to end.
+            await FlushPendingKillAsync(newBridge);
 
             Console.Error.WriteLine(
                 $"[WorkspacePtyTransport] Session {_sessionId} re-attached after reconnect");
+            return true;
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_connection, newBridge))
+            {
+                newBridge.NotificationReceived -= OnNotification;
+                newBridge.Disconnected -= OnDisconnected;
+            }
             Console.Error.WriteLine(
                 $"[WorkspacePtyTransport] Session re-attach exception for {_sessionId}: {ex.Message}");
-            FinalizeDisconnect();
+            FinalizeDisconnect(unverifiedReason: "Could not re-attach to the session after reconnect");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// User-driven Retry. See <see cref="ISessionVerifyingTransport.TryReattachAsync"/>.
+    ///
+    /// <para>The automatic path hangs entirely off <c>BridgeReconnected</c>, so the two states
+    /// this exists for — reconnect exhausted, and an attach the daemon refused — are exactly the
+    /// two where no further event will ever arrive. The bridge is resolved through
+    /// <c>GetOrCreateBridgeAsync</c>, which connects when none is up; <paramref name="ct"/> is the
+    /// bounded deadline on that.</para>
+    /// </summary>
+    public async Task<bool> TryReattachAsync(CancellationToken ct = default)
+    {
+        if (_disposed == 1 || _sessionId is null) return false;
+
+        if (Volatile.Read(ref _displaced) == 1)
+        {
+            // Someone else holds it. Re-attaching would steal a terminal from another client,
+            // which is precisely what the named-holder `takeover` exists to prevent.
+            SessionUnverified?.Invoke(this, new TransportDisconnectedEventArgs(
+                "Another client has taken over this session"));
+            return false;
+        }
+
+        ISessionBridge bridge;
+        try
+        {
+            bridge = await _manager.GetOrCreateBridgeAsync(_config, ct);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log(
+                $"[WorkspacePtyTransport] manual re-attach for {_sessionId} found no bridge: {ex.Message}");
+            // Still UNVERIFIED, not exited: we could not reach the host to ask.
+            SessionUnverified?.Invoke(this, new TransportDisconnectedEventArgs(
+                "Could not reach the host to re-attach this session"));
+            return false;
+        }
+
+        return await AttachToBridgeAsync(bridge, ct);
+    }
+
+    /// <summary>
+    /// Undoes <see cref="FinalizeDisconnect"/>'s teardown of the output path so a recovered
+    /// session can produce bytes again: a completed <see cref="PipeWriter"/> is permanently
+    /// completed, and the exit TCS it faulted would make <see cref="WaitForExit"/> throw for a
+    /// session that is running. No-op when nothing was finalized.
+    /// </summary>
+    private void ReopenOutputPath()
+    {
+        lock (_writeLock)
+        {
+            if (Interlocked.Exchange(ref _pipeCompleted, 0) == 1)
+            {
+                _outputPipe.Reader.Complete();
+                _outputPipe = NewOutputPipe();
+                _readerStream = _outputPipe.Reader.AsStream();
+            }
+        }
+
+        // Faulted only — a TCS carrying a real exit CODE must keep it.
+        if (_exitTcs is { Task.IsFaulted: true } stale)
+        {
+            // Observe the IOException FinalizeDisconnect set, or it surfaces later as an
+            // unobserved task exception on the finalizer thread.
+            _ = stale.Task.Exception;
+            _exitTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
     private void OnManagerReconnectFailed(object? sender, SessionBridgeReconnectFailedEventArgs e)
     {
         if (e.Key != _connectionKey) return;
-        FinalizeDisconnect();
+        // Reconnect EXHAUSTED — the link is down, which says nothing about the process.
+        FinalizeDisconnect(unverifiedReason: "Connection lost and reconnect gave up");
     }
 
-    private void FinalizeDisconnect()
+    /// <summary>
+    /// Ends this transport's participation in the session.
+    /// </summary>
+    /// <param name="unverifiedReason">
+    /// Why the session could not be verified. Every path here is an UNVERIFIED one — the attach
+    /// failed, or reconnect was exhausted — so <see cref="SessionUnverified"/> is raised and
+    /// <see cref="ProcessExited"/> is not. Raising a synthetic <c>ProcessExited(-1)</c> here is
+    /// what turned "we could not check" into "it died", and downstream an exit DELETES the
+    /// session. Only the daemon's own <c>alive:false</c> / <c>session.exited</c> reports an exit.
+    /// </param>
+    private void FinalizeDisconnect(string unverifiedReason)
     {
         _manager.BridgeReconnected -= OnManagerReconnected;
         _manager.BridgeReconnectFailed -= OnManagerReconnectFailed;
@@ -328,7 +666,8 @@ public sealed class WorkspacePtyTransport : IPtyTransport
         _exitTcs?.TrySetException(
             new IOException("Session connection lost and reconnect failed"));
         CompletePipeWriter();
-        RaiseProcessExitedOnce(-1);
+
+        SessionUnverified?.Invoke(this, new TransportDisconnectedEventArgs(unverifiedReason));
     }
 
     private void CompletePipeWriter()
@@ -388,18 +727,35 @@ public sealed class WorkspacePtyTransport : IPtyTransport
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
+        // BEFORE the unsubscribes below: a close deferred by Kill() is only ever replayed from
+        // ReattachSessionAsync, and PtySession.Dispose calls Kill() then Dispose() immediately —
+        // so unsubscribing BridgeReconnected here discarded the deferral, the daemon's PTY
+        // session survived the reconnect with no owner, and it came back as a stale attachment
+        // the user could neither see nor stop. The owed close outlives this transport.
+        HandOffPendingClose();
+
         _manager.BridgeReconnected -= OnManagerReconnected;
         _manager.BridgeReconnectFailed -= OnManagerReconnectFailed;
 
-        if (_connection is not null)
+        if (_connection is { } connection)
         {
-            _connection.NotificationReceived -= OnNotification;
-            _connection.Disconnected -= OnDisconnected;
+            connection.NotificationReceived -= OnNotification;
+            connection.Disconnected -= OnDisconnected;
 
-            // Detach so the remote session persists beyond this transport's lifetime
+            // Detach so the remote session persists beyond this transport's lifetime. Best
+            // effort: the guards return a faulted task when disconnected, and FireAndForget
+            // observes it — Dispose used to throw here and never reach the cleanup below,
+            // leaving the exit TCS pending and the owning PtySession marked running forever.
             if (_sessionId is not null)
             {
-                _ = _connection.SendNotificationAsync("session.detach", new { sessionId = _sessionId });
+                try
+                {
+                    FireAndForget(connection.SendNotificationAsync("session.detach", new { sessionId = _sessionId }));
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Log($"[WorkspacePtyTransport] session.detach for {_sessionId} not sent: {ex.Message}");
+                }
             }
         }
 
@@ -407,6 +763,85 @@ public sealed class WorkspacePtyTransport : IPtyTransport
         CompletePipeWriter();
         _outputPipe.Reader.Complete();
         _writeStream?.Dispose();
+    }
+}
+
+/// <summary>
+/// A <c>session.close</c> the user asked for while no bridge could carry it, kept alive past the
+/// closing transport's own lifetime so the next bridge for that connection key still delivers it.
+///
+/// <para>The transport defers the close (<c>_killPending</c>) and replays it from its reattach
+/// path — but <c>PtySession.Dispose</c> calls <c>Kill()</c> and then <c>Dispose()</c>, and Dispose
+/// unsubscribes the very <c>BridgeReconnected</c> that replay hangs off. The deferral was
+/// therefore defeated by the NORMAL ordering: the daemon kept a PTY session with no owner, which
+/// returns as an attachment the user can neither see nor stop.</para>
+///
+/// <para>Self-cancelling: it unsubscribes on the first matching reconnect (having sent the close)
+/// or on reconnect exhaustion, so nothing accumulates on the long-lived manager.</para>
+/// </summary>
+internal sealed class DeferredSessionClose
+{
+    private readonly ISessionBridgeManager _manager;
+    private readonly string? _connectionKey;
+    private readonly string _sessionId;
+    private int _settled;
+
+    private DeferredSessionClose(ISessionBridgeManager manager, string? connectionKey, string sessionId)
+    {
+        _manager = manager;
+        _connectionKey = connectionKey;
+        _sessionId = sessionId;
+    }
+
+    /// <summary>Arms a one-shot deferred close for <paramref name="sessionId"/>.</summary>
+    internal static void Owe(ISessionBridgeManager manager, string? connectionKey, string sessionId)
+    {
+        var owed = new DeferredSessionClose(manager, connectionKey, sessionId);
+        manager.BridgeReconnected += owed.OnReconnected;
+        manager.BridgeReconnectFailed += owed.OnReconnectFailed;
+        DiagnosticLog.Log(
+            $"[DeferredSessionClose] session.close for {sessionId} owed until {connectionKey ?? "?"} reconnects");
+    }
+
+    private void Disarm()
+    {
+        _manager.BridgeReconnected -= OnReconnected;
+        _manager.BridgeReconnectFailed -= OnReconnectFailed;
+    }
+
+    private void OnReconnected(object? sender, SessionBridgeReconnectedEventArgs e)
+    {
+        if (_connectionKey is not null && e.Key != _connectionKey) return;
+        if (Interlocked.Exchange(ref _settled, 1) == 1) return;
+        Disarm();
+
+        try
+        {
+            var send = e.NewBridge.SendRequestAsync("session.close", new { sessionId = _sessionId });
+            if (!send.IsCompleted)
+                send.ContinueWith(static t => { _ = t.Exception; },
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            else
+                _ = send.Exception;
+
+            DiagnosticLog.Log(
+                $"[DeferredSessionClose] session.close for {_sessionId} delivered on reconnect");
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log(
+                $"[DeferredSessionClose] session.close for {_sessionId} failed: {ex.Message}");
+        }
+    }
+
+    private void OnReconnectFailed(object? sender, SessionBridgeReconnectFailedEventArgs e)
+    {
+        if (_connectionKey is not null && e.Key != _connectionKey) return;
+        if (Interlocked.Exchange(ref _settled, 1) == 1) return;
+        Disarm();
+        DiagnosticLog.Log(
+            $"[DeferredSessionClose] giving up the owed session.close for {_sessionId}: " +
+            "reconnect was exhausted");
     }
 }
 

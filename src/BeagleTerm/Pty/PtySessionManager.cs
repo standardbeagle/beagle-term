@@ -26,6 +26,13 @@ public sealed class PtySessionManager : IDisposable
     public event EventHandler<PtyExitEventArgs>? SessionExited;
 
     /// <summary>
+    /// Event fired when a session could not be VERIFIED (refused re-attach, exhausted reconnect).
+    /// Unlike <see cref="SessionExited"/> this does NOT remove or dispose the session: "could not
+    /// verify" is not "dead", and the process may still be running on the daemon.
+    /// </summary>
+    public event EventHandler<PtyUnverifiedEventArgs>? SessionUnverified;
+
+    /// <summary>
     /// Event fired when a session is detached
     /// </summary>
     public event EventHandler<PtySessionDetachedEventArgs>? SessionDetached;
@@ -96,6 +103,7 @@ public sealed class PtySessionManager : IDisposable
         session.RichOutputReceived += OnSessionRichOutputReceived;
         session.ModeChanged += OnSessionModeChanged;
         session.Exited += OnSessionExited;
+        session.Unverified += OnSessionUnverified;
 
         try
         {
@@ -339,6 +347,7 @@ public sealed class PtySessionManager : IDisposable
         session.RichOutputReceived += OnSessionRichOutputReceived;
         session.ModeChanged += OnSessionModeChanged;
         session.Exited += OnSessionExited;
+        session.Unverified += OnSessionUnverified;
 
         try
         {
@@ -450,6 +459,34 @@ public sealed class PtySessionManager : IDisposable
         }
     }
 
+    /// <summary>
+    /// Forwards "could not verify" WITHOUT reaping. Deliberately the opposite half of
+    /// <see cref="OnSessionExited"/>, which removes and disposes: the session stays in
+    /// <c>_sessions</c> so a later reattach can still find it, and the GUI shows it as an
+    /// interruption rather than deleting the tile.
+    /// </summary>
+    private void OnSessionUnverified(object? sender, PtyUnverifiedEventArgs e)
+    {
+        if (BeagleTrace.IsEnabled(BeagleTrace.Category.Pty))
+        {
+            BeagleTrace.Emit(BeagleTrace.Category.Pty, "pty_unverified", new
+            {
+                sessionId = e.SessionId,
+                reason = e.Reason,
+            });
+        }
+
+        try
+        {
+            SessionUnverified?.Invoke(this, e);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(
+                $"Exception in SessionUnverified handler for session {e.SessionId}: {ex.Message}");
+        }
+    }
+
     private void UnsubscribeAndDispose(PtySession session)
     {
         UnsubscribeEvents(session);
@@ -486,6 +523,7 @@ public sealed class PtySessionManager : IDisposable
         session.RichOutputReceived -= OnSessionRichOutputReceived;
         session.ModeChanged -= OnSessionModeChanged;
         session.Exited -= OnSessionExited;
+        session.Unverified -= OnSessionUnverified;
 
         // Unsubscribe socket events
         if (session.Socket != null)

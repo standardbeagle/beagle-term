@@ -360,7 +360,8 @@ public sealed class FileTreeWatchTests : IDisposable
 
         var locked = Directory.CreateDirectory(Path.Combine(_root, "locked")).FullName;
         File.WriteAllText(Path.Combine(locked, "secret.txt"), "x");
-        File.SetUnixFileMode(locked, UnixFileMode.None); // no r/w/x for anyone
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(locked, UnixFileMode.None); // no r/w/x for anyone
 
         try
         {
@@ -374,7 +375,8 @@ public sealed class FileTreeWatchTests : IDisposable
         finally
         {
             // Restore perms so cleanup can delete it.
-            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
 

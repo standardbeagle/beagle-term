@@ -500,6 +500,33 @@ public class SessionBridgeTests
     }
 
     /// <summary>
+    /// Dispose is reachable from inside the read loop's own finally: Disconnected → connection →
+    /// manager → connection.Dispose → TeardownBridge → bridge.Dispose. Waiting on the read task
+    /// from within it could only expire, burning the full 2s on every EOF-driven disconnect.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_FromInsideTheDisconnectedHandler_DoesNotWaitOnItself()
+    {
+        Func<CancellationToken, Task<string?>> readLine = _ => Task.FromResult<string?>(null); // immediate EOF
+        Func<string, CancellationToken, Task> writeLine = (_, _) => Task.CompletedTask;
+        var bridge = new SessionBridge(readLine, writeLine, "self-dispose");
+
+        var disposeElapsed = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.Disconnected += (_, _) =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bridge.Dispose();
+            disposeElapsed.TrySetResult(sw.Elapsed);
+        };
+
+        bridge.StartReading();
+        var elapsed = await disposeElapsed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(elapsed < TimeSpan.FromMilliseconds(1000),
+            $"Dispose from the Disconnected handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read loop");
+    }
+
+    /// <summary>
     /// Verifies that when a bridge exits immediately (EOF), any pending request
     /// fails with IOException rather than hanging. This is critical for the retry
     /// path: if SendRequestAsync hangs, the connection attempt deadlocks.

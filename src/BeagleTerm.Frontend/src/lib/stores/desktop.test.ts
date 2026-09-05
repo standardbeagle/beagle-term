@@ -12,6 +12,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn(() => () => {}),
   getConnectionStatus: vi.fn(() => 'connected')
 }));
@@ -28,6 +29,9 @@ const mockGetSessionManager = vi.fn();
 const mockCreateSessionManager = vi.fn((..._args: any[]) => Promise.resolve({ sessionManagerId: 'sm-local-default' }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
+    // Scoped connect-progress text (see session-manager.svelte.ts): the desktop facade reads it
+    // per session rather than as one global string, so the mock must answer per session too.
+    connectingMessageFor: () => null,
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     reconnect: vi.fn(),
@@ -66,6 +70,7 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 }
 
 import { desktopStore } from './desktop.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 /** Return the foreground process of the first desktop, or null. */
@@ -479,6 +484,101 @@ describe('desktop:restored focus selection', () => {
     return { id, name: id, sortOrder: 0, isActive, processes };
   }
 
+  /**
+   * Reattaches through the real request path and answers it.
+   *
+   * `desktop:reattached` is deliberately NOT consumed as a broadcast: every window on the shared
+   * instance receives it, and rendering it in each of them ran the reattach bootstrap once per
+   * window. Only the window whose correlation id it carries renders it, so a test that emits the
+   * reply out of the blue is testing nothing.
+   */
+  async function reattach(id: string, desktops: Array<Record<string, unknown>>) {
+    desktopStore.reattachDesktop(id);
+    const req = mockSend.mock.calls
+      .filter(([type]) => type === 'desktop:reattach')
+      .map(([, payload]) => payload as { correlationId?: string })
+      .at(-1);
+    expect(req?.correlationId).toBeTruthy();
+    emit('desktop:reattached', { id, correlationId: req!.correlationId, desktops });
+    // The reply settles the request's promise; the render runs in its continuation.
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  it('renders a desktop:reattached reply as a new tab without disturbing the others', async () => {
+    emit('desktop:restored', {
+      desktops: [
+        rd('d1', true, 1),
+        { ...rd('d2', false, 1), detachedAt: '2026-09-02T00:00:00Z' },
+        { ...rd('d3', false, 0), detachedAt: '2026-09-02T00:00:00Z' }
+      ]
+    });
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1']);
+    expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['d2', 'd3']);
+
+    // The reply names ONE desktop in the restored shape; nothing consumes desktop:layout.
+    mockCreateSessionManager.mockClear();
+    await reattach('d2', [rd('d2', true, 1)]);
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1', 'd2']);
+    expect(desktopStore.activeDesktopId).toBe('d2');
+    // Only d2 leaves the Detached list; d3 is untouched.
+    expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['d3']);
+    // The reattached desktop's process reconnects under its own stable id, like a reload.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, 'd2-p0');
+    // Tabs already open are left alone — no second bootstrap for d1's process.
+    expect(mockCreateSessionManager).not.toHaveBeenCalledWith('local', null, undefined, 'd1-p0');
+  });
+
+  it('puts a reattached desktop back at its sortOrder, where a reload would render it', async () => {
+    emit('desktop:restored', {
+      desktops: [
+        { ...rd('d1', true, 1), sortOrder: 0 },
+        { ...rd('d2', false, 1), sortOrder: 1, detachedAt: '2026-09-02T00:00:00Z' },
+        { ...rd('d3', false, 1), sortOrder: 2 }
+      ]
+    });
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1', 'd3']);
+
+    await reattach('d2', [{ ...rd('d2', true, 1), sortOrder: 1 }]);
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1', 'd2', 'd3']);
+    expect(desktopStore.activeDesktopId).toBe('d2');
+  });
+
+  it('places a reattached desktop before tabs created locally this session', async () => {
+    emit('desktop:restored', {
+      desktops: [
+        { ...rd('d1', true, 1), sortOrder: 0 },
+        { ...rd('d2', false, 1), sortOrder: 1, detachedAt: '2026-09-02T00:00:00Z' }
+      ]
+    });
+    // A locally created desktop has no sortOrder yet; the backend numbers it after everything.
+    const created = desktopStore.createDesktop('New');
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1', created]);
+
+    await reattach('d2', [{ ...rd('d2', true, 1), sortOrder: 1 }]);
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1', 'd2', created]);
+  });
+
+  it('does not activate a reattached id that rendered nothing', async () => {
+    emit('desktop:restored', {
+      desktops: [
+        rd('d1', true, 1),
+        { ...rd('d2', false, 1), detachedAt: '2026-09-02T00:00:00Z' }
+      ]
+    });
+
+    // The backend still reports it detached: nothing becomes a tab, so nothing is activated —
+    // otherwise the window lands on a desktop that is not visible.
+    await reattach('d2', [{ ...rd('d2', true, 1), detachedAt: '2026-09-02T00:00:00Z' }]);
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1']);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+    expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['d2']);
+  });
+
   it('keeps the persisted active desktop when it has processes', () => {
     emit('desktop:restored', {
       desktops: [rd('d1', false, 1), rd('d2', true, 1)]
@@ -511,7 +611,7 @@ describe('workspace:error handler', () => {
     desktopStore.cleanup();
     desktopStore.initialize();
     seedDesktop();
-    vi.stubGlobal('alert', vi.fn());
+    notificationStore.dismissAll();
   });
 
   it('removes a matching pending remote process from the desktop', () => {
@@ -554,15 +654,70 @@ describe('workspace:error handler', () => {
     expect(desktopStore.desktops[0].processes).toHaveLength(1);
   });
 
-  it('shows an alert containing the error text from the payload', () => {
+  /**
+   * A toast, never `alert()`: the handler runs inside the bus's synchronous fan-out, and a modal
+   * alert stalls every later frame — PTY echo included — until someone dismisses it.
+   */
+  it('raises a toast containing the error text from the payload', () => {
     const desktopId = desktopStore.desktops[0].id;
     setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
     desktopStore.createPowerShellProcess(desktopId, 'sm-wsl');
 
     emit('workspace:error', { host: 'wsl://Ubuntu', error: 'SSH key rejected' });
 
-    expect(globalThis.alert).toHaveBeenCalledWith(
-      'Workspace connection failed: SSH key rejected'
-    );
+    const toast = notificationStore.notifications.find((n) => n.title === 'Workspace connection failed');
+    expect(toast).toBeDefined();
+    expect(toast!.message).toContain('SSH key rejected');
+    expect(toast!.severity).toBe('error');
+  });
+});
+
+describe('session:error handler', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+    notificationStore.dismissAll();
+  });
+
+  it('removes the one pending local tab when the error names none', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
+    expect(desktopStore.desktops[0].processes).toHaveLength(1);
+
+    emit('session:error', { error: 'runspace failed' });
+
+    expect(desktopStore.desktops[0].processes).toHaveLength(0);
+    const toast = notificationStore.notifications.find((n) => n.title === 'Session failed to start');
+    expect(toast?.message).toBe('runspace failed');
+  });
+
+  /**
+   * Deleting the user's tab is not something to do on a guess. With two local tabs mid-connect
+   * the first-match scan was wrong as often as it was right, so an ambiguous error removes
+   * nothing — same rule as workspace:error.
+   */
+  it('refuses to guess between two pending local tabs', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
+    expect(desktopStore.desktops[0].processes).toHaveLength(2);
+
+    emit('session:error', { error: 'runspace failed' });
+
+    expect(desktopStore.desktops[0].processes).toHaveLength(2);
+  });
+
+  it('removes exactly the named tab when a processId is given', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local-x');
+    const [first, second] = desktopStore.desktops[0].processes;
+
+    emit('session:error', { error: 'runspace failed', processId: second.id });
+
+    expect(desktopStore.desktops[0].processes.map((p) => p.id)).toEqual([first.id]);
   });
 });

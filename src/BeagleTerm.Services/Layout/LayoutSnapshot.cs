@@ -80,11 +80,3 @@ public sealed record ProcessSnapshot(
     string State,
     bool IsForeground,
     int SortOrder);
-
-/// <summary>
-/// Inbound process description for bulk <see cref="LayoutService.ReplaceLayout"/>.
-/// </summary>
-public sealed record DesktopInput(
-    string Id,
-    string Name,
-    IReadOnlyList<BeagleTerm.Store.DesktopProcess> Processes);

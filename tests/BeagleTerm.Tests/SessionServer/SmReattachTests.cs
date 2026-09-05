@@ -3,6 +3,8 @@ using System.IO.Pipes;
 using System.Reflection;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using Porta.Pty;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -200,6 +202,270 @@ public class SmReattachTests
         {
             await server.DisposeAsync();
         }
+    }
+
+    /// <summary>
+    /// "A detached-but-running one is never swept." Disposing a session manager kills every
+    /// process under it, so the abandonment sweep must leave an aged, detached SM alone for as
+    /// long as it owns a live process (a <c>/claude</c> pipe, an htop in a closed tab) — and reap
+    /// it once that process has exited. Before this the 10-minute TTL silently killed them.
+    /// </summary>
+    [Fact]
+    public async Task Sweep_KeepsAnAgedSm_WhileItStillOwnsARunningProcess()
+    {
+        var server = new BeagleTerm.SessionServer.SessionServer();
+        try
+        {
+            var (bridge, cts, handler) = await ConnectAsync(server);
+            var resp = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local" });
+            Assert.False(resp.IsError, $"sm.connect failed: {resp.Error?.Message}");
+            var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sm = sessionManagers[smId];
+            Assert.False(sm.HasLiveProcesses);
+
+            // Hang a still-running process off the SM (a real spawn needs a PTY, which the
+            // Windows gate cannot provide; the sweep only looks at the model state).
+            var processes = GetField<ConcurrentDictionary<string, ManagedProcess>>(sm, "_processes");
+            var pty = new IdlePty();
+            var model = new ProcessModel
+            {
+                Id = "p-live",
+                SessionManagerId = smId,
+                Kind = ProcessKind.Pty,
+                Command = "x",
+                Name = "x",
+                StartedAt = DateTime.UtcNow
+            };
+            processes["p-live"] = new ManagedProcess(model, pty, onExited: null);
+            Assert.True(sm.HasLiveProcesses);
+
+            SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+            server.SweepAbandonedSessionManagers();
+
+            Assert.True(sessionManagers.ContainsKey(smId),
+                "an aged SM that still owns a running process must not be swept");
+            Assert.False(pty.Disposed, "the running process must not have been killed");
+
+            // Once the process has exited there is nothing left to protect: the same sweep reaps.
+            model.State = ProcessModelState.Exited;
+            model.ExitedAt = DateTime.UtcNow;
+            Assert.False(sm.HasLiveProcesses);
+            server.SweepAbandonedSessionManagers();
+
+            Assert.False(sessionManagers.ContainsKey(smId), "with nothing live the aged SM is swept");
+            Assert.True(pty.Disposed);
+
+            bridge.Dispose();
+            await cts.CancelAsync();
+            try { await handler.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The "kept abandoned" line is logged ONCE per manager, not on every two-minute tick. A
+    /// detached manager with a live <c>/claude</c> pipe can stay kept for days, and the same
+    /// line hundreds of times per manager buried everything else in the daemon log.
+    /// </summary>
+    [Fact]
+    public async Task Sweep_LogsAKeptAbandonedSmOnce_NotOnEveryTick()
+    {
+        var server = new BeagleTerm.SessionServer.SessionServer();
+        try
+        {
+            var (bridge, cts, handler) = await ConnectAsync(server);
+            var resp = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local" });
+            Assert.False(resp.IsError, resp.Error?.Message);
+            var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sm = sessionManagers[smId];
+            var processes = GetField<ConcurrentDictionary<string, ManagedProcess>>(sm, "_processes");
+            var pty = new IdlePty();
+            var model = new ProcessModel
+            {
+                Id = "p-live-once",
+                SessionManagerId = smId,
+                Kind = ProcessKind.Pty,
+                Command = "x",
+                Name = "x",
+                StartedAt = DateTime.UtcNow
+            };
+            processes["p-live-once"] = new ManagedProcess(model, pty, onExited: null);
+            SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+
+            var before = server.KeptAbandonedLogEmissions;
+            server.SweepAbandonedSessionManagers();
+            server.SweepAbandonedSessionManagers();
+            server.SweepAbandonedSessionManagers();
+
+            Assert.True(sessionManagers.ContainsKey(smId), "still kept: it owns a running process");
+            Assert.True(server.WasKeptAbandonedLogged(smId));
+            Assert.Equal(1, server.KeptAbandonedLogEmissions - before);
+
+            // Once it is swept the id leaves the set, so the set is bounded by live managers.
+            model.State = ProcessModelState.Exited;
+            model.ExitedAt = DateTime.UtcNow;
+            server.SweepAbandonedSessionManagers();
+            Assert.False(sessionManagers.ContainsKey(smId));
+            Assert.False(server.WasKeptAbandonedLogged(smId));
+
+            bridge.Dispose();
+            await cts.CancelAsync();
+            try { await handler.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A LATE disconnect cleanup from the old client must not detach — or dispose — a session
+    /// manager a NEWER client has already reattached.
+    ///
+    /// <para>
+    /// The documented VPN case: bridge client A owns SM <c>S</c>. The VPN blips, the GUI's
+    /// replacement bridge is client B and <c>sm.connect</c>s the same sessionKey, so
+    /// <c>Reattach(B)</c> clears <c>DisconnectedAt</c>. Only THEN does the host's sshd fault A's
+    /// socket and run A's cleanup — which was the one step in the whole disconnect sequence that
+    /// was not id-checked. It stamped <c>DisconnectedAt</c> on a live, attached manager (swept
+    /// ~10 minutes later by <c>SweepAbandonedSessionManagers</c>, disposing the runspace out from
+    /// under a connected GUI) or, for a manager with no live work, disposed it outright. The
+    /// user's next <c>sm.exec</c> then landed in a brand-new empty manager with the wrong cwd, no
+    /// env and no history.
+    /// </para>
+    /// <para>
+    /// Fails before the fix: <c>DisconnectedAt</c> is stamped and the aged sweep removes the
+    /// manager B is using.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task ALateCleanupFromTheOldClientDoesNotDetachTheManagerANewerClientReattached()
+    {
+        var server = new BeagleTerm.SessionServer.SessionServer();
+        try
+        {
+            const string sessionKey = "desktop-vpn-blip";
+
+            var (bridgeA, ctsA, handlerA) = await ConnectAsync(server);
+            var first = await bridgeA.SendRequestAsync("sm.connect",
+                new { connectionKind = "local", sessionKey });
+            Assert.False(first.IsError, first.Error?.Message);
+            var smId = first.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+            // B reattaches the SAME key while A's socket is still nominally open — the exact
+            // window sshd leaves open after a VPN drop.
+            var (bridgeB, ctsB, handlerB) = await ConnectAsync(server);
+            var second = await bridgeB.SendRequestAsync("sm.connect",
+                new { connectionKind = "local", sessionKey });
+            Assert.False(second.IsError, second.Error?.Message);
+            Assert.True(second.Result!.Value.GetProperty("reattached").GetBoolean());
+            Assert.Equal(smId, second.Result!.Value.GetProperty("sessionManagerId").GetString());
+
+            // NOW A's cleanup finally runs.
+            bridgeA.Dispose();
+            await ctsA.CancelAsync();
+            try { await handlerA.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+
+            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(
+                server, "_sessionManagers");
+            Assert.True(sessionManagers.ContainsKey(smId),
+                "the old client's late cleanup disposed a manager the new client is using");
+            var sm = sessionManagers[smId];
+            Assert.Null(sm.DisconnectedAt);
+            Assert.Equal(SessionManagerState.Connected, sm.State);
+
+            // And the sweep, which is what turns the stamp into a disposal ten minutes later,
+            // finds nothing to reap.
+            server.SweepAbandonedSessionManagers();
+            Assert.True(sessionManagers.ContainsKey(smId),
+                "the abandonment sweep reaped a live, attached session manager");
+
+            bridgeB.Dispose();
+            await ctsB.CancelAsync();
+            try { await handlerB.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Two clients racing <c>sm.connect</c> on ONE sessionKey get ONE session manager.
+    ///
+    /// <para>
+    /// The index lookup and the <c>_reattachIndex[indexKey] = sessionId</c> publish are separated
+    /// by the slowest operation in the process — building the runspace, ~2s warm and ~6.5s cold.
+    /// Both callers missed the index, both built a manager, and last-writer-wins left the loser in
+    /// <c>_sessionManagers</c> holding a runspace behind a stale IndexKey that no sweep would ever
+    /// match — while the two windows held DIFFERENT sessionManagerIds for one desktop, with
+    /// divergent cwd, env and history. The same-CLIENT case was already safe (an id-less
+    /// sm.connect keys to <c>sm:&lt;default&gt;</c>); the race needs two clients.
+    /// </para>
+    /// <para>
+    /// Fails before the fix: the two ids differ and two managers exist.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task TwoClientsRacingOneSessionKeyShareOneSessionManager()
+    {
+        var server = new BeagleTerm.SessionServer.SessionServer();
+        try
+        {
+            const string sessionKey = "desktop-raced";
+
+            var (bridgeA, ctsA, handlerA) = await ConnectAsync(server);
+            var (bridgeB, ctsB, handlerB) = await ConnectAsync(server);
+
+            var aTask = bridgeA.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
+            var bTask = bridgeB.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
+            var results = await Task.WhenAll(aTask, bTask);
+            var a = results[0];
+            var b = results[1];
+
+            Assert.False(a.IsError, a.Error?.Message);
+            Assert.False(b.IsError, b.Error?.Message);
+
+            var idA = a.Result!.Value.GetProperty("sessionManagerId").GetString();
+            var idB = b.Result!.Value.GetProperty("sessionManagerId").GetString();
+            Assert.Equal(idA, idB);
+
+            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(
+                server, "_sessionManagers");
+            Assert.Single(sessionManagers);
+
+            bridgeA.Dispose(); bridgeB.Dispose();
+            await ctsA.CancelAsync(); await ctsB.CancelAsync();
+            try { await handlerA.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+            try { await handlerB.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
+    private sealed class IdlePty : IPtyConnection
+    {
+        public bool Disposed { get; private set; }
+        public Stream ReaderStream { get; } = new MemoryStream();
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 4242;
+        public int ExitCode => 0;
+#pragma warning disable CS0067 // Never raised: this process is meant to stay running.
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => true;
+        public void Kill() { }
+        public void Resize(int cols, int rows) { }
+        public void Dispose() => Disposed = true;
     }
 
     private static T GetField<T>(object target, string name)

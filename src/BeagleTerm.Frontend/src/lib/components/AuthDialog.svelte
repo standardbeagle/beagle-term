@@ -26,8 +26,11 @@
 
   onMount(() => {
     inputRef?.focus();
-    // Auto-cancel after 60 seconds
-    const timeout = setTimeout(() => onCancel(requestId), 60000);
+    // Auto-cancel on the BACKEND's budget, not a shorter one of our own. The prompter allows a
+    // human 180s (CredentialPrompter.DefaultPromptTimeoutMs); cancelling at 60 took the question
+    // off the screen while the connect was still waiting for an answer, so a user who was reading
+    // the fingerprint lost the connect to a dialog that had already given up on them.
+    const timeout = setTimeout(() => onCancel(requestId), 180_000);
     return () => clearTimeout(timeout);
   });
 </script>

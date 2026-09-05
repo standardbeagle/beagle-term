@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
@@ -11,14 +12,24 @@ internal sealed class ConnectionHandler : IMessageHandler
     private readonly SessionContextManager _sessionContextManager;
     private readonly PtySessionManager _ptySessionManager;
 
+    /// <summary>
+    /// Shared with <see cref="PtyEventCoordinator"/> and <see cref="WorkspaceMessageHandler"/>:
+    /// every producer of <c>pty:created</c> must register the id here, or the coordinator defers
+    /// the session's exit for 10 s and then reports a bogus "exited before session was fully
+    /// created" plus a late <c>pty:exited</c>. This handler was the one producer that did not.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
+
     public ConnectionHandler(
         MessageSender sender,
         SessionContextManager sessionContextManager,
-        PtySessionManager ptySessionManager)
+        PtySessionManager ptySessionManager,
+        ConcurrentDictionary<string, byte>? ptyCreatedSent = null)
     {
         _sender = sender;
         _sessionContextManager = sessionContextManager;
         _ptySessionManager = ptySessionManager;
+        _ptyCreatedSent = ptyCreatedSent ?? new ConcurrentDictionary<string, byte>();
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -31,6 +42,88 @@ internal sealed class ConnectionHandler : IMessageHandler
         register("workspace:cancel", p => { HandleWorkspaceCancel(p); return Task.CompletedTask; });
         register("connection:listSessions", HandleConnectionListSessions);
         register("connection:attach", HandleConnectionAttachAsync);
+        // pty:reattach lives HERE rather than in PtyMessageHandler because what it drives is
+        // connection lifecycle, not terminal I/O: it re-runs the bridge-level session.attach that
+        // a link loss interrupted. Everything in PtyMessageHandler talks to a session that is
+        // already reachable; this one is the way back when it is not.
+        register("pty:reattach", HandlePtyReattachAsync);
+    }
+
+    /// <summary>
+    /// How long a Retry may spend getting a bridge and completing <c>session.attach</c> before it
+    /// is reported as failed. Bounded on purpose: <c>GetOrCreateBridgeAsync</c> will sit through a
+    /// full connect (SSH 120 s / WSL 180 s) and the user is staring at a frozen pane meanwhile.
+    /// Generous enough for a warm reconnect, short enough to answer.
+    /// </summary>
+    private static readonly TimeSpan ReattachDeadline = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// User-driven Retry for a pane frozen by <c>pty:unverified</c>.
+    ///
+    /// <para>The frontend could previously only send <c>pty:foreground</c>, which resolves an
+    /// already-live session and cannot make a transport re-run its attach — so Retry on the one
+    /// state it exists for did nothing. This asks the transport itself.</para>
+    ///
+    /// <para>Answers <c>pty:reattached</c> (its own name, not <c>pty:foregrounded</c>, so the
+    /// frontend can tell a recovered session from a foregrounded one) or
+    /// <c>pty:reattach:error</c>. A refusal is NOT an exit: the transport raises
+    /// <c>SessionUnverified</c> again — arriving at the frontend as a fresh <c>pty:unverified</c>
+    /// — and the session record stays exactly where it was.</para>
+    /// </summary>
+    private async Task HandlePtyReattachAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
+
+        if (string.IsNullOrEmpty(sessionId))
+        {
+            _sender.ReplyError("pty:reattach", ids, "pty:reattach requires sessionId");
+            return;
+        }
+
+        var session = _ptySessionManager.GetSession(sessionId);
+        if (session is null)
+        {
+            _sender.ReplyError("pty:reattach", ids, $"PTY session not found: {sessionId}");
+            return;
+        }
+
+        if (!session.SupportsReattach)
+        {
+            // A local PTY owns its child directly; there is no daemon to re-attach to, and
+            // pretending otherwise would answer success for a no-op.
+            _sender.ReplyError("pty:reattach", ids, "This session's transport cannot be re-attached");
+            return;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(ReattachDeadline);
+            var reattached = await session.TryReattachAsync(cts.Token);
+
+            if (!reattached)
+            {
+                DiagnosticLog.Log($"[ConnectionHandler] pty:reattach refused for {sessionId}");
+                _sender.ReplyError("pty:reattach", ids,
+                    "The host would not hand this session back. It may have been taken over, or have exited.");
+                return;
+            }
+
+            DiagnosticLog.Log($"[ConnectionHandler] pty:reattach succeeded for {sessionId}");
+            _sender.ReplyAs("pty:reattached", ids, new Dictionary<string, object?>
+            {
+                ["sessionId"] = session.Id,
+                ["pid"] = session.Pid,
+                ["host"] = session.Host,
+                ["transport"] = session.TransportKind,
+                ["isRunning"] = session.IsRunning
+            });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ConnectionHandler] pty:reattach failed for {sessionId}: {ex.Message}");
+            _sender.ReplyError("pty:reattach", ids, ErrorSanitizer.ForClient(ex));
+        }
     }
 
     private void HandleConnectionReconnect(JsonElement payload)
@@ -38,7 +131,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.SendError("connection:reconnect requires connectionKey");
+            _sender.ReplyError("connection:reconnect", RequestIds.From(payload), "connection:reconnect requires connectionKey");
             return;
         }
 
@@ -54,7 +147,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.SendError("connection:cancelReconnect requires connectionKey");
+            _sender.ReplyError("connection:cancelReconnect", RequestIds.From(payload), "connection:cancelReconnect requires connectionKey");
             return;
         }
 
@@ -66,7 +159,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.SendError("workspace:cancel requires connectionKey");
+            _sender.ReplyError("workspace:cancel", RequestIds.From(payload), "workspace:cancel requires connectionKey");
             return;
         }
 
@@ -83,7 +176,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.SendError("connection:detach requires connectionKey");
+            _sender.ReplyError("connection:detach", RequestIds.From(payload), "connection:detach requires connectionKey");
             return;
         }
 
@@ -99,7 +192,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.SendError("connection:listSessions requires connectionKey");
+            _sender.ReplyError("connection:listSessions", RequestIds.From(payload), "connection:listSessions requires connectionKey");
             return;
         }
 
@@ -126,7 +219,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ConnectionHandler] connection:listSessions failed for {connectionKey}: {ex.Message}");
-            _sender.Send("connection:sessions:error", new { connectionKey, error = ex.Message });
+            _sender.Send("connection:sessions:error", new { connectionKey, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -139,13 +232,13 @@ internal sealed class ConnectionHandler : IMessageHandler
 
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.SendError("connection:attach requires connectionKey");
+            _sender.ReplyError("connection:attach", RequestIds.From(payload), "connection:attach requires connectionKey");
             return;
         }
 
         if (string.IsNullOrEmpty(sessionId))
         {
-            _sender.SendError("connection:attach requires sessionId");
+            _sender.ReplyError("connection:attach", RequestIds.From(payload), "connection:attach requires sessionId");
             return;
         }
 
@@ -203,6 +296,7 @@ internal sealed class ConnectionHandler : IMessageHandler
                 _sessionContextManager.RegisterBridgeSession(session.Id, config);
 
                 DiagnosticLog.Log($"[ConnectionHandler] connection:attach PTY session={session.Id} connection={connectionKey}");
+                _ptyCreatedSent.TryAdd(session.Id, 0);
                 _sender.Send("pty:created", new
                 {
                     sessionId = session.Id,
@@ -221,7 +315,7 @@ internal sealed class ConnectionHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ConnectionHandler] connection:attach failed for {connectionKey}/{sessionId}: {ex.Message}");
-            _sender.Send("connection:attach:error", new { connectionKey, sessionId, error = ex.Message });
+            _sender.Send("connection:attach:error", new { connectionKey, sessionId, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 }

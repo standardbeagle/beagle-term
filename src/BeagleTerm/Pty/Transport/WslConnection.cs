@@ -130,6 +130,9 @@ internal sealed class WslConnection : RemoteConnectionBase
 
     private Process? _bridgeProcess;
 
+    // --attach stderr collected by StartBridgeAsync, surfaced in the verify's timeout message.
+    private TaskCompletionSource<string>? _bridgeStderr;
+
     // Set by ProbeWslAsync; controls how daemon/bridge are launched.
     // true → invoke via `dotnet {dll}` (framework-dependent build, smaller)
     // false → invoke the self-contained apphost directly
@@ -172,7 +175,8 @@ internal sealed class WslConnection : RemoteConnectionBase
     protected override void LogBridge(string message) => DiagnosticLog.Log(message);
 
     protected override Exception BridgeVerifyFailure(string message) =>
-        new ConnectionFailedException(ConnectionFailureReason.BridgeFailed, message);
+        new ConnectionFailedException(ConnectionFailureReason.BridgeFailed,
+            detail: message, stage: "bridge:verify", host: Host);
 
     protected override bool OnDisconnecting(TransportDisconnectedEventArgs e)
     {
@@ -213,21 +217,30 @@ internal sealed class WslConnection : RemoteConnectionBase
             await BootstrapAsync(ct, progress);
             DiagnosticLog.Log("Bootstrap complete, starting bridge");
             progress?.Report(new ConnectionProgress("wsl:bridge", "Opening session bridge..."));
+            await StartBridgeAsync();
 
-            try
+            // The socket may have vanished between probe and --attach (channel closed) — that
+            // justifies a restart. A verify that merely TIMED OUT with the channel open does
+            // not: the first runspace on a cold WSL daemon is slow, and killing it by PID
+            // would destroy every session it holds. VerifyBridgeWithRetryAsync re-probes the
+            // socket on a timeout, restarts only when it is proven gone, and otherwise
+            // re-verifies in place a bounded number of times — this is the initial connect, and
+            // the manager's backoff exists only for a connection that already reached Connected.
+            // A failure that is neither (alive and answering; silent past every retry) throws
+            // BridgeFailed into the catch below, which tears the process down and rethrows.
+            var restartReason = await VerifyBridgeWithRetryAsync(ct, BridgeStderr);
+            if (restartReason is not null)
             {
-                await StartBridgeAsync();
-            }
-            catch (ConnectionFailedException ex) when (ex.Reason == ConnectionFailureReason.BridgeFailed)
-            {
-                // Bridge failed to respond — the socket may have vanished between probe and --attach.
-                // Force a daemon restart and retry once.
-                DiagnosticLog.Log($"Bridge health probe failed (socket may be gone), forcing daemon restart: {ex.Message}");
+                DiagnosticLog.Log($"Bridge health probe failed (socket gone), forcing daemon restart: {restartReason.Message}");
                 CleanupProcess();
                 progress?.Report(new ConnectionProgress("wsl:restart", "Restarting session daemon..."));
                 await ForceStartDaemonAsync(ct);
                 progress?.Report(new ConnectionProgress("wsl:bridge", "Retrying session bridge..."));
                 await StartBridgeAsync();
+                // A just-restarted daemon is the cold case the in-place retry exists for. A second
+                // restart is not offered: if it still cannot be verified, that is reported.
+                if (await VerifyBridgeWithRetryAsync(ct, BridgeStderr) is { } stillFailing)
+                    throw stillFailing;
             }
 
             DiagnosticLog.Log($"Bridge started, state={_state}");
@@ -253,7 +266,7 @@ internal sealed class WslConnection : RemoteConnectionBase
             DiagnosticLog.Log($"ConnectAsync FAILED: {ex}");
             _state = WslConnectionState.Disconnected;
             CleanupProcess();
-            throw WrapWithReason(ex);
+            throw WrapWithReason(ex, Host);
         }
     }
 
@@ -263,11 +276,13 @@ internal sealed class WslConnection : RemoteConnectionBase
     /// type and message since many wsl.exe failures surface as opaque
     /// InvalidOperationException with a human-readable stderr tail.
     /// </summary>
-    internal static ConnectionFailedException WrapWithReason(Exception ex)
+    internal static ConnectionFailedException WrapWithReason(Exception ex, string? host = null)
     {
         var reason = ClassifyWslFailure(ex);
+        // The wsl.exe stderr tail and the invoke command line are DETAIL for the log; the
+        // client's message is composed from the reason (see ConnectionFailedException).
         return new ConnectionFailedException(reason,
-            $"WSL connection failed: {ex.Message}", ex);
+            detail: $"WSL connection failed: {ex.Message}", inner: ex, host: host);
     }
 
     internal static ConnectionFailureReason ClassifyWslFailure(Exception ex)
@@ -301,7 +316,10 @@ internal sealed class WslConnection : RemoteConnectionBase
         string? VersionSc,
         string? VersionFd,
         bool SocketRunning,
-        bool BinaryExists);
+        bool BinaryExists,
+        // A daemon process the probe found alive WITHOUT a socket. Not attachable, not dead, and
+        // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
+        bool DaemonProcessAlive = false);
 
     /// <summary>
     /// Bootstraps the workspace server:
@@ -352,8 +370,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         // One judge for both transports — see ServerDeployment.Evaluate.
         var remoteHash = useFd ? probe.VersionFd : probe.VersionSc;
         var decision = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, remoteHash, probe.SocketRunning);
-        var needsDeploy = decision.NeedsDeploy;
+            embeddedDir, localHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
         DiagnosticLog.Log($"WSL deploy decision — needsDeploy={decision.NeedsDeploy} " +
             $"needsDaemonStart={decision.NeedsDaemonStart} " +
             $"local={localHash?[..Math.Min(8, localHash.Length)]} " +
@@ -369,8 +386,6 @@ internal sealed class WslConnection : RemoteConnectionBase
                 "Run scripts/build.sh && scripts/deploy.sh first.");
         }
 
-        var needsDaemonStart = decision.NeedsDaemonStart;
-
         if (decision.IsNoOp)
         {
             DiagnosticLog.Log("WSL probe: no deploy needed, daemon running");
@@ -379,26 +394,30 @@ internal sealed class WslConnection : RemoteConnectionBase
 
         // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
         // session and agent chat it holds, so the user decides — not the version comparison.
-        if (decision.ReplacesRunningServer)
-        {
-            var approved = await ReplacementConfirmer
-                .ConfirmReplaceAsync(
-                    ConnectionKey,
-                    new Utilities.ServerReplacementContext(localHash, remoteHash),
-                    ct)
-                .ConfigureAwait(false);
-
-            if (!approved)
+        // Shared with SSH via RemoteConnectionBase.ConfirmDeploymentAsync. The approval is
+        // re-checked against a fresh probe before it is spent: it was given about a snapshot taken
+        // before a wait on a PERSON, and the distro does not hold still for that.
+        var approved = await ConfirmAndRevalidateDeploymentAsync(
+            decision, embeddedDir, localHash, remoteHash,
+            async c =>
             {
-                // Declining is not a failed connect. The daemon is up and its sessions are
-                // intact, so attach to what is already there and carry on against the older
-                // build — which is precisely what the user chose by keeping it.
-                DiagnosticLog.Log("WSL deploy declined by user — attaching to the running daemon");
-                progress?.Report(new ConnectionProgress("wsl:deploy",
-                    "Keeping the running session server"));
-                return;
-            }
+                var again = await ProbeWslAsync(c).ConfigureAwait(false);
+                return new RemoteServerState(
+                    useFd ? again.VersionFd : again.VersionSc,
+                    again.SocketRunning,
+                    again.DaemonProcessAlive);
+            },
+            ct).ConfigureAwait(false);
+
+        if (approved is not { } finalDecision)
+        {
+            progress?.Report(new ConnectionProgress("wsl:deploy",
+                "Keeping the running session server"));
+            return;
         }
+
+        var needsDeploy = finalDecision.NeedsDeploy;
+        var needsDaemonStart = finalDecision.NeedsDaemonStart;
 
         // Find or create tar for deployment
         string? tarPath = null;
@@ -416,6 +435,26 @@ internal sealed class WslConnection : RemoteConnectionBase
         progress?.Report(new ConnectionProgress("wsl:deploy",
             needsDeploy ? "Deploying session server..." : "Starting session daemon..."));
 
+        // Everything from here — kill, extract, start — mutates state that a second GUI process on
+        // this machine (the dev backend beside the installed app, or another checkout) can be
+        // mutating at the same moment against the SAME distro. Nothing arbitrated that: one could
+        // rm -rf ~/.beagle-term while the other was extracting into it, and each one's watchdog
+        // then replaced the other's daemon. The lock is distro-side because the two processes
+        // share nothing else.
+        if (!await AcquireDeployLockAsync(ct).ConfigureAwait(false))
+        {
+            try
+            {
+                await HandleDeployLockContentionAsync(
+                    embeddedDir, localHash, targetRid, useFd, progress, ct).ConfigureAwait(false);
+                return;
+            }
+            finally
+            {
+                DeleteRuntimeTar(tarPath, targetRid, useFd);
+            }
+        }
+
         try
         {
             await DeployAndStartDaemonAsync(needsDeploy, needsDaemonStart, tarPath, localHash,
@@ -423,13 +462,80 @@ internal sealed class WslConnection : RemoteConnectionBase
         }
         finally
         {
-            // Clean up temp tar if we created one at runtime (dev mode fallback)
-            if (tarPath is not null &&
-                Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd) is null)
-            {
-                try { File.Delete(tarPath); } catch { /* best effort */ }
-            }
+            await ReleaseDeployLockAsync().ConfigureAwait(false);
+            DeleteRuntimeTar(tarPath, targetRid, useFd);
         }
+    }
+
+    /// <summary>Removes a tar this connect created at runtime (dev-mode fallback), never a shipped one.</summary>
+    private static void DeleteRuntimeTar(string? tarPath, string targetRid, bool useFd)
+    {
+        if (tarPath is null) return;
+        if (Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd) is not null) return;
+        try { File.Delete(tarPath); } catch { /* best effort */ }
+    }
+
+    /// <summary>
+    /// Takes the distro-side deploy lock. False means another deployer holds it and the bounded
+    /// wait ran out; a transport failure is also false, because proceeding as though a lock were
+    /// held when it might not be is exactly the corruption the lock exists to prevent.
+    /// </summary>
+    private async Task<bool> AcquireDeployLockAsync(CancellationToken ct)
+    {
+        try
+        {
+            var output = await RunWslAsync(AcquireDeployLockScript, ct,
+                (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
+            return ParseDeployLockAcquired(output);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Log($"Could not take the deploy lock in {Host}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Best effort: a lock left behind ages out after <see cref="DeployLockStaleSeconds"/>.</summary>
+    private async Task ReleaseDeployLockAsync()
+    {
+        try
+        {
+            await RunWslAsync(ReleaseDeployLockScript, CancellationToken.None, 10_000, "deploy-lock")
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"Failed to release the deploy lock in {Host} (it ages out): {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Another process is deploying to this distro. Re-probe rather than deploy: on the far side
+    /// of the wait it has usually installed the very build this connect wanted, and a daemon that
+    /// is up is worth more than the newest bytes. Only a distro with nothing serving fails the
+    /// connect, and the manager's backoff retries that.
+    /// </summary>
+    private async Task HandleDeployLockContentionAsync(
+        string? embeddedDir, string? localHash, string targetRid, bool useFd,
+        IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        progress?.Report(new ConnectionProgress("wsl:deploy",
+            "Another window is deploying to this distro — waiting"));
+
+        var again = await ProbeWslAsync(ct).ConfigureAwait(false);
+        var revised = Utilities.ServerDeployment.Evaluate(
+            embeddedDir, localHash, useFd ? again.VersionFd : again.VersionSc,
+            again.SocketRunning, again.DaemonProcessAlive);
+
+        if (revised.IsNoOp || again.SocketRunning)
+        {
+            DiagnosticLog.Log(
+                $"Deploy lock in {Host} is held elsewhere and a daemon is serving — attaching to it");
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Another deploy is in progress in {Host} and no session server is running yet.");
     }
 
     /// <summary>
@@ -437,40 +543,48 @@ internal sealed class WslConnection : RemoteConnectionBase
     /// </summary>
     private async Task<ProbeResult> ProbeWslAsync(CancellationToken ct)
     {
+        var output = await RunWslAsync(ProbeScript, ct, ProbeTimeoutMs, "probe");
+        return ParseProbeResult(output);
+    }
+
+    /// <summary>
+    /// The bootstrap probe, as a testable constant: it must stay survivable (see
+    /// <see cref="RemoteConnectionBase.RemoteProbePrologue"/>) and must never spell the daemon's
+    /// own file names, so a <c>pkill</c> aimed at the daemon cannot reach the probe asking about it.
+    /// </summary>
+    internal static string ProbeScript =>
         // Single script that outputs key=value pairs:
         // DOTNET_VERSION=... (or MISSING)
         // DOTNET_PATH=... (or MISSING)
         // SHELL=...
         // VERSION_SC=... (or MISSING)
         // VERSION_FD=... (or MISSING)
-        // SOCKET=RUNNING or SOCKET=STOPPED
-        var script =
-            "echo \"DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo MISSING)\"; " +
-            "echo \"DOTNET_PATH=$(command -v dotnet 2>/dev/null || echo MISSING)\"; " +
-            "echo \"SETSID_PATH=$(command -v setsid 2>/dev/null || echo MISSING)\"; " +
-            "echo \"SHELL=$SHELL\"; " +
-            $"echo \"VERSION_SC=$(cat ~/{ServerDirName}/.version 2>/dev/null || echo MISSING)\"; " +
-            $"echo \"VERSION_FD=$(cat ~/{ServerDirName}/.version-fd 2>/dev/null || echo MISSING)\"; " +
-            $"{{ test -f ~/{ServerDirName}/{ServerBinaryName} || test -f ~/{ServerDirName}/{ServerDllName}; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; _BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; SOCK=\"$_BD/session-server.sock\"; " +
-            "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-            // Stale socket: PID file missing or PID not running
-            "if [ -S \"$SOCK\" ] && { [ -z \"$_PID\" ] || ! kill -0 \"$_PID\" 2>/dev/null; }; then rm -f \"$SOCK\"; fi; " +
-            // Stale socket: PID reused by different process
-            "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! grep -q 'workspace-server\\|SessionServer' /proc/$_PID/cmdline 2>/dev/null; then rm -f \"$SOCK\"; fi; " +
-            // Stale daemon: alive but socket cleaned up
-            "if ! [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then kill \"$_PID\" 2>/dev/null; sleep 0.5; fi; " +
-            "[ -S \"$SOCK\" ] && echo \"SOCKET=RUNNING\" || echo \"SOCKET=STOPPED\"";
-
-        var output = await RunWslAsync(script, ct, ProbeTimeoutMs, "probe");
-        return ParseProbeResult(output);
-    }
+        // SOCKET=RUNNING | SOCKET=ORPHANED (live daemon, no socket) | SOCKET=STOPPED
+        RemoteProbePrologue +
+        "echo \"DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo MISSING)\"; " +
+        "echo \"DOTNET_PATH=$(command -v dotnet 2>/dev/null || echo MISSING)\"; " +
+        "echo \"SETSID_PATH=$(command -v setsid 2>/dev/null || echo MISSING)\"; " +
+        "echo \"SHELL=$SHELL\"; " +
+        $"echo \"VERSION_SC=$(cat ~/{ServerDirName}/.version 2>/dev/null || echo MISSING)\"; " +
+        $"echo \"VERSION_FD=$(cat ~/{ServerDirName}/.version-fd 2>/dev/null || echo MISSING)\"; " +
+        // The binary names come from $_SRV/$_DLL (RemoteProbePrologue) rather than being
+        // spelled here: written out, they put "BeagleTerm.SessionServer.dll" in this probe's
+        // own /proc cmdline, and any `pkill -f BeagleTerm.SessionServer` — the E2E suite's
+        // daemon reset, or a person clearing a stuck daemon — then killed the probe too.
+        $"{{ test -f ~/{ServerDirName}/\"$_SRV\" || test -f ~/{ServerDirName}/\"$_DLL\"; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
+        RemoteSocketPathPrologue + "; " +
+        RemoteStaleSocketCleanupScript + "; " +
+        // Reports the daemon's state; it does not act on it. The kill that used to live here
+        // ended a process this same line had just proved alive — before Evaluate ran, so no
+        // confirmation could ever apply to it.
+        RemoteSocketStateScript +
+        RemoteProbeEpilogue;
 
     internal static ProbeResult ParseProbeResult(string output)
     {
         string dotnetVersion = "MISSING", shell = "bash";
         string? dotnetPath = null, setsidPath = null, versionSc = null, versionFd = null;
-        bool socketRunning = false, binaryExists = false;
+        bool socketRunning = false, binaryExists = false, daemonProcessAlive = false;
 
         foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -503,6 +617,10 @@ internal sealed class WslConnection : RemoteConnectionBase
                     break;
                 case "SOCKET":
                     socketRunning = val == "RUNNING";
+                    // ORPHANED: a live session-server process with no socket. Attaching is
+                    // impossible, but it is still holding sessions, so it counts as running for
+                    // the purposes of the confirmation gate — never as "free to kill".
+                    daemonProcessAlive = socketRunning || val == "ORPHANED";
                     break;
                 case "BINARY":
                     binaryExists = val == "EXISTS";
@@ -510,7 +628,8 @@ internal sealed class WslConnection : RemoteConnectionBase
             }
         }
 
-        return new ProbeResult(dotnetVersion, dotnetPath, shell, setsidPath, versionSc, versionFd, socketRunning, binaryExists);
+        return new ProbeResult(dotnetVersion, dotnetPath, shell, setsidPath, versionSc, versionFd,
+            socketRunning, binaryExists, daemonProcessAlive);
     }
 
     /// <summary>
@@ -544,9 +663,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         var expectedFile = _useFdInvocation ? ServerDllName : ServerBinaryName;
 
         return $"rm -f '{DaemonLogPath}'; " +
-               "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-               "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-               "SOCK=\"$_BD/session-server.sock\"; " +
+               RemoteSocketPathPrologue + "; " +
                $"if command -v '{setsid}' > /dev/null 2>&1; then " +
                $"  {setsid} {daemonCmd} < /dev/null >> '{DaemonLogPath}' 2>&1 &" +
                $" else " +
@@ -593,10 +710,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         var parts = new List<string>();
 
         // Socket path setup (needed for both deploy kill and daemon start)
-        parts.Add(
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-            "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-            "SOCK=\"$_BD/session-server.sock\"");
+        parts.Add(RemoteSocketPathPrologue);
 
         if (deploy && tarPath is not null)
         {
@@ -690,6 +804,53 @@ internal sealed class WslConnection : RemoteConnectionBase
     }
 
     /// <summary>
+    /// Re-checks the daemon socket after a verify timeout. Any failure of the probe itself is
+    /// "unknown" (null), never "gone" — the caller must not kill on an unanswered question.
+    /// </summary>
+    protected override async Task<bool?> ProbeSocketAliveAsync(CancellationToken ct)
+    {
+        try
+        {
+            var output = await RunWslAsync(SocketLivenessScript, ct, ProbeTimeoutMs, "socket-reprobe")
+                .ConfigureAwait(false);
+            return ParseSocketLiveness(output);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Spawns a FRESH <c>wsl.exe ... --attach</c> relay, replacing one that died while the daemon
+    /// behind it kept answering its socket. A new pipe is the whole fix for a broken pipe; the
+    /// alternative the connect used to take was killing the daemon by PID, which ends every
+    /// session it holds in order to repair a channel.
+    /// </summary>
+    protected override async Task<bool> TryReattachBridgeAsync(CancellationToken ct)
+    {
+        if (Volatile.Read(ref _disposed) == 1) return false;
+        ct.ThrowIfCancellationRequested();
+
+        try
+        {
+            CleanupProcess();
+            await StartBridgeAsync().ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Not fatal here: the caller asks the person whether to restart instead.
+            DiagnosticLog.Log($"Re-attach after a closed relay failed on {Host}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Unconditionally kills any existing daemon and starts a fresh one.
     /// Used as a retry when the probe found a socket that disappeared before --attach.
     /// </summary>
@@ -705,9 +866,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         daemonCts.CancelAfter(DaemonStartTimeoutMs);
         await RunWslAsync(
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-            "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-            "SOCK=\"$_BD/session-server.sock\"; " +
+            RemoteSocketPathPrologue + "; " +
             "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
             "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
             "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
@@ -818,9 +977,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         // at this WSL user's deployed server. A stale daemon from another home dir
         // can otherwise keep the socket wait alive until the full stage timeout.
         return
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-            "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-            "SOCK=\"$_BD/session-server.sock\"; " +
+            RemoteSocketPathPrologue + "; " +
             $"_EXPECTED=\"$(cd ~ && pwd)/{ServerDirName}/{expectedFile}\"; " +
             "if [ -S \"$SOCK\" ]; then echo OK; else " +
             "_ALIVE=0; " +
@@ -881,7 +1038,8 @@ internal sealed class WslConnection : RemoteConnectionBase
 
     /// <summary>
     /// Starts the wsl.exe bridge: workspace-server --attach via wsl.exe stdin/stdout.
-    /// Verifies the bridge is alive via a health RPC probe (replaces the former hope-delay).
+    /// Does NOT verify it — the caller runs <see cref="RemoteConnectionBase.VerifyBridgeWithRetryAsync"/>
+    /// so the restart-or-retry decision lives in one place for both transports.
     /// </summary>
     private async Task StartBridgeAsync()
     {
@@ -944,21 +1102,18 @@ internal sealed class WslConnection : RemoteConnectionBase
         var reader = new StreamReader(_bridgeProcess.StandardOutput.BaseStream, bufferSize: 65536);
         var writer = new StreamWriter(_bridgeProcess.StandardInput.BaseStream) { AutoFlush = true };
 
+        _bridgeStderr = stderrTcs;
+
         // WireBridge arms the per-bridge disconnect latch and starts the read loop.
         WireBridge(new SessionBridge(reader, writer, Host));
-
-        await VerifyBridgeAliveAsync(stderrTcs);
     }
 
     /// <summary>
-    /// Verifies the bridge is alive by sending a lightweight <c>health</c> RPC probe,
-    /// surfacing any collected --attach stderr in the timeout message.
+    /// Already-collected --attach stderr, for the verify's timeout message; null while the relay
+    /// is still running (nothing to report yet).
     /// </summary>
-    internal Task VerifyBridgeAliveAsync(
-        TaskCompletionSource<string>? stderrTcs = null,
-        CancellationToken ct = default)
-        => VerifyBridgeAliveCoreAsync(ct,
-            () => stderrTcs?.Task.IsCompleted == true ? stderrTcs.Task.Result : null);
+    private string? BridgeStderr()
+        => _bridgeStderr?.Task.IsCompleted == true ? _bridgeStderr.Task.Result : null;
 
     /// <summary>
     /// Runs a command inside WSL via wsl.exe and returns stdout.
@@ -997,7 +1152,7 @@ internal sealed class WslConnection : RemoteConnectionBase
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start wsl.exe");
 
-        try
+        return await RunProcessKillingOnCancelAsync(process, ct, timeoutMs, stage, async () =>
         {
             // Read stdout and stderr CONCURRENTLY. Reading one fully before the other
             // deadlocks when the process writes enough to the unread pipe to fill its OS
@@ -1035,10 +1190,42 @@ internal sealed class WslConnection : RemoteConnectionBase
             }
 
             return stdout;
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> against an already-started <paramref name="process"/> and
+    /// terminates that process on ANY cancellation before propagating.
+    /// </summary>
+    /// <remarks>
+    /// The kill used to be guarded by <c>when (!ct.IsCancellationRequested)</c>, so it ran only
+    /// for the inner STAGE timeout. When the CALLER cancelled — <c>CancelConnect</c>, the
+    /// manager's outer connect deadline, GUI teardown — the exception propagated through
+    /// <c>using var process</c>, which disposes the <see cref="Process"/> OBJECT without
+    /// terminating the child. The daemon-start snippet blocks in-shell for up to 30s and the
+    /// cold-boot warm-up runs tens of seconds, so a cancelled connect reliably left a live
+    /// <c>wsl.exe</c>/<c>sh -c</c> behind — the orphan accumulation AGENTS.md names as the cause
+    /// of the recurring build-lock and port collisions. Only the MESSAGE depends on who
+    /// cancelled: a caller cancellation stays an <see cref="OperationCanceledException"/>, a
+    /// stage timeout is restated as one.
+    /// </remarks>
+    internal static async Task<T> RunProcessKillingOnCancelAsync<T>(
+        Process process, CancellationToken ct, int timeoutMs, string stage, Func<Task<T>> body)
+    {
+        try
         {
-            try { if (!process.HasExited) process.Kill(); } catch { }
+            return await body().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+            }
+            catch { }
+
+            if (ct.IsCancellationRequested) throw;
+
             throw new TimeoutException(
                 $"WSL bootstrap timed out during {stage} stage after {timeoutMs / 1000}s");
         }

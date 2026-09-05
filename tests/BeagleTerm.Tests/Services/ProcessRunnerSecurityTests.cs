@@ -55,8 +55,9 @@ public sealed class ProcessRunnerSecurityTests
                 child_pid=$!
                 wait "$child_pid"
                 """);
-            File.SetUnixFileMode(fakeGit,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(fakeGit,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             Environment.SetEnvironmentVariable("PATH",
                 root + Path.PathSeparator + originalPath);
 

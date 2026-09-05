@@ -69,6 +69,55 @@ public class ServerDeploymentDecisionTests
     }
 
     [Fact]
+    public void ADaemonWithNoSocketButALivePidStillCountsAsRunning()
+    {
+        // The bootstrap probe used to resolve this shape by killing the process on sight, inside
+        // the probe, before any decision existed for a confirmation to attach to — so a /tmp
+        // cleaner removing the socket of a healthy daemon serving another GUI was enough to end
+        // every session it held. The state is reported now, and lands here: unreachable does not
+        // make the kill free. Starting a daemon is still needed (nothing can attach to a socket
+        // that is gone), and that start begins by killing something that is still holding work.
+        var d = ServerDeployment.Evaluate(Dir, "same", "same", socketRunning: false,
+            daemonProcessAlive: true);
+
+        Assert.False(d.NeedsDeploy);
+        Assert.True(d.NeedsDaemonStart);
+        Assert.True(d.ReplacesRunningServer);
+        Assert.False(d.IsNoOp);
+    }
+
+    [Fact]
+    public void AStaleSocketAndNoProcessIsFreeToReplace()
+    {
+        // The contrast that makes the flag mean something: nothing is alive, so nothing is lost.
+        var d = ServerDeployment.Evaluate(Dir, "same", "same", socketRunning: false,
+            daemonProcessAlive: false);
+
+        Assert.True(d.NeedsDaemonStart);
+        Assert.False(d.ReplacesRunningServer);
+    }
+
+    [Fact]
+    public void ASocketlessLiveDaemonOnAStaleBuildIsAlsoAReplacement()
+    {
+        var d = ServerDeployment.Evaluate(Dir, "local-abc", "remote-xyz", socketRunning: false,
+            daemonProcessAlive: true);
+
+        Assert.True(d.NeedsDeploy);
+        Assert.True(d.ReplacesRunningServer);
+    }
+
+    [Fact]
+    public void TheDefaultForDaemonProcessAliveReproducesTheOldTruthTable()
+    {
+        // Callers that cannot tell (and every existing test) get exactly the old answers: with the
+        // socket up the two questions coincide, so this reduces to `needsDeploy && socketRunning`.
+        Assert.True(ServerDeployment.Evaluate(Dir, "a", "b", socketRunning: true).ReplacesRunningServer);
+        Assert.False(ServerDeployment.Evaluate(Dir, "a", "a", socketRunning: true).ReplacesRunningServer);
+        Assert.False(ServerDeployment.Evaluate(Dir, "a", "b", socketRunning: false).ReplacesRunningServer);
+    }
+
+    [Fact]
     public void NothingEmbeddedDoesNotDeployButStillStartsADeadDaemon()
     {
         // No payload to send — but if the remote already has a server installed and its socket

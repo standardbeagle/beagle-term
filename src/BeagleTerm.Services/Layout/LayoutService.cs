@@ -23,7 +23,25 @@ public sealed class LayoutService
 
     // Ordered authoritative model. List index == sort order.
     private readonly List<DesktopEntry> _desktops = new();
+
+    // The active desktop is PER PROCESS. Two GUIs over one sessions.db (the documented default:
+    // dev backend plus installed app) each show their own tab; the store's is_active column is
+    // only what a fresh process adopts on its first load. Load therefore never overwrites a
+    // non-null in-memory value while that desktop is still an attached row, and PersistLocked
+    // only rewrites is_active when THIS process's choice changed — otherwise every mutation in
+    // one process flipped the other's active tab, and they ping-ponged.
     private string? _activeDesktopId;
+
+    // The active id as this instance last agreed it with the store. PersistLocked compares
+    // against it: equal means leave is_active alone, different means this process changed its
+    // mind and the store should say so.
+    private string? _persistedActiveDesktopId;
+
+    // Ids this instance EXPLICITLY removed since the last persist. PersistLocked deletes exactly
+    // these and nothing else — see its remarks for why "absent from my in-memory list" is not
+    // evidence that a row should go.
+    private readonly HashSet<string> _removedDesktopIds = new();
+    private readonly HashSet<string> _removedProcessIds = new();
 
     /// <summary>
     /// Raised after any mutation with the full current layout snapshot.
@@ -47,6 +65,12 @@ public sealed class LayoutService
         public DesktopLayout? Layout { get; set; }
         /// <summary>When this desktop stopped being a tab, or null while it is one.</summary>
         public DateTime? DetachedAt { get; set; }
+        /// <summary>
+        /// The <c>is_active</c> flag as last read from (or written to) the store. Written back
+        /// unchanged when this process's active desktop has not moved, so a persist never
+        /// clobbers another process's choice.
+        /// </summary>
+        public bool StoredIsActive { get; set; }
         /// <summary>Everything this desktop displays besides its processes, keyed by attachment id.</summary>
         public Dictionary<string, DesktopAttachment> Attachments { get; } = new();
     }
@@ -106,9 +130,15 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
-            if (id is not null && _desktops.Any(d => d.Id == id))
+            Load();
+            if (id is not null && _desktops.FirstOrDefault(d => d.Id == id) is { } existing)
             {
-                _activeDesktopId = id;
+                // A detached desktop is not a tab, so it cannot be the active one: that would be
+                // active-but-invisible. Reattaching is a separate, explicit act; here the active
+                // marker is left where it is (and normalised onto an attached desktop).
+                if (existing.DetachedAt is null)
+                    _activeDesktopId = id;
+                EnsureAtLeastOneAttachedDesktop();
                 PersistLocked();
                 RaiseLocked();
                 return id;
@@ -144,6 +174,7 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var idx = _desktops.FindIndex(d => d.Id == id);
             if (idx < 0 || _desktops[idx].DetachedAt is not null) return;
 
@@ -158,8 +189,17 @@ public sealed class LayoutService
         }
     }
 
-    /// <summary>Brings a detached desktop back as a tab, with everything it had.</summary>
-    public void ReattachDesktop(string id)
+    /// <summary>
+    /// Brings a detached desktop back as a tab, with everything it had.
+    /// </summary>
+    /// <returns>
+    /// True only when the desktop actually went detached → attached. False for an unknown id and
+    /// for a desktop that is already a tab. The caller must not report a reattach that did not
+    /// happen: the frontend rebuilds the tab from the <c>desktop:reattached</c> reply, and doing
+    /// that for a desktop that was never detached replaces a live tab with a restore of itself.
+    /// Use <see cref="IsKnownDesktop"/> to tell the two false cases apart.
+    /// </returns>
+    public bool ReattachDesktop(string id)
     {
         lock (_lock)
         {
@@ -167,12 +207,23 @@ public sealed class LayoutService
             // instance's in-memory model would not know it exists.
             Load();
             var entry = _desktops.FirstOrDefault(d => d.Id == id);
-            if (entry is null || entry.DetachedAt is null) return;
+            if (entry is null || entry.DetachedAt is null) return false;
 
             entry.DetachedAt = null;
             _activeDesktopId = id;
             PersistLocked();
             RaiseLocked();
+            return true;
+        }
+    }
+
+    /// <summary>True when a desktop row with this id exists, attached or detached.</summary>
+    public bool IsKnownDesktop(string id)
+    {
+        lock (_lock)
+        {
+            Load();
+            return _desktops.Any(d => d.Id == id);
         }
     }
 
@@ -186,10 +237,12 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var idx = _desktops.FindIndex(d => d.Id == id);
             if (idx < 0) return;
 
             _desktops.RemoveAt(idx);
+            _removedDesktopIds.Add(id);
             HandOverActiveLocked(id, idx);
 
             EnsureAtLeastOneAttachedDesktop();
@@ -221,26 +274,46 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var entry = _desktops.FirstOrDefault(d => d.Id == id);
             if (entry is null || string.IsNullOrWhiteSpace(name)) return;
             entry.Name = name;
-            PersistLocked();
+            PersistLocked(id);
             RaiseLocked();
         }
     }
 
-    /// <summary>Reorders a desktop from one index to another (drag-and-drop).</summary>
+    /// <summary>
+    /// Reorders a desktop from one index to another (drag-and-drop).
+    ///
+    /// <para>
+    /// The indices are positions among ATTACHED desktops — the tabs — because that is the list the
+    /// GUI shows and drags within. Detached desktops keep their slots in the full ordering, so a
+    /// drag among the tabs never silently moves something the user could not see.
+    /// </para>
+    /// </summary>
     public void ReorderDesktop(int fromIndex, int toIndex)
     {
         lock (_lock)
         {
+            Load();
             if (fromIndex == toIndex) return;
-            if (fromIndex < 0 || fromIndex >= _desktops.Count) return;
-            if (toIndex < 0 || toIndex >= _desktops.Count) return;
 
-            var moved = _desktops[fromIndex];
-            _desktops.RemoveAt(fromIndex);
-            _desktops.Insert(toIndex, moved);
+            var attached = _desktops.Where(d => d.DetachedAt is null).ToList();
+            if (fromIndex < 0 || fromIndex >= attached.Count) return;
+            if (toIndex < 0 || toIndex >= attached.Count) return;
+
+            var moved = attached[fromIndex];
+            attached.RemoveAt(fromIndex);
+            attached.Insert(toIndex, moved);
+
+            // Write the reordered tabs back into the attached slots of the full list, leaving
+            // every detached desktop exactly where it was.
+            var next = 0;
+            for (var i = 0; i < _desktops.Count; i++)
+                if (_desktops[i].DetachedAt is null)
+                    _desktops[i] = attached[next++];
+
             PersistLocked();
             RaiseLocked();
         }
@@ -250,8 +323,12 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             if (_activeDesktopId == id) return;
-            if (_desktops.All(d => d.Id != id)) return;
+            var entry = _desktops.FirstOrDefault(d => d.Id == id);
+            // A detached desktop is not a tab; making it active would make it active-but-invisible.
+            // Same rule HandOverActiveLocked and EnsureAtLeastOneAttachedDesktop apply.
+            if (entry is null || entry.DetachedAt is not null) return;
             _activeDesktopId = id;
             PersistLocked();
             RaiseLocked();
@@ -268,6 +345,7 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
             if (target is null) return;
 
@@ -325,18 +403,12 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            // Reload first, like every other mutation: an attachment on a desktop this instance
+            // had not seen yet (created over another connection, or by another process) was
+            // silently dropped and never restored before this reloaded on a miss.
+            Load();
             var d = _desktops.FirstOrDefault(x => x.Id == desktopId);
-            if (d is null)
-            {
-                // The in-memory model goes stale whenever another WebSocket connection
-                // mutated the layout (the dev/Photino host shares one LayoutService
-                // across overlapping connections) — GetLayout reloads for exactly this
-                // reason. Without the reload an attachment on a desktop this instance had
-                // not seen yet was silently dropped and never restored.
-                Load();
-                d = _desktops.FirstOrDefault(x => x.Id == desktopId);
-                if (d is null) return;
-            }
+            if (d is null) return;
 
             d.Attachments.TryGetValue(attachmentId, out var prior);
 
@@ -372,6 +444,7 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var removed = false;
             foreach (var d in _desktops)
                 if (d.Attachments.Remove(attachmentId)) removed = true;
@@ -385,12 +458,14 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var changed = false;
             foreach (var d in _desktops)
             {
                 var removed = d.Processes.RemoveAll(p => p.Id == processId) > 0;
                 if (!removed) continue;
                 changed = true;
+                _removedProcessIds.Add(processId);
                 if (d.ForegroundProcessId == processId)
                     d.ForegroundProcessId = d.Processes.Count > 0 ? d.Processes[0].Id : null;
             }
@@ -404,12 +479,13 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
             if (target is null) return;
             if (target.Processes.All(p => p.Id != processId)) return;
             if (target.ForegroundProcessId == processId) return;
             target.ForegroundProcessId = processId;
-            PersistLocked();
+            PersistLocked(desktopId);
             RaiseLocked();
         }
     }
@@ -422,6 +498,7 @@ public sealed class LayoutService
     {
         lock (_lock)
         {
+            Load();
             foreach (var d in _desktops)
             {
                 var idx = d.Processes.FindIndex(p => p.Id == processId);
@@ -433,55 +510,10 @@ public sealed class LayoutService
                     Pid = pid ?? p.Pid,
                     Cwd = cwd ?? p.Cwd,
                 };
-                PersistLocked();
+                PersistLocked(d.Id);
                 RaiseLocked();
                 return;
             }
-        }
-    }
-
-    /// <summary>
-    /// Replaces the entire layout from a bulk snapshot. Used during the
-    /// migration window and for explicit "restore from this layout" flows.
-    /// The incoming order is authoritative.
-    /// </summary>
-    public void ReplaceLayout(IReadOnlyList<DesktopInput> desktops, string? activeDesktopId)
-    {
-        lock (_lock)
-        {
-            // Build the new model in a LOCAL list first; only swap it in once the
-            // whole build succeeds. A clear-then-rebuild that throws partway (e.g.
-            // a malformed process) would otherwise leave the authoritative model
-            // empty and lose the layout — exactly the kind of silent data loss this
-            // service must not produce.
-            var rebuilt = new List<DesktopEntry>(desktops.Count);
-            foreach (var d in desktops)
-            {
-                var entry = new DesktopEntry
-                {
-                    Id = d.Id,
-                    Name = d.Name,
-                    CreatedAt = DateTime.UtcNow,
-                };
-                foreach (var p in d.Processes)
-                {
-                    entry.Processes.Add(p with { DesktopId = d.Id });
-                    if (p.IsForeground) entry.ForegroundProcessId = p.Id;
-                }
-                if (entry.ForegroundProcessId is null && entry.Processes.Count > 0)
-                    entry.ForegroundProcessId = entry.Processes[0].Id;
-                rebuilt.Add(entry);
-            }
-
-            _desktops.Clear();
-            _desktops.AddRange(rebuilt);
-
-            _activeDesktopId = activeDesktopId is not null && _desktops.Any(d => d.Id == activeDesktopId)
-                ? activeDesktopId
-                : _desktops.FirstOrDefault()?.Id;
-
-            PersistLocked();
-            RaiseLocked();
         }
     }
 
@@ -498,16 +530,38 @@ public sealed class LayoutService
         {
             _desktops.Clear();
             _activeDesktopId = null;
+            _persistedActiveDesktopId = null;
+            // The store is wiped wholesale below, so there is nothing left to delete row by row.
+            _removedDesktopIds.Clear();
+            _removedProcessIds.Clear();
             _store.ClearAllDesktops();
         }
     }
 
     // -- Internals ------------------------------------------------------------
 
+    /// <summary>
+    /// Rebuilds the in-memory model from the store. Every public mutation calls this first: the
+    /// store is shared by every LayoutService over the same <c>sessions.db</c> — overlapping
+    /// WebSocket connections in one process, and separate processes (the dev backend and an
+    /// installed app share one database by default) — so what this instance last saw is not what
+    /// is there now. Layouts are a handful of rows; re-reading them is cheaper than being wrong.
+    /// Pending explicit removals are kept: they are this instance's intent, not the store's state.
+    ///
+    /// <para>
+    /// The active desktop is the one exception to "the store wins": it is per process. A non-null
+    /// in-memory value survives the reload as long as that desktop is still an attached row; the
+    /// store's <c>is_active</c> is adopted only when this instance has no value yet (first load)
+    /// or its remembered desktop has since been detached or shut down.
+    /// </para>
+    /// </summary>
     private void Load()
     {
         lock (_lock)
         {
+            var remembered = _activeDesktopId;
+            string? storedActive = null;
+
             _desktops.Clear();
             foreach (var d in _store.GetAllDesktops())
             {
@@ -517,6 +571,7 @@ public sealed class LayoutService
                     Name = d.Name,
                     CreatedAt = d.CreatedAt,
                     DetachedAt = d.DetachedAt,
+                    StoredIsActive = d.IsActive,
                 };
                 foreach (var p in _store.GetProcessesForDesktop(d.Id))
                 {
@@ -530,13 +585,29 @@ public sealed class LayoutService
                     entry.Attachments[attachment.AttachmentId] = attachment;
                 _desktops.Add(entry);
 
-                if (d.IsActive) _activeDesktopId = d.Id;
+                if (d.IsActive) storedActive = d.Id;
             }
 
-            if (_activeDesktopId is null && _desktops.Count > 0)
-                _activeDesktopId = _desktops[0].Id;
+            _activeDesktopId = ResolveActiveAfterLoad(remembered, storedActive);
+            // Agreeing with the store means there is nothing to write back for it; anything else
+            // is a choice this process made, which PersistLocked will record.
+            if (_activeDesktopId == storedActive)
+                _persistedActiveDesktopId = storedActive;
         }
     }
+
+    private string? ResolveActiveAfterLoad(string? remembered, string? storedActive)
+    {
+        if (remembered is not null && IsAttachedLocked(remembered)) return remembered;
+        if (storedActive is not null && IsAttachedLocked(storedActive)) return storedActive;
+        // Same fallback as before: something to render, normalised onto an attached desktop by
+        // EnsureAtLeastOneAttachedDesktop where the caller needs that guarantee.
+        var firstAttached = _desktops.FirstOrDefault(d => d.DetachedAt is null);
+        return firstAttached?.Id ?? (_desktops.Count > 0 ? _desktops[0].Id : null);
+    }
+
+    private bool IsAttachedLocked(string id)
+        => _desktops.Any(d => d.Id == id && d.DetachedAt is null);
 
     private void EnsureAtLeastOneDesktop() => EnsureAtLeastOneAttachedDesktop();
 
@@ -616,34 +687,75 @@ public sealed class LayoutService
     private void RaiseLocked() => LayoutChanged?.Invoke(this, SnapshotLocked());
 
     /// <summary>
-    /// Mirrors the in-memory model to SessionStore. Full rewrite is acceptable:
-    /// layouts are tiny (handful of desktops/processes) and mutations are
-    /// human-paced, so simplicity beats incremental diffing here.
+    /// Mirrors the in-memory model to SessionStore: upserts every desktop and process this
+    /// instance holds, then deletes ONLY what a mutation on this instance explicitly removed.
+    ///
+    /// <para>
+    /// This used to be a full rewrite that deleted every row absent from the in-memory list —
+    /// cascading to <c>desktop_attachments</c>. Two processes over one database (the documented
+    /// default: dev backend plus installed app) therefore erased each other's desktops on every
+    /// mutation, because each one's list only ever held what it had loaded itself. Absence from
+    /// this instance's model is not evidence a row should go; an explicit Shutdown/Remove is.
+    /// </para>
+    /// <para>
+    /// <c>is_active</c> follows the same principle. It is rewritten only when this process's
+    /// active desktop changed since it last agreed with the store; otherwise each row's stored
+    /// flag is written back as read, so a rename here cannot switch the tab in another GUI.
+    /// </para>
     /// </summary>
-    private void PersistLocked()
+    /// <summary>
+    /// Writes the in-memory model back to the store.
+    /// </summary>
+    /// <param name="mutatedDesktopId">
+    /// The one desktop this mutation touched, when it touched exactly one.
+    ///
+    /// <para>
+    /// Persisting ALL desktops from this process's <see cref="Load"/> snapshot is a
+    /// read-modify-write over rows the mutation never looked at, so an interleaved Load/Persist in
+    /// a second process (the documented default: dev backend plus installed app over one
+    /// sessions.db) loses that process's update to an unrelated desktop. Same class as the delete
+    /// race, just human-paced. Naming the mutated desktop narrows the write to the row that
+    /// actually changed, so a rename here cannot clobber a rename there.
+    /// </para>
+    /// <para>
+    /// Null still means "write everything", and it is the honest answer for the mutations that
+    /// genuinely span desktops: create/detach/shutdown/reorder change the ordering of every row,
+    /// and any active-marker change rewrites <c>is_active</c> across the set. Those narrow the
+    /// race but cannot escape it.
+    /// </para>
+    /// </param>
+    private void PersistLocked(string? mutatedDesktopId = null)
     {
-        var keptDesktops = new HashSet<string>();
+        var activeChanged = _activeDesktopId != _persistedActiveDesktopId;
+
+        // A scoped write is only sound when nothing set-wide is in flight: the active marker
+        // moving rewrites every row, and a pending removal has to be flushed with them.
+        var scoped = mutatedDesktopId is not null
+            && !activeChanged
+            && _removedDesktopIds.Count == 0
+            && _removedProcessIds.Count == 0;
+
         for (var i = 0; i < _desktops.Count; i++)
         {
             var d = _desktops[i];
-            keptDesktops.Add(d.Id);
+            if (scoped && d.Id != mutatedDesktopId) continue;
+            var isActive = activeChanged ? d.Id == _activeDesktopId : d.StoredIsActive;
             _store.UpsertDesktop(new Desktop
             {
                 Id = d.Id,
                 Name = d.Name,
                 SortOrder = i,
-                IsActive = d.Id == _activeDesktopId,
+                IsActive = isActive,
                 CreatedAt = d.CreatedAt,
                 UpdatedAt = DateTime.UtcNow,
                 DetachedAt = d.DetachedAt,
             });
+            d.StoredIsActive = isActive;
             _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));
 
-            var keptProcesses = new HashSet<string>();
             for (var j = 0; j < d.Processes.Count; j++)
             {
                 var p = d.Processes[j];
-                keptProcesses.Add(p.Id);
                 _store.UpsertDesktopProcess(p with
                 {
                     DesktopId = d.Id,
@@ -651,14 +763,16 @@ public sealed class LayoutService
                     SortOrder = j,
                 });
             }
-
-            foreach (var existing in _store.GetProcessesForDesktop(d.Id))
-                if (!keptProcesses.Contains(existing.Id))
-                    _store.DeleteDesktopProcess(existing.Id);
         }
 
-        foreach (var existing in _store.GetAllDesktops())
-            if (!keptDesktops.Contains(existing.Id))
-                _store.DeleteDesktop(existing.Id);
+        foreach (var processId in _removedProcessIds)
+            _store.DeleteDesktopProcess(processId);
+        _removedProcessIds.Clear();
+
+        foreach (var desktopId in _removedDesktopIds)
+            _store.DeleteDesktop(desktopId);
+        _removedDesktopIds.Clear();
+
+        if (activeChanged) _persistedActiveDesktopId = _activeDesktopId;
     }
 }

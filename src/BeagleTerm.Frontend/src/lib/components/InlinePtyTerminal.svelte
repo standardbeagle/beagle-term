@@ -9,18 +9,22 @@
    * component (and its PTY) stays mounted and alive.
    *
    * STILL DESTROYED (component unmount → recreate): switching the FOREGROUND
-   * PROCESS within a desktop, collapsing the block, or removing the execution.
-   * Across those, DOM storage (dataset attributes, inline styles, component-local
-   * variables) is NOT preserved — any state that must survive MUST live in the
-   * desktopStore via ExecutionRenderState, never in the DOM.
+   * PROCESS within a desktop, or removing the execution. Across those, DOM
+   * storage (dataset attributes, inline styles, component-local variables) is
+   * NOT preserved — any state that must survive MUST live in the desktopStore
+   * via ExecutionRenderState, never in the DOM.
    *
    * Preserved via ExecutionRenderState:
    *   - shrunkHeight: pixel height after an exited terminal shrinks to fit
    *
-   * On remount for a STILL-RUNNING session, pass attachSessionId so the
-   * component re-attaches (server replays its buffer) instead of respawning.
-   * Full live-xterm restoration across process-tab switches is tracked in
-   * Dart task 1VSMjMPEaDhb.
+   * UNMOUNT NEVER KILLS THE PROCESS. The session lives in the session server
+   * (tmux model) and outlives this component; a remount for a still-running
+   * session receives attachSessionId (Terminal.svelte remembers it per execution)
+   * and re-attaches — the server paints the current screen — instead of
+   * respawning. Killing is an explicit act (Ctrl+L clear, tab close, desktop
+   * shutdown) owned by the caller, mirroring the `!sess.active` guard the agent
+   * chats use. Before this, switching PowerShell tabs within a desktop unmounted
+   * every inline terminal of the old tab and the cleanup killed each live one.
    */
   import { onMount } from 'svelte';
   import { createPtyInstance, calculateDimensions, measureCellDimensions, computeShrinkHeight, type PtyInstance } from '$lib/utils/pty-setup';
@@ -30,6 +34,7 @@
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
 
   import '@xterm/xterm/css/xterm.css';
 
@@ -343,7 +348,19 @@
         onSessionCreated?.(attachSessionId);
         handleSessionReady();
       } else {
-        spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
+        // A spawn already in flight for this block means this component is the REPLACEMENT for
+        // one that asked for it and was unmounted before the reply came back (a foreground
+        // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
+        // instead of spawning again: a second process would leave the first running unseen,
+        // with nothing holding its id to kill it. The store outlives the component and carries
+        // the binding either way (see desktopStore.registerInlineSpawn).
+        const adopted = desktopStore.getPendingInlineSpawn(_executionId);
+        if (adopted) {
+          spawnCorrelationId = adopted;
+        } else {
+          spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
+          desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId);
+        }
       }
     }
 
@@ -437,9 +454,10 @@
       unsubProcessError();
       unsubProcessOutput?.();
       resizeObserver?.disconnect();
-      if (processId && !exited) {
-        processStore.killProcess(processId);
-      }
+      // Deliberately no kill here: an unmount is a detach, never a close. See the header —
+      // the process is server-owned and the next mount re-attaches to it. The kill happens
+      // where the execution block is removed (execution-actions.removeExecutions), which is the
+      // only act that actually ends it.
       pty?.dispose();
       pty = null;
     };
@@ -517,6 +535,14 @@
   bind:this={wrapperRef}
   onclick={handleContainerClick}
 >
+  <!--
+    A pane whose process another window holds goes quiet with nothing on screen to say so — the
+    daemon refused this window's attach and the block keeps rendering as if it were live. The
+    marker is where the user finds out, and where the takeover lives.
+  -->
+  {#if processId}
+    <PaneInterruptionMarker sessionId={processId} {sessionManagerId} />
+  {/if}
   <div class="pty-container" bind:this={containerRef}></div>
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>

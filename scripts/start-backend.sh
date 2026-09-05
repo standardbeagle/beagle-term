@@ -4,7 +4,8 @@
 
 PORT="${1:-5280}"
 
-export PSHOME="$(dirname "$(which pwsh)")"
+# PSHOME is deliberately NOT exported here: the GUI sets it to its own AppContext.BaseDirectory
+# unconditionally (Program.cs) so dev and the published app load the same PowerShell SDK.
 export TEMP="${TEMP:-${LOCALAPPDATA:-$HOME/.local}/Temp}"
 export TMP="${TMP:-${LOCALAPPDATA:-$HOME/.local}/Temp}"
 

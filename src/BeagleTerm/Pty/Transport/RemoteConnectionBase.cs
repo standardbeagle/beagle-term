@@ -51,15 +51,26 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
     /// <summary>
     /// Asked before a connect restarts a session server that is currently SERVING, ending the
-    /// PTY sessions and agent chats it holds. Defaults to allowing it, which is what a headless
-    /// caller (tests, E2E) wants and what the code did before the question existed; the GUI
-    /// replaces this with one that actually asks the user.
+    /// PTY sessions and agent chats it holds. The GUI assigns one that asks the user (through the
+    /// same frontend dialog path credential prompts use); with nobody wired the answer is NO —
+    /// the running daemon is kept and the client attaches to the older build — because a default
+    /// of "yes" in front of a real user is the silent restart the question exists to prevent.
+    /// A headless caller that wants the historical auto-approve assigns
+    /// <see cref="Utilities.AllowServerReplacement.Instance"/> explicitly.
     /// </summary>
     public Utilities.IServerReplacementConfirmer ReplacementConfirmer { get; set; }
-        = Utilities.AllowServerReplacement.Instance;
+        = Utilities.RefuseServerReplacement.Instance;
 
     /// <summary>Stable identity for this connection, used when asking about replacement.</summary>
     public virtual string ConnectionKey => Host;
+
+    /// <summary>
+    /// The manager's connect budget for the initial bootstrap, handed in for the duration of
+    /// that connect so steps that wait on a PERSON can stop its clock
+    /// (<see cref="ConfirmDeploymentAsync"/>). Null outside a managed connect (tests, a direct
+    /// <c>ConnectAsync</c>), in which case nothing is suspended and nothing needs to be.
+    /// </summary>
+    internal ConnectDeadline? ConnectDeadline { get; set; }
 
     /// <summary>Fired when a notification arrives from the session server.</summary>
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
@@ -123,8 +134,10 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// reconnect, all RPCs hang). Re-arming AFTER reaching Connected is the inverse bug: it can
     /// re-arm away a disconnect that already fired. Each --attach gets its own armed latch, here.
     /// </remarks>
-    // private protected: SessionBridge is internal, so this hook is assembly-internal too.
-    private protected void WireBridge(SessionBridge bridge)
+    // internal: SessionBridge is internal, so this hook is assembly-internal too. Internal rather
+    // than private protected so tests can wire a scripted bridge and drive the verify path
+    // without reflection.
+    internal void WireBridge(SessionBridge bridge)
     {
         ArgumentNullException.ThrowIfNull(bridge);
 
@@ -187,14 +200,151 @@ public abstract class RemoteConnectionBase : ISessionBridge
             Disconnected?.Invoke(this, e);
     }
 
+    // --- Deploy confirmation ------------------------------------------------
+
+    /// <summary>
+    /// The one place a connect asks before restarting a SERVING daemon. A deploy that flags
+    /// <see cref="DeploymentDecision.ReplacesRunningServer"/> ends every PTY session and agent
+    /// chat the daemon holds, so the user decides — not the version comparison. Returns true
+    /// when the deploy may proceed (nothing running is replaced, or the user agreed) and false
+    /// when the caller should attach to the running daemon as-is.
+    /// </summary>
+    /// <remarks>
+    /// Shared here because the SSH path once skipped the question entirely while the WSL path
+    /// asked it: identical hash mismatch, one transport silently killed the daemon, the other
+    /// prompted. Both bootstraps now route through this.
+    /// </remarks>
+    internal async Task<bool> ConfirmDeploymentAsync(
+        DeploymentDecision decision, string? localHash, string? remoteHash, CancellationToken ct)
+    {
+        if (!decision.ReplacesRunningServer)
+            return true;
+
+        // This is a question to a person, asked from inside the manager's connect budget — a
+        // budget sized for machines (120s SSH / 180s WSL). Left running, a slow answer failed a
+        // perfectly healthy daemon with Timeout. Stop the clock while the dialog is up; the
+        // remaining budget resumes with the answer. The caller's own token still cancels.
+        using var suspension = ConnectDeadline?.Suspend();
+
+        var approved = await ReplacementConfirmer
+            .ConfirmReplaceAsync(
+                ConnectionKey,
+                new ServerReplacementContext(localHash, remoteHash),
+                ct)
+            .ConfigureAwait(false);
+
+        if (!approved)
+        {
+            // Declining is not a failed connect. The daemon is up and its sessions are intact,
+            // so the caller attaches to what is already there and carries on against the older
+            // build — which is precisely what the user chose by keeping it.
+            LogBridge($"Deploy declined by user — attaching to the running session server on {Host}");
+        }
+
+        return approved;
+    }
+
+    /// <summary>
+    /// What a bootstrap probe reports about the daemon on the host, reduced to what the deploy
+    /// decision needs: the payload hash it was started from, whether its socket is attachable, and
+    /// whether a session-server PROCESS is alive regardless of the socket.
+    /// </summary>
+    internal readonly record struct RemoteServerState(
+        string? RemoteHash, bool SocketRunning, bool DaemonProcessAlive);
+
+    /// <summary>
+    /// Asks the deploy question and then CHECKS THE ANSWER IS STILL ABOUT THE HOST IT WAS ASKED
+    /// ABOUT. Returns the decision to act on, or null when the caller must leave the running
+    /// daemon alone.
+    ///
+    /// <para>
+    /// The decision handed in was computed from a probe taken before a wait on a PERSON — up to
+    /// the confirmer's whole 60s budget, and the connect clock is deliberately stopped for it, so
+    /// the gap is unbounded in machine terms. Applying the approval to the stale snapshot is a
+    /// TOCTOU: in that window the daemon can exit (the approval to replace a SERVING server is
+    /// then being spent on nothing), another GUI can deploy a different build (the user approved
+    /// replacing build X and would be replacing build Y), or the same build we were about to ship
+    /// can arrive (the deploy is now a no-op that would restart a healthy daemon for nothing).
+    /// </para>
+    /// <para>
+    /// So the host is re-probed and re-evaluated, and only three outcomes let the deploy run:
+    /// nothing running is replaced any more, the running build is still the one that was approved,
+    /// or the person approves the NEW build in a fresh question — fresh because the confirmer keys
+    /// its remembered answers on the remote version, so a changed hash cannot be answered by the
+    /// cached "yes".
+    /// </para>
+    /// <para>
+    /// The re-probe costs one round trip and is paid ONLY when a person was actually asked; a
+    /// connect that replaces nothing (the common case, and every no-op) still probes exactly once.
+    /// </para>
+    /// </summary>
+    internal async Task<DeploymentDecision?> ConfirmAndRevalidateDeploymentAsync(
+        DeploymentDecision decision,
+        string? embeddedDir,
+        string? localHash,
+        string? remoteHash,
+        Func<CancellationToken, Task<RemoteServerState>> reprobe,
+        CancellationToken ct)
+    {
+        LastKnownRemoteVersion = remoteHash;
+
+        // Nothing running is at risk: no question, and therefore no window to re-check.
+        if (!decision.ReplacesRunningServer)
+            return decision;
+
+        if (!await ConfirmDeploymentAsync(decision, localHash, remoteHash, ct).ConfigureAwait(false))
+            return null;
+
+        var fresh = await reprobe(ct).ConfigureAwait(false);
+        LastKnownRemoteVersion = fresh.RemoteHash;
+
+        var revised = Utilities.ServerDeployment.Evaluate(
+            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive);
+
+        if (revised.IsNoOp)
+        {
+            // Someone else installed exactly what we were going to install while the dialog was
+            // up. Restarting a healthy daemon to write bytes that are already there is pure loss.
+            LogBridge($"Deploy approved on {Host} but the host already runs this build — " +
+                      "attaching to the running session server instead");
+            return null;
+        }
+
+        if (!revised.ReplacesRunningServer)
+        {
+            // The daemon went away while we were asking. The approval is not needed any more, and
+            // the deploy that follows destroys nothing.
+            LogBridge($"Deploy approved on {Host}; the running daemon is gone — deploying freely");
+            return revised;
+        }
+
+        if (fresh.RemoteHash == remoteHash)
+            return revised; // Same daemon, same build: the approval is still about this host.
+
+        LogBridge($"Deploy approved on {Host} for a build that has since changed " +
+                  "(another deployer got there first) — asking again");
+
+        return await ConfirmDeploymentAsync(revised, localHash, fresh.RemoteHash, ct)
+            .ConfigureAwait(false)
+            ? revised
+            : (DeploymentDecision?)null;
+    }
+
     // --- Send guards --------------------------------------------------------
+
+    // Both guards return a FAULTED task rather than throwing synchronously. A fire-and-forget
+    // caller (`_ = SendNotificationAsync(...)`) cannot catch a synchronous throw, and one such
+    // call sat in WorkspacePtyTransport.Dispose: after a bridge drop, Dispose threw at the
+    // detach notification and never reached the exit TCS, the pipe completion or the write
+    // stream — the session then looked alive forever. An awaiting caller sees the same
+    // exception either way.
 
     public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
         CancellationToken ct = default)
     {
         var bridge = _bridge;
         if (!IsConnected || bridge is null)
-            throw new InvalidOperationException(NotConnectedMessage);
+            return Task.FromException<JsonRpcResponse>(new InvalidOperationException(NotConnectedMessage));
 
         return bridge.SendRequestAsync(method, @params, ct);
     }
@@ -204,12 +354,500 @@ public abstract class RemoteConnectionBase : ISessionBridge
     {
         var bridge = _bridge;
         if (!IsConnected || bridge is null)
-            throw new InvalidOperationException(NotConnectedMessage);
+            return Task.FromException(new InvalidOperationException(NotConnectedMessage));
 
         return bridge.SendNotificationAsync(method, @params, ct);
     }
 
     // --- Verify -------------------------------------------------------------
+
+    /// <summary>
+    /// How the most recent <see cref="VerifyBridgeAliveCoreAsync"/> failed. Read by the
+    /// connect path to decide whether the failure justifies restarting the daemon.
+    /// </summary>
+    internal BridgeVerifyFailureKind LastVerifyFailureKind { get; private set; }
+
+    /// <summary>
+    /// Pure decision: does a failed verify justify killing the daemon by PID?
+    /// <list type="bullet">
+    ///   <item><see cref="BridgeVerifyFailureKind.ChannelClosed"/> — the --attach relay EOF'd or
+    ///     exited. That says the RELAY died; it does not say the daemon did. This returned true
+    ///     unconditionally, so a dead relay killed a live daemon by PID with no re-probe and
+    ///     nobody asked — the exact loss the rest of this table exists to prevent, reached by the
+    ///     one path that skipped it. Held to the same standard as the others now: only a socket
+    ///     the re-probe proved GONE restarts unaided. A socket that still answers means the
+    ///     daemon is alive and only the channel to it broke, which a fresh <c>--attach</c> fixes
+    ///     (see <see cref="MaxRelayReattachAttempts"/>); if even that cannot attach, the person
+    ///     is asked (<see cref="ServerReplacementQuestion.UnreachableRelay"/>).</item>
+    ///   <item><see cref="BridgeVerifyFailureKind.Timeout"/> — the channel is still OPEN, the
+    ///     daemon merely did not answer within the budget. That is silence, not death: a cold
+    ///     daemon warming its first runspace looks exactly like this. Restart only when a
+    ///     re-probe proved the socket gone; "alive" and "could not tell" both leave it running.</item>
+    ///   <item><see cref="BridgeVerifyFailureKind.Rejected"/> — the daemon ANSWERED (error or
+    ///     not-ready). An answering daemon is alive by definition.</item>
+    ///   <item><see cref="BridgeVerifyFailureKind.Unknown"/> — the probe failed in a way none of
+    ///     the above describes: a health reply with no <c>status</c>, a non-object result, an
+    ///     exception out of the bridge itself. Treated exactly like a timeout HERE: only a socket
+    ///     proven gone kills by PID. An answering daemon of an older build is alive and holding
+    ///     sessions, and killing it because this client did not recognise its health shape is the
+    ///     loss the confirmation gate exists to prevent. When the socket is still there (or the
+    ///     probe could not tell), the caller asks — see <see cref="ShouldForceRestartAsync"/> —
+    ///     and a refusal leaves the daemon running. This kind still must not be <c>None</c>:
+    ///     <c>None</c> also means "verify passed", so an unclassified failure would be read as
+    ///     success and the daemon left in place with nobody ever offered the choice.</item>
+    /// </list>
+    /// Killing on a plain timeout destroyed every session the daemon held, on every slow connect.
+    /// </summary>
+    internal static bool ShouldForceRestartAfterVerifyFailure(
+        BridgeVerifyFailureKind kind, bool? socketAlive) => kind switch
+    {
+        BridgeVerifyFailureKind.ChannelClosed => socketAlive == false,
+        BridgeVerifyFailureKind.Timeout => socketAlive == false,
+        BridgeVerifyFailureKind.Unknown => socketAlive == false,
+        _ => false,
+    };
+
+    /// <summary>
+    /// How many times a failed verify may open a FRESH <c>--attach</c> channel when the socket
+    /// re-probe says the daemon is still there.
+    /// </summary>
+    /// <remarks>
+    /// Distinct from <see cref="MaxVerifyRetriesOnSilence"/>, which re-verifies on the SAME
+    /// channel: silence needs more time, a closed relay needs a new pipe. Bounded because a relay
+    /// that dies twice in a row is not a transient — at that point the choice is a restart nobody
+    /// can make for the user, so it becomes a question rather than a third attempt.
+    /// </remarks>
+    internal const int MaxRelayReattachAttempts = 2;
+
+    /// <summary>
+    /// Opens a fresh <c>--attach</c> channel and wires it as the current bridge, replacing the
+    /// dead one. Returns false when this transport cannot re-attach here, which routes the
+    /// failure to the confirmer — the safe answer — rather than to a silent kill.
+    /// </summary>
+    protected virtual Task<bool> TryReattachBridgeAsync(CancellationToken ct)
+        => Task.FromResult(false);
+
+    /// <summary>
+    /// How many times an initial connect re-runs the verify IN PLACE — same channel, no restart —
+    /// after a <see cref="BridgeVerifyFailureKind.Timeout"/> that did not prove the daemon dead.
+    /// </summary>
+    /// <remarks>
+    /// The manager's reconnect/backoff path only exists for a connection that has already reached
+    /// Connected; a first <c>/workspace</c> against a cold daemon that misses the per-verify budget
+    /// was a hard failure with nothing behind it to try again. Two retries keep the worst case
+    /// (SSH: 3 × 5s + one socket re-probe; WSL: 3 × 15s) well inside the 120s / 180s connect
+    /// budgets, and the socket re-probe that precedes each retry means a daemon that is actually
+    /// gone is still restarted on the first timeout, not the third.
+    /// </remarks>
+    internal const int MaxVerifyRetriesOnSilence = 2;
+
+    /// <summary>
+    /// Pure decision: after a verify failed and a restart was NOT warranted, may the verify be
+    /// retried on the same channel? Only silence qualifies — a closed channel has nothing to retry
+    /// on, and an answering daemon (Rejected) gave a definite answer.
+    /// </summary>
+    internal static bool ShouldRetryVerifyInPlace(BridgeVerifyFailureKind kind, int retriesUsed) =>
+        kind == BridgeVerifyFailureKind.Timeout && retriesUsed < MaxVerifyRetriesOnSilence;
+
+    /// <summary>
+    /// The initial-connect verify policy, shared by both transports: verify; on failure decide
+    /// (with a socket re-probe on silence) whether the daemon must be restarted; on a timeout that
+    /// did not prove it dead, verify again in place, up to <see cref="MaxVerifyRetriesOnSilence"/>.
+    /// </summary>
+    /// <returns>
+    /// Null when the bridge verified. The verify failure when the caller should restart the
+    /// daemon and attach again. Throws the verify failure when neither applies (the daemon is
+    /// alive and answering, or silent past every retry, and must be left running).
+    /// </returns>
+    internal async Task<Exception?> VerifyBridgeWithRetryAsync(CancellationToken ct,
+        Func<string?>? stderrProvider = null)
+    {
+        var silenceRetriesUsed = 0;
+        var relayReattachesUsed = 0;
+
+        while (true)
+        {
+            try
+            {
+                await VerifyBridgeAliveCoreAsync(ct, stderrProvider).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception verifyEx) when (verifyEx is not OperationCanceledException)
+            {
+                var kind = LastVerifyFailureKind;
+                var socketAlive = await ProbeSocketForRestartDecisionAsync(kind, ct)
+                    .ConfigureAwait(false);
+
+                // A closed relay over a LIVE socket is a broken pipe, not a dead daemon. The fix
+                // for a broken pipe is a new pipe — not a kill by PID that ends every PTY session
+                // and agent chat the daemon is still holding on the other side of it.
+                if (kind == BridgeVerifyFailureKind.ChannelClosed
+                    && socketAlive == true
+                    && relayReattachesUsed < MaxRelayReattachAttempts)
+                {
+                    relayReattachesUsed++;
+                    if (await TryReattachBridgeAsync(ct).ConfigureAwait(false))
+                    {
+                        LogBridge(
+                            $"Bridge relay to {Host} closed with the daemon's socket still live — " +
+                            $"re-attaching ({relayReattachesUsed}/{MaxRelayReattachAttempts}) " +
+                            "rather than restarting a daemon that is answering");
+                        continue;
+                    }
+                }
+
+                if (await DecideForceRestartAsync(kind, socketAlive, ct).ConfigureAwait(false))
+                    return verifyEx;
+
+                if (!ShouldRetryVerifyInPlace(kind, silenceRetriesUsed))
+                    throw;
+
+                silenceRetriesUsed++;
+                LogBridge($"Bridge verify on {Host} timed out with the daemon not provably dead — " +
+                          $"re-verifying in place ({silenceRetriesUsed}/{MaxVerifyRetriesOnSilence})");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Re-checks whether the daemon's Unix socket still exists on the host (with the same
+    /// stale-PID cleanup the bootstrap probe applies). True = alive, false = gone,
+    /// null = the probe itself failed, which must NOT be read as "gone".
+    /// </summary>
+    protected abstract Task<bool?> ProbeSocketAliveAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Shell prologue that resolves the remote daemon's socket directory and socket path into
+    /// <c>$_BD</c> and <c>$SOCK</c>. The ONE copy of the remote socket layout: it mirrors
+    /// <c>SocketPathBuilder.GetBaseDir</c> for the default instance (<c>$XDG_RUNTIME_DIR/beagle-term</c>,
+    /// else <c>/tmp/beagle-term-&lt;user&gt;</c>), and every script that names the socket — probe,
+    /// liveness re-probe, daemon start, force-restart, socket poll — must start from here rather
+    /// than spelling it out again. Three transports had three hand-copied spellings; a change to
+    /// the layout in one would have left the other two probing a directory nothing binds in.
+    /// Remote daemons are always the default instance; instance suffixes are a local concept.
+    /// </summary>
+    internal const string RemoteSocketPathPrologue =
+        "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
+        "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
+        "SOCK=\"$_BD/session-server.sock\"";
+
+    /// <summary>
+    /// Shell snippet that reads the daemon PID into <c>$_PID</c> and removes a socket whose PID
+    /// is PROVABLY dead or has been reused by an unrelated process. That is cleanup of a corpse,
+    /// not a kill: it never touches a live daemon. Requires
+    /// <see cref="RemoteSocketPathPrologue"/> to have run first.
+    ///
+    /// <para>
+    /// The first clause used to fire on a missing <c>.pid</c> file too (<c>[ -z "$_PID" ] ||
+    /// ! kill -0</c>). A live daemon whose pid file was lost — a /tmp cleaner, a partial deploy —
+    /// then had its socket removed out from under it by a bootstrap that had proved nothing: the
+    /// daemon kept running, holding every session, with no endpoint anyone could reach it
+    /// through. Removing state is only sound on evidence that the owner is gone, and "no pid
+    /// file" is the absence of evidence. It is left alone now, and the connect fails loudly
+    /// instead (the liveness probe reports UNKNOWN, which restarts nothing without consent).
+    /// </para>
+    /// </summary>
+    internal const string RemoteStaleSocketCleanupScript =
+        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        // Stale socket: the PID is known AND provably not running.
+        "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! kill -0 \"$_PID\" 2>/dev/null; then rm -f \"$SOCK\"; fi; " +
+        // Stale socket: PID reused by a different process (cmdline check)
+        "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! grep -q 'workspace-server\\|SessionServer' /proc/$_PID/cmdline 2>/dev/null; then rm -f \"$SOCK\"; fi";
+
+    /// <summary>
+    /// Head of every bootstrap probe. Two lines, both about surviving other people's kills.
+    ///
+    /// <para>
+    /// <c>trap '' TERM</c>: the probe is a read-only observation and must not be collateral damage
+    /// of a daemon kill. <c>pkill -f</c> matches the whole COMMAND LINE, and a probe passed to
+    /// <c>sh -c</c> carries its entire script there — so anything that pkills the daemon by name
+    /// also kills any probe whose text happens to mention that name. Measured: a plain
+    /// <c>sh -c</c> that only mentions the name is matched by <c>pkill -f</c>, dies on SIGTERM,
+    /// and <c>wsl.exe</c> reports the raw signal as the exit status — the "WSL command failed
+    /// (exit 15): (no output)" that failed whole connects.
+    /// </para>
+    /// <para>
+    /// <c>_SRV</c>/<c>_DLL</c>: the daemon's file names are ASSEMBLED here rather than written
+    /// out, so this script's <c>/proc</c> cmdline never contains them as contiguous strings and
+    /// <c>pkill -f BeagleTerm.SessionServer</c> cannot match it at all. Same reasoning as the
+    /// <c>[w]orkspace-server</c> bracket trick in the deploy, aimed the other way: that one stops
+    /// our pkill matching our own shell, this one stops SOMEONE ELSE's pkill matching our probe.
+    /// The trap is kept as well — the name is only one pattern a person might pkill on.
+    /// </para>
+    /// </summary>
+    internal const string RemoteProbePrologue =
+        "trap '' TERM; " +
+        "_SRV=workspace; _SRV=\"${_SRV}-server\"; " +
+        "_DLL=BeagleTerm.Session; _DLL=\"${_DLL}Server.dll\"; ";
+
+    /// <summary>
+    /// Tail of every bootstrap probe: its answer is the REPORT it printed, never the exit status
+    /// of whichever test happened to run last. A probe that says <c>SOCKET=STOPPED</c> has
+    /// answered the question it was asked, and failing the connect because the <c>if</c> that
+    /// printed it returned non-zero reports a broken host where there is none. A shell that never
+    /// ran at all (bad distro, wsl.exe itself failing) still exits non-zero and still fails loudly.
+    /// </summary>
+    internal const string RemoteProbeEpilogue = "; exit 0";
+
+    /// <summary>
+    /// The bootstrap probe's report on the daemon: an OBSERVATION, and only that. Emits
+    /// <c>SOCKET=RUNNING</c> (attachable), <c>SOCKET=ORPHANED</c> (no socket, but a live
+    /// session-server process still holds whatever it was serving) or <c>SOCKET=STOPPED</c>.
+    /// Requires <see cref="RemoteSocketPathPrologue"/> and
+    /// <see cref="RemoteStaleSocketCleanupScript"/> to have run first.
+    ///
+    /// <para>
+    /// This replaced <c>if ! [ -S "$SOCK" ] &amp;&amp; kill -0 "$_PID"; then kill "$_PID"; fi</c> —
+    /// a probe that killed a process it had just proved ALIVE, before any decision was computed
+    /// and therefore before any confirmation could apply. A /tmp cleaner removing the socket of a
+    /// healthy daemon serving another GUI was enough to have that daemon killed on sight. The
+    /// state is reported instead and reaches <c>ServerDeployment.Evaluate</c> as
+    /// <c>daemonProcessAlive</c>, so the kill becomes a question like every other one.
+    /// </para>
+    /// </summary>
+    internal const string RemoteSocketStateScript =
+        "if [ -S \"$SOCK\" ]; then echo \"SOCKET=RUNNING\"; " +
+        "elif [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then echo \"SOCKET=ORPHANED\"; " +
+        "else echo \"SOCKET=STOPPED\"; fi";
+
+    /// <summary>
+    /// Shell snippet for <see cref="ProbeSocketAliveAsync"/>: an OBSERVATION, never a mutation.
+    /// Prints RUNNING when the socket exists and belongs to a live session-server PID, STOPPED
+    /// when it is provably gone or its PID is dead/reused, and UNKNOWN when the two disagree in a
+    /// way that proves nothing.
+    ///
+    /// <para>
+    /// It deliberately does NOT reuse <see cref="RemoteStaleSocketCleanupScript"/>. That script
+    /// removes the socket when the <c>.pid</c> file is merely missing — fine as bootstrap cleanup,
+    /// fatal here: a live daemon that lost its pid file was reported STOPPED by a probe that had
+    /// just deleted the only evidence to the contrary, then restarted, leaving the original
+    /// running as a second orphaned daemon holding sessions nothing could reach. A probe whose
+    /// answer depends on what the probe itself removed cannot answer the question it was asked.
+    /// A missing pid file is UNKNOWN, and "could not tell" never restarts anything.
+    /// </para>
+    /// </summary>
+    private protected const string SocketLivenessScript =
+        RemoteSocketPathPrologue + "; " +
+        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        // No socket is not the same as no daemon. A session-server process that is still alive
+        // with its socket removed underneath it is UNREACHABLE, not gone — and "gone" is the only
+        // answer that authorises killing it by PID. Reported as UNKNOWN so the caller asks
+        // instead of assuming; STOPPED stays reserved for a socket with nothing behind it.
+        "if [ ! -S \"$SOCK\" ]; then " +
+        "  if [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null && " +
+        "     { [ ! -r \"/proc/$_PID/cmdline\" ] || " +
+        "       grep -q 'workspace-server\\|SessionServer' \"/proc/$_PID/cmdline\" 2>/dev/null; }; " +
+        "  then echo UNKNOWN; else echo STOPPED; fi; " +
+        "elif [ -z \"$_PID\" ]; then echo UNKNOWN; " +
+        "elif ! kill -0 \"$_PID\" 2>/dev/null; then echo STOPPED; " +
+        // PID reused by an unrelated process. Only demote when /proc is readable and actually
+        // disagrees — on a host without /proc (macOS) an unreadable cmdline says nothing.
+        "elif [ -r \"/proc/$_PID/cmdline\" ] && " +
+        "! grep -q 'workspace-server\\|SessionServer' \"/proc/$_PID/cmdline\" 2>/dev/null; then echo STOPPED; " +
+        "else echo RUNNING; fi";
+
+    /// <summary>Test seam: <see cref="SocketLivenessScript"/> is <c>private protected</c>.</summary>
+    internal static string SocketLivenessScriptForTest => SocketLivenessScript;
+
+    /// <summary>
+    /// Parses the output of <see cref="SocketLivenessScript"/>. Anything that is not a definite
+    /// RUNNING or STOPPED — UNKNOWN, empty output, a transport error — is null: "could not tell",
+    /// which the restart decision must never read as "gone".
+    /// </summary>
+    internal static bool? ParseSocketLiveness(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return null;
+        var last = output.Trim().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault();
+        return last switch
+        {
+            "RUNNING" => true,
+            "STOPPED" => false,
+            _ => null,
+        };
+    }
+
+    // --- Cross-process deploy arbitration ------------------------------------
+
+    /// <summary>
+    /// How long a held deploy lock is honoured before it is treated as abandoned. A deployer that
+    /// crashed (or whose GUI was killed) between acquire and release must not wedge the host
+    /// forever; five minutes is comfortably longer than an upload of the full self-contained
+    /// payload over a slow link, so a live deploy is never stolen from.
+    /// </summary>
+    internal const int DeployLockStaleSeconds = 300;
+
+    /// <summary>How long a contending deployer waits for the lock before giving up on deploying.</summary>
+    internal const int DeployLockWaitSeconds = 30;
+
+    /// <summary>Printed by <see cref="AcquireDeployLockScript"/> when the wait ran out.</summary>
+    internal const string DeployLockBusyMarker = "DEPLOY_LOCK=BUSY";
+
+    /// <summary>Printed when the lock is held by this connect.</summary>
+    internal const string DeployLockHeldMarker = "DEPLOY_LOCK=HELD";
+
+    /// <summary>
+    /// Where the advisory deploy lock lives. Deliberately NOT inside the server directory the
+    /// deploy writes to: the WSL deploy does <c>rm -rf ~/.beagle-term</c> before extracting, which
+    /// would delete the lock mid-hold and hand the host to the very second deployer the lock
+    /// exists to keep out. <c>$HOME</c> always exists, survives the payload being replaced, and is
+    /// the same path for every GUI process running as this user — which is the arbitration domain
+    /// (remote daemons are always the default instance; instance suffixes are a local concept).
+    /// </summary>
+    internal const string DeployLockPathScript = "_LOCK=\"$HOME/.beagle-term.deploy.lock\"";
+
+    /// <summary>
+    /// Takes the remote deploy lock, or reports <see cref="DeployLockBusyMarker"/>.
+    ///
+    /// <para>
+    /// Two GUI processes on one machine — the dev backend and the installed app, or two checkouts —
+    /// share a remote host and had nothing to arbitrate with: one could <c>rm -rf</c> the server
+    /// directory while the other was extracting into it, and each one's watchdog then replaced the
+    /// other's daemon in a loop. <c>mkdir</c> is the POSIX atomic test-and-set (unlike <c>-e</c>
+    /// then <c>touch</c>, which has a window between the two), so the directory itself is the lock
+    /// and the owner file inside it is only for a human reading the host later.
+    /// </para>
+    /// <para>
+    /// A contender WAITS rather than deploying: on the far side of the wait the other deployer has
+    /// usually installed the very build this one wanted, and re-probing turns the deploy into a
+    /// no-op. Deploying anyway is what corrupts the directory.
+    /// </para>
+    /// </summary>
+    internal static string AcquireDeployLockScript =>
+        DeployLockPathScript + "; _held=0; _i=0; " +
+        $"while [ $_i -lt {DeployLockWaitSeconds * 2} ]; do " +
+        "  if mkdir \"$_LOCK\" 2>/dev/null; then _held=1; break; fi; " +
+        // Abandoned holder: only when its age is READABLE and past the timeout. An unreadable
+        // mtime is "cannot tell", and cannot tell must not break another process's lock.
+        // `stat -c %Y` is GNU coreutils; a BSD host (macOS is among the RIDs this repo publishes
+        // for) has no -c and only understands `stat -f %m`. Without the fallback, `_ts` stayed
+        // empty on every BSD-style remote, the stale branch never fired, and a crashed deployer's
+        // lock was never reclaimed — every later contender waited out the full bound and reported
+        // BUSY forever. Try GNU, then BSD, both with stderr suppressed; if NEITHER works, `_ts`
+        // stays empty and the lock is correctly never treated as stale (waiting is safe, stealing
+        // a live lock is not).
+        "  _ts=$(stat -c %Y \"$_LOCK\" 2>/dev/null || stat -f %m \"$_LOCK\" 2>/dev/null || echo \"\"); " +
+        $"  if [ -n \"$_ts\" ] && [ $(( $(date +%s) - _ts )) -gt {DeployLockStaleSeconds} ]; " +
+        "  then rm -rf \"$_LOCK\"; continue; fi; " +
+        "  _i=$((_i+1)); sleep 0.5; " +
+        "done; " +
+        "if [ $_held -eq 1 ]; then " +
+        "  printf 'pid=%s at=%s\\n' \"$$\" \"$(date +%s)\" > \"$_LOCK/owner\" 2>/dev/null; " +
+        $"  echo \"{DeployLockHeldMarker}\"; " +
+        $"else echo \"{DeployLockBusyMarker}\"; fi";
+
+    /// <summary>Releases the deploy lock. Idempotent; safe when it was never taken.</summary>
+    internal static string ReleaseDeployLockScript =>
+        DeployLockPathScript + "; rm -rf \"$_LOCK\" 2>/dev/null; exit 0";
+
+    /// <summary>
+    /// True only on an explicit <see cref="DeployLockHeldMarker"/>. Anything else — BUSY, empty
+    /// output, a transport error — is "not held", because acting as if a lock were held when it
+    /// might not be is the corruption this whole mechanism exists to prevent.
+    /// </summary>
+    internal static bool ParseDeployLockAcquired(string? output) =>
+        output is not null && output.Contains(DeployLockHeldMarker, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Decides, after a failed verify, whether the daemon should be force-restarted. Only a
+    /// timeout costs a socket re-probe; every other kind is decided from the failure alone.
+    /// </summary>
+    protected async Task<bool> ShouldForceRestartAsync(CancellationToken ct)
+    {
+        var kind = LastVerifyFailureKind;
+        var socketAlive = await ProbeSocketForRestartDecisionAsync(kind, ct).ConfigureAwait(false);
+        return await DecideForceRestartAsync(kind, socketAlive, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The socket re-probe that the restart decision is entitled to. Every kind that can lead to
+    /// a kill pays for it — including <see cref="BridgeVerifyFailureKind.ChannelClosed"/>, which
+    /// used to skip it and kill on the relay's word alone. A probe that itself fails is null,
+    /// "could not tell", never "gone".
+    /// </summary>
+    private async Task<bool?> ProbeSocketForRestartDecisionAsync(
+        BridgeVerifyFailureKind kind, CancellationToken ct)
+    {
+        if (kind is not (BridgeVerifyFailureKind.ChannelClosed
+            or BridgeVerifyFailureKind.Timeout
+            or BridgeVerifyFailureKind.Unknown))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await ProbeSocketAliveAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogBridge($"Socket re-probe after a failed verify failed on {Host}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Turns a classified verify failure plus the socket re-probe into the kill-by-PID decision,
+    /// asking the person for the two kinds where the evidence says the daemon is (or may be)
+    /// alive and holding work.
+    /// </summary>
+    private async Task<bool> DecideForceRestartAsync(
+        BridgeVerifyFailureKind kind, bool? socketAlive, CancellationToken ct)
+    {
+        var restart = ShouldForceRestartAfterVerifyFailure(kind, socketAlive);
+
+        // Two kinds reach here having proved the daemon is NOT dead, and for both the fix costs
+        // the user something they cannot get back:
+        //  - Unknown: a live daemon speaking a health shape this client does not know (an older or
+        //    newer build). Every RPC after this will fail, but killing it by PID ends every PTY
+        //    session and agent chat it holds.
+        //  - ChannelClosed with the socket still answering (or unprovable): the relay died and a
+        //    fresh --attach has already been tried and could not be established. Same cost.
+        // No confirmer wired means no, which keeps the sessions; the clock is stopped while the
+        // question is on screen.
+        var asks = kind == BridgeVerifyFailureKind.Unknown
+                   || kind == BridgeVerifyFailureKind.ChannelClosed;
+        if (!restart && asks && socketAlive != false)
+        {
+            var question = kind == BridgeVerifyFailureKind.ChannelClosed
+                ? ServerReplacementQuestion.UnreachableRelay
+                : ServerReplacementQuestion.UnrecognizedHealth;
+
+            using var suspension = ConnectDeadline?.Suspend();
+            restart = await ReplacementConfirmer
+                .ConfirmReplaceAsync(
+                    ConnectionKey,
+                    // A DIFFERENT question from the deploy one, and it must be asked as such: an
+                    // answer cached against the connection key alone let "yes, deploy the newer
+                    // build" stand in for "yes, kill the daemon you cannot understand".
+                    // RemoteVersion is what the daemon reported at bootstrap — the confirmer keys
+                    // its remembered answers on it, so an answer about the build running now
+                    // cannot silently cover the one that replaces it.
+                    new ServerReplacementContext(null, LastKnownRemoteVersion, question),
+                    ct)
+                .ConfigureAwait(false);
+            LogBridge(restart
+                ? $"{question} on {Host} — restart approved"
+                : $"{question} on {Host} — leaving the running daemon alone");
+        }
+
+        LogBridge($"Bridge verify failed on {Host}: kind={kind}, " +
+                  $"socketAlive={(socketAlive is null ? "unknown" : socketAlive.Value ? "yes" : "no")}, " +
+                  (restart ? "restarting the daemon" : "daemon is not provably dead — leaving it running"));
+        return restart;
+    }
+
+    /// <summary>
+    /// The version hash the remote daemon reported at the last bootstrap probe, or null when it
+    /// never said. Recorded so every question this connection asks names the build actually
+    /// running — the confirmer keys remembered answers on it, and a question asked with a null
+    /// version shares a cache entry with every other version.
+    /// </summary>
+    private protected string? LastKnownRemoteVersion { get; set; }
 
     /// <summary>
     /// Verifies the bridge is alive by sending a lightweight <c>health</c> RPC probe.
@@ -222,12 +860,37 @@ public abstract class RemoteConnectionBase : ISessionBridge
     protected async Task VerifyBridgeAliveCoreAsync(CancellationToken ct,
         Func<string?>? stderrProvider = null)
     {
+        LastVerifyFailureKind = BridgeVerifyFailureKind.None;
+
         var bridge = _bridge;
         if (bridge is null)
+        {
+            LastVerifyFailureKind = BridgeVerifyFailureKind.ChannelClosed;
             throw BridgeVerifyFailure(BridgeExitedImmediatelyMessage);
+        }
 
+        try
+        {
+            await VerifyBridgeAliveClassifiedAsync(bridge, ct, stderrProvider).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException
+                                   && LastVerifyFailureKind == BridgeVerifyFailureKind.None)
+        {
+            // Anything the classified path did not name. The kind MUST leave None here: None is
+            // also what a passed verify reports, and a failure that reads as a pass makes the
+            // restart decision take the "leave it running" branch for a daemon nobody can talk to.
+            LastVerifyFailureKind = BridgeVerifyFailureKind.Unknown;
+            throw BridgeVerifyFailure(
+                $"Bridge health probe failed unexpectedly on {Host}: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private async Task VerifyBridgeAliveClassifiedAsync(SessionBridge bridge, CancellationToken ct,
+        Func<string?>? stderrProvider)
+    {
+        var budgetMs = EffectiveVerifyTimeoutMs;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(BridgeVerifyTimeoutMs);
+        timeoutCts.CancelAfter(budgetMs);
 
         JsonRpcResponse response;
         try
@@ -236,28 +899,64 @@ public abstract class RemoteConnectionBase : ISessionBridge
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            // The deadline elapsed with the channel still open. If the relay EOF'd in the same
+            // window the read loop has latched the disconnect — that is a closed channel, not
+            // silence, and is classified as such.
+            LastVerifyFailureKind = Volatile.Read(ref _disconnectRaised) == 1
+                ? BridgeVerifyFailureKind.ChannelClosed
+                : BridgeVerifyFailureKind.Timeout;
             var stderr = stderrProvider?.Invoke();
             var detail = string.IsNullOrWhiteSpace(stderr)
-                ? $"Bridge health probe timed out after {BridgeVerifyTimeoutMs / 1000}s on {Host}"
-                : $"Bridge health probe timed out after {BridgeVerifyTimeoutMs / 1000}s on {Host}: {stderr.Trim()}";
+                ? $"Bridge health probe timed out after {budgetMs / 1000}s on {Host}"
+                : $"Bridge health probe timed out after {budgetMs / 1000}s on {Host}: {stderr.Trim()}";
             throw BridgeVerifyFailure(detail);
+        }
+        catch (IOException ioEx)
+        {
+            // SessionBridge fails every pending request with IOException when its read loop
+            // ends (EOF / --attach exited). The channel is provably closed.
+            LastVerifyFailureKind = BridgeVerifyFailureKind.ChannelClosed;
+            throw BridgeVerifyFailure($"Bridge channel closed during health probe on {Host}: {ioEx.Message}");
         }
 
         if (response.Error is not null)
+        {
+            LastVerifyFailureKind = BridgeVerifyFailureKind.Rejected;
             throw BridgeVerifyFailure($"Bridge health probe failed on {Host}: {response.Error}");
+        }
 
-        var status = response.Result?.GetProperty("status").GetString();
+        // A reply with no object result, or an object with no string `status`, is not a daemon
+        // saying "not ready" — it is a daemon speaking a health shape this client does not know.
+        // Read it defensively: GetProperty on a missing key throws, and that exception used to
+        // escape unclassified.
+        if (response.Result is not { ValueKind: System.Text.Json.JsonValueKind.Object } result
+            || !result.TryGetProperty("status", out var statusElement)
+            || statusElement.ValueKind != System.Text.Json.JsonValueKind.String)
+        {
+            LastVerifyFailureKind = BridgeVerifyFailureKind.Unknown;
+            throw BridgeVerifyFailure(
+                $"Bridge health reply on {Host} carried no status (got: {response.Result?.ToString() ?? "null"})");
+        }
+
+        var status = statusElement.GetString();
         if (status != "ok")
         {
-            var reason = response.Result?.TryGetProperty("reason", out var r) == true
-                ? r.GetString()
-                : "unknown";
+            var reason = result.TryGetProperty("reason", out var r) ? r.GetString() : "unknown";
+            LastVerifyFailureKind = BridgeVerifyFailureKind.Rejected;
             throw BridgeVerifyFailure(
                 $"Bridge is not ready on {Host} (status: {status}, reason: {reason})");
         }
 
         LogBridge($"Bridge health probe passed on {Host}");
     }
+
+    /// <summary>
+    /// Test seam: overrides the transport's <see cref="BridgeVerifyTimeoutMs"/> so the silence
+    /// path can be driven without sleeping the real budget. Null in production.
+    /// </summary>
+    internal int? VerifyTimeoutOverrideMs { get; set; }
+
+    private int EffectiveVerifyTimeoutMs => VerifyTimeoutOverrideMs ?? BridgeVerifyTimeoutMs;
 
     // --- Watchdog -----------------------------------------------------------
 
@@ -343,4 +1042,32 @@ public abstract class RemoteConnectionBase : ISessionBridge
             // unobserved task exception.
         }
     }
+}
+
+/// <summary>
+/// Why a bridge verify failed. The distinction is load-bearing for the connect path: only a
+/// provably closed channel (or a socket proven gone) justifies restarting a daemon, because a
+/// restart destroys every session it holds.
+/// </summary>
+internal enum BridgeVerifyFailureKind
+{
+    /// <summary>The verify passed, or has not run.</summary>
+    None,
+
+    /// <summary>The --attach relay exited or EOF'd; no channel exists to talk over.</summary>
+    ChannelClosed,
+
+    /// <summary>The channel is open but the daemon did not answer within the verify budget.</summary>
+    Timeout,
+
+    /// <summary>The daemon answered with an error or a not-ready status. It is alive.</summary>
+    Rejected,
+
+    /// <summary>
+    /// The probe failed in a way none of the other kinds describes — a health reply with no
+    /// <c>status</c>, a non-object result, an exception from the bridge itself. Distinct from
+    /// <see cref="None"/>, which means the verify PASSED: an unclassified failure must never be
+    /// mistaken for success.
+    /// </summary>
+    Unknown,
 }

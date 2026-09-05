@@ -495,7 +495,10 @@ public class WorkspaceConnectionTimeoutTests
         var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();
         Assert.NotEmpty(errors);
         var error = errors[0].Payload.GetProperty("error").GetString()!;
-        Assert.Contains("Connection refused by remote host", error);
+        // The reason phrase is what the user gets; the transport's raw text is detail for the log.
+        Assert.Contains("the host could not be reached", error);
+        Assert.Contains("ssh:connect", error);
+        Assert.DoesNotContain("Connection refused by remote host", error);
     }
 
     [Fact]
@@ -510,7 +513,9 @@ public class WorkspaceConnectionTimeoutTests
         var errors = GetMessages().Where(m => m.Type == "workspace:error").ToList();
         Assert.NotEmpty(errors);
         var error = errors[0].Payload.GetProperty("error").GetString()!;
-        Assert.Contains("No route to host", error);
+        Assert.Contains("the host could not be reached", error);
+        Assert.Contains("ssh:connect", error);
+        Assert.DoesNotContain("No route to host", error);
     }
 
     [Fact]
@@ -653,7 +658,13 @@ public class WorkspaceConnectionTimeoutTests
         public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
             CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
         {
-            throw new IOException(_errorMessage);
+            // What the real manager throws: WorkspaceConnection classifies every bootstrap failure
+            // into a ConnectionFailedException. The type composes its own message from the
+            // reason, which is why ErrorSanitizer may forward it verbatim; the transport's raw
+            // text (here _errorMessage) is DETAIL and must never reach the wire. A raw IOException
+            // would be scrubbed to a generic message — correctly.
+            throw new ConnectionFailedException(ConnectionFailureReason.HostUnreachable, _errorMessage,
+                stage: "ssh:connect");
         }
 
         public void RemoveBridge(TransportConfig config) { }

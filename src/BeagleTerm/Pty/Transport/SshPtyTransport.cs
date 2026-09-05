@@ -43,12 +43,52 @@ public sealed class SshPtyTransport : IPtyTransport
     /// <summary>
     /// Set before calling StartAsync to provide a password or passphrase.
     /// For interactive prompting, the caller sets this via a TaskCompletionSource.
+    /// Prefer <see cref="CancellablePasswordProvider"/>: this shape carries no token, so when the
+    /// prompt budget expires the transport can only stop WAITING for the answer — it cannot take
+    /// the dialog down. See <see cref="CredentialPrompter"/>.
     /// </summary>
     public Func<string, Task<string>>? PasswordProvider { get; set; }
+
+    /// <summary>
+    /// Token-aware form of <see cref="PasswordProvider"/>; preferred when both are set. The token
+    /// fires when the prompt budget (<see cref="CredentialPromptTimeoutMs"/>) expires or the
+    /// connect is cancelled, so the implementer can dismiss the dialog instead of leaving it on
+    /// screen collecting an answer that has nowhere to go. The GUI's
+    /// <c>CredentialPromptService.PromptAsync(prompt, ct)</c> already has this shape.
+    /// </summary>
+    public Func<string, CancellationToken, Task<string>>? CancellablePasswordProvider { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces the real <c>SshClient.ConnectAsync</c> with a task that runs under the
+    /// same machine-deadline token. Unit tests of the deadline and prompt semantics must not
+    /// reach the network � a DNS lookup for an unresolvable host is not reliably fast, and a
+    /// connect that outlives the test kept the test host alive. Production never sets this.
+    /// </summary>
+    internal Func<CancellationToken, Task>? ConnectOverride { get; set; }
+
+    /// <summary>
+    /// Process-wide provider a freshly built transport starts with, assigned once by the GUI
+    /// (<c>MessageRouter.RegisterCredentialHandlers</c>).
+    ///
+    /// <para>
+    /// A bare <c>ssh://</c> PTY is built by <see cref="TransportFactory"/> with no connection
+    /// manager behind it, so nothing was in a position to hand it the GUI's dialog the way
+    /// <c>WorkspaceConnectionManager.Default</c> does for <c>workspace://</c>. Password and
+    /// encrypted-key auth therefore failed on that path with no prompt ever shown. A static is
+    /// the honest shape for a single-GUI desktop process: the dialog belongs to the window, not
+    /// to a connection. An explicit per-instance assignment still wins.
+    /// </para>
+    /// </summary>
+    internal static Func<string, Task<string>>? DefaultPasswordProvider { get; set; }
+
+    /// <inheritdoc cref="DefaultPasswordProvider"/>
+    internal static Func<string, CancellationToken, Task<string>>? DefaultCancellablePasswordProvider { get; set; }
 
     public SshPtyTransport(SshTransportConfig config)
     {
         _config = config;
+        PasswordProvider = DefaultPasswordProvider;
+        CancellablePasswordProvider = DefaultCancellablePasswordProvider;
     }
 
     public int Pid => -1; // Remote PID not available through SSH channel
@@ -64,15 +104,63 @@ public sealed class SshPtyTransport : IPtyTransport
     public event EventHandler<int>? ProcessExited;
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+    /// <summary>
+    /// MACHINE budget for TCP connect + SSH handshake + key auth — the same figure the
+    /// workspace:// path applies to its ssh:connect stage
+    /// (<see cref="WorkspaceConnection.SshAuthTimeoutMs"/>). It is suspended while a credential
+    /// prompt is on screen; the person answering is bounded by
+    /// <see cref="CredentialPromptTimeoutMs"/> instead. Settable so tests can drive the deadline
+    /// without waiting the full budget.
+    /// </summary>
+    internal int AuthTimeoutMs { get; set; } = WorkspaceConnection.SshAuthTimeoutMs;
+
+    /// <summary>
+    /// Budget for a PERSON to answer the password / passphrase dialog. See
+    /// <see cref="CredentialPrompter.DefaultPromptTimeoutMs"/> for why it is minutes, not seconds,
+    /// and why it is not the same number as <see cref="AuthTimeoutMs"/>. Settable for tests.
+    /// </summary>
+    internal int CredentialPromptTimeoutMs { get; set; } = CredentialPrompter.DefaultPromptTimeoutMs;
+
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
     {
         var destination = SshDestinationBuilder.Build(_config);
-        var explicitSettings = await SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(_config, PasswordProvider)
-            .ConfigureAwait(false);
-        _client = explicitSettings is not null
-            ? new SshClient(explicitSettings)
-            : new SshClient(destination, SshSettingsBuilder.Build(_config, PasswordProvider));
-        await _client.ConnectAsync(ct);
+
+        // Two clocks. The machine clock (AuthTimeoutMs) bounds TCP + handshake + key auth and is
+        // SUSPENDED while a credential prompt is up; the prompt clock (CredentialPromptTimeoutMs)
+        // bounds the person. Before this the two shared one 15s budget: the prompt used to be
+        // unbounded (a dismissed-but-not-cancelled dialog left the PTY pending forever), and the
+        // fix for that bounded it with the machine figure — so a password typed at second 16 was
+        // abandoned while the dialog stayed on screen.
+        using var machine = new ConnectDeadline(TimeSpan.FromMilliseconds(AuthTimeoutMs));
+        using var authCts = CancellationTokenSource.CreateLinkedTokenSource(ct, machine.Token);
+        var prompter = CredentialPrompter.Create(
+            PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs, machine);
+        try
+        {
+            var explicitSettings = await SshSettingsBuilder
+                .BuildExplicitClientSettingsIfNeededAsync(_config, prompter, authCts.Token)
+                .ConfigureAwait(false);
+            if (ConnectOverride is not null)
+            {
+                await ConnectOverride(authCts.Token).ConfigureAwait(false);
+                throw new InvalidOperationException("ConnectOverride completed; it exists only to exercise the failure paths");
+            }
+            _client = explicitSettings is not null
+                ? new SshClient(explicitSettings)
+                : new SshClient(destination, SshSettingsBuilder.Build(_config, prompter));
+            await _client.ConnectAsync(authCts.Token);
+        }
+        catch (CredentialPromptTimeoutException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"SSH credential prompt for {Host} was not answered within {CredentialPromptTimeoutMs / 1000}s", ex);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && machine.IsExpired)
+        {
+            throw new TimeoutException(
+                $"SSH authentication to {Host} did not complete within {AuthTimeoutMs / 1000}s " +
+                "(host unreachable or handshake stalled)");
+        }
 
         // Open an interactive shell with PTY
         var execOptions = new ExecuteOptions
@@ -180,10 +268,160 @@ public sealed class SshPtyTransport : IPtyTransport
 }
 
 /// <summary>
+/// Thrown by <see cref="CredentialPrompter"/> when a person did not answer a credential prompt
+/// within its budget. A <see cref="TimeoutException"/> so existing timeout handling still
+/// recognises it; a distinct type so the connect path can tell "nobody answered" from "the host
+/// did not answer" — the two used to share one message.
+/// </summary>
+internal sealed class CredentialPromptTimeoutException : TimeoutException
+{
+    public CredentialPromptTimeoutException(string prompt, int budgetMs)
+        : base($"Credential prompt '{prompt}' was not answered within {budgetMs / 1000}s")
+    {
+    }
+}
+
+/// <summary>
+/// Runs an interactive credential prompt under a HUMAN budget, and suspends the machine deadline
+/// the prompt would otherwise be counted against while it is on screen.
+/// </summary>
+/// <remarks>
+/// <para>
+/// One of these is built per connect from whichever provider the caller supplied and is handed to
+/// <see cref="SshSettingsBuilder"/>, which uses it for every prompt Tmds.Ssh or the key
+/// pre-analysis raises: passphrases for encrypted identity files, the explicit password, the
+/// ssh-config-path password prompt. Every prompt therefore gets the same budget and the same
+/// clock-stopping behaviour, and none of them is timed as if it were a TCP handshake.
+/// </para>
+/// <para>
+/// The legacy <c>Func&lt;string, Task&lt;string&gt;&gt;</c> provider has no token to hand the
+/// dialog. Adapted through <see cref="Create"/>, an expired budget stops WAITING for its answer
+/// (<see cref="Task.WaitAsync(CancellationToken)"/>) but cannot dismiss the dialog. That is
+/// tolerable only because the GUI dialog auto-cancels itself at 60s
+/// (<c>CredentialPromptService.PromptAsync</c>, <c>AuthDialog.svelte</c>) — shorter than
+/// <see cref="DefaultPromptTimeoutMs"/>, so the dialog always comes down before this budget fires.
+/// A provider set through the token-aware shape is dismissed by the token itself; wiring the GUI
+/// to it is a one-line change in <c>CredentialPromptService.CreatePasswordProvider</c>.
+/// </para>
+/// </remarks>
+internal sealed class CredentialPrompter
+{
+    /// <summary>
+    /// How long a PERSON gets to answer a password or passphrase dialog. This bounds a human, not
+    /// a machine: it has to cover looking a password up in a manager, reaching for a hardware
+    /// token, being briefly away from the desk. Three minutes. It is deliberately not the 15s
+    /// machine figure that bounds the handshake — applying that to a person is what made a
+    /// password typed at second 16 go nowhere — and it is longer than the GUI dialog's own 60s
+    /// auto-cancel, so an orphaned dialog cannot outlive this budget.
+    /// </summary>
+    internal const int DefaultPromptTimeoutMs = 180_000;
+
+    private readonly Func<string, CancellationToken, Task<string>> _provider;
+    private readonly int _promptTimeoutMs;
+
+    /// <summary>
+    /// EVERY machine clock the prompt is nested inside, innermost first. There is more than one:
+    /// the workspace path runs a per-stage <c>ssh:connect</c> budget inside the manager's whole
+    /// connect budget (120s SSH / 180s WSL), and suspending only the stage left the outer one
+    /// running — so answering the dialog after ~115s failed the connect on the manager's deadline
+    /// while the dialog was still on screen, and the advertised 180s prompt budget was
+    /// unreachable. A clock that is not suspended is a clock that can kill the answer.
+    /// </summary>
+    private readonly IReadOnlyList<ConnectDeadline> _machineDeadlines;
+
+    internal CredentialPrompter(
+        Func<string, CancellationToken, Task<string>> provider,
+        int promptTimeoutMs,
+        ConnectDeadline? machineDeadline,
+        ConnectDeadline? outerDeadline = null)
+    {
+        _provider = provider;
+        _promptTimeoutMs = promptTimeoutMs;
+        _machineDeadlines = new[] { machineDeadline, outerDeadline }
+            .Where(d => d is not null)
+            .Select(d => d!)
+            .Distinct()
+            .ToArray();
+    }
+
+    /// <summary>The per-prompt budget for the person.</summary>
+    internal TimeSpan PromptTimeout => TimeSpan.FromMilliseconds(_promptTimeoutMs);
+
+    /// <summary>
+    /// Builds a prompter from whichever provider shape the caller set — the token-aware one wins
+    /// when both are present — or null when there is no provider at all (key-only auth).
+    /// </summary>
+    /// <param name="outerDeadline">
+    /// The enclosing connect budget, when the prompt runs inside one (the manager's 120s/180s
+    /// deadline). Suspended alongside <paramref name="machineDeadline"/>.
+    /// </param>
+    internal static CredentialPrompter? Create(
+        Func<string, Task<string>>? legacyProvider,
+        Func<string, CancellationToken, Task<string>>? cancellableProvider,
+        int promptTimeoutMs,
+        ConnectDeadline? machineDeadline,
+        ConnectDeadline? outerDeadline = null)
+    {
+        if (cancellableProvider is not null)
+            return new CredentialPrompter(cancellableProvider, promptTimeoutMs, machineDeadline, outerDeadline);
+        if (legacyProvider is null)
+            return null;
+        return new CredentialPrompter(
+            (prompt, ct) => legacyProvider(prompt).WaitAsync(ct), promptTimeoutMs, machineDeadline,
+            outerDeadline);
+    }
+
+    /// <summary>Adapts a legacy provider with the default budget and no machine clock to stop.</summary>
+    internal static CredentialPrompter? FromLegacy(Func<string, Task<string>>? legacyProvider)
+        => Create(legacyProvider, null, DefaultPromptTimeoutMs, machineDeadline: null);
+
+    /// <summary>
+    /// Asks the person. <paramref name="machineCt"/> is the token of the machine-side operation
+    /// the prompt interrupts (the connect); it still cancels the prompt, but its DEADLINE is
+    /// suspended for the duration. Throws <see cref="CredentialPromptTimeoutException"/> when the
+    /// prompt budget expires first; a provider's own cancellation propagates unchanged.
+    /// </summary>
+    internal async Task<string> PromptAsync(string prompt, CancellationToken machineCt)
+    {
+        var suspensions = new List<IDisposable>(_machineDeadlines.Count);
+        foreach (var deadline in _machineDeadlines)
+            suspensions.Add(deadline.Suspend());
+
+        try
+        {
+            return await PromptCoreAsync(prompt, machineCt).ConfigureAwait(false);
+        }
+        finally
+        {
+            for (var i = suspensions.Count - 1; i >= 0; i--)
+                suspensions[i].Dispose();
+        }
+    }
+
+    private async Task<string> PromptCoreAsync(string prompt, CancellationToken machineCt)
+    {
+        using var promptCts = CancellationTokenSource.CreateLinkedTokenSource(machineCt);
+        promptCts.CancelAfter(_promptTimeoutMs);
+        try
+        {
+            // WaitAsync: the budget is enforced HERE, not delegated to the provider. A provider
+            // that ignores its token (the legacy adapter cannot observe one at all) would
+            // otherwise hold the connect open for as long as the dialog stays unanswered.
+            return await _provider(prompt, promptCts.Token).WaitAsync(promptCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (promptCts.IsCancellationRequested
+                                                 && !machineCt.IsCancellationRequested)
+        {
+            throw new CredentialPromptTimeoutException(prompt, _promptTimeoutMs);
+        }
+    }
+}
+
+/// <summary>
 /// Builds SshConfigSettings from transport config for native config resolution.
 /// Handles ProxyJump, Include, and other advanced SSH config directives via Tmds.Ssh.
-/// When a PasswordProvider is available, wires it as both the SSH password prompt
-/// and (via pre-analysis) the key passphrase prompt.
+/// When a <see cref="CredentialPrompter"/> is available, wires it as both the SSH password
+/// prompt and (via pre-analysis) the key passphrase prompt.
 /// </summary>
 internal static class SshSettingsBuilder
 {
@@ -191,52 +429,52 @@ internal static class SshSettingsBuilder
     internal const string TestKnownHostsEnvironmentVariable = "BEAGLETERM_SSH_KNOWN_HOSTS";
 
     /// <summary>
+    /// Tmds.Ssh's own connect ceiling for TCP + handshake + auth. Our deadlines are the real
+    /// bound; this is the library's backstop and matches its default.
+    /// </summary>
+    private static readonly TimeSpan TmdsConnectTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
     /// Builds SshConfigSettings with optional credential overrides.
     /// </summary>
-    public static SshConfigSettings Build(SshTransportConfig config,
-        Func<string, Task<string>>? passwordProvider)
+    public static SshConfigSettings Build(SshTransportConfig config, CredentialPrompter? prompter)
     {
         var display = config.Username != null
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, passwordProvider, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
     }
 
     /// <summary>
     /// Builds SshConfigSettings for workspace connections.
     /// </summary>
-    public static SshConfigSettings Build(WorkspaceTransportConfig config,
-        Func<string, Task<string>>? passwordProvider)
+    public static SshConfigSettings Build(WorkspaceTransportConfig config, CredentialPrompter? prompter)
     {
         var display = config.Username != null
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, passwordProvider, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
     }
 
+    /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
     public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
         SshTransportConfig config,
-        Func<string, Task<string>>? passwordProvider)
-    {
-        var display = config.Username != null
-            ? $"{config.Username}@{config.Hostname}"
-            : config.Hostname;
+        Func<string, Task<string>>? passwordProvider,
+        CancellationToken ct = default)
+        => BuildExplicitClientSettingsIfNeededAsync(config, CredentialPrompter.FromLegacy(passwordProvider), ct);
 
-        return BuildExplicitClientSettingsIfNeededAsync(
-            config.AuthMethod,
-            config.IdentityFiles,
-            passwordProvider,
-            config.Hostname,
-            config.Port,
-            config.Username,
-            display);
-    }
-
+    /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
     public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
         WorkspaceTransportConfig config,
         Func<string, Task<string>>? passwordProvider,
+        CancellationToken ct = default)
+        => BuildExplicitClientSettingsIfNeededAsync(config, CredentialPrompter.FromLegacy(passwordProvider), ct);
+
+    public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
+        SshTransportConfig config,
+        CredentialPrompter? prompter,
         CancellationToken ct = default)
     {
         var display = config.Username != null
@@ -246,7 +484,27 @@ internal static class SshSettingsBuilder
         return BuildExplicitClientSettingsIfNeededAsync(
             config.AuthMethod,
             config.IdentityFiles,
-            passwordProvider,
+            prompter,
+            config.Hostname,
+            config.Port,
+            config.Username,
+            display,
+            ct);
+    }
+
+    public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
+        WorkspaceTransportConfig config,
+        CredentialPrompter? prompter,
+        CancellationToken ct = default)
+    {
+        var display = config.Username != null
+            ? $"{config.Username}@{config.Hostname}"
+            : config.Hostname;
+
+        return BuildExplicitClientSettingsIfNeededAsync(
+            config.AuthMethod,
+            config.IdentityFiles,
+            prompter,
             config.Hostname,
             config.Port,
             config.Username,
@@ -257,14 +515,14 @@ internal static class SshSettingsBuilder
     private static async Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
         SshAuthMethod authMethod,
         IReadOnlyList<string>? identityFiles,
-        Func<string, Task<string>>? passwordProvider,
+        CredentialPrompter? prompter,
         string hostname,
         int port,
         string? username,
         string display,
         CancellationToken ct = default)
     {
-        if (passwordProvider is null || identityFiles is not { Count: > 0 })
+        if (prompter is null || identityFiles is not { Count: > 0 })
             return null;
 
         var encryptedKeys = SshKeyAnalyzer.FindEncryptedKeys(identityFiles);
@@ -278,8 +536,8 @@ internal static class SshSettingsBuilder
 
             if (encryptedKeys.Contains(path))
             {
-                var passphrase = await passwordProvider($"Passphrase for {path}:")
-                    .WaitAsync(ct).ConfigureAwait(false);
+                var passphrase = await prompter.PromptAsync($"Passphrase for {path}:", ct)
+                    .ConfigureAwait(false);
                 credentials.Add(new PrivateKeyCredential(path, passphrase));
             }
             else
@@ -290,15 +548,17 @@ internal static class SshSettingsBuilder
 
         if (authMethod == SshAuthMethod.Password)
         {
-            var password = await passwordProvider($"Password for {display}:")
-                .WaitAsync(ct).ConfigureAwait(false);
+            var password = await prompter.PromptAsync($"Password for {display}:", ct)
+                .ConfigureAwait(false);
             credentials.Add(new PasswordCredential(password));
         }
 
         var settings = new SshClientSettings
         {
             AutoConnect = true,
-            ConnectTimeout = TimeSpan.FromSeconds(15),
+            // Every prompt on this path has already been answered above, so the library's connect
+            // ceiling bounds machine work only.
+            ConnectTimeout = TmdsConnectTimeout,
             HostName = hostname,
             Port = port,
             UserName = username ?? Environment.UserName,
@@ -315,13 +575,13 @@ internal static class SshSettingsBuilder
 
     private static SshConfigSettings BuildCore(SshAuthMethod authMethod,
         IReadOnlyList<string>? identityFiles,
-        Func<string, Task<string>>? passwordProvider,
+        CredentialPrompter? prompter,
         string display)
     {
         var settings = new SshConfigSettings
         {
             AutoConnect = true,
-            ConnectTimeout = TimeSpan.FromSeconds(15),
+            ConnectTimeout = TmdsConnectTimeout,
             // OpenSSH accept-new (TOFU): trust first-seen host keys, refuse changed ones.
             // StrictHostKeyChecking=accept-new (set in ApplyOptions) drives known_hosts recording
             // for the config path; this delegate guarantees the refuse-on-change property regardless.
@@ -332,14 +592,24 @@ internal static class SshSettingsBuilder
 
         ApplyOptions(settings, authMethod, identityFiles);
 
-        // Wire the password provider as both SSH password prompt and key passphrase source.
+        // Wire the prompter as both SSH password prompt and key passphrase source.
         // SshConfigSettings.PasswordPrompt is called by Tmds.Ssh for:
         // - SSH password authentication
         // - Key passphrase prompting (when resolving encrypted keys from config)
-        if (passwordProvider is not null)
+        if (prompter is not null)
         {
+            // Tmds.Ssh's token is linked to the caller's ConnectAsync token, so a cancelled connect
+            // still cancels the prompt. The prompter suspends the caller's machine deadline for
+            // the duration and applies the human budget instead.
             settings.PasswordPrompt = async (ctx, ct) =>
-                await passwordProvider($"Password for {display}:");
+                await prompter.PromptAsync($"Password for {display}:", ct).ConfigureAwait(false);
+
+            // On this path the prompt runs INSIDE Tmds.Ssh's ConnectAsync, under the library's own
+            // connect ceiling — which would cut the person off at 15s exactly as our machine
+            // budget used to. Lift the ceiling to machine + person. It remains a backstop: the
+            // machine work is bounded by the caller's suspended deadline, the person by the
+            // prompter.
+            settings.ConnectTimeout = TmdsConnectTimeout + prompter.PromptTimeout;
         }
 
         return settings;

@@ -23,26 +23,47 @@ internal sealed class LocalSessionBridge : ISessionBridge
     // A too-tight budget here reads a merely-slow daemon as dead.
     private const int HealthCheckTimeoutMs = 15_000;
 
-    // System-wide (per-user) name for the spawn guard mutex. Serializes the
-    // "probe-for-existing → spawn-fresh" critical section across concurrently launching GUIs so
-    // two processes can't both miss the discovery file and each spawn a daemon (the second would
-    // orphan the first). Named mutexes are cross-process on Windows (the primary GUI platform);
-    // on other platforms this degrades to a process-local guard, which is harmless.
-    private static readonly string SpawnMutexName =
-        $"beagle-term-local-daemon-spawn-{Environment.UserName}";
+    // How long a launching GUI waits for another GUI's spawn to finish before giving up on the
+    // guard and spawning unguarded. Generous: the critical section includes a cold daemon start
+    // and its first health probe.
+    private const int SpawnLockTimeoutMs = 20_000;
+
+    // Exclusive lock FILE guarding the "probe-for-existing → spawn-fresh" critical section across
+    // concurrently launching GUIs, so two processes can't both miss the discovery file and each
+    // spawn a daemon (the second would orphan the first). It lives beside the discovery file, so it
+    // is scoped to the same per-user, per-instance runtime namespace the daemon is.
+    //
+    // This replaced a named Mutex. A Mutex has thread affinity: it was WaitOne'd on one thread and
+    // then the critical section `await`ed, resuming on another, so ReleaseMutex threw (swallowed)
+    // and the mutex stayed held until the process exited. A second GUI then blocked for the full
+    // timeout and spawned unguarded anyway. A FileStream opened with FileShare.None has no thread
+    // affinity and is released by disposing it, whichever thread does so.
+    private static string SpawnLockPath =>
+        Path.ChangeExtension(BeagleTerm.Utilities.LocalServerDiscovery.FilePath, ".spawn.lock");
 
     // Null when we ATTACHED to a pre-existing daemon rather than spawning one ourselves.
-    private readonly Process? _serverProcess;
+    private readonly DetachedProcess? _serverProcess;
     private readonly Socket _socket;
     private readonly SessionBridge _bridge;
     private int _disposed;
 
     public string Host => "local";
 
+    /// <inheritdoc />
+    public string? ClientId => _bridge?.ClientId;
+
+    /// <summary>
+    /// The daemon's per-process id, learned from the health probe. A RESTART is not an exit, and
+    /// this is what proves the difference: a reconnect that lands on a different instance id
+    /// reached a NEW daemon, so nothing it holds is what we left behind. Null when the probe did
+    /// not report one (a pre-migration daemon), which means "cannot prove a restart".
+    /// </summary>
+    public string? DaemonInstanceId { get; private set; }
+
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
-    private LocalSessionBridge(Process? serverProcess, Socket socket, SessionBridge bridge)
+    private LocalSessionBridge(DetachedProcess? serverProcess, Socket socket, SessionBridge bridge)
     {
         _serverProcess = serverProcess;
         _socket = socket;
@@ -93,45 +114,109 @@ internal sealed class LocalSessionBridge : ISessionBridge
         // tmux-like reconnect: if a local daemon from a previous GUI run is still alive,
         // attach to it (preserving its session state) instead of spawning a fresh server.
         var probeStart = PerfTrace.Now();
-        var existing = await TryConnectExistingAsync(ct);
+        // This probe runs OUTSIDE the spawn lock, so it may be reading an entry another GUI is
+        // mid-way through replacing. It must therefore not delete the discovery file on a failed
+        // connect: GUI B, reading a stale entry, would delete the file GUI A's freshly spawned
+        // daemon had just written, orphaning that daemon from discovery and from --stop-local.
+        // Clearing is left to the re-probe under the lock, where "this entry is stale" is a
+        // conclusion no concurrent spawn can invalidate.
+        var existing = await TryConnectExistingAsync(ct, mayClearStaleEntry: false);
         PerfTrace.RecordSince("connect.stage", probeStart, "local:probe");
         if (existing is not null)
             return existing;
 
         // Serialize probe+spawn across concurrently launching GUIs so we don't spawn duplicate
-        // daemons. Best-effort: if the mutex can't be acquired (contention timeout, platform
-        // limitation, abandoned mutex), fall through and spawn — correctness never depends on it.
-        Mutex? spawnMutex = null;
-        var holdsMutex = false;
+        // daemons. Best-effort: if the lock can't be acquired (contention timeout, unwritable
+        // runtime dir), fall through and spawn — correctness never depends on it.
+        var lockStart = PerfTrace.Now();
+        using var spawnLock = await AcquireSpawnLockAsync(ct);
+        PerfTrace.RecordSince("connect.stage", lockStart, "local:spawnlock");
+
+        if (spawnLock is not null)
+        {
+            // Re-probe under the lock: another GUI may have spawned the daemon while we waited.
+            var raceStart = PerfTrace.Now();
+            var raced = await TryConnectExistingAsync(ct, mayClearStaleEntry: true);
+            PerfTrace.RecordSince("connect.stage", raceStart, "local:reprobe");
+            if (raced is not null)
+                return raced;
+        }
+
+        return await SpawnFreshAsync(ct);
+    }
+
+    /// <summary>
+    /// Takes the exclusive spawn lock file, retrying while another process holds it, for up to
+    /// <see cref="SpawnLockTimeoutMs"/>. Returns the open stream (dispose to release) or null when
+    /// the guard is unavailable and the caller should proceed unguarded. A process that dies
+    /// mid-spawn releases the lock with its handles, so there is no abandoned-lock state to
+    /// recover from.
+    /// </summary>
+    /// <remarks>
+    /// The lock file is deliberately NOT opened with <see cref="FileOptions.DeleteOnClose"/>. On
+    /// Unix the exclusivity is an advisory <c>flock</c> on the INODE, and delete-on-close unlinks
+    /// the NAME when the holder closes. A waiter that had already opened the (now unlinked) inode
+    /// but not yet won its flock then wins a lock on a file no later launcher can reach, while a
+    /// third launcher creates a fresh inode under the same name and locks that: two guarded
+    /// spawners, two daemons — the exact race the guard exists to prevent. A stale, empty lock
+    /// file left behind is harmless; it is what every launcher opens and locks next time.
+    /// </remarks>
+    private static async Task<FileStream?> AcquireSpawnLockAsync(CancellationToken ct)
+    {
+        string path;
         try
         {
-            spawnMutex = new Mutex(initiallyOwned: false, SpawnMutexName);
-            var mutexStart = PerfTrace.Now();
-            try { holdsMutex = spawnMutex.WaitOne(TimeSpan.FromSeconds(20)); }
-            catch (AbandonedMutexException) { holdsMutex = true; } // prior owner died mid-spawn; we own it now
-            PerfTrace.RecordSince("connect.stage", mutexStart, "local:spawnlock");
-
-            if (holdsMutex)
-            {
-                // Re-probe under the lock: another GUI may have spawned the daemon while we waited.
-                var raceStart = PerfTrace.Now();
-                var raced = await TryConnectExistingAsync(ct);
-                PerfTrace.RecordSince("connect.stage", raceStart, "local:reprobe");
-                if (raced is not null)
-                    return raced;
-            }
-
-            return await SpawnFreshAsync(ct);
+            path = SpawnLockPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         }
-        finally
+        catch (Exception ex)
         {
-            if (holdsMutex)
+            DiagnosticLog.Log($"[LocalSessionBridge] Spawn guard unavailable ({ex.Message}); spawning unguarded");
+            return null;
+        }
+
+        return await AcquireSpawnLockAsync(path, SpawnLockTimeoutMs, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Path-explicit core of <see cref="AcquireSpawnLockAsync(CancellationToken)"/>, so the retry
+    /// and give-up policy can be tested against a temp file.
+    /// </summary>
+    internal static async Task<FileStream?> AcquireSpawnLockAsync(string path, int timeoutMs, CancellationToken ct)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (true)
+        {
+            try
             {
-                try { spawnMutex!.ReleaseMutex(); } catch { /* best effort */ }
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite,
+                    FileShare.None, bufferSize: 1);
             }
-            spawnMutex?.Dispose();
+            catch (Exception ex) when (IsSpawnLockContention(ex) && Environment.TickCount64 < deadline)
+            {
+                // Held by another launching GUI (sharing violation / advisory lock). Wait for it.
+                await Task.Delay(100, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                DiagnosticLog.Log($"[LocalSessionBridge] Spawn guard not acquired ({ex.Message}); spawning unguarded");
+                return null;
+            }
         }
     }
+
+    /// <summary>
+    /// Whether a failed open of the lock file means "another launcher holds it" (retry) rather than
+    /// "the guard cannot work here" (give up now and spawn unguarded). Windows reports a held
+    /// lock as an <see cref="IOException"/> for ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION;
+    /// .NET on Unix maps a failed non-blocking <c>flock</c> (EWOULDBLOCK) to the same plain
+    /// <see cref="IOException"/>. The IOException SUBTYPES that name a path problem — and
+    /// <see cref="UnauthorizedAccessException"/>, which is not an IOException at all — will not
+    /// clear up by waiting; retrying them burnt the whole 20s budget on every launch from an
+    /// unwritable or missing runtime directory before falling through to the same answer.
+    /// </summary>
+    internal static bool IsSpawnLockContention(Exception ex) =>
+        ex is IOException and not (FileNotFoundException or DirectoryNotFoundException or PathTooLongException);
 
     /// <summary>Spawns a fresh local SessionServer daemon and connects a bridge to it.</summary>
     private static async Task<LocalSessionBridge?> SpawnFreshAsync(CancellationToken ct)
@@ -143,7 +228,7 @@ internal sealed class LocalSessionBridge : ISessionBridge
             return null;
         }
 
-        Process? process = null;
+        DetachedProcess? process = null;
         Socket? socket = null;
 
         try
@@ -159,7 +244,8 @@ internal sealed class LocalSessionBridge : ISessionBridge
             // Program.WarmPowerShellInBackground for where that is now paid instead.
             PerfTrace.RecordSince("connect.stage", spawnStart, "local:spawn");
 
-            DiagnosticLog.Log($"[LocalSessionBridge] Server started on socket {socketPath} (pid {process.Id})");
+            DiagnosticLog.Log(
+                $"[LocalSessionBridge] Server started on socket {socketPath} (pid {process.Id})");
 
             NetworkStream stream;
             var udsStart = PerfTrace.Now();
@@ -183,6 +269,39 @@ internal sealed class LocalSessionBridge : ISessionBridge
             PerfTrace.RecordSince("connect.stage", verifyStart, "local:verify");
 
             return localBridge;
+        }
+        catch (SpawnRaceLostException)
+        {
+            // We lost, which means somebody else WON: there is a live daemon on that socket right
+            // now. Reporting a broken bridge here is how a healthy daemon came to be described as
+            // "Local SessionServer bridge is not available" — the GUI would refuse every local
+            // session while the sessions it wanted were sitting in the incumbent.
+            //
+            // Our own process is already gone (that is what exit 3 means), so only the handle
+            // needs releasing; the catch-all below would try to kill it.
+            process?.Dispose();
+            process = null;
+            socket?.Dispose();
+
+            DiagnosticLog.Log(
+                "[LocalSessionBridge] Lost the spawn race; connecting to the daemon that won");
+
+            // mayClearStaleEntry stays false: the entry we are reading is the WINNER's, and the
+            // only reason we might not see it yet is that it has not been written. Deleting it
+            // would orphan the daemon we are trying to reach.
+            var incumbent = await RetryAsync(
+                c => TryConnectExistingAsync(c, mayClearStaleEntry: false),
+                IncumbentRetryAttempts, IncumbentRetryDelayMs, ct);
+
+            if (incumbent is not null)
+                return incumbent;
+
+            // Discovery still shows nothing after the incumbent had every chance to publish
+            // itself. NOW it is a genuine failure and the caller should hear about it.
+            throw new InvalidOperationException(
+                "Another local SessionServer holds the socket, but it could not be discovered or " +
+                "reached. Stop it with --stop-local, or set BEAGLETERM_INSTANCE for a namespace " +
+                "of your own.");
         }
         catch (Exception ex)
         {
@@ -211,17 +330,54 @@ internal sealed class LocalSessionBridge : ISessionBridge
     /// A connect + health probe authenticates the endpoint against PID reuse; on any failure
     /// the stale discovery entry is cleared so the caller falls back to a clean spawn.
     /// </summary>
-    private static async Task<LocalSessionBridge?> TryConnectExistingAsync(CancellationToken ct)
+    /// <param name="mayClearStaleEntry">
+    /// False for the probe that runs before the spawn lock is held. Deleting the discovery file
+    /// there is a write decided from a read that a concurrent spawn can invalidate between the
+    /// two — and the file it deletes may be the one that spawn just wrote. Only the re-probe
+    /// under the lock, and the "the recorded PID is provably gone" path below, may clear.
+    /// </param>
+    private static async Task<LocalSessionBridge?> TryConnectExistingAsync(
+        CancellationToken ct, bool mayClearStaleEntry)
     {
         var endpoint = BeagleTerm.Utilities.LocalServerDiscovery.ReadLive();
         if (endpoint is null)
             return null;
 
+        // A socket that is not there, or that nothing is listening on, is conclusive: whatever
+        // the recorded PID is doing, it is not serving this endpoint, and no amount of waiting
+        // changes that. Clear the entry so the caller spawns fresh instead of failing every
+        // launch until someone deletes the file by hand.
+        if (!File.Exists(endpoint.SocketPath))
+        {
+            DiagnosticLog.Log(
+                $"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) has no socket at {endpoint.SocketPath}");
+            if (mayClearStaleEntry)
+                BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+            return null;
+        }
+
         Socket? socket = null;
         try
         {
             NetworkStream stream;
-            (socket, stream) = await ConnectUdsAsync(endpoint.SocketPath, ct);
+            try
+            {
+                (socket, stream) = await ConnectUdsAsync(endpoint.SocketPath, ct);
+            }
+            catch (SocketException ex) when (IsNobodyListening(ex))
+            {
+                DiagnosticLog.Log(
+                    $"[LocalSessionBridge] Recorded local daemon (pid {endpoint.Pid}) refused the connection ({ex.SocketErrorCode})");
+                // Only clear when this decision cannot be racing a concurrent spawn, or when the
+                // recorded process is provably gone — ECONNREFUSED alone can also mean "a daemon
+                // is starting and has not bound yet", and deleting its entry orphans it.
+                if (mayClearStaleEntry
+                    || BeagleTerm.Utilities.LocalServerDiscovery.ReadLive() is null)
+                {
+                    BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+                }
+                return null;
+            }
 
             var reader = new StreamReader(stream, bufferSize: 65536);
             var writer = new StreamWriter(stream) { AutoFlush = true };
@@ -251,9 +407,10 @@ internal sealed class LocalSessionBridge : ISessionBridge
             socket?.Dispose();
 
             // Distinguish "daemon is dead" from "daemon is alive but we couldn't reach it in time".
-            // ReadLive re-checks the recorded PID: if it's gone, the entry is truly stale — clear it
-            // so the caller spawns fresh. If the PID is still alive, the daemon is merely BUSY (e.g. a
-            // slow health probe against a cold/loaded runspace); clearing here would orphan its
+            // ReadLive re-checks the recorded PID AND its start time: if it's gone, or the PID now
+            // belongs to some other process, the entry is truly stale — clear it so the caller
+            // spawns fresh. If the recorded process is still alive, the daemon is merely BUSY (e.g.
+            // a slow health probe against a cold/loaded runspace); clearing here would orphan its
             // sessions (undiscoverable, invisible to --stop-local) AND let the caller spawn a
             // duplicate daemon. Surface the transient failure instead of silently spawning.
             if (BeagleTerm.Utilities.LocalServerDiscovery.ReadLive() is null)
@@ -273,9 +430,32 @@ internal sealed class LocalSessionBridge : ISessionBridge
     }
 
     /// <summary>
+    /// A connect failure that proves nothing is serving the socket, as opposed to one that says
+    /// nothing about the daemon (a cancelled or timed-out connect). ECONNREFUSED is a socket file
+    /// with no listener; ENOENT (surfaced as AddressNotAvailable) is the file vanishing between
+    /// the existence check and the connect.
+    /// </summary>
+    private static bool IsNobodyListening(SocketException ex)
+        => ex.SocketErrorCode is SocketError.ConnectionRefused or SocketError.AddressNotAvailable;
+
+    /// <summary>
+    /// Build configurations to probe under the sibling SessionServer's <c>bin</c>, the one this
+    /// binary was built with first. A Debug GUI beside a stale Release daemon build (or the
+    /// reverse) used to pick Debug unconditionally, so a Release run could spawn a daemon from
+    /// a different, older build than the GUI it was serving.
+    /// </summary>
+    private static readonly string[] DevConfigProbeOrder =
+#if DEBUG
+        ["Debug", "Release"];
+#else
+        ["Release", "Debug"];
+#endif
+
+    /// <summary>
     /// Locates the SessionServer binary relative to the app directory.
     /// Checks (in order):
-    ///   1. Sibling SessionServer project's build output (dev: avoids assembly conflicts)
+    ///   1. Sibling SessionServer project's build output (dev: avoids assembly conflicts),
+    ///      this binary's own configuration first
     ///   2. Framework-dependent DLL in app directory (production)
     ///   3. Self-contained apphost in app directory (production)
     /// </summary>
@@ -291,7 +471,7 @@ internal sealed class LocalSessionBridge : ISessionBridge
             "BeagleTerm.SessionServer", "bin"));
         if (Directory.Exists(devDir))
         {
-            foreach (var config in new[] { "Debug", "Release" })
+            foreach (var config in DevConfigProbeOrder)
             {
                 var devDll = Path.Combine(devDir, config, "net10.0",
                     "BeagleTerm.SessionServer.dll");
@@ -321,10 +501,48 @@ internal sealed class LocalSessionBridge : ISessionBridge
         return null;
     }
 
-    private static Process StartServerProcess(string serverPath)
+    /// <summary>
+    /// Builds the start info for the local daemon. Separated from <see cref="StartServerProcess"/>
+    /// so the inheritance-sensitive flags can be pinned by a test without spawning a daemon.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>All three std streams are redirected, and the daemon inherits nothing else.</b> This
+    /// daemon deliberately OUTLIVES its creator (<see cref="Dispose"/> detaches, it does not kill
+    /// — the tmux contract), so any handle it keeps is held open forever in a process nobody is
+    /// waiting on, and whoever owns the other end of that pipe waits for an EOF that never comes.
+    /// Two observed consequences: a <c>dotnet test</c> run that spawned a daemon appeared to hang
+    /// for minutes after the tests had passed, and a supervisor (tman) that hands the dev backend
+    /// its stdout pipe never sees EOF when the backend exits.
+    /// </para>
+    /// <para>
+    /// Redirection alone does NOT achieve that, which is what an earlier round of this fix got
+    /// wrong. <c>Process.Start</c> on Windows calls <c>CreateProcess</c> with
+    /// <c>bInheritHandles: TRUE</c> hardcoded — redirecting only decides which handles become the
+    /// child's <i>std</i> handles; every OTHER inheritable handle we own is duplicated in
+    /// regardless, including the supervisor's pipes above. So on Windows the spawn goes through
+    /// <see cref="DetachedProcessLauncher"/>, which creates the three pipes itself and passes a
+    /// <c>STARTUPINFOEX</c> whose <c>PROC_THREAD_ATTRIBUTE_HANDLE_LIST</c> names exactly those
+    /// three child ends: <c>bInheritHandles</c> stays TRUE (the list requires it) but stops
+    /// meaning "everything". On Unix .NET's own spawn already closes descriptors above stderr, so
+    /// this start info is used with <c>Process.Start</c> unchanged there.
+    /// </para>
+    /// <para>
+    /// A closed stdin is safe because <c>--local</c> never reads it: <c>Program.RunLocalAsync</c>
+    /// touches <c>Console.Error</c>/<c>Console.Out</c> only, and the sole stdin reader in the
+    /// server is <c>StdioBridge</c>, reached exclusively by <c>--attach</c>.
+    /// </para>
+    /// <para>
+    /// Do not "simplify" this by clearing <c>HANDLE_FLAG_INHERIT</c> on this process's own std
+    /// handles: that is process-global and would break any other child spawned without
+    /// redirection while it was cleared.
+    /// </para>
+    /// </remarks>
+    internal static ProcessStartInfo BuildServerStartInfo(string serverPath)
     {
         var psi = new ProcessStartInfo
         {
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -357,8 +575,20 @@ internal sealed class LocalSessionBridge : ISessionBridge
             psi.ArgumentList.Add(idleSeconds.ToString());
         }
 
-        var process = Process.Start(psi)
-            ?? throw new InvalidOperationException("Failed to start local SessionServer process");
+        return psi;
+    }
+
+    private static DetachedProcess StartServerProcess(string serverPath)
+    {
+        // NOT Process.Start on Windows. Its CreateProcess call passes bInheritHandles: TRUE
+        // unconditionally, which costs us a duplicate — inside a daemon that outlives us and that
+        // nobody waits on — of every inheritable handle we hold, the supervisor's stdout pipe
+        // included. DetachedProcessLauncher makes the three pipes itself and names only their child
+        // ends in a PROC_THREAD_ATTRIBUTE_HANDLE_LIST, which is what narrows that TRUE to three
+        // handles. Our end of the daemon's stdin goes at once inside the launcher, so its stdin is
+        // at EOF (unobservable: --local never reads stdin); stdout/stderr stay open here for the
+        // socket-path handshake and the stderr drain below.
+        var process = DetachedProcessLauncher.Start(BuildServerStartInfo(serverPath));
 
         // Drain stderr asynchronously for diagnostics
         _ = Task.Run(async () =>
@@ -374,7 +604,8 @@ internal sealed class LocalSessionBridge : ISessionBridge
         return process;
     }
 
-    private static async Task<string> ReadSocketPathFromStdoutAsync(Process process, CancellationToken ct)
+    private static async Task<string> ReadSocketPathFromStdoutAsync(
+        DetachedProcess process, CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(StartTimeoutMs);
@@ -383,12 +614,110 @@ internal sealed class LocalSessionBridge : ISessionBridge
 
         if (string.IsNullOrWhiteSpace(line))
         {
+            // Give the exit a bounded moment to land before deciding WHY there was no socket
+            // path. EOF on stdout arrives microseconds before the process is reportedly gone, so
+            // asking HasExited right now usually gets "still running" from a daemon that is
+            // already exiting — and losing the bind race then surfaced as the generic failure
+            // below instead of the retry onto the incumbent. See DetachedProcess.WaitForExit.
+            process.WaitForExit(ExitObservationMs);
+
+            if (process.HasExited && process.ExitCode == SpawnRaceLostExitCode)
+                throw new SpawnRaceLostException();
+
             var exitInfo = process.HasExited ? $" (exited with code {process.ExitCode})" : "";
             throw new InvalidOperationException(
                 $"SessionServer did not report a socket path (got: '{line}'){exitInfo}");
         }
 
         return line.Trim();
+    }
+
+    /// <summary>
+    /// The daemon's exit code for "another live daemon already owns this socket" (see
+    /// <c>Program.RunLocalAsync</c> / <c>SocketInUseException</c>). It refuses to bind rather than
+    /// unlinking the incumbent's socket, which is the whole point — the incumbent keeps its PTYs,
+    /// agent chats and runspaces, and we go and connect to it.
+    /// </summary>
+    private const int SpawnRaceLostExitCode = 3;
+
+    /// <summary>
+    /// How long to let a child that produced no socket path finish exiting before its exit code
+    /// is read. Short: the process has already written its refusal and closed stdout, so this is
+    /// the tail of a teardown, not a wait for work.
+    /// </summary>
+    private const int ExitObservationMs = 2000;
+
+    /// <summary>
+    /// Losing the spawn race is not a failure, so it is a distinct exception rather than the
+    /// generic "did not report a socket path". Reported generically, it surfaced to the user as
+    /// "Initialization failed" / "Local SessionServer bridge is not available" — with a perfectly
+    /// healthy daemon running the whole time.
+    /// </summary>
+    private sealed class SpawnRaceLostException()
+        : InvalidOperationException("Another local SessionServer bound the socket first.");
+
+    /// <summary>
+    /// How many times, and how fast, we re-run discovery after losing the race. The incumbent has
+    /// bound its socket — and is answering health probes on it — well before it publishes itself
+    /// to the discovery file, so a re-probe can legitimately find nothing for as long as that gap
+    /// lasts.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>The gap is seconds, not "one file write".</b> That is what the earlier budget of 10 x
+    /// 200ms assumed, and it is wrong. In <c>SessionServer/Program.cs</c>'s <c>RunLocalAsync</c>
+    /// the daemon prints its socket path to stdout (our handshake), starts the PowerShell prewarm
+    /// thread, and only THEN calls <c>LocalServerDiscovery.Write</c> — whose
+    /// <c>ProcessStartTicks</c> is a cold <c>Process.GetProcessById</c>, running against a machine
+    /// the prewarm thread has just put under an assembly-loading storm. Measured on this codebase
+    /// (GUI diagnostic log, 2026-09-04): 11.1s between our reading the socket path and the daemon's
+    /// following "listening on ..." stderr line, which is emitted immediately after that write. A
+    /// 2s budget cannot cover that, and the failure it produces is the worst kind — a hard
+    /// "could not be discovered or reached" thrown at a daemon that is alive, bound and healthy.
+    /// </para>
+    /// <para>
+    /// This budget is only ever spent on a path whose alternative is throwing, so it costs nothing
+    /// on any successful launch. It is a backstop, not the fix: the real repair is for the daemon
+    /// to publish discovery BEFORE it announces its socket path on stdout, so that "the parent has
+    /// the path" implies "discovery has it too".
+    /// </para>
+    /// </remarks>
+    private const int IncumbentRetryAttempts = 60;
+    private const int IncumbentRetryDelayMs = 200;
+
+    /// <summary>
+    /// Retries <paramref name="attempt"/> until it yields a value, up to <paramref name="attempts"/>
+    /// times with <paramref name="delayMs"/> between tries. A throwing attempt counts as a miss and
+    /// is retried — "the daemon is alive but did not answer in time" is exactly the transient this
+    /// loop exists to ride out — but cancellation propagates, because a cancelled caller is not
+    /// waiting for anything any more.
+    /// </summary>
+    internal static async Task<T?> RetryAsync<T>(Func<CancellationToken, Task<T?>> attempt,
+        int attempts, int delayMs, CancellationToken ct) where T : class
+    {
+        for (var i = 0; i < attempts; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (i > 0)
+                await Task.Delay(delayMs, ct);
+
+            try
+            {
+                if (await attempt(ct) is { } result)
+                    return result;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"[LocalSessionBridge] Retry {i + 1}/{attempts} failed: {ex.Message}");
+            }
+        }
+
+        return null;
     }
 
     private async Task VerifyHealthAsync(CancellationToken ct)
@@ -412,7 +741,14 @@ internal sealed class LocalSessionBridge : ISessionBridge
                 $"SessionServer is not ready (status: {status}, reason: {reason})");
         }
 
-        DiagnosticLog.Log("[LocalSessionBridge] Health check passed (status: ok)");
+        if (response.Result?.TryGetProperty("instanceId", out var instanceEl) == true
+            && instanceEl.ValueKind == JsonValueKind.String)
+        {
+            DaemonInstanceId = instanceEl.GetString();
+        }
+
+        DiagnosticLog.Log(
+            $"[LocalSessionBridge] Health check passed (status: ok, instance: {DaemonInstanceId ?? "unknown"})");
     }
 
     private void OnBridgeNotification(object? sender, WorkspaceNotificationEventArgs e)

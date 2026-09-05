@@ -24,6 +24,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn(() => () => {}),
   getConnectionStatus: vi.fn(() => 'connected')
 }));
@@ -40,6 +41,9 @@ const mockCreateSessionManager = vi.fn((..._args: any[]) =>
 const mockSessionManagers = new Map<string, { connectionUri: string | null }>();
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
+    // Scoped connect-progress text (see session-manager.svelte.ts): the desktop facade reads it
+    // per session rather than as one global string, so the mock must answer per session too.
+    connectingMessageFor: () => null,
     get sessionManagers() { return mockSessionManagers; },
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),

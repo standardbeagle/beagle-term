@@ -19,7 +19,7 @@ return mode switch
 {
     Mode.Daemon => await RunDaemonAsync(),
     Mode.Local => await RunLocalAsync(args),
-    Mode.StopLocal => RunStopLocal(),
+    Mode.StopLocal => RunStopLocal(args),
     Mode.Attach => await RunAttachAsync(),
     Mode.Run => await RunScriptAsync(args),
     Mode.Version => RunVersion(),
@@ -96,7 +96,9 @@ static int RunHelp()
     Console.Error.WriteLine("  --daemon              Run as session daemon (listen on Unix socket)");
     Console.Error.WriteLine("  --local [--port <N>] [--idle-shutdown <secs>]  Run as local TCP server on 127.0.0.1");
     Console.Error.WriteLine("                        --idle-shutdown: exit after <secs> with no clients (orphan guard)");
-    Console.Error.WriteLine("  --stop-local          Stop the persistent local daemon (tmux kill-server)");
+    Console.Error.WriteLine("  --stop-local [--all-instances]  Stop the persistent local daemon (tmux kill-server)");
+    Console.Error.WriteLine("                        Graceful (server.shutdown) first, kill only if it does not go.");
+    Console.Error.WriteLine("                        --all-instances: also stop daemons in OTHER instances' namespaces");
     Console.Error.WriteLine("  --attach              Connect to running daemon (bridge stdin/stdout)");
     Console.Error.WriteLine("  --run <script> [--json]  Execute a PowerShell script and exit");
     Console.Error.WriteLine("  --version             Print version and exit");
@@ -112,16 +114,51 @@ static async Task<int> RunDaemonAsync()
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
+
+    // FIRST, before anything that can spawn a child. The ignored SIGINT/SIGQUIT this daemon
+    // inherits from the shell's background-job setup passes through exec into every PTY child
+    // (see NativeSignals). Doing this after StartAsync left a window in which an early client
+    // could create a PTY whose shell had a dead Ctrl+C for its whole life. It also has to stay
+    // ahead of PosixSignalRegistration below: .NET then installs a real handler, and a handler —
+    // unlike SIG_IGN — is reset to default across exec, which is what the children want.
+    NativeSignals.ClearInheritedSignalIgnores();
+
     var server = new SessionServer();
 
-    await server.StartAsync();
+    try
+    {
+        await server.StartAsync();
+    }
+    catch (SocketInUseException ex)
+    {
+        // A live daemon already owns this socket. Exiting cleanly (and WITHOUT stealing the path)
+        // is the whole point: the previous behaviour unlinked the incumbent's socket and bound
+        // over it, leaving the first daemon holding every PTY, agent chat and runspace it owned
+        // while being unreachable to any new connect. The caller reconnects to the incumbent.
+        ServerLog.Log($"daemon start refused: {ex.Message}");
+        Console.Error.WriteLine(ex.Message);
+        return 3;
+    }
 
     Console.Error.WriteLine(
         $"beagle-session-server listening on {server.SocketPath} (pid {Environment.ProcessId})");
 
+    // Same prewarm the local daemon does (see RunLocalAsync): the one-time PowerShell SDK cost
+    // is paid here, overlapped with the GUI's bridge bring-up, rather than on the user's first
+    // WSL/SSH session. This path used to skip it, so every remote daemon's first sm.connect was
+    // the cold ~6.5s one.
+    WarmPowerShellInBackground();
+
     using var shutdownCts = new CancellationTokenSource();
 
-    NativeSignals.ClearInheritedSignalIgnores();
+    // The only graceful stop available to a caller that is not this process's parent shell.
+    // SaveState is already done by the handler before this runs; ending the loop takes us
+    // through DisposeAsync, which is what releases sockets, PTYs and runspaces in order.
+    server.EnableRemoteShutdown(reason =>
+    {
+        Console.Error.WriteLine($"Received server.shutdown ({reason}), stopping...");
+        shutdownCts.Cancel();
+    });
 
     PosixSignalRegistration? sigterm = null;
     PosixSignalRegistration? sigint = null;
@@ -200,8 +237,41 @@ static async Task<int> RunLocalAsync(string[] args)
         }
     }
 
+    // Before the accept loop is live, so no PTY child can be spawned under an inherited SIG_IGN;
+    // before PosixSignalRegistration, so .NET installs a real handler over SIG_DFL. See
+    // RunDaemonAsync and NativeSignals for why both orderings are load-bearing.
+    NativeSignals.ClearInheritedSignalIgnores();
+
     var server = new SessionServer(port);
-    await server.StartLocalAsync();
+    try
+    {
+        await server.StartLocalAsync();
+    }
+    catch (SocketInUseException ex)
+    {
+        // See RunDaemonAsync: refuse rather than steal the incumbent's socket. Exit code 3 is
+        // distinct from a generic failure so the spawning GUI can retry discovery + connect
+        // instead of reporting a broken daemon.
+        ServerLog.Log($"local daemon start refused: {ex.Message}");
+        Console.Error.WriteLine(ex.Message);
+        return 3;
+    }
+
+    // Record socket path+pid to the well-known discovery file so a restarted GUI can RECONNECT to
+    // this surviving daemon (tmux contract) instead of spawning a fresh one. Best-effort.
+    //
+    // BEFORE the stdout announcement below, and therefore before the prewarm. That line is this
+    // daemon's public "I am serving on this path", and every consumer treats it as such — so
+    // anything a consumer will need must already be published when it goes out. Written after it,
+    // this daemon was bound, accepting and PASSING HEALTH CHECKS while still invisible to
+    // discovery: measured at 11.1s on a cold first daemon, because Write resolves the process
+    // start time (a cold Process.GetProcessById, enumerating the process table) on a machine the
+    // prewarm has just put under an assembly-load storm. Anything reconnecting inside that window
+    // — a second GUI, a reattach after Dispose, the spawn-race retry — found no entry and reported
+    // "another local SessionServer holds the socket, but it could not be discovered or reached"
+    // against a daemon that was alive and healthy. Publish, then announce.
+    try { BeagleTerm.Utilities.LocalServerDiscovery.Write(server.LocalSocketPath); }
+    catch (Exception ex) { Console.Error.WriteLine($"Failed to write local discovery file: {ex.Message}"); }
 
     // Print the bound socket path to stdout so the parent process can read it
     Console.WriteLine(server.LocalSocketPath);
@@ -223,17 +293,20 @@ static async Task<int> RunLocalAsync(string[] args)
     // probe and the first real session both still work, they are just cold again.
     WarmPowerShellInBackground();
 
-    // Record socket path+pid to the well-known discovery file so a restarted GUI can RECONNECT to
-    // this surviving daemon (tmux contract) instead of spawning a fresh one. Best-effort.
-    try { BeagleTerm.Utilities.LocalServerDiscovery.Write(server.LocalSocketPath); }
-    catch (Exception ex) { Console.Error.WriteLine($"Failed to write local discovery file: {ex.Message}"); }
-
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");
 
     using var shutdownCts = new CancellationTokenSource();
 
-    NativeSignals.ClearInheritedSignalIgnores();
+    // `--stop-local` reaches a LOCAL daemon only through this. There is no SIGTERM on Windows,
+    // where this mode mostly runs, so before the RPC existed the only stop was Process.Kill —
+    // which runs neither SaveState nor the discovery/socket cleanup below, and tells the GUI
+    // still attached nothing at all. See SessionServer.EnableRemoteShutdown.
+    server.EnableRemoteShutdown(reason =>
+    {
+        Console.Error.WriteLine($"Received server.shutdown ({reason}), stopping...");
+        shutdownCts.Cancel();
+    });
 
     PosixSignalRegistration? sigterm = null;
     PosixSignalRegistration? sigint = null;
@@ -277,25 +350,39 @@ static async Task<int> RunLocalAsync(string[] args)
     return 0;
 }
 
-static int RunStopLocal()
+static int RunStopLocal(string[] args)
 {
-    // Stops daemons in EVERY runtime namespace, not just this process's.
+    // Scoped to THIS instance's runtime namespace unless --all-instances is asked for.
     //
-    // The namespace is {TEMP}/beagle-term-{UID|UserName}, and an isolated E2E backend sets UID
-    // to separate itself. A namespace-local stop therefore printed "No running local session
-    // daemon" while a stale daemon was still live and still serving requests with pre-rebuild
-    // code — which reads as "nothing to clean up" at exactly the wrong moment. The stale daemon
-    // then presented as a code regression.
-    var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopAll();
+    // Crossing the boundary is a real need — the namespace is {TEMP}/beagle-term-{UID|UserName},
+    // an isolated E2E backend sets UID to separate itself, and a namespace-local stop printed
+    // "No running local session daemon" while a stale daemon was still serving pre-rebuild code,
+    // which reads as "nothing to clean up" at exactly the wrong moment. But it is also a reach
+    // ACROSS instance isolation: as the default it meant a stop issued for an E2E run tore down
+    // the developer's own daemon and every terminal in it, in another namespace, with no mention
+    // of having done so. So it is a flag, and the daemons that were stopped are named on stdout.
+    var allInstances = Array.IndexOf(args, "--all-instances") >= 0;
+
+    // Anything the stop declines to do (a pid that turned out to belong to some other process by
+    // the time the kill would have run) is said on stderr rather than swallowed — otherwise the
+    // absence of a "stopped" line reads as "there was nothing there".
+    var stopped = BeagleTerm.Utilities.LocalServerDiscovery.StopAll(
+        allInstances, reason: "--stop-local", log: Console.Error.WriteLine);
 
     if (stopped.Count == 0)
     {
-        Console.WriteLine("No running local session daemon (checked all runtime namespaces).");
+        Console.WriteLine(allInstances
+            ? "No running local session daemon (checked all runtime namespaces)."
+            : "No running local session daemon in this instance's runtime namespace " +
+              "(use --all-instances to check every namespace on this machine).");
         return 0;
     }
 
-    foreach (var ns in stopped)
-        Console.WriteLine($"Local session daemon stopped: {ns}");
+    foreach (var s in stopped)
+    {
+        Console.WriteLine($"Local session daemon stopped: {s.Namespace} (pid {s.Pid}, " +
+            $"{(s.Graceful ? "graceful" : "killed — it did not answer server.shutdown")})");
+    }
 
     return 0;
 }

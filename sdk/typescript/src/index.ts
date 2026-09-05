@@ -21,7 +21,7 @@
  */
 
 // Core client
-export { TerminalClient, type ConnectOptions } from "./client.js";
+export { TerminalClient, DISCONNECTED_EVENT, type ConnectOptions } from "./client.js";
 
 // JSON-RPC types and helpers
 export {

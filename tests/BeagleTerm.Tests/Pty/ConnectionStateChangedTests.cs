@@ -307,6 +307,48 @@ public class RemoteConnectionManagerAsymmetryTests
         Assert.Same(original, mapped);
     }
 
+    // --- Connect-lock scope is NOT one of the asymmetries --------------------
+
+    [Fact]
+    public async Task Ssh_ReconnectAttempt_TakesTheConnectLockBeforeBootstrapping()
+    {
+        // SSH took this lock only to PUBLISH, so the whole bootstrap — probe, the
+        // replace-a-serving-daemon question, the kill by PID, the deploy — ran beside a
+        // user-initiated GetOrCreateAsync for the same host: two dialogs for one host, two kills
+        // racing one deploy, and a publish that could only discover the collision afterwards. WSL
+        // has always held it for the whole reconnect; the timeouts are the deliberate asymmetry,
+        // this was not.
+        //
+        // Driven by holding the lock the manager itself would take: an attempt that reaches the
+        // bootstrap without it would complete against an unreachable host in milliseconds.
+        using var manager = new WorkspaceConnectionManager
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(5)
+        };
+        var config = new WorkspaceTransportConfig
+        {
+            Hostname = "127.0.0.1",
+            Port = 1,
+            Username = "nobody"
+        };
+        const string key = "nobody@127.0.0.1:1";
+
+        var connectLock = manager.GetConnectLockForTest(key);
+        await connectLock.WaitAsync();
+
+        var attempt = manager.RunOneReconnectAttemptForTestAsync(key, config, CancellationToken.None);
+        await Task.Delay(300);
+
+        Assert.False(attempt.IsCompleted); // waiting for the lock, not bootstrapping beside it
+
+        connectLock.Release();
+        await Assert.ThrowsAnyAsync<Exception>(() => attempt);
+
+        // ...and it gives the lock back, or the next connect for this host would hang forever.
+        Assert.True(await connectLock.WaitAsync(TimeSpan.FromSeconds(5)));
+        connectLock.Release();
+    }
+
     // --- Per-transport connect deadlines stay different ---------------------
 
     [SkippableFact]

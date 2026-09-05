@@ -111,7 +111,12 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
   async function resetWslDaemon(): Promise<void> {
     // Kill the daemon process (pkill returns non-zero if nothing was killed — ignore).
     await wslExec(
-      'pkill -f BeagleTerm.SessionServer 2>/dev/null || true'
+      // Narrow on purpose: `pkill -f BeagleTerm.SessionServer` also matched the bootstrap PROBE
+      // (its script text names the dll and sits in the shell's cmdline) and killed a connect
+      // in flight, which left the shared page bound to a local session.
+      // No quotes inside: this string is JSON.stringify'd into a Windows command line, where
+      // nested double quotes do not survive. The regex dot matches the space.
+      'pkill -f SessionServer.dll.--daemon 2>/dev/null || true'
     );
     // Remove version files that guard against unnecessary redeploy.
     await wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');

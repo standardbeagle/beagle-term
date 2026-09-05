@@ -12,6 +12,8 @@ import {
 } from '$lib/perf/perf';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+import { processStore } from '$lib/stores/process.svelte';
+import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
@@ -50,6 +52,40 @@ interface SmExecErrorPayload {
 
 export function createExecutionActions(ctx: DesktopContext) {
 
+  /** Retention must not evict a block whose inline PTY is still running — see appendExecution. */
+  const holdsLiveInlinePty = (executionId: string) => ctx.getLiveInlinePtySession(executionId) !== undefined;
+
+  /**
+   * THE way executions leave a process's transcript. Every path that empties or trims the list
+   * — `clear()` (Ctrl+L), the `terminal:clear` reply to `cls` / `Clear-Host`, or anything added
+   * later — goes through here, because removing a block is not free: an inline PTY still running
+   * inside one has nothing left to re-attach to once the block is gone, so the process must end
+   * with it or it runs on unseen, still recorded against the desktop for the next restore to
+   * resurrect. The unmount that follows the removal never kills (InlinePtyTerminal treats it as a
+   * detach, which is what lets a tab switch re-attach), so the kill has to happen here.
+   *
+   * flushSync: the callers are a WS handler and a key handler; without it the signal updates but
+   * the DOM waits for the next unrelated event, so `cls` looked like it did nothing.
+   */
+  function removeExecutions(processId: string, keep: (execution: Execution) => boolean) {
+    const state = ctx.getProcessState(processId);
+    if (!state) return;
+
+    for (const execution of state.executions) {
+      if (keep(execution)) continue;
+      const sessionId = ctx.takeLiveInlinePtySession(execution.id);
+      if (!sessionId) continue;
+      processStore.killProcess(sessionId);
+      // The session is being ended, so its restore record goes too — otherwise the next reload
+      // reattaches a terminal to a process we just killed.
+      send('desktop:forgetAttachment', { id: sessionId });
+    }
+
+    flushSync(() => {
+      ctx.updateProcessState(processId, (s) => { s.executions = s.executions.filter(keep); });
+    });
+  }
+
   function execute(command: string, bashMode = true) {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!command.trim() || !foregroundProcessId) return;
@@ -71,7 +107,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     ctx.setExecutionProcess(pendingId, foregroundProcessId);
     ctx.updateProcessState(foregroundProcessId, (s) => {
-      appendExecution(s, pendingExecution);
+      appendExecution(s, pendingExecution, holdsLiveInlinePty);
       s.pendingCommandQueue.push(pendingId);
       s.historyIndex = s.history.length + 1;
     });
@@ -110,9 +146,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function clear() {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!foregroundProcessId) return;
-    flushSync(() => {
-      ctx.updateProcessState(foregroundProcessId, (s) => { s.executions = []; });
-    });
+    removeExecutions(foregroundProcessId, () => false);
   }
 
   function setInput(value: string) {
@@ -151,7 +185,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       outputs: [{ type: kind, message }]
     };
     ctx.updateProcessState(foregroundProcessId, (state) => {
-      appendExecution(state, execution);
+      appendExecution(state, execution, holdsLiveInlinePty);
     });
   }
 
@@ -179,7 +213,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       outputs: [{ type: 'ai-response' as const, content: '', done: false }]
     };
     ctx.updateProcessState(foregroundProcessId, (state) => {
-      appendExecution(state, execution);
+      appendExecution(state, execution, holdsLiveInlinePty);
     });
     return executionId;
   }
@@ -254,7 +288,18 @@ export function createExecutionActions(ctx: DesktopContext) {
     ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string }
   ): string | null {
     const foregroundProcessId = processId;
-    if (!ctx.getProcessState(foregroundProcessId)) return null;
+    const ownerState = ctx.getProcessState(foregroundProcessId);
+    if (!ownerState) return null;
+
+    // Idempotent on attachSessionId. Restore calls this for every recorded terminal it verifies,
+    // and it verifies more than once — a reload, then every reconnect that re-establishes the
+    // session. Without this each pass appended a SECOND block bound to the same process, and the
+    // newer one took the pipe over from the one the user was looking at.
+    if (ptyInfo.attachSessionId) {
+      const existing = ownerState.executions.find((e) =>
+        e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === ptyInfo.attachSessionId));
+      if (existing) return existing.id;
+    }
 
     const now = new Date();
     const executionId = `pty-${crypto.randomUUID()}`;
@@ -276,7 +321,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     };
 
     ctx.updateProcessState(foregroundProcessId, (state) => {
-      appendExecution(state, execution);
+      appendExecution(state, execution, holdsLiveInlinePty);
     });
 
     // Bind the execution to its owning process. Without this the PTY block is
@@ -298,9 +343,19 @@ export function createExecutionActions(ctx: DesktopContext) {
   function createLostSessionExecution(
     processId: string,
     command: string,
-    message: string
+    message: string,
+    lostSessionId?: string
   ): string | null {
     if (!ctx.getProcessState(processId)) return null;
+
+    // One tombstone per lost session. A reconnect that re-verifies the same records — and a
+    // retry of a verification that timed out — would otherwise stack a second identical block
+    // on top of the first.
+    if (lostSessionId) {
+      const existing = ctx.getProcessState(processId)!
+        .executions.find((e) => e.lostSessionId === lostSessionId);
+      if (existing) return existing.id;
+    }
 
     const now = new Date();
     const executionId = `lost-${crypto.randomUUID()}`;
@@ -311,15 +366,36 @@ export function createExecutionActions(ctx: DesktopContext) {
       sessionId: ctx.getActiveSessionId() ?? '',
       startTime: now,
       endTime: now,
-      outputs: [{ type: 'error', message }]
+      outputs: [{ type: 'error', message }],
+      lostSessionId
     };
 
     ctx.updateProcessState(processId, (state) => {
-      appendExecution(state, execution);
+      appendExecution(state, execution, holdsLiveInlinePty);
     });
     ctx.setExecutionProcess(executionId, processId);
 
     return executionId;
+  }
+
+  /**
+   * The user acknowledged a lost session: the tombstone goes, and the interruption store retires
+   * the layout record behind it (`desktop:forgetAttachment`) so it is not reported again on the
+   * next reload. Removing only the block would leave the record, and the next restore would draw
+   * the tombstone straight back.
+   */
+  function dismissLostSession(lostSessionId: string) {
+    for (const [processId] of ctx.processStateEntries()) {
+      const state = ctx.getProcessState(processId);
+      if (!state) continue;
+      const doomed = state.executions.filter((e) => e.lostSessionId === lostSessionId);
+      if (doomed.length === 0) continue;
+      ctx.updateProcessState(processId, (s) => {
+        s.executions = s.executions.filter((e) => e.lostSessionId !== lostSessionId);
+      });
+      for (const e of doomed) ctx.deleteExecutionProcess(e.id);
+    }
+    interruptions.dismissSession(lostSessionId);
   }
 
   function completePtyExecution(executionId: string, exitCode: number | null | undefined) {
@@ -499,7 +575,7 @@ export function createExecutionActions(ctx: DesktopContext) {
               startTime: new Date(),
               outputs: []
             };
-            appendExecution(state, execution);
+            appendExecution(state, execution, holdsLiveInlinePty);
             state.activeExecutionIds.push(executionId);
           });
         });
@@ -572,37 +648,16 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<TerminalClearPayload>('terminal:clear', (payload) => {
-        // flushSync: emptying executions from a WebSocket on() handler without it leaves the
-        // signal updated but the DOM stale until some unrelated event (a click, a keystroke,
-        // the NEXT command) happens to flush it — so `cls` looked like it did nothing, then
-        // appeared to work retroactively. See .claude/rules/flush-sync.md.
+        // Through removeExecutions, which owns the flushSync (see .claude/rules/flush-sync.md —
+        // without it `cls` looked like it did nothing) and ends any inline PTY the cleared
+        // blocks were running. A clear addressed to a session we cannot map (the id-space
+        // mismatch trap) must still clear the terminal the user is looking at, not silently do
+        // nothing, so an unmapped or absent session id falls back to the foreground process.
         const sessionId = payload?.sessionId;
-        if (!sessionId) {
-          const foregroundProcessId = ctx.getForegroundProcessId();
-          if (foregroundProcessId) {
-            flushSync(() => {
-              ctx.updateProcessState(foregroundProcessId, (state) => { state.executions = []; });
-            });
-          }
-          return;
-        }
-
-        const match = ctx.findProcessBySessionId(sessionId);
-        if (!match) {
-          // The id-space mismatch trap: a clear addressed to a session we cannot map must
-          // still clear the terminal the user is looking at, not silently do nothing.
-          const foregroundProcessId = ctx.getForegroundProcessId();
-          if (foregroundProcessId) {
-            flushSync(() => {
-              ctx.updateProcessState(foregroundProcessId, (state) => { state.executions = []; });
-            });
-          }
-          return;
-        }
-
-        flushSync(() => {
-          ctx.updateProcessState(match.processId, (state) => { state.executions = []; });
-        });
+        const match = sessionId ? ctx.findProcessBySessionId(sessionId) : undefined;
+        const processId = match?.processId ?? ctx.getForegroundProcessId();
+        if (!processId) return;
+        removeExecutions(processId, () => false);
       })
     );
 
@@ -663,7 +718,7 @@ export function createExecutionActions(ctx: DesktopContext) {
               startTime: new Date(),
               outputs: []
             };
-            appendExecution(state, execution);
+            appendExecution(state, execution, holdsLiveInlinePty);
             state.activeExecutionIds.push(executionId);
           });
         });
@@ -764,6 +819,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     execute,
     cancel,
     clear,
+    removeExecutions,
     setInput,
     markBackgrounded,
     addSystemInfo,
@@ -775,6 +831,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     createPtyExecution,
     createPtyExecutionForProcess,
     createLostSessionExecution,
+    dismissLostSession,
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents

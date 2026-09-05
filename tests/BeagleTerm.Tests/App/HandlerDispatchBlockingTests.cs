@@ -51,6 +51,8 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         _sessionManager = new SessionManager();
         _bridgeManager = new FakeBridgeManager();
         _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
+        // The session the probes name explicitly. An absent sessionId means the LOCAL session,
+        // which this fixture does not have (no local bridge manager), so every probe names this one.
         _contextManager.RegisterBridgeSession("default", new WslTransportConfig { Distro = "Ubuntu" });
 
         new EnvironmentHandler(_dispatcher.Sender, _contextManager, _dispatcher.JsonOptions)
@@ -116,7 +118,7 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
     [Fact]
     public async Task GetEnvironment_DoesNotBlockCallerWhileBridgeRpcIsOutstanding()
     {
-        var (returned, callerTime, route) = InvokeAndWaitForReturn("getEnvironment", new { });
+        var (returned, callerTime, route) = InvokeAndWaitForReturn("getEnvironment", new { sessionId = "default" });
 
         Assert.True(returned,
             $"getEnvironment did not return within {MaxSynchronousMs}ms while its bridge RPC " +
@@ -137,7 +139,7 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
     [Fact]
     public async Task GetHistory_DoesNotBlockCallerWhileBridgeRpcIsOutstanding()
     {
-        var (returned, callerTime, route) = InvokeAndWaitForReturn("getHistory", new { });
+        var (returned, callerTime, route) = InvokeAndWaitForReturn("getHistory", new { sessionId = "default" });
 
         Assert.True(returned,
             $"getHistory did not return within {MaxSynchronousMs}ms while its bridge RPC was " +

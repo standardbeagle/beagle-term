@@ -48,11 +48,15 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     // outer deadline fires.
 
     /// <summary>
-    /// Timeout for TCP connect + SSH handshake + key auth combined.
+    /// MACHINE budget for TCP connect + SSH handshake + key auth (the ssh:connect stage).
     /// SSH handshake over a slow VPN can take several seconds; 15s covers worst-case
-    /// key negotiation without letting a bad host hang indefinitely.
+    /// key negotiation without letting a bad host hang indefinitely. It does NOT bound a person:
+    /// the ssh:connect clock is suspended while a credential prompt is on screen, and the prompt
+    /// is bounded by <see cref="CredentialPromptTimeoutMs"/> instead (see
+    /// <see cref="CredentialPrompter"/>). <see cref="SshPtyTransport"/> uses the same pair so an
+    /// ssh:// PTY and a workspace:// connection behave alike.
     /// </summary>
-    private const int SshAuthTimeoutMs = 15_000;
+    internal const int SshAuthTimeoutMs = 15_000;
 
     /// <summary>
     /// Timeout for the remote probe command (arch, dotnet, version, socket status).
@@ -128,8 +132,30 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     /// <summary>
     /// Set before calling ConnectAsync to provide a password or passphrase.
     /// The caller sets this via a TaskCompletionSource for interactive prompting.
+    /// Prefer <see cref="CancellablePasswordProvider"/>; see <see cref="CredentialPrompter"/>.
     /// </summary>
     public Func<string, Task<string>>? PasswordProvider { get; set; }
+
+    /// <summary>
+    /// Token-aware form of <see cref="PasswordProvider"/>; preferred when both are set. The token
+    /// fires when the prompt budget expires or the connect is cancelled, so the dialog can be
+    /// taken down rather than left collecting an answer that has nowhere to go.
+    /// </summary>
+    public Func<string, CancellationToken, Task<string>>? CancellablePasswordProvider { get; set; }
+
+    /// <summary>
+    /// Budget for a PERSON to answer a credential prompt; see
+    /// <see cref="CredentialPrompter.DefaultPromptTimeoutMs"/>. Settable for tests.
+    /// </summary>
+    internal int CredentialPromptTimeoutMs { get; set; } = CredentialPrompter.DefaultPromptTimeoutMs;
+
+    /// <summary>
+    /// Ceiling on the ssh:auth stage. The stage does no network work — it builds settings and
+    /// runs the credential prompts, each bounded by the prompter — so this is a backstop over the
+    /// two prompts the pre-analysis path can raise (passphrase, then password), not a budget of
+    /// its own.
+    /// </summary>
+    private int SshAuthStageCeilingMs => 2 * CredentialPromptTimeoutMs + SshAuthTimeoutMs;
 
     /// <summary>
     /// The transport configuration used to create this connection.
@@ -147,6 +173,31 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     public override string Host => _config.Username != null
         ? $"{_config.Username}@{_config.Hostname}"
         : _config.Hostname;
+
+    /// <summary>
+    /// Identity for the replace-the-server question — <c>user@host:port</c>, matching the key
+    /// <see cref="WorkspaceConnectionManager.BuildKey"/> registers the connection under.
+    ///
+    /// <para>
+    /// The base class keys this on <see cref="Host"/>, which drops the port. Two SSH targets that
+    /// differ only by port — a container fixture on 2232 and one on 2223, a jump-host tunnel
+    /// beside the direct route — are separate machines with separate daemons, but shared one
+    /// prompt identity: a "yes, replace it" for one silently pre-approved killing the other's
+    /// daemon for as long as the confirmer remembered the answer, and the dialog named a host that
+    /// did not identify which of them was about to be restarted. WSL has no port and keeps the
+    /// distro name.
+    /// </para>
+    /// </summary>
+    /// <remarks>
+    /// Spelled out rather than built from <see cref="Host"/> so it is character-for-character the
+    /// formula in <see cref="WorkspaceConnectionManager.BuildKey"/>,
+    /// <c>SessionTransportRegistry.GetConnectionKey</c> and
+    /// <c>BridgeSessionContext.ComputeConnectionKey</c> — including the <c>Environment.UserName</c>
+    /// fallback, which <see cref="Host"/> does not apply. Every other connection key in the app
+    /// already carried the port; this was the one that did not.
+    /// </remarks>
+    public override string ConnectionKey =>
+        $"{_config.Username ?? Environment.UserName}@{_config.Hostname}:{_config.Port}";
 
     // --- RemoteConnectionBase hooks ---
 
@@ -217,16 +268,31 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
 
         try
         {
+            // The ssh:connect machine clock is created up front, held (suspended) until that stage
+            // begins, and handed to the prompter so any credential prompt — raised during ssh:auth
+            // by the key pre-analysis, or during ssh:connect by Tmds.Ssh's config-path password
+            // auth — stops it for as long as the person is answering.
+            using var sshConnectDeadline = new ConnectDeadline(TimeSpan.FromMilliseconds(SshAuthTimeoutMs));
+            var sshConnectClockHeld = sshConnectDeadline.Suspend();
+            // BOTH clocks the prompt sits inside: this stage's ssh:connect budget and the
+            // manager's whole-connect budget. Suspending only the stage still failed the connect
+            // on the outer 120s deadline while the dialog was up, which made the 180s prompt
+            // budget unreachable on this path.
+            var prompter = CredentialPrompter.Create(
+                PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs,
+                sshConnectDeadline, ConnectDeadline);
+
             phase = "ssh:auth";
             Log($"Phase: Resolving SSH keys for {Host}");
             progress?.Report(new ConnectionProgress("ssh:auth", "Resolving SSH keys..."));
-            _client = await RunWithStageTimeoutAsync(ct, SshAuthTimeoutMs, "ssh:auth",
-                CreateSshClientAsync);
+            _client = await RunWithStageTimeoutAsync(ct, SshAuthStageCeilingMs, "ssh:auth",
+                c => CreateSshClientAsync(prompter, c));
 
             phase = "ssh:connect";
             Log($"Phase: SSH connecting to {Host}");
             progress?.Report(new ConnectionProgress("ssh:connect", $"Connecting to {Host}..."));
-            await RunWithStageTimeoutAsync(ct, SshAuthTimeoutMs, "ssh:connect",
+            sshConnectClockHeld.Dispose();
+            await RunWithStageDeadlineAsync(ct, sshConnectDeadline, "ssh:connect",
                 c => _client.ConnectAsync(c));
             Log($"Phase: SSH connected to {Host}");
 
@@ -239,18 +305,33 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
             await RunWithStageTimeoutAsync(ct, BridgeAttachTimeoutMs, "bridge:connect",
                 c => StartBridgeAsync(c));
 
-            // Verify the bridge is alive: read the first few bytes with a short timeout.
-            // If the daemon's socket vanished between probe and --attach, --attach exits
-            // immediately and the bridge stream is dead.
+            // Verify the bridge is alive with a health RPC. If the daemon's socket vanished
+            // between probe and --attach, --attach exits immediately and the channel is dead —
+            // THAT justifies a restart. A verify that merely timed out with the channel still
+            // open does not: the daemon may be warming its first runspace, and restarting it by
+            // PID would destroy every session it holds. VerifyBridgeWithRetryAsync re-probes the
+            // socket on a timeout, restarts only when the socket is proven gone, and otherwise
+            // re-verifies in place a bounded number of times — this is the INITIAL connect, and
+            // the manager's reconnect/backoff exists only for a connection that has already
+            // reached Connected, so a cold daemon that missed one 5s verify used to be a hard
+            // failure with nothing behind it to try again.
+            Exception? restartReason;
             try
             {
                 phase = "bridge:verify";
-                await VerifyBridgeAliveAsync(ct);
+                restartReason = await VerifyBridgeWithRetryAsync(ct);
             }
-            catch (Exception verifyEx)
+            catch (Exception verifyEx) when (verifyEx is not OperationCanceledException)
             {
-                Log($"Bridge verify failed, retrying: {verifyEx.Message}");
-                // Socket may have vanished between probe and --attach — force restart.
+                // Alive and answering (Rejected), or silent past every retry: leave the daemon
+                // running and surface the failure as bridge:verify (BridgeFailed).
+                CleanupBridge();
+                throw;
+            }
+
+            if (restartReason is not null)
+            {
+                Log($"Bridge verify failed, restarting daemon: {restartReason.Message}");
                 CleanupBridge();
                 phase = "bridge:restart";
                 progress?.Report(new ConnectionProgress("bridge:restart", "Restarting session daemon..."));
@@ -261,7 +342,10 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
                 await RunWithStageTimeoutAsync(ct, BridgeAttachTimeoutMs, "bridge:reconnect",
                     c => StartBridgeAsync(c));
                 phase = "bridge:reverify";
-                await VerifyBridgeAliveAsync(ct);
+                // A just-restarted daemon is the cold case the in-place retry exists for. A second
+                // restart is not offered: if it still cannot be verified, that is reported.
+                if (await VerifyBridgeWithRetryAsync(ct) is { } stillFailing)
+                    throw stillFailing;
             }
 
             _state = WorkspaceConnectionState.Connected;
@@ -277,10 +361,11 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
             CleanupSsh();
             throw;
         }
-        catch (Exception ex) when (WrapWithPhaseContext(ex, phase, out var wrapped))
+        catch (Exception ex) when (WrapWithPhaseContext(ex, phase, out var wrapped, Host))
         {
             // WrapWithPhaseContext always returns false for OperationCanceledException
             _state = WorkspaceConnectionState.Disconnected;
+            Log($"Workspace connection failed during {phase}: {ex}");
             CleanupSsh();
             throw wrapped;
         }
@@ -300,7 +385,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     /// a phase-derived <see cref="ConnectionFailureReason"/> so the UI can render
     /// a specific Failed state rather than a generic "connection failed".
     /// </summary>
-    internal static bool WrapWithPhaseContext(Exception ex, string phase, out Exception wrapped)
+    internal static bool WrapWithPhaseContext(Exception ex, string phase, out Exception wrapped,
+        string? host = null)
     {
         // Never wrap cancellation — let it propagate as-is
         if (ex is OperationCanceledException)
@@ -321,22 +407,24 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         // Exceptions that already carry actionable context don't need wrapping
         // with a new message, but we still want a typed ConnectionFailedException
         // so the reason flows through.
-        if (ex is FileNotFoundException ||
-            ex.Message.Contains("Session daemon failed") ||
-            ex.Message.Contains("Workspace server not found"))
-        {
-            wrapped = new ConnectionFailedException(reason, ex.Message, ex);
-            return true;
-        }
-
-        // Wrap generic/opaque errors with the phase they occurred in
+        // The inner text — a deploy path, the daemon's stderr tail, a remote command line — is
+        // DETAIL: it reaches the diagnostic log through the exception, never the client. The
+        // message the client sees is composed by ConnectionFailedException from the reason,
+        // the phase and the host, all of which the client already knows. Logged as
+        // "Workspace connection failed during {phase}" by the caller.
         wrapped = new ConnectionFailedException(reason,
-            $"Workspace connection failed during {phase}: {ex.Message}", ex);
+            detail: $"Workspace connection failed during {phase}: {ex.Message}",
+            inner: ex, stage: phase, host: host);
         return true;
     }
 
     internal static ConnectionFailureReason MapPhaseToReason(string phase, Exception ex)
     {
+        // An unanswered credential prompt is an auth failure whichever stage raised it — the
+        // config-path password prompt fires inside ssh:connect, not ssh:auth.
+        if (ex is CredentialPromptTimeoutException)
+            return ConnectionFailureReason.AuthFailed;
+
         // SSH auth failures surface as Tmds.Ssh exceptions during the auth/connect
         // phases; treat name mismatches as "host unreachable" to distinguish from
         // bad keys / bad password.
@@ -376,16 +464,16 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         Console.Error.WriteLine($"[WorkspaceConnection] {message}");
     }
 
-    private async Task<SshClient> CreateSshClientAsync(CancellationToken ct)
+    private async Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct)
     {
         var destination = SshDestinationBuilder.Build(_config);
         var explicitSettings = await SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
-                _config, PasswordProvider, ct)
+                _config, prompter, ct)
             .ConfigureAwait(false);
         if (explicitSettings is not null)
             return new SshClient(explicitSettings);
 
-        var configSettings = SshSettingsBuilder.Build(_config, PasswordProvider);
+        var configSettings = SshSettingsBuilder.Build(_config, prompter);
         return new SshClient(destination, configSettings);
     }
 
@@ -400,7 +488,10 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         string? VersionFd,
         bool SocketRunning,
         bool BinaryExists,
-        string? DotnetPath = null);
+        string? DotnetPath = null,
+        // A daemon process the probe found alive WITHOUT a socket. Not attachable, not dead, and
+        // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
+        bool DaemonProcessAlive = false);
 
     /// <summary>
     /// Bootstraps the workspace server on the remote host:
@@ -438,8 +529,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         // One judge for both transports — see ServerDeployment.Evaluate.
         var remoteHash = useFd ? probe.VersionFd : probe.VersionSc;
         var decision = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, remoteHash, probe.SocketRunning);
-        var needsDeploy = decision.NeedsDeploy;
+            embeddedDir, localHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
         Log($"Phase: deploy decision — needsDeploy={decision.NeedsDeploy} " +
             $"needsDaemonStart={decision.NeedsDaemonStart} " +
             $"local={localHash?[..Math.Min(8, localHash.Length)]} " +
@@ -454,28 +544,138 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
                 "Run scripts/build.sh && scripts/deploy.sh first.");
         }
 
-        var needsDaemonStart = decision.NeedsDaemonStart;
-
         if (decision.IsNoOp)
             return; // 1 SSH call total
 
-        // Upload pre-built tar via SFTP if deploying
-        string? remoteTar = null;
-        if (needsDeploy)
+        // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
+        // session and agent chat it holds, so the user decides — not the version comparison.
+        // Shared with WSL via RemoteConnectionBase; this path used to skip the question.
+        // The approval is re-checked against a fresh probe before it is spent: it was given about
+        // a snapshot taken before a wait on a PERSON, and the host does not hold still for that.
+        var approved = await ConfirmAndRevalidateDeploymentAsync(
+            decision, embeddedDir, localHash, remoteHash,
+            async c =>
+            {
+                var again = await RunWithStageTimeoutAsync(c, ProbeTimeoutMs, "bootstrap:probe",
+                    cc => ProbeSshAsync(cc));
+                return new RemoteServerState(
+                    useFd ? again.VersionFd : again.VersionSc,
+                    again.SocketRunning,
+                    again.DaemonProcessAlive);
+            },
+            ct).ConfigureAwait(false);
+
+        if (approved is not { } finalDecision)
         {
-            progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
-            var uploadInactivityTimeoutMs = ComputeUploadTimeoutMs();
-            remoteTar = await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
-                c => UploadTarAsync(embeddedDir!, remoteDir, c.Progress, c.CancellationToken),
-                progress);
+            progress?.Report(new ConnectionProgress("bootstrap:deploy",
+                "Keeping the running session server"));
+            return;
         }
 
-        // Deploy + Start daemon in a single SSH call
+        var needsDeploy = finalDecision.NeedsDeploy;
+        var needsDaemonStart = finalDecision.NeedsDaemonStart;
+
+        // Everything from here — kill, extract, start — mutates state that a second GUI process on
+        // this machine (the dev backend beside the installed app, or another checkout) can be
+        // mutating at the same moment. Nothing arbitrated that: one could rm -rf the server
+        // directory while the other was extracting into it, and each one's watchdog then replaced
+        // the other's daemon. The lock is host-side because the two processes share nothing else.
+        if (!await AcquireDeployLockAsync(ct).ConfigureAwait(false))
+        {
+            await HandleDeployLockContentionAsync(embeddedDir, localHash, useFd, progress, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            // Upload pre-built tar via SFTP if deploying
+            string? remoteTar = null;
+            if (needsDeploy)
+            {
+                progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
+                var uploadInactivityTimeoutMs = ComputeUploadTimeoutMs();
+                remoteTar = await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
+                    c => UploadTarAsync(embeddedDir!, remoteDir, c.Progress, c.CancellationToken),
+                    progress);
+            }
+
+            // Deploy + Start daemon in a single SSH call
+            progress?.Report(new ConnectionProgress("bootstrap:deploy",
+                needsDeploy ? "Deploying session server..." : "Starting session daemon..."));
+            await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
+                c => DeployAndStartDaemonSshAsync(needsDeploy, needsDaemonStart, remoteDir,
+                    remoteTar, versionFile, localHash, c));
+        }
+        finally
+        {
+            await ReleaseDeployLockAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Takes the host-side deploy lock. False means another deployer holds it and the bounded wait
+    /// ran out; a transport failure is also false, because proceeding as though a lock were held
+    /// when it might not be is exactly the corruption the lock exists to prevent.
+    /// </summary>
+    private async Task<bool> AcquireDeployLockAsync(CancellationToken ct)
+    {
+        try
+        {
+            // Budget: the script's own bounded wait plus room for the round trip.
+            var output = await RunWithStageTimeoutAsync(ct,
+                (DeployLockWaitSeconds + 15) * 1000, "bootstrap:deploy",
+                c => RunCommandAsync(AcquireDeployLockScript, c));
+            return ParseDeployLockAcquired(output);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log($"Could not take the deploy lock on {Host}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Best effort: a lock left behind ages out after <see cref="DeployLockStaleSeconds"/>.</summary>
+    private async Task ReleaseDeployLockAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await RunCommandAsync(ReleaseDeployLockScript, cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log($"Failed to release the deploy lock on {Host} (it ages out): {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Another process is deploying to this host. Re-probe rather than deploy: on the far side of
+    /// the wait it has usually installed the very build this connect wanted, and a daemon that is
+    /// up is worth more than the newest bytes. Only a host with nothing serving fails the connect,
+    /// and the manager's backoff retries that.
+    /// </summary>
+    private async Task HandleDeployLockContentionAsync(
+        string? embeddedDir, string? localHash, bool useFd,
+        IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
         progress?.Report(new ConnectionProgress("bootstrap:deploy",
-            needsDeploy ? "Deploying session server..." : "Starting session daemon..."));
-        await RunWithStageTimeoutAsync(ct, DaemonStartTimeoutMs, "bootstrap:deploy",
-            c => DeployAndStartDaemonSshAsync(needsDeploy, needsDaemonStart, remoteDir,
-                remoteTar, versionFile, localHash, c));
+            "Another window is deploying to this host — waiting"));
+
+        var again = await RunWithStageTimeoutAsync(ct, ProbeTimeoutMs, "bootstrap:probe",
+            c => ProbeSshAsync(c));
+        var revised = Utilities.ServerDeployment.Evaluate(
+            embeddedDir, localHash, useFd ? again.VersionFd : again.VersionSc,
+            again.SocketRunning, again.DaemonProcessAlive);
+
+        if (revised.IsNoOp || again.SocketRunning)
+        {
+            Log($"Deploy lock on {Host} is held elsewhere and a daemon is serving — attaching to it");
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Another deploy is in progress on {Host} and no session server is running yet.");
     }
 
     /// <summary>
@@ -483,35 +683,41 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     /// </summary>
     private async Task<SshProbeResult> ProbeSshAsync(CancellationToken ct)
     {
-        var script =
-            "echo \"ARCH=$(uname -m)\"; " +
-            // Check common dotnet install locations when PATH is sparse in SSH exec sessions.
-            "_DOTNET=$(command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 || true); " +
-            "[ -n \"$_DOTNET\" ] && echo \"DOTNET_PATH=$_DOTNET\" || echo \"DOTNET_PATH=MISSING\"; " +
-            "echo \"DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)\"; " +
-            "echo \"HOME=$HOME\"; " +
-            $"echo \"VERSION_SC=$(cat ~/{RemoteServerDir}/.version 2>/dev/null || echo MISSING)\"; " +
-            $"echo \"VERSION_FD=$(cat ~/{RemoteServerDir}/.version-fd 2>/dev/null || echo MISSING)\"; " +
-            $"{{ test -f ~/{RemoteServerDir}/{RemoteServerBinary} || test -f ~/{RemoteServerDir}/{RemoteServerDll}; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; _BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; SOCK=\"$_BD/session-server.sock\"; " +
-            "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-            // Stale socket: PID file missing or PID not running
-            "if [ -S \"$SOCK\" ] && { [ -z \"$_PID\" ] || ! kill -0 \"$_PID\" 2>/dev/null; }; then rm -f \"$SOCK\"; fi; " +
-            // Stale socket: PID reused by a different process (cmdline check)
-            "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! grep -q 'workspace-server\\|SessionServer' /proc/$_PID/cmdline 2>/dev/null; then rm -f \"$SOCK\"; fi; " +
-            // Stale daemon: alive but its socket was cleaned up — kill it so next start is clean
-            "if ! [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then kill \"$_PID\" 2>/dev/null; sleep 0.5; fi; " +
-            "[ -S \"$SOCK\" ] && echo \"SOCKET=RUNNING\" || echo \"SOCKET=STOPPED\"";
-
-        var output = await RunCommandAsync(script, ct);
+        var output = await RunCommandAsync(ProbeScript, ct);
         return ParseSshProbeResult(output);
     }
+
+    /// <summary>
+    /// The bootstrap probe, as a testable constant: it must stay survivable (see
+    /// <see cref="RemoteConnectionBase.RemoteProbePrologue"/>) and must never spell the daemon's
+    /// own file names, so a <c>pkill</c> aimed at the daemon cannot reach the probe asking about it.
+    /// </summary>
+    internal static string ProbeScript =>
+        RemoteProbePrologue +
+        "echo \"ARCH=$(uname -m)\"; " +
+        // Check common dotnet install locations when PATH is sparse in SSH exec sessions.
+        "_DOTNET=$(command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 || true); " +
+        "[ -n \"$_DOTNET\" ] && echo \"DOTNET_PATH=$_DOTNET\" || echo \"DOTNET_PATH=MISSING\"; " +
+        "echo \"DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)\"; " +
+        "echo \"HOME=$HOME\"; " +
+        $"echo \"VERSION_SC=$(cat ~/{RemoteServerDir}/.version 2>/dev/null || echo MISSING)\"; " +
+        $"echo \"VERSION_FD=$(cat ~/{RemoteServerDir}/.version-fd 2>/dev/null || echo MISSING)\"; " +
+        // $_SRV/$_DLL come from RemoteProbePrologue — see there for why the daemon's names are
+        // never spelled out inside a probe's own command line.
+        $"{{ test -f ~/{RemoteServerDir}/\"$_SRV\" || test -f ~/{RemoteServerDir}/\"$_DLL\"; }} && echo \"BINARY=EXISTS\" || echo \"BINARY=MISSING\"; " +
+        RemoteSocketPathPrologue + "; " +
+        RemoteStaleSocketCleanupScript + "; " +
+        // Reports the daemon's state; it does not act on it. The kill that used to live here
+        // ended a process this same line had just proved alive — before Evaluate ran, so no
+        // confirmation could ever apply to it.
+        RemoteSocketStateScript +
+        RemoteProbeEpilogue;
 
     internal static SshProbeResult ParseSshProbeResult(string output)
     {
         string arch = "x86_64", dotnetVersion = "MISSING", home = "";
         string? versionSc = null, versionFd = null, dotnetPath = null;
-        bool socketRunning = false, binaryExists = false;
+        bool socketRunning = false, binaryExists = false, daemonProcessAlive = false;
 
         foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -544,6 +750,10 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
                     break;
                 case "SOCKET":
                     socketRunning = val == "RUNNING";
+                    // ORPHANED: a live session-server process with no socket. Attaching is
+                    // impossible, but it is still holding sessions, so it counts as running for
+                    // the purposes of the confirmation gate — never as "free to kill".
+                    daemonProcessAlive = socketRunning || val == "ORPHANED";
                     break;
                 case "BINARY":
                     binaryExists = val == "EXISTS";
@@ -551,7 +761,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
             }
         }
 
-        return new SshProbeResult(arch, dotnetVersion, home, versionSc, versionFd, socketRunning, binaryExists, dotnetPath);
+        return new SshProbeResult(arch, dotnetVersion, home, versionSc, versionFd, socketRunning,
+            binaryExists, dotnetPath, daemonProcessAlive);
     }
 
     /// <summary>
@@ -716,10 +927,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         var parts = new List<string>();
 
         // Socket path setup
-        parts.Add(
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-            "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-            "SOCK=\"$_BD/session-server.sock\"");
+        parts.Add(RemoteSocketPathPrologue);
 
         if (deploy && remoteTar is not null)
         {
@@ -784,15 +992,61 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         => VerifyBridgeAliveCoreAsync(ct);
 
     /// <summary>
+    /// Re-checks the daemon socket after a verify timeout. Runs under the probe budget; any
+    /// failure of the probe itself is "unknown" (null), never "gone".
+    /// </summary>
+    protected override async Task<bool?> ProbeSocketAliveAsync(CancellationToken ct)
+    {
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probeCts.CancelAfter(ProbeTimeoutMs);
+        try
+        {
+            var output = await RunCommandAsync(SocketLivenessScript, probeCts.Token).ConfigureAwait(false);
+            return ParseSocketLiveness(output);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Opens a FRESH <c>--attach</c> exec channel over the existing SSH client, replacing a relay
+    /// that died while the daemon behind it kept answering its socket. A new pipe is the whole fix
+    /// for a broken pipe; the alternative the connect used to take was killing the daemon by PID,
+    /// which ends every session it holds in order to repair a channel.
+    /// </summary>
+    protected override async Task<bool> TryReattachBridgeAsync(CancellationToken ct)
+    {
+        if (_client is null || Volatile.Read(ref _disposed) == 1) return false;
+
+        try
+        {
+            CleanupBridge();
+            await RunWithStageTimeoutAsync(ct, BridgeAttachTimeoutMs, "bridge:reattach",
+                c => StartBridgeAsync(c));
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Not fatal here: the caller asks the person whether to restart instead.
+            Log($"Re-attach after a closed relay failed on {Host}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Unconditionally kills any existing daemon and starts a fresh one.
     /// Used as a retry when the probe found a socket that disappeared before --attach.
     /// </summary>
     private async Task ForceStartDaemonSshAsync(CancellationToken ct)
     {
         var result = (await RunCommandAsync(
-            "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-            "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-            "SOCK=\"$_BD/session-server.sock\"; " +
+            RemoteSocketPathPrologue + "; " +
             "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
             "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
             "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
@@ -892,18 +1146,31 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     private async Task<T> RunWithStageTimeoutAsync<T>(
         CancellationToken ct, int timeoutMs, string stage, Func<CancellationToken, Task<T>> operation)
     {
-        using var timeoutCts = new CancellationTokenSource(timeoutMs);
-        using var stageCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+        using var deadline = new ConnectDeadline(TimeSpan.FromMilliseconds(timeoutMs));
+        return await RunWithStageDeadlineAsync(ct, deadline, stage, operation).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// As <see cref="RunWithStageTimeoutAsync{T}(CancellationToken,int,string,Func{CancellationToken,Task{T}})"/>,
+    /// against a caller-owned <see cref="ConnectDeadline"/> — so a stage whose clock must be
+    /// suspended while a person answers a prompt (ssh:connect) can share the deadline with the
+    /// prompter that suspends it. The caller disposes the deadline.
+    /// </summary>
+    private async Task<T> RunWithStageDeadlineAsync<T>(
+        CancellationToken ct, ConnectDeadline deadline, string stage, Func<CancellationToken, Task<T>> operation)
+    {
+        using var stageCts = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
 
         try
         {
             return await operation(stageCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (ShouldTranslateStageTimeout(
-            ex, timeoutCts.Token, ct, stageCts.Token))
+            ex, deadline.Token, ct, stageCts.Token))
         {
             throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
-                $"SSH bootstrap timed out during {stage} after {timeoutMs / 1000}s on {Host}");
+                detail: $"SSH bootstrap timed out during {stage} after {(int)deadline.Budget.TotalSeconds}s on {Host}",
+                stage: stage, host: Host);
         }
         catch (OperationCanceledException)
         {
@@ -917,7 +1184,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         catch (Exception ex)
         {
             throw new ConnectionFailedException(MapPhaseToReason(stage, ex),
-                $"Workspace connection failed during {stage}: {ex.Message}", ex);
+                detail: $"Workspace connection failed during {stage}: {ex.Message}",
+                inner: ex, stage: stage, host: Host);
         }
     }
 
@@ -941,6 +1209,11 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
     private Task RunWithStageTimeoutAsync(
         CancellationToken ct, int timeoutMs, string stage, Func<CancellationToken, Task> operation)
         => RunWithStageTimeoutAsync<object?>(ct, timeoutMs, stage,
+            async c => { await operation(c).ConfigureAwait(false); return null; });
+
+    private Task RunWithStageDeadlineAsync(
+        CancellationToken ct, ConnectDeadline deadline, string stage, Func<CancellationToken, Task> operation)
+        => RunWithStageDeadlineAsync<object?>(ct, deadline, stage,
             async c => { await operation(c).ConfigureAwait(false); return null; });
 
     /// <summary>
@@ -972,7 +1245,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
-                $"SSH bootstrap upload stalled for {inactivityTimeoutMs / 1000}s on {Host}");
+                detail: $"SSH bootstrap upload stalled for {inactivityTimeoutMs / 1000}s on {Host}",
+                stage: "bootstrap:upload", host: Host);
         }
         catch (ConnectionFailedException)
         {
@@ -981,7 +1255,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase
         catch (Exception ex)
         {
             throw new ConnectionFailedException(ConnectionFailureReason.UploadFailed,
-                $"Workspace connection failed during bootstrap:upload: {ex.Message}", ex);
+                detail: $"Workspace connection failed during bootstrap:upload: {ex.Message}",
+                inner: ex, stage: "bootstrap:upload", host: Host);
         }
     }
 

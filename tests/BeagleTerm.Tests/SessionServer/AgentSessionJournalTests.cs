@@ -223,6 +223,54 @@ public class AgentSessionJournalTests
         Assert.Single(journal.List());
     }
 
+    [Fact]
+    public void AttachingAgainWhileOwnReplayIsDraining_ReportsIt_AndKeepsTheWindowOpen()
+    {
+        // A retry from the same client whose first replay is still in flight. It must not start
+        // a second replay: the first is still arriving, and both land in one chat.
+        var journal = JournalWithSession("s1", "client-a", out var entry);
+        journal.DetachClient("client-a");
+        journal.RecordAndResolveOwner("s1", "one");
+
+        Assert.NotNull(journal.Attach("s1", "client-b", out var firstInFlight));
+        Assert.False(firstInFlight);
+
+        Assert.NotNull(journal.Attach("s1", "client-b", out var secondInFlight));
+        Assert.True(secondInFlight);
+
+        // The window is still the first replay's: a live notification is still held, and the
+        // drain still delivers exactly one copy.
+        Assert.Null(journal.RecordAndResolveOwner("s1", "two"));
+        long cursor = 0;
+        var batch = entry.TakeReplayBatch("client-b", ref cursor);
+        Assert.Equal(new[] { "one", "two" }, batch);
+    }
+
+    [Fact]
+    public void ADifferentClientAttaching_IsNeverReportedAsARepeat()
+    {
+        var journal = JournalWithSession("s1", "client-a", out _);
+        journal.Attach("s1", "client-b", out _);
+
+        journal.Attach("s1", "client-c", out var inFlight);
+        Assert.False(inFlight);
+        Assert.Equal("client-c", journal.OwnerOf("s1"));
+    }
+
+    [Fact]
+    public void HasRunningSessions_IgnoresExitedOnes()
+    {
+        var journal = new AgentSessionJournal("acp");
+        Assert.False(journal.HasRunningSessions());
+
+        journal.Register("s1", "client-a", null, null);
+        journal.DetachClient("client-a");
+        Assert.True(journal.HasRunningSessions()); // detached, still running: keeps the daemon up
+
+        journal.MarkExited("s1");
+        Assert.False(journal.HasRunningSessions());
+    }
+
     /// <summary>Drains a replay the way <see cref="AgentSessionAttach"/> does, capturing it.</summary>
     private static Task<List<string>> DrainReplayAsync(AgentSessionEntry entry, string clientId)
     {

@@ -69,7 +69,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileList failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -97,7 +98,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileGet failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -118,11 +120,13 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (ArgumentException ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileCreate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileCreate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -152,19 +156,24 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (KeyNotFoundException ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            // The id is the client's own; the fact that nothing matches it is the whole message.
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileUpdate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, "Profile not found");
         }
         catch (InvalidOperationException ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileUpdate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
         catch (ArgumentException ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileUpdate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileUpdate failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -192,11 +201,13 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (InvalidOperationException ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileDelete failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileDelete failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -215,7 +226,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileImportSsh failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -229,7 +241,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleDetectWslAsync failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -243,7 +256,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleDetectDocker failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -289,11 +303,13 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (ArgumentException ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileConnect failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleProfileConnect failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -310,7 +326,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleHistoryRecent failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 
@@ -324,7 +341,8 @@ internal sealed class ProfileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.ReplyErrorAs("profile:error", ids, ex.Message);
+            DiagnosticLog.Log($"[ProfileMessageHandler] HandleHistoryClear failed: {ex}");
+            _sender.ReplyErrorAs("profile:error", ids, ErrorSanitizer.ForClient(ex));
         }
     }
 

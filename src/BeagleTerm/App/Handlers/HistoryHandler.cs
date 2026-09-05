@@ -37,13 +37,36 @@ internal sealed class HistoryHandler : IMessageHandler
 
     private void HandleGetHistory(JsonElement payload)
     {
-        var sessionId = payload.TryGetProperty("sessionId", out var sidElement)
-            ? sidElement.GetString()
-            : null;
+        var ids = RequestIds.From(payload);
 
-        var context = _sessionContextManager.GetContext(sessionId ?? "default");
+        ISessionContext context;
+        try
+        {
+            // Null id means the local session; an unknown id is the caller's error and is
+            // answered on its own correlation id rather than with some other session's history.
+            context = _sessionContextManager.GetContextForSession(ids.SessionId);
+        }
+        catch (UnknownSessionException ex)
+        {
+            DiagnosticLog.Log($"[HistoryHandler] getHistory: {ex.Message}");
+            _sender.ReplyError("getHistory", ids, ErrorSanitizer.ForClient(ex));
+            return;
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Null id, and the local session is not registered yet (startup race, not a fault).
+            DiagnosticLog.Log($"[HistoryHandler] getHistory: local session not available: {ex.Message}");
+            _sender.ReplyError("getHistory", ids, HandlerErrors.NoLocalSessionYet);
+            return;
+        }
+
         var history = context.GetHistory();
-        _sender.Send("history:list", new { sessionId = context.Id, history });
+        // sessionId is the resolved context's id (the local session's when none was named),
+        // which is why it is set explicitly rather than left to the id echo.
+        _sender.ReplyAs("history:list", ids, new Dictionary<string, object?>
+        {
+            ["sessionId"] = context.Id, ["history"] = history,
+        });
     }
 
     private void HandleHistoryRecentList()

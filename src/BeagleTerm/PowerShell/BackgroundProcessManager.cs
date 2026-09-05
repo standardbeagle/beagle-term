@@ -39,27 +39,11 @@ public sealed class BackgroundProcessManager
     }
 
     /// <summary>
-    /// Get a background process by execution ID
-    /// </summary>
-    public BackgroundProcess? GetByExecutionId(string executionId)
-    {
-        return _processes.Values.FirstOrDefault(p => p.ExecutionId == executionId);
-    }
-
-    /// <summary>
     /// List all background processes
     /// </summary>
     public IReadOnlyList<BackgroundProcess> List()
     {
         return _processes.Values.ToList();
-    }
-
-    /// <summary>
-    /// List running background processes
-    /// </summary>
-    public IReadOnlyList<BackgroundProcess> ListRunning()
-    {
-        return _processes.Values.Where(p => p.IsRunning).ToList();
     }
 
     /// <summary>
@@ -92,18 +76,6 @@ public sealed class BackgroundProcessManager
     public bool Remove(string processId)
     {
         return _processes.TryRemove(processId, out _);
-    }
-
-    /// <summary>
-    /// Clear all completed processes
-    /// </summary>
-    public void ClearCompleted()
-    {
-        var completed = _processes.Values.Where(p => !p.IsRunning).ToList();
-        foreach (var process in completed)
-        {
-            _processes.TryRemove(process.Id, out _);
-        }
     }
 
     /// <summary>

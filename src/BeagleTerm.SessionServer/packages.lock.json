@@ -438,7 +438,7 @@
       "PsBash.Core": {
         "type": "Transitive",
         "resolved": "0.10.19",
-        "contentHash": "NrIsIi326xsqovxsqrSrbKsOgr4bY4YQrFPP6v8u7T8bBYvhqfSCLvOML6rP3HEdDmxMnQoJyVsQb2uPZ0insw==",
+        "contentHash": "/1/MdmmfAsIrrFM+X0xM6CfPhVNv2MvrLNrKYg0RuaEgIPNUHruNGoWL7w1B72jh7EJNZ+EKNE6zllHNYJRwyQ==",
         "dependencies": {
           "PsBash.Transpiler": "0.10.19"
         }
@@ -446,7 +446,7 @@
       "PsBash.Transpiler": {
         "type": "Transitive",
         "resolved": "0.10.19",
-        "contentHash": "xN4x7/MEOvsqkX1rdcqu5XumaU1OCt3cStv9t7ngSZ3TUUCpBzUwYfvwQ8eE2YIBu9oHf4yEKe4swSuuiVABPw==",
+        "contentHash": "GavjgoBCxKO0AcoFkoG6bVIb+syqw5Zm0cM8qbRu/6msUiMlqBFlSCp/ygY0vUpL9W/iDwY2BCkyjbT/fuSMIA==",
         "dependencies": {
           "Parlot": "1.5.7"
         }
@@ -918,7 +918,7 @@
       "beagleterm.core": {
         "type": "Project",
         "dependencies": {
-          "Microsoft.PowerShell.SDK": "[7.5.*, )",
+          "Microsoft.PowerShell.SDK": "[7.5.10, )",
           "PsBash.Core": "[0.10.19, )"
         }
       },

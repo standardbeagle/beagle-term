@@ -28,8 +28,16 @@ internal sealed class MessageSender
         _transport.Send(json);
     }
 
-    public void SendError(string error)
+    /// <summary>
+    /// Generic <c>error</c> stamped with every id the originating request carried, so the
+    /// frontend can settle the right pending request instead of guessing. There is deliberately
+    /// no id-less overload: the frontend routes <c>error</c> solely by correlation id, so an
+    /// unstamped one reached nobody, and the two callers it had were silently invisible.
+    /// </summary>
+    public void SendError(string error, RequestIds ids)
     {
-        Send("error", new { message = error });
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal) { ["message"] = error };
+        ids.MergeInto(payload);
+        Send("error", payload);
     }
 }

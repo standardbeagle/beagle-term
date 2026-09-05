@@ -132,7 +132,7 @@ public class BeagleJobOutputBoundTests
 public class ReceiveJobTruncationWarningTests
 {
     [Fact]
-    public void ReceiveJob_WhenOutputWasDropped_WarnsThatOutputIsIncomplete()
+    public async Task ReceiveJob_WhenOutputWasDropped_WarnsThatOutputIsIncomplete()
     {
         var jobManager = new BeagleJobManager();
         using var host = new PowerShellHost("job-truncation", jobManager);
@@ -142,14 +142,14 @@ public class ReceiveJobTruncationWarningTests
             job.RecordOutputForTest($"line-{i}");
 
         var warnings = new List<string>();
-        host.ExecuteAsync(
+        await host.ExecuteAsync(
             $"Receive-Job -Id {job.Id}",
             onOutput: block =>
             {
                 if (block.Stream == OutputStream.Warning) warnings.Add(block.Content);
             },
             onObject: _ => { },
-            onError: _ => { }).GetAwaiter().GetResult();
+            onError: _ => { });
 
         Assert.Contains(warnings, w => w.Contains("incomplete", StringComparison.OrdinalIgnoreCase));
         // The exact count, not just any "5" (the job id could also be 5).

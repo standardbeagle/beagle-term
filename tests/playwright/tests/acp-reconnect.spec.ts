@@ -107,4 +107,56 @@ test.describe('/acp survives a reload', () => {
       await ctx.close();
     }
   });
+
+  // The replay is history, and history contains a permission prompt for every request the agent
+  // ever made — answered ones included. A restored chat used to show the LAST replayed prompt as
+  // live, whether or not the agent was still waiting on it. Now the host says, after the replay,
+  // which prompts are genuinely open, and only those come back as a dialog.
+  test('a permission prompt that was open at reload comes back, an answered one does not', async ({ browser }) => {
+    await closeAllSessions();
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    const allow = () => page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+
+    try {
+      await waitForSession(page, '/?auto-session');
+
+      await textarea(page).fill('/acp');
+      await textarea(page).press('Enter');
+      await expect(acpChat(page)).toBeVisible({ timeout: 8_000 });
+      await expect(acpChatHeader(page)).not.toContainText('Starting...', { timeout: 20_000 });
+      await expect(acpChatInput(page)).toBeEnabled({ timeout: 10_000 });
+
+      // One prompt answered before the reload...
+      await acpChatInput(page).fill('/permission');
+      await acpChatInput(page).press('Enter');
+      await expect(allow()).toBeVisible({ timeout: 30_000 });
+      await allow().click();
+      await expect(acpChatMessages(page)).toContainText(/PERMISSION: ok/, { timeout: 30_000 });
+      await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+
+      // ...and one still open when the page goes away.
+      await acpChatInput(page).fill('/permission');
+      await acpChatInput(page).press('Enter');
+      await expect(allow()).toBeVisible({ timeout: 30_000 });
+
+      await page.goto('/');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      await expect(acpChat(page), 'the chat did not reopen').toBeVisible({ timeout: 30_000 });
+
+      // Exactly one live prompt: the open one. The answered one is in the transcript, not a dialog.
+      await expect(allow(), 'the open permission prompt was not restored').toBeVisible({ timeout: 30_000 });
+      await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toHaveCount(1);
+
+      // And answering it now reaches the agent that is still waiting.
+      await allow().click();
+      await expect(
+        acpChatMessages(page),
+        'the restored prompt answered nothing — the agent stayed blocked'
+      ).toContainText(/PERMISSION: ok[\s\S]*PERMISSION: ok/, { timeout: 30_000 });
+      await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+    } finally {
+      await ctx.close();
+    }
+  });
 });

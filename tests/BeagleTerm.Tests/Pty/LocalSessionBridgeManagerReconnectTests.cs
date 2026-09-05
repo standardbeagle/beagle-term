@@ -1,0 +1,233 @@
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Pty;
+
+/// <summary>
+/// The local bridge manager never ATTEMPTED a reconnect: losing the bridge dropped it and raised
+/// <c>BridgeReconnectFailed</c> on the spot, so <c>BridgeReconnected</c> — wired all the way
+/// through <c>WorkspacePtyTransport</c>'s reattach and EventBridge's "connected" state — could
+/// never fire. Every local session was declared unrecoverable the instant the daemon blinked,
+/// while the next RPC quietly spawned a fresh daemon behind the user's back.
+///
+/// <para>These tests pin the bounded loop: success raises Reconnected exactly once, exhaustion
+/// raises Failed exactly once, and two overlapping losses run ONE loop.</para>
+/// </summary>
+public sealed class LocalSessionBridgeManagerReconnectTests
+{
+    /// <summary>Bridge whose loss can be raised on demand.</summary>
+    private sealed class FakeBridge : ISessionBridge
+    {
+        public FakeBridge(string? instanceId = null) => InstanceId = instanceId;
+
+        public string Host => "local";
+        public string? InstanceId { get; }
+        public int Disposals;
+
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+            CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task SendNotificationAsync(string method, object? @params = null,
+            CancellationToken ct = default) => Task.CompletedTask;
+
+        public void RaiseDisconnected(string reason = "socket closed")
+            => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs(reason));
+
+        public void Dispose()
+        {
+            Interlocked.Increment(ref Disposals);
+            _ = NotificationReceived; // keep the compiler from warning on an unraised event
+        }
+    }
+
+    /// <summary>Manager with an instant backoff and a scripted bridge factory.</summary>
+    private static LocalSessionBridgeManager NewManager(
+        Func<CancellationToken, Task<ISessionBridge?>> factory)
+        => new()
+        {
+            BackoffMs = [1, 1, 1],
+            BridgeFactory = factory
+        };
+
+    private static async Task<bool> WaitFor(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return true;
+            await Task.Delay(10);
+        }
+        return condition();
+    }
+
+    [Fact]
+    public async Task BridgeLoss_ThatReconnects_RaisesReconnectedOnce_AndNeverFailed()
+    {
+        var first = new FakeBridge("daemon-a");
+        var replacement = new FakeBridge("daemon-a");
+        var built = 0;
+
+        using var manager = NewManager(_ =>
+        {
+            var n = Interlocked.Increment(ref built);
+            return Task.FromResult<ISessionBridge?>(n == 1 ? first : replacement);
+        });
+
+        Assert.True(await manager.TryInitializeAsync());
+        Assert.True(manager.IsAvailable);
+
+        var reconnected = 0;
+        var failed = 0;
+        ISessionBridge? published = null;
+        manager.BridgeReconnected += (_, e) => { Interlocked.Increment(ref reconnected); published = e.NewBridge; };
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        first.RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref reconnected) == 1));
+        Assert.Equal(0, Volatile.Read(ref failed));
+        Assert.Same(replacement, published);
+        Assert.Same(replacement, manager.CurrentBridge);
+        Assert.True(manager.IsAvailable);
+
+        // Give a stray second raise no chance to sneak in.
+        await Task.Delay(50);
+        Assert.Equal(1, Volatile.Read(ref reconnected));
+    }
+
+    [Fact]
+    public async Task ReconnectOntoADifferentDaemonInstance_StillSucceeds()
+    {
+        // A restart is not a failure. The GUI proves the restart from daemonInstanceId during
+        // restore and keeps the casualties as interruptions; refusing the bridge here would leave
+        // the user with no daemon at all.
+        var first = new FakeBridge("daemon-a");
+        var restarted = new FakeBridge("daemon-b");
+        var built = 0;
+
+        using var manager = NewManager(_ =>
+        {
+            var n = Interlocked.Increment(ref built);
+            return Task.FromResult<ISessionBridge?>(n == 1 ? first : restarted);
+        });
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        var reconnected = 0;
+        manager.BridgeReconnected += (_, _) => Interlocked.Increment(ref reconnected);
+
+        first.RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref reconnected) == 1));
+        Assert.Same(restarted, manager.CurrentBridge);
+    }
+
+    [Fact]
+    public async Task BridgeLoss_WithEveryAttemptFailing_RaisesFailedOnce_AfterExhaustion()
+    {
+        var first = new FakeBridge();
+        var built = 0;
+
+        using var manager = NewManager(_ =>
+        {
+            var n = Interlocked.Increment(ref built);
+            if (n == 1) return Task.FromResult<ISessionBridge?>(first);
+            throw new IOException("daemon is gone");
+        });
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        var reconnected = 0;
+        var failed = 0;
+        Exception? lastException = null;
+        manager.BridgeReconnected += (_, _) => Interlocked.Increment(ref reconnected);
+        manager.BridgeReconnectFailed += (_, e) =>
+        {
+            Interlocked.Increment(ref failed);
+            lastException = e.LastException;
+        };
+
+        first.RaiseDisconnected();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref failed) == 1));
+        Assert.Equal(0, Volatile.Read(ref reconnected));
+        Assert.IsType<IOException>(lastException);
+
+        // Three attempts were actually made (the initial build plus one per attempt) — the old
+        // code raised Failed having tried nothing at all.
+        Assert.Equal(4, Volatile.Read(ref built));
+        Assert.False(manager.IsAvailable);
+
+        await Task.Delay(50);
+        Assert.Equal(1, Volatile.Read(ref failed));
+    }
+
+    [Fact]
+    public async Task TwoOverlappingLosses_RunExactlyOneReconnectLoop()
+    {
+        var first = new FakeBridge();
+        var built = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var manager = NewManager(async _ =>
+        {
+            var n = Interlocked.Increment(ref built);
+            if (n == 1) return first;
+            // Hold the first reconnect attempt open so the second loss lands while it is running.
+            await gate.Task;
+            throw new IOException("still gone");
+        });
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        var failed = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        first.RaiseDisconnected();
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 2)); // the loop is inside the factory
+
+        // A second loss for the same key while a loop owns it must not start another.
+        first.RaiseDisconnected();
+        await Task.Delay(50);
+        Assert.Equal(2, Volatile.Read(ref built));
+
+        gate.SetResult();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref failed) == 1));
+        await Task.Delay(50);
+        Assert.Equal(1, Volatile.Read(ref failed));   // one loop, one verdict
+        Assert.Equal(4, Volatile.Read(ref built));    // 1 initial + 3 attempts
+    }
+
+    [Fact]
+    public async Task Dispose_CancelsAnInFlightReconnect()
+    {
+        var first = new FakeBridge();
+        var built = 0;
+
+        var manager = NewManager(async ct =>
+        {
+            var n = Interlocked.Increment(ref built);
+            if (n == 1) return first;
+            await Task.Delay(Timeout.Infinite, ct);
+            return null;
+        });
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        var failed = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        first.RaiseDisconnected();
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 2));
+
+        manager.Dispose();
+
+        // The loop unwinds through cancellation; it must not spin on forever.
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 2));
+    }
+}

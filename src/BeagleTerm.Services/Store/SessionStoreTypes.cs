@@ -216,3 +216,23 @@ public sealed record ConnectionHistoryEntry
     public string? Command { get; init; }
     public DateTime UsedAt { get; init; }
 }
+
+/// <summary>
+/// The database was written by a newer build than the one opening it. The message names both
+/// versions and contains nothing but those numbers, so it is safe to surface to a user as-is.
+/// </summary>
+public sealed class SessionStoreSchemaTooNewException : InvalidOperationException
+{
+    public int StoredVersion { get; }
+    public int SupportedVersion { get; }
+
+    public SessionStoreSchemaTooNewException(int storedVersion, int supportedVersion)
+        : base(
+            $"Session database schema version {storedVersion} is newer than this build supports " +
+            $"(version {supportedVersion}). Update BeagleTerm, or run this build under its own " +
+            "instance (BEAGLETERM_INSTANCE) so it does not share the database.")
+    {
+        StoredVersion = storedVersion;
+        SupportedVersion = supportedVersion;
+    }
+}

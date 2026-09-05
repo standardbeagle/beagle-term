@@ -155,13 +155,6 @@ export function applyResolutions(parsed: ConflictParseResult): string | null {
   return resultLines.join('\n');
 }
 
-/**
- * Check if file content contains conflict markers.
- */
-export function hasConflictMarkers(content: string): boolean {
-  return content.includes('<<<<<<<') && content.includes('>>>>>>>');
-}
-
 /** Rebase todo action types */
 export type RebaseTodoAction = 'pick' | 'reword' | 'edit' | 'squash' | 'fixup' | 'drop' | 'exec' | 'break' | 'label' | 'reset' | 'merge';
 
@@ -183,33 +176,3 @@ export interface RebaseState {
   done: RebaseTodoEntry[];
   todo: RebaseTodoEntry[];
 }
-
-/** Valid action labels for display */
-export const REBASE_ACTION_LABELS: Record<RebaseTodoAction, string> = {
-  pick: 'Pick',
-  reword: 'Reword',
-  edit: 'Edit',
-  squash: 'Squash',
-  fixup: 'Fixup',
-  drop: 'Drop',
-  exec: 'Exec',
-  break: 'Break',
-  label: 'Label',
-  reset: 'Reset',
-  merge: 'Merge',
-};
-
-/** Colors for rebase actions */
-export const REBASE_ACTION_COLORS: Record<RebaseTodoAction, string> = {
-  pick: 'var(--accent-green, #22c55e)',
-  reword: 'var(--accent-blue, #3b82f6)',
-  edit: 'var(--accent-yellow, #eab308)',
-  squash: 'var(--accent-purple, #a855f7)',
-  fixup: 'var(--accent-purple, #a855f7)',
-  drop: 'var(--accent-red, #ef4444)',
-  exec: 'var(--fg-muted)',
-  break: 'var(--fg-muted)',
-  label: 'var(--fg-muted)',
-  reset: 'var(--fg-muted)',
-  merge: 'var(--accent-blue, #3b82f6)',
-};

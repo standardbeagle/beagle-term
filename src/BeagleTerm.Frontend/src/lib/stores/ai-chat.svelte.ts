@@ -10,6 +10,7 @@
  */
 
 import { tick } from 'svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 
 /** Provider-specific initial state passed when opening a session. */
@@ -61,6 +62,14 @@ export interface AiChatSession {
   sessionId: string | null;
   /** Stable correlation ID for matching backend responses to this session. */
   readonly correlationId: string;
+  /**
+   * Mints a new correlation id for a RETRIED create or attach and returns it. A retry that
+   * reused the id could not tell the abandoned attempt's answer from its own: the daemon
+   * serialises both attempts, so the first one's full replay arrives before the second's, and
+   * with one id both were accepted — every message twice. With a fresh id the stale attempt's
+   * created is ignored, and everything it replays is dropped because the chat is still unbound.
+   */
+  renewCorrelationId(): string;
   /** Current input field value. */
   inputValue: string;
   /** Whether the backend session is connected. */
@@ -108,6 +117,19 @@ export interface AiChatSession {
    * .claude/rules/cleanup-on-destroy.md.
    */
   close(): void;
+  /**
+   * True once `close()` has been called for the current session; cleared by `open()`.
+   *
+   * This is what a chat component's teardown must check to decide whether to close the
+   * backend session — NOT `active`, and not `sessionId`. Svelte runs an effect's teardown with
+   * every signal reverted to its value from before the batch that destroyed it (the batch's
+   * "previous" snapshot), so from inside the teardown `active` is still true and `sessionId`
+   * still set even though `close()` has just nulled both. A guard on `!active` was therefore
+   * unreachable: no chat ever sent its `*:close`, agents ran on after their panel was closed,
+   * and the layout record brought the closed chat back on the next reload. A plain field is
+   * not a signal and is not reverted, which is the whole reason this one is not `$state`.
+   */
+  readonly closing: boolean;
   /** Background the session (hide but keep alive). */
   background(onDone?: () => void): void;
   /** Bring a backgrounded session to the foreground. */
@@ -116,6 +138,35 @@ export interface AiChatSession {
   updateStatus(status: string, lastResponse: string): void;
   /** No-op session created handler (session ID tracked internally by component). */
   sessionCreated(sessionId: string): void;
+
+  /**
+   * Whether a reply or error on the wire belongs to THIS chat.
+   *
+   * Bound (we have a session id): the payload's session id must match. Unbound: only a payload
+   * answering our own create (its correlationId) or our own reattach (`attachSessionId`, the
+   * session being restored) — never "any error while I have no id yet", which is how every
+   * unbound chat used to display every other chat's failure (`.claude/rules/correlation-ids`:
+   * null matches null). One rule for /acp, /claude and /copilot, kept here so the three cannot
+   * drift apart again.
+   */
+  isOurReply(
+    payload: { sessionId?: string | null; correlationId?: string },
+    attachSessionId?: string | null
+  ): boolean;
+}
+
+/**
+ * The daemon that owns a session manager's sessions, for the `daemonInstanceId` an agent chat
+ * stamps on its `desktop:recordAttachment` row. Read the same way the inline-PTY recorder reads
+ * it (sessionManagerStore, populated from sm.connect). Restore compares it against the daemon it
+ * then reaches: without it a daemon restart is indistinguishable from the agent having exited,
+ * and the record is deleted instead of reported. Shared by the three chats for the same reason
+ * as `isOurReply` — it was copy-pasted into each, and copies drift.
+ */
+export function daemonInstanceIdFor(sessionManagerId: string | null | undefined): string | undefined {
+  return sessionManagerId
+    ? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId
+    : undefined;
 }
 
 /**
@@ -129,6 +180,9 @@ export function createAiChatSession(
   onBackground?: () => void
 ): AiChatSession {
   let _init: AiChatInit | null = $state(null);
+  // Deliberately NOT $state. Read from a component's teardown, which runs while Svelte has
+  // reverted every signal to its pre-batch value — see the interface remarks on `closing`.
+  let _closing = false;
   let _backgrounded = $state(false);
   let _status = $state(defaultStatus);
   let _lastResponse = $state('');
@@ -184,6 +238,10 @@ export function createAiChatSession(
     get sessionId() { return _sessionId; },
     set sessionId(v) { _sessionId = v; },
     get correlationId() { return _correlationId; },
+    renewCorrelationId() {
+      _correlationId = crypto.randomUUID();
+      return _correlationId;
+    },
     get inputValue() { return _inputValue; },
     set inputValue(v) { _inputValue = v; },
     get isConnected() { return _isConnected; },
@@ -212,6 +270,7 @@ export function createAiChatSession(
       // Fresh correlation id per session so a late event from a prior (closed) session can't
       // match this new one and bind it to a dead backend session.
       _correlationId = crypto.randomUUID();
+      _closing = false;
       _init = init;
       _backgrounded = false;
       _status = defaultStatus;
@@ -230,7 +289,11 @@ export function createAiChatSession(
       _bridgeFailure = null;
     },
 
+    get closing() { return _closing; },
+
     close() {
+      // Set BEFORE reset, on a plain field — see the interface remarks on `closing`.
+      _closing = true;
       reset();
     },
 
@@ -256,6 +319,12 @@ export function createAiChatSession(
 
     sessionCreated(_sessionId: string) {
       // Session ID tracked via the sessionId property.
+    },
+
+    isOurReply(payload, attachSessionId) {
+      if (_sessionId !== null) return payload.sessionId === _sessionId;
+      if (payload.correlationId && payload.correlationId === _correlationId) return true;
+      return !!attachSessionId && payload.sessionId === attachSessionId;
     }
   };
 }

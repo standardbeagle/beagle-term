@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Sockets;
+using System.Text.Json;
 
 namespace BeagleTerm.Utilities;
 
@@ -11,29 +13,74 @@ namespace BeagleTerm.Utilities;
 /// the well-known-socket + PID-file discovery the WSL/SSH daemons already use. The recorded PID
 /// lets a fresh GUI tell a live daemon from a stale entry; a connect + health probe is the
 /// authoritative liveness check on top of that.
+///
+/// <para>
+/// <b>A PID alone is not an identity.</b> After a daemon crashes its PID is free, and the OS
+/// hands it to the next process that asks. A bare PID check then reports the stale entry as
+/// live: every launch fails to connect until someone deletes the file by hand, and
+/// <c>--stop-local</c> kills an unrelated process tree. The file therefore also records the
+/// daemon's process START TIME, and a PID whose start time does not match the record is treated
+/// as a different process. Files written before the field existed fall back to the PID check.
+/// </para>
 /// </summary>
 public static class LocalServerDiscovery
 {
     /// <summary>
-    /// Well-known file holding "{socketPath}\n{pid}". Lives in the same per-user runtime dir as the
+    /// Well-known file holding "{socketPath}\n{pid}\n{startTimeUtcTicks}" (the third line is
+    /// optional for files written by older builds). Lives in the same per-user runtime dir as the
     /// session-server sockets (<c>$XDG_RUNTIME_DIR/beagle-term</c> or <c>{TEMP}/beagle-term-{user}</c>).
     /// </summary>
     public static string FilePath =>
         Path.ChangeExtension(SocketPathBuilder.Build("local-server"), ".info");
 
-    /// <summary>A discovered, still-running local server endpoint.</summary>
-    public sealed record Endpoint(string SocketPath, int Pid);
+    /// <summary>
+    /// Names a discovery file can have in a runtime directory. <c>local-server.info</c> is the
+    /// natural one, but <see cref="SocketPathBuilder.Build"/> replaces the NAME with a digest of
+    /// itself once the path would exceed the <c>sun_path</c> budget (a long TEMP, a long user
+    /// name), so on such a host the file is called something else entirely. Enumerating with the
+    /// literal name meant <see cref="FindAll"/> and <see cref="StopAll"/> saw no daemon at all on
+    /// exactly those machines. Derived, never spelled out.
+    /// </summary>
+    private static IEnumerable<string> DiscoveryFileNames()
+    {
+        var derived = Path.GetFileName(FilePath);
+        yield return derived;
+        // A sibling namespace may have a shorter base dir than ours and so have kept the natural
+        // name (or the reverse). Both are cheap File.Exists checks.
+        if (!string.Equals(derived, "local-server.info", StringComparison.OrdinalIgnoreCase))
+            yield return "local-server.info";
+    }
 
-    /// <summary>Records the running server's socket path + this process's PID. Best-effort.</summary>
+    /// <summary>
+    /// Slack allowed between the recorded and observed start time. Start times are read from the
+    /// kernel and should agree exactly, but they pass through two clock conversions and, on
+    /// Windows, a FILETIME with its own rounding; a couple of seconds is far below any plausible
+    /// gap between one process exiting and another reusing its PID.
+    /// </summary>
+    private static readonly TimeSpan StartTimeTolerance = TimeSpan.FromSeconds(2);
+
+    /// <summary>A discovered, still-running local server endpoint.</summary>
+    /// <param name="StartTimeUtcTicks">
+    /// The daemon's process start time as UTC ticks, or null for a file written by a build that did
+    /// not record it.
+    /// </param>
+    public sealed record Endpoint(string SocketPath, int Pid, long? StartTimeUtcTicks = null);
+
+    /// <summary>Records the running server's socket path + this process's PID and start time. Best-effort.</summary>
     public static void Write(string socketPath)
     {
         var path = FilePath;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
+        var pid = Environment.ProcessId;
+        var body = ProcessStartTicks(pid) is { } startTicks
+            ? $"{socketPath}\n{pid}\n{startTicks}"
+            : $"{socketPath}\n{pid}";
+
         // Write atomically via temp + rename so a concurrent reader (a second GUI probing for a
         // live daemon) never observes a half-written entry (e.g. a socket path with no PID line).
-        var tmp = $"{path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(tmp, $"{socketPath}\n{Environment.ProcessId}");
+        var tmp = $"{path}.{pid}.tmp";
+        File.WriteAllText(tmp, body);
         try
         {
             File.Move(tmp, path, overwrite: true);
@@ -58,25 +105,27 @@ public static class LocalServerDiscovery
     /// rebuilding the SessionServer.
     /// </summary>
     /// <remarks>
-    /// Covers only the CURRENT runtime namespace. Prefer <see cref="StopAll"/>: a daemon started
-    /// under a different namespace — which is exactly how an isolated E2E backend separates
-    /// itself, by setting <c>UID</c> (see <see cref="SocketPathBuilder"/>) — is invisible here.
-    /// Reporting "no running daemon" while one is very much running is worse than saying nothing:
-    /// it reads as "nothing to clean up" at the moment a stale daemon is about to serve the next
-    /// request with old code.
+    /// Covers only the CURRENT runtime namespace. A daemon started under a different namespace —
+    /// which is exactly how an isolated E2E backend separates itself, by setting <c>UID</c> (see
+    /// <see cref="SocketPathBuilder"/>) — is invisible here, and reporting "no running daemon"
+    /// while one is very much running reads as "nothing to clean up" at the moment a stale daemon
+    /// is about to serve the next request with old code. Use <c>StopAll(allInstances: true)</c>
+    /// when that matters; it crosses the instance-isolation boundary, so it is asked for and not
+    /// assumed.
     /// </remarks>
-    public static bool StopRunning()
+    public static bool StopRunning(string reason = "stop requested", Action<string>? log = null)
     {
         var endpoint = ReadLive();
         Clear();
         if (endpoint is null) return false;
 
-        return Kill(endpoint.Pid);
+        return Stop(endpoint, reason, log).Stopped;
     }
 
     /// <summary>A live local daemon found in some runtime namespace.</summary>
     /// <param name="Namespace">Runtime directory it was discovered in.</param>
-    public sealed record Discovered(string Namespace, Endpoint Endpoint);
+    /// <param name="InfoPath">The discovery file it was read from (its NAME is derived, not fixed).</param>
+    public sealed record Discovered(string Namespace, Endpoint Endpoint, string InfoPath);
 
     /// <summary>
     /// Finds every live local daemon reachable from this machine's runtime directories.
@@ -86,18 +135,29 @@ public static class LocalServerDiscovery
     /// namespace-local lookup cannot see.
     /// </para>
     /// </summary>
-    public static IReadOnlyList<Discovered> FindAll()
+    /// <param name="allInstances">
+    /// False (the default) restricts the search to THIS instance's runtime namespace. True
+    /// enumerates every sibling namespace on the machine — see <see cref="StopAll"/> for why that
+    /// is a deliberate act rather than the default.
+    /// </param>
+    public static IReadOnlyList<Discovered> FindAll(bool allInstances = false)
     {
         var found = new List<Discovered>();
 
-        foreach (var dir in CandidateRuntimeDirs())
+        foreach (var dir in CandidateRuntimeDirs(allInstances))
         {
             try
             {
-                var info = Path.Combine(dir, "local-server.info");
-                if (!File.Exists(info)) continue;
-                if (ReadLiveFrom(info) is { } endpoint)
-                    found.Add(new Discovered(dir, endpoint));
+                foreach (var name in DiscoveryFileNames())
+                {
+                    var info = Path.Combine(dir, name);
+                    if (!File.Exists(info)) continue;
+                    if (ReadLiveFrom(info) is { } endpoint)
+                    {
+                        found.Add(new Discovered(dir, endpoint, info));
+                        break;
+                    }
+                }
             }
             catch
             {
@@ -110,35 +170,66 @@ public static class LocalServerDiscovery
     }
 
     /// <summary>
-    /// Stops every live local daemon this user owns, in any runtime namespace.
-    /// Returns the namespaces actually stopped.
+    /// Stops live local daemons and returns the namespaces actually stopped. By default this is
+    /// THIS instance's namespace only.
     /// </summary>
+    /// <param name="allInstances">
+    /// True crosses the instance boundary and stops every namespace on the machine.
+    /// </param>
     /// <remarks>
+    /// <para>
+    /// <b>The default is scoped on purpose.</b> Instance isolation says one instance cannot reach
+    /// into another's sessions — that is the whole point of giving a named instance its own socket
+    /// namespace and its own database — and "stop every daemon you can find" is precisely such a
+    /// reach: an E2E run would kill the developer's working daemon and every terminal in it.
+    /// </para>
+    /// <para>
+    /// The opposite case is real too, which is why the option exists rather than the behaviour
+    /// being removed: <c>--stop-local</c> before a rebuild must reap a daemon in a sibling
+    /// namespace (an isolated backend sets <c>UID</c>, landing in <c>{TEMP}/beagle-term-{UID}</c>),
+    /// because a surviving daemon there goes on serving pre-rebuild code and presents as a code
+    /// regression. That caller asks for it explicitly, which is the difference: crossing the
+    /// isolation boundary is a decision on the record, not a default nobody chose.
+    /// </para>
+    /// <para>
     /// Ownership is enforced by the OS rather than re-implemented here: killing a process owned
     /// by another user throws, and that namespace is skipped. On a shared <c>/tmp</c> the sibling
     /// directories may genuinely belong to other people.
+    /// </para>
     /// </remarks>
-    public static IReadOnlyList<string> StopAll()
+    public static IReadOnlyList<Stopped> StopAll(bool allInstances = false,
+        string reason = "stop requested", Action<string>? log = null)
     {
-        var stopped = new List<string>();
+        var stopped = new List<Stopped>();
 
-        foreach (var (ns, endpoint) in FindAll())
+        foreach (var (ns, endpoint, infoPath) in FindAll(allInstances))
         {
-            if (!Kill(endpoint.Pid)) continue;
+            var (didStop, graceful) = Stop(endpoint, reason, log);
+            if (!didStop) continue;
 
-            stopped.Add(ns);
-            try { File.Delete(Path.Combine(ns, "local-server.info")); }
+            stopped.Add(new Stopped(ns, endpoint.Pid, graceful));
+            try { File.Delete(infoPath); }
             catch { /* best effort — the daemon is dead either way */ }
         }
 
         return stopped;
     }
 
+    /// <summary>A daemon this process stopped.</summary>
+    /// <param name="Graceful">
+    /// True when it answered <c>server.shutdown</c> and exited on its own. False means it was
+    /// killed, so its state is whatever the last save left — worth saying out loud rather than
+    /// reporting every stop as if it were clean.
+    /// </param>
+    public sealed record Stopped(string Namespace, int Pid, bool Graceful);
+
     /// <summary>
-    /// Runtime directories that may hold a daemon: the current one, <c>$XDG_RUNTIME_DIR</c>, and
-    /// every <c>beagle-term-*</c> sibling under the temp root.
+    /// Runtime directories that may hold a daemon. Scoped to this process's own directory unless
+    /// <paramref name="allInstances"/>, in which case every <c>beagle-term*</c> directory under
+    /// <c>$XDG_RUNTIME_DIR</c> (one per instance) and every <c>beagle-term-*</c> sibling under the
+    /// temp root is included.
     /// </summary>
-    private static IEnumerable<string> CandidateRuntimeDirs()
+    private static IEnumerable<string> CandidateRuntimeDirs(bool allInstances)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -146,12 +237,18 @@ public static class LocalServerDiscovery
         if (!string.IsNullOrEmpty(current) && seen.Add(current))
             yield return current;
 
+        if (!allInstances) yield break;
+
         var xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-        if (!string.IsNullOrEmpty(xdg))
+        if (!string.IsNullOrEmpty(xdg) && Directory.Exists(xdg))
         {
-            var xdgDir = Path.Combine(xdg, "beagle-term");
-            if (Directory.Exists(xdgDir) && seen.Add(xdgDir))
-                yield return xdgDir;
+            string[] xdgDirs;
+            try { xdgDirs = Directory.GetDirectories(xdg, "beagle-term*"); }
+            catch { xdgDirs = []; }
+
+            foreach (var dir in xdgDirs)
+                if (seen.Add(dir))
+                    yield return dir;
         }
 
         string[] siblings;
@@ -163,29 +260,154 @@ public static class LocalServerDiscovery
                 yield return dir;
     }
 
-    /// <summary>Kills a daemon PID and its tree. False when already gone, or not ours to kill.</summary>
-    private static bool Kill(int pid)
+    /// <summary>How long a daemon is given to exit on its own after it acknowledges the stop.</summary>
+    public static readonly TimeSpan GracePeriod = TimeSpan.FromSeconds(5);
+
+    /// <summary>Budget for the shutdown RPC itself (connect, write, read the ack).</summary>
+    private static readonly TimeSpan ShutdownRpcTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Stops the recorded daemon: <c>server.shutdown</c> first, a hard kill only if it has not
+    /// gone within <see cref="GracePeriod"/>. Returns whether it was stopped and whether the
+    /// graceful path did it.
+    ///
+    /// <para>
+    /// <b>Why the RPC comes first.</b> This used to be <c>Process.Kill(entireProcessTree)</c> and
+    /// nothing else. The daemon's <c>SaveState</c> runs on SIGTERM/SIGINT and on its own dispose —
+    /// paths a kill goes nowhere near — and on Windows, where the local daemon mostly runs, there
+    /// is no SIGTERM to send in the first place. So every <c>--stop-local</c> destroyed the
+    /// session registry of whatever it hit, and any GUI still attached learned about it only as a
+    /// dead socket. The RPC saves state, tells the attached clients which instance is going, and
+    /// exits through the normal teardown.
+    /// </para>
+    /// <para>
+    /// The kill is kept as the fallback because a wedged daemon is exactly what someone reaching
+    /// for <c>--stop-local</c> often has: a graceful stop that can hang is not a stop.
+    /// </para>
+    /// </summary>
+    /// <returns>
+    /// (false, _) when the daemon is already gone, is not ours to stop, or when the PID now
+    /// belongs to a DIFFERENT process than the one recorded — killing that tree is exactly the
+    /// accident the start-time check exists to prevent, and it is checked here as well as in
+    /// <see cref="ReadLiveFrom"/> because the two reads are seconds apart.
+    /// </returns>
+    private static (bool Stopped, bool Graceful) Stop(Endpoint endpoint, string reason,
+        Action<string>? log)
     {
-        try
+        Process p;
+        try { p = Process.GetProcessById(endpoint.Pid); }
+        catch { return (false, false); }
+
+        using (p)
         {
-            using var p = Process.GetProcessById(pid);
-            if (!p.HasExited)
+            try
             {
+                if (!IsRecordedProcess(p, endpoint.StartTimeUtcTicks)) return (false, false);
+                if (p.HasExited) return (true, true);
+
+                if (RequestShutdown(endpoint.SocketPath, reason)
+                    && p.WaitForExit((int)GracePeriod.TotalMilliseconds))
+                {
+                    return (true, true);
+                }
+
+                if (p.HasExited) return (true, true);
+
+                // Prove the identity AGAIN, immediately before the kill.
+                //
+                // Up to ~7s has passed since the check above (2s RPC budget + 5s grace), and the
+                // daemon may have exited inside it — which is precisely when its PID becomes
+                // available for reuse. On Unix `Process.Kill` is a signal to a NUMBER: there is no
+                // handle keeping the identity pinned the way there is on Windows, so a recycled
+                // PID means SIGKILL to an unrelated process TREE. `HasExited` alone cannot see
+                // that; it reports the pid as live, because it is — just not as us.
+                //
+                // Refresh first: StartTime is cached from the earlier read, and a cached value
+                // would agree with itself no matter which process now holds the pid.
+                p.Refresh();
+                if (p.HasExited) return (true, true);
+
+                if (!IsRecordedProcess(p, endpoint.StartTimeUtcTicks))
+                {
+                    // The daemon is gone (that is why its pid was reusable), but we did not stop
+                    // it and must not claim to. Said out loud rather than skipped in silence: a
+                    // caller that sees nothing reported here would otherwise conclude the daemon
+                    // is still running.
+                    log?.Invoke($"pid {endpoint.Pid} is no longer the recorded daemon " +
+                        "(its start time changed — the pid was reused); not killing it");
+                    return (false, false);
+                }
+
                 p.Kill(entireProcessTree: true);
                 p.WaitForExit(5000);
+                return (true, false);
             }
-            return true;
-        }
-        catch
-        {
-            return false;
+            catch
+            {
+                return (false, false);
+            }
         }
     }
 
     /// <summary>
-    /// Reads the discovery file and returns the endpoint IF the recorded process is still alive.
-    /// Returns null when the file is missing/malformed or the daemon is dead (stale entry).
-    /// A subsequent connect + health probe is still required to rule out PID reuse.
+    /// Asks the daemon on <paramref name="socketPath"/> to shut itself down. True only when it
+    /// acknowledged with <c>stopping: true</c> — a daemon that cannot end its own run loop
+    /// answers <c>stopping: false</c>, and treating that as success would leave it running while
+    /// the caller reported it stopped.
+    /// </summary>
+    private static bool RequestShutdown(string socketPath, string reason)
+    {
+        try
+        {
+            // Off the current context: this is called from synchronous CLI code, and a captured
+            // context is how a sync-over-async wait deadlocks.
+            return Task.Run(() => RequestShutdownAsync(socketPath, reason)).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // No socket, nothing listening, a daemon too old to know the method — all mean the
+            // same thing to the caller: fall back to the kill.
+            return false;
+        }
+    }
+
+    private static async Task<bool> RequestShutdownAsync(string socketPath, string reason)
+    {
+        using var cts = new CancellationTokenSource(ShutdownRpcTimeout);
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token);
+
+        await using var stream = new NetworkStream(socket, ownsSocket: false);
+        using var reader = new StreamReader(stream);
+        await using var writer = new StreamWriter(stream) { AutoFlush = true };
+
+        // Hand-built rather than routed through a bridge: this is one request on a socket that is
+        // about to close, and pulling the whole client stack into a stop command would make the
+        // stop depend on everything it is stopping. Local daemons auto-authenticate, which is
+        // what makes a bare request legal here.
+        var request = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "server.shutdown",
+            @params = new { reason },
+        });
+        await writer.WriteLineAsync(request.AsMemory(), cts.Token);
+
+        var line = await reader.ReadLineAsync(cts.Token);
+        if (string.IsNullOrWhiteSpace(line)) return false;
+
+        using var doc = JsonDocument.Parse(line);
+        return doc.RootElement.TryGetProperty("result", out var result)
+            && result.TryGetProperty("stopping", out var stopping)
+            && stopping.ValueKind == JsonValueKind.True;
+    }
+
+    /// <summary>
+    /// Reads the discovery file and returns the endpoint IF the recorded process is still alive
+    /// and, where the file records one, still has the recorded start time. Returns null when the
+    /// file is missing/malformed or the daemon is dead (stale entry). A subsequent connect + health
+    /// probe is still the authoritative check.
     /// </summary>
     public static Endpoint? ReadLive() => ReadLiveFrom(FilePath);
 
@@ -201,9 +423,14 @@ public static class LocalServerDiscovery
             var socketPath = parts[0].Trim();
             if (socketPath.Length == 0) return null;
             if (!int.TryParse(parts[1].Trim(), out var pid)) return null;
-            if (!IsProcessAlive(pid)) return null;
 
-            return new Endpoint(socketPath, pid);
+            // Optional third line. A malformed one is treated as absent rather than as a mismatch:
+            // the older, PID-only behaviour is the conservative fallback.
+            long? startTicks = parts.Length >= 3 && long.TryParse(parts[2].Trim(), out var t) ? t : null;
+
+            if (!IsProcessAlive(pid, startTicks)) return null;
+
+            return new Endpoint(socketPath, pid, startTicks);
         }
         catch
         {
@@ -211,16 +438,56 @@ public static class LocalServerDiscovery
         }
     }
 
-    private static bool IsProcessAlive(int pid)
+    /// <summary>
+    /// The start time of a process as UTC ticks, or null when it cannot be read (no such process,
+    /// or one we lack permission to inspect).
+    /// </summary>
+    public static long? ProcessStartTicks(int pid)
     {
         try
         {
             using var p = Process.GetProcessById(pid);
-            return !p.HasExited;
+            return p.StartTime.ToUniversalTime().Ticks;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsProcessAlive(int pid, long? recordedStartTicks)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited && IsRecordedProcess(p, recordedStartTicks);
         }
         catch
         {
             return false; // no such process
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="p"/> is the process the file described. Without a recorded start
+    /// time there is nothing to compare, so the PID is taken at its word (pre-field files). If the
+    /// start time cannot be read — access denied on a process that is not ours — the mismatch
+    /// cannot be proven either, and a live PID is again taken at its word.
+    ///
+    /// <para>
+    /// Call it on a FRESHLY read process. <see cref="Process.StartTime"/> is cached after its
+    /// first read, so re-checking the same object without <see cref="Process.Refresh"/> compares
+    /// a value with itself and can never detect the pid reuse it exists to detect.
+    /// </para>
+    /// </summary>
+    internal static bool IsRecordedProcess(Process p, long? recordedStartTicks)
+    {
+        if (recordedStartTicks is not { } recorded) return true;
+
+        long actual;
+        try { actual = p.StartTime.ToUniversalTime().Ticks; }
+        catch { return true; }
+
+        return Math.Abs(actual - recorded) <= StartTimeTolerance.Ticks;
     }
 }

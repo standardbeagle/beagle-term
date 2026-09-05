@@ -13,7 +13,6 @@ namespace BeagleTerm.Notifications;
 public sealed class NotificationService : IDisposable
 {
     private readonly WatchRuleEngine _watchRuleEngine;
-    private readonly PipeRouter _pipeRouter;
     private readonly ConcurrentQueue<Notification> _recentNotifications = new();
     private const int MaxRecentNotifications = 100;
     private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
@@ -25,7 +24,6 @@ public sealed class NotificationService : IDisposable
     public event Action<Notification>? NotificationEmitted;
 
     public WatchRuleEngine WatchRuleEngine => _watchRuleEngine;
-    public PipeRouter PipeRouter => _pipeRouter;
 
     public NotificationService(
         BackgroundProcessManager backgroundManager,
@@ -33,7 +31,6 @@ public sealed class NotificationService : IDisposable
         BeagleJobManager jobManager)
     {
         _watchRuleEngine = new WatchRuleEngine();
-        _pipeRouter = new PipeRouter();
         BuiltInWatchRules.Register(_watchRuleEngine);
 
         // Forward watch rule notifications
@@ -184,9 +181,6 @@ public sealed class NotificationService : IDisposable
             _recentNotifications.TryDequeue(out _);
 
         NotificationEmitted?.Invoke(notification);
-
-        // Evaluate pipe routes
-        _pipeRouter.Evaluate(notification);
     }
 
     private static string TruncateCommand(string command, int maxLength = 50)

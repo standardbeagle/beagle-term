@@ -232,9 +232,15 @@ for rid in "${RIDS[@]}"; do
     esac
 
     # app binary · frontend (an app with no wwwroot opens an empty window) · PowerShell SDK ·
-    # local session server (without it every local session fails)
+    # local session server (without it every local session fails). LocalSessionBridge starts
+    # the server with `dotnet exec <dll>`, which refuses to start without the .runtimeconfig.json
+    # (no runtime to pick) and the .deps.json (no assembly graph) beside it — so a DLL-only
+    # local server is the same dead bridge with a different error. Same list as
+    # scripts/verify-package.ps1; keep them in step.
     for required in "$app_bin" "wwwroot/index.html" "System.Management.Automation.dll" \
-                    "BeagleTerm.SessionServer.dll"; do
+                    "BeagleTerm.SessionServer.dll" \
+                    "BeagleTerm.SessionServer.runtimeconfig.json" \
+                    "BeagleTerm.SessionServer.deps.json"; do
         if [ ! -e "$outdir/$required" ]; then
             echo "  ERROR: $rid is missing $required" >&2
             verify_failed=1

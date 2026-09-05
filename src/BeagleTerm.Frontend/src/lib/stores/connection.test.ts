@@ -16,6 +16,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
     if (!handlers.has('__connectionChange')) handlers.set('__connectionChange', new Set());
     handlers.get('__connectionChange')!.add(handler as (payload: unknown) => void);

@@ -192,6 +192,99 @@ public class ManagedProcessReattachTests
             h.Delivered.Count(s => s.Contains("replay-me", StringComparison.Ordinal)) == 2);
     }
 
+    /// <summary>
+    /// A chunk that arrives WHILE the attach paint is being sent must survive it and follow it.
+    ///
+    /// <para>
+    /// The paint used to be sent outside the delivery gate and then <c>Clear()</c> the ring: a
+    /// chunk appended during the send was not on the painted screen and no longer in the ring,
+    /// so it was simply lost — and, sent outside the gate, the paint could also land BEHIND live
+    /// output it was meant to precede. The paint now runs under the gate, drops only through the
+    /// ring watermark captured with the snapshot, and the live drain holds until it has landed
+    /// (<c>_paintPending</c>), exactly as <c>ManagedSession</c> already did.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task Attach_KeepsOutputThatArrivesDuringThePaint_AndDeliversItAfterwards()
+    {
+        using var h = Harness.Create();
+
+        h.FaultClient();
+        h.Pty.Reader.Emit(Bytes("before-paint"));
+        await h.Pty.Reader.WaitDrainedAsync();
+
+        // A client whose FIRST write (the screen paint) blocks until released: the window in
+        // which a live chunk can arrive mid-paint, held open deterministically.
+        var sink = new GatedSink();
+        var client = new ServerClient(
+            new StreamReader(Stream.Null),
+            new StreamWriter(sink, leaveOpen: true) { AutoFlush = true });
+
+        var attach = h.Process.AttachAsync(client, cols: null, rows: null);
+        await sink.Started.WaitAsync(TimeSpan.FromSeconds(5));
+
+        h.Pty.Reader.Emit(Bytes("during-paint"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await Task.Delay(100); // let the read loop append it and park on the delivery gate
+
+        sink.Release();
+        Assert.True(await attach);
+
+        await WaitUntilAsync(() => Harness.Decode(sink.Snapshot())
+            .Any(s => s.Contains("during-paint", StringComparison.Ordinal)));
+
+        var delivered = Harness.Decode(sink.Snapshot());
+        var paintIndex = delivered.FindIndex(s => s.Contains("before-paint", StringComparison.Ordinal));
+        var liveIndex = delivered.FindIndex(s => s.Contains("during-paint", StringComparison.Ordinal));
+        Assert.True(paintIndex >= 0, "the paint must show what arrived before the attach");
+        Assert.True(liveIndex > paintIndex, "the mid-paint chunk must follow the paint, not precede it");
+        Assert.Equal(1, delivered.Count(s => s.Contains("during-paint", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// The claim and the catch-up are separable, so <c>process.attach</c> can write its RESPONSE
+    /// between them.
+    ///
+    /// <para>
+    /// <c>ManagedProcess.AttachAsync</c> replayed before returning, and the handler replied after
+    /// it — so for a PIPES process (a <c>/claude</c> chat, whose replay is the entire retained
+    /// transcript from <c>_deliveredThroughSeq = -1</c>) the whole conversation went out ahead of
+    /// the reply that names the process. The GUI binds its processId on that reply and drops
+    /// notifications for processes it has not heard of, so a restored panel came back empty.
+    /// Both siblings already order it the other way and say why: <c>session.attach</c> writes the
+    /// response then calls <c>ReplayBufferedOutputAsync</c>, and <c>acp.attach</c> documents it
+    /// outright.
+    /// </para>
+    /// <para>
+    /// Fails before the fix: <c>TryClaim</c> / <c>ResumeAfterAttachAsync</c> did not exist —
+    /// there was no point at which the handler could interleave its reply, because the single
+    /// <c>AttachAsync</c> had already replayed by the time it returned.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task Claim_DeliversNothingUntilResume_SoTheAttachReplyCanGoFirst()
+    {
+        // hasScreen: false — a pipes process, whose ring IS the transcript and is replayed whole.
+        using var h = Harness.Create(hasScreen: false);
+
+        h.Pty.Reader.Emit(Bytes("earlier-transcript"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        h.FaultClient();
+
+        var (newClient, newSink) = Harness.NewClient();
+
+        Assert.True(h.Process.TryClaim(newClient, cols: null, rows: null));
+
+        // The window the handler writes its reply in. Nothing may have been pushed yet.
+        await Task.Delay(100);
+        Assert.Empty(Harness.Decode(newSink));
+
+        await h.Process.ResumeAfterAttachAsync(newClient);
+
+        Assert.Contains(Harness.Decode(newSink),
+            s => s.Contains("earlier-transcript", StringComparison.Ordinal));
+    }
+
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
@@ -215,9 +308,11 @@ public class ManagedProcessReattachTests
         public List<string> Delivered => Decode(Sink);
 
         /// <summary>Decoded payloads of the <c>process.output</c> notifications written so far.</summary>
-        public static List<string> Decode(MemoryStream sink)
+        public static List<string> Decode(MemoryStream sink) => Decode(sink.ToArray());
+
+        public static List<string> Decode(byte[] bytes)
         {
-            var raw = Encoding.UTF8.GetString(sink.ToArray());
+            var raw = Encoding.UTF8.GetString(bytes);
             var result = new List<string>();
             foreach (var line in raw.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
@@ -278,6 +373,52 @@ public class ManagedProcessReattachTests
             Process.Dispose();
             Sink.Dispose();
         }
+    }
+
+    /// <summary>
+    /// A write sink whose FIRST write blocks until <see cref="Release"/> is called; everything
+    /// after that passes straight through. Holds the paint of an attach open so a test can
+    /// deliver output into the middle of it.
+    /// </summary>
+    private sealed class GatedSink : Stream
+    {
+        private readonly MemoryStream _inner = new();
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes when the first write has begun (and is now blocked).</summary>
+        public Task Started => _started.Task;
+
+        public void Release() => _release.TrySetResult();
+
+        public byte[] Snapshot() { lock (_inner) return _inner.ToArray(); }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            _started.TrySetResult();
+            await _release.Task.WaitAsync(ct);
+            lock (_inner) _inner.Write(buffer.Span);
+        }
+
+        public override Task WriteAsync(byte[] b, int o, int c, CancellationToken ct) =>
+            WriteAsync(b.AsMemory(o, c), ct).AsTask();
+
+        public override void Write(byte[] b, int o, int c)
+        {
+            _started.TrySetResult();
+            _release.Task.GetAwaiter().GetResult();
+            lock (_inner) _inner.Write(b, o, c);
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get => 0; set { } }
+        public override void Flush() { }
+        public override int Read(byte[] b, int o, int c) => 0;
+        public override long Seek(long o, SeekOrigin w) => 0;
+        public override void SetLength(long v) { }
     }
 
     /// <summary>Emits queued chunks from ReadAsync, then blocks until EOF is signaled.</summary>

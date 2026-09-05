@@ -24,10 +24,16 @@ $problems = @()
 
 # app binary · frontend (no wwwroot = empty window) · PowerShell SDK ·
 # local session server (absent = "Local SessionServer bridge is not available" on every
-# local session, which is what a shipped Windows build did until this check existed)
+# local session, which is what a shipped Windows build did until this check existed).
+# LocalSessionBridge launches the server with `dotnet exec <dll>`, which refuses to start
+# without the .runtimeconfig.json (no runtime to pick) and the .deps.json (no assembly
+# graph) beside it — so the DLL alone is the same dead bridge with a different error.
 foreach ($required in @($appBin, 'wwwroot\index.html', 'System.Management.Automation.dll',
-                        'BeagleTerm.SessionServer.dll')) {
+                        'BeagleTerm.SessionServer.dll',
+                        'BeagleTerm.SessionServer.runtimeconfig.json',
+                        'BeagleTerm.SessionServer.deps.json')) {
     if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required" }
+}
 
 # The frontend actually LOADS. index.html existing proves nothing: dotnet publish can copy a
 # rewritten index.html without the bundle it references (the content-file list is fixed before
@@ -44,8 +50,6 @@ if (Test-Path $indexPath) {
             $problems += "index.html references $($m.Groups[1].Value), which is not in the package"
         }
     }
-}
-
 }
 
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash

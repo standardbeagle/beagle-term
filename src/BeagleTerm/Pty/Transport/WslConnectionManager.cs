@@ -52,6 +52,7 @@ internal sealed class WslConnectionManager
     protected override WslConnection CreateConnection(string key, WslTransportConfig config)
     {
         var connection = new WslConnection(config);
+        connection.ReplacementConfirmer = EffectiveReplacementConfirmer;
         connection.Disconnected += OnConnectionDisconnected;
         return connection;
     }
@@ -84,25 +85,39 @@ internal sealed class WslConnectionManager
             if (Connections.TryGetValue(key, out var current) && IsConnected(current))
                 return current;
 
-            var newConnection = new WslConnection(config);
-            newConnection.Disconnected += OnConnectionDisconnected;
-
-            // Forward per-stage progress reports to the frontend so the
-            // reconnect overlay shows which phase (probe/deploy/bridge) is slow.
-            var reconnectAttempt = attempt;
-            var reconnectProgress = new Progress<ConnectionProgress>(report =>
+            // The shared guard owns the two things this path used to lack: the attempt runs under
+            // the manager's connect budget (it was bounded only by the SUM of its stage timeouts
+            // — cold-boot 60s + probe 15s + deploy 30s + daemon-start 60s + verify retries, ~3.5
+            // min — while holding the per-key connect lock, so every GetOrCreateAsync for the
+            // distro queued behind it with no ceiling), and a connection that never reaches the
+            // registry is unsubscribed and disposed instead of being leaked once per attempt.
+            return await RunReconnectAttemptAsync(key, config, async (connection, deadline, token) =>
             {
-                ConnectionStateChanged?.Invoke(this,
-                    new ConnectionStateChangedEventArgs(
-                        key, ConnectionStateKind.Reconnecting,
-                        attempt: reconnectAttempt, maxAttempts: MaxReconnectAttempts,
-                        stage: report.Stage));
-            });
+                // Forward per-stage progress reports to the frontend so the
+                // reconnect overlay shows which phase (probe/deploy/bridge) is slow.
+                var reconnectAttempt = attempt;
+                var reconnectProgress = new Progress<ConnectionProgress>(report =>
+                {
+                    ConnectionStateChanged?.Invoke(this,
+                        new ConnectionStateChangedEventArgs(
+                            key, ConnectionStateKind.Reconnecting,
+                            attempt: reconnectAttempt, maxAttempts: MaxReconnectAttempts,
+                            stage: report.Stage));
+                });
 
-            await newConnection.ConnectAsync(ct, reconnectProgress);
+                await ConnectionTimeout.RunWithDeadlineAsync(
+                    connectionKey: key,
+                    deadline: deadline,
+                    bootstrap: c => connection.ConnectAsync(c, reconnectProgress),
+                    // The loop owns this key's Reconnecting/Connected/Failed events; the wrapper's
+                    // own transitions would duplicate them. WSL stays lean here — SSH remaps them
+                    // (MapReconnectAttemptState) because it reports per-attempt detail.
+                    onState: _ => { },
+                    ct: token).ConfigureAwait(false);
 
-            Connections[key] = newConnection;
-            return newConnection;
+                Connections[key] = connection;
+                return connection;
+            }, ct).ConfigureAwait(false);
         }
         finally
         {

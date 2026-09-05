@@ -26,7 +26,7 @@ internal sealed class NotificationHandler : IMessageHandler
         var id = payload.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
         if (id is null)
         {
-            _sender.SendError("notification:dismiss requires 'id'");
+            _sender.ReplyError("notification:dismiss", RequestIds.From(payload), "notification:dismiss requires 'id'");
             return;
         }
         _sender.Send("notification:dismissed", new { id });

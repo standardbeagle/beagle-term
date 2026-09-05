@@ -201,8 +201,10 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
             if (!File.Exists(resolved))
             {
+                // Echo what the caller sent, never the resolved absolute path: for a relative
+                // request that would disclose the session's cwd / $HOME layout.
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"File not found: {resolved}", cancellationToken);
+                    $"File not found: {path}", cancellationToken);
                 return;
             }
 

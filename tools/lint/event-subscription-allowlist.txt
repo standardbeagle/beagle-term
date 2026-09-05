@@ -19,7 +19,8 @@
 # with `EventSubscriptionTracker.Track(subscribe, unsubscribe)` OR earn an
 # entry here (with rationale). See .claude/rules/event-subscriptions.md.
 
-src/BeagleTerm.Core/Acp/AcpConnection.cs::process.Exited += (_, _) =>  # owned child process; connection lifetime, disposed with process
+src/BeagleTerm.Core/Acp/AcpConnection.cs::process.Exited += (_, _) => conn.RaiseExited();  # owned child process; connection lifetime, disposed with process
+src/BeagleTerm.Core/Acp/AcpConnection.cs::if (onExited is not null) conn.Exited += onExited;  # the connection's own event, subscribed by its creator BEFORE the process starts so an instant exit is not missed; the connection is disposed by the session that owns it
 src/BeagleTerm.Core/Acp/AcpService.cs::conn.Exited += exitCode =>  # owned ACP connection; connection lifetime, disposed by session/service
 src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Error.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
 src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Warning.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
@@ -61,8 +62,10 @@ src/BeagleTerm/Pty/PtySession.cs::_monitor.ModeChanged += OnMonitorModeChanged; 
 src/BeagleTerm/Pty/PtySession.cs::_monitor.RichOutput += OnMonitorRichOutput;  # session/transport lifetime; paired -= in Dispose/on swap
 src/BeagleTerm/Pty/PtySession.cs::_transport.Disconnected += OnTransportDisconnected;  # session/transport lifetime; paired -= in Dispose/on swap
 src/BeagleTerm/Pty/PtySession.cs::_transport.ProcessExited += OnTransportProcessExited;  # session/transport lifetime; paired -= in Dispose/on swap
+src/BeagleTerm/Pty/PtySession.cs::verifying.SessionUnverified += OnTransportSessionUnverified;  # session/transport lifetime; paired -= in Dispose beside ProcessExited
 src/BeagleTerm/Pty/PtySessionManager.cs::session.Exited += OnSessionExited;  # per-session; paired -= on exit/detach
 src/BeagleTerm/Pty/PtySessionManager.cs::session.ModeChanged += OnSessionModeChanged;  # per-session; paired -= on exit/detach
+src/BeagleTerm/Pty/PtySessionManager.cs::session.Unverified += OnSessionUnverified;  # per-session; paired -= in UnsubscribeEvents beside Exited
 src/BeagleTerm/Pty/PtySessionManager.cs::session.OutputReceived += OnSessionOutputReceived;  # per-session; paired -= on exit/detach
 src/BeagleTerm/Pty/PtySessionManager.cs::session.RichOutputReceived += OnSessionRichOutputReceived;  # per-session; paired -= on exit/detach
 src/BeagleTerm/Pty/PtySessionManager.cs::session.Socket.BackgroundStartRequested += OnSocketBackgroundStartRequested;  # per-session; paired -= on exit/detach
@@ -85,3 +88,10 @@ src/BeagleTerm/Pty/Transport/WslConnection.cs::_bridge.Disconnected += OnBridgeD
 src/BeagleTerm/Pty/Transport/WslConnection.cs::_bridge.NotificationReceived += OnBridgeNotification;  # connection lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
 src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::newConnection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
+src/BeagleTerm.SessionServer/PipeProcessConnection.cs::_process.Exited += (_, _) =>  # owned child process; connection lifetime, _process disposed in Dispose
+src/BeagleTerm/Program.cs::AppDomain.CurrentDomain.UnhandledException += (_, e) =>  # process lifetime crash hook; fires once, writes crash.log + dialog
+src/BeagleTerm/Program.cs::TaskScheduler.UnobservedTaskException += (_, e) =>  # process lifetime crash hook; fires once, writes crash.log + dialog
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::newBridge.Disconnected += OnDisconnected;  # reattach: subscribed before the attach RPC, removed on failure and in Dispose
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::newBridge.NotificationReceived += OnNotification;  # reattach: subscribed before the attach RPC, removed on failure and in Dispose
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::manager.BridgeReconnected += owed.OnReconnected;  # DeferredSessionClose: one-shot, self-disarming on the first matching reconnect OR on reconnect exhaustion; it must outlive the transport, which is the whole point
+src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::manager.BridgeReconnectFailed += owed.OnReconnectFailed;  # DeferredSessionClose: one-shot, self-disarming on the first matching reconnect OR on reconnect exhaustion; it must outlive the transport, which is the whole point

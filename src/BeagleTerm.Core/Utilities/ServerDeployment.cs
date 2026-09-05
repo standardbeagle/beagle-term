@@ -152,8 +152,19 @@ public static class ServerDeployment
     /// <param name="localHash">Hash of that payload, or null when it could not be computed.</param>
     /// <param name="remoteHash">Hash the remote recorded at its last deploy, or null when none.</param>
     /// <param name="socketRunning">Whether the remote daemon's socket is currently live.</param>
+    /// <param name="daemonProcessAlive">
+    /// Whether a session-server PROCESS is alive on the host, which is not the same question as
+    /// whether its socket is bound. A daemon whose socket was removed underneath it — a /tmp
+    /// cleaner, an over-eager cleanup — is unreachable but still holds every PTY session and agent
+    /// chat it was serving. The bootstrap probe used to resolve that by killing it on sight, before
+    /// any decision was made and therefore before any confirmation could apply. It is reported
+    /// instead, and lands here: unreachable does not make the kill free, so this counts toward
+    /// <see cref="DeploymentDecision.ReplacesRunningServer"/> and the kill goes through the
+    /// confirmer like every other one.
+    /// </param>
     public static DeploymentDecision Evaluate(
-        string? embeddedDir, string? localHash, string? remoteHash, bool socketRunning)
+        string? embeddedDir, string? localHash, string? remoteHash, bool socketRunning,
+        bool daemonProcessAlive = false)
     {
         // Never redeploy on a null local hash: "cannot tell" is not "is stale". Doing so would
         // reinstall on every connect for any build that failed to produce a hash.
@@ -164,15 +175,24 @@ public static class ServerDeployment
         // A redeploy replaces the binary the running daemon was started from, so the daemon has
         // to come back on the new one. Deploying without restarting is the failure that looks
         // like a successful upgrade: new files on disk, old code still serving.
+        var needsDaemonStart = !socketRunning || needsDeploy;
+
         return new DeploymentDecision(
             needsDeploy,
-            !socketRunning || needsDeploy,
+            needsDaemonStart,
             // The destructive case, called out separately because it is the only one that costs
             // the user something they cannot get back. Everything the daemon holds is in its
             // memory — live PTY sessions, running agent chats — and restarting it ends all of
             // them. A daemon that is merely DOWN can be replaced freely; one that is SERVING
             // cannot, and the difference is not visible from the payload hash alone.
-            ReplacesRunningServer: needsDeploy && socketRunning);
+            //
+            // "Serving" is a process, not a socket. With the socket up the two coincide
+            // (socketRunning implies needsDaemonStart == needsDeploy, so this reduces exactly to
+            // the old `needsDeploy && socketRunning`). They come apart for a daemon whose socket
+            // is gone but whose process is alive: nothing can attach to it, so a start IS needed,
+            // and that start begins by killing something that is still holding the user's work.
+            ReplacesRunningServer:
+                (needsDeploy || needsDaemonStart) && (socketRunning || daemonProcessAlive));
     }
 }
 

@@ -12,6 +12,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn(() => () => {}),
   getConnectionStatus: vi.fn(() => 'connected')
 }));
@@ -22,6 +23,7 @@ vi.mock('svelte', async () => {
 });
 
 import { desktopStore } from './desktop.svelte';
+import { notificationStore } from './notifications.svelte';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -103,23 +105,127 @@ describe('closing a desktop detaches it', () => {
     ]);
   });
 
-  it('reattaches one back out of the list', () => {
-    restore([
-      attachedDesktop(),
-      attachedDesktop({ id: 'd-old', name: 'Old', isActive: false, detachedAt: new Date().toISOString() })
-    ]);
+  /**
+   * The Detached entry must survive until the reply. Removing it optimistically put the desktop
+   * in NEITHER list for the round trip, which the OverlayManager reads as "shut down" — it closed
+   * the desktop's editor, viewer and backgrounded chats in the gap, so a reattached desktop came
+   * back without its overlay state.
+   */
+  describe('reattaching', () => {
+    function detachedOld() {
+      restore([
+        attachedDesktop(),
+        attachedDesktop({ id: 'd-old', name: 'Old', isActive: false, detachedAt: new Date().toISOString() })
+      ]);
+      mockSend.mockClear();
+    }
 
-    desktopStore.reattachDesktop('d-old');
+    it('keeps the entry, marked pending, until the reply renders the tab', async () => {
+      detachedOld();
 
-    expect(sent('desktop:reattach')).toEqual([{ id: 'd-old' }]);
-    // Removed optimistically; the layout broadcast supplies it back as a tab.
-    expect(desktopStore.detachedDesktops).toHaveLength(0);
-  });
+      desktopStore.reattachDesktop('d-old');
 
-  it('ignores a reattach for something that is not detached', () => {
-    restore([attachedDesktop()]);
-    desktopStore.reattachDesktop('d-live');
-    expect(sent('desktop:reattach')).toHaveLength(0);
+      const [req] = sent('desktop:reattach');
+      expect(req).toMatchObject({ id: 'd-old' });
+      expect(typeof req.correlationId).toBe('string');
+      expect(desktopStore.detachedDesktops).toEqual([
+        expect.objectContaining({ id: 'd-old', reattaching: true })
+      ]);
+
+      emit('desktop:reattached', {
+        id: 'd-old', correlationId: req.correlationId,
+        desktops: [attachedDesktop({ id: 'd-old', name: 'Old', isActive: true, foregroundProcessId: null, processes: [] })]
+      });
+      // The reply settles the request's promise, and the render happens in its continuation.
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(desktopStore.detachedDesktops).toHaveLength(0);
+      expect(desktopStore.desktops.map((d) => d.id)).toContain('d-old');
+    });
+
+    it('does not send a second request while one is in flight', () => {
+      detachedOld();
+      desktopStore.reattachDesktop('d-old');
+      desktopStore.reattachDesktop('d-old');
+      expect(sent('desktop:reattach')).toHaveLength(1);
+    });
+
+    it('on a backend error, keeps the entry, clears pending and shows the failure', async () => {
+      detachedOld();
+      desktopStore.reattachDesktop('d-old');
+      const [req] = sent('desktop:reattach');
+
+      emit('desktop:reattach:error', { correlationId: req.correlationId, error: 'Desktop is not detached' });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(desktopStore.detachedDesktops).toEqual([
+        expect.objectContaining({ id: 'd-old', reattaching: false })
+      ]);
+      expect(desktopStore.desktops.map((d) => d.id)).not.toContain('d-old');
+      const toast = notificationStore.notifications.find((n) => n.title === 'Could not reattach desktop');
+      expect(toast).toBeDefined();
+      expect(toast!.message).toContain('Desktop is not detached');
+    });
+
+    it('a reply the backend still reports detached leaves the entry, no longer pending', async () => {
+      detachedOld();
+      desktopStore.reattachDesktop('d-old');
+      const [req] = sent('desktop:reattach');
+
+      emit('desktop:reattached', {
+        id: 'd-old', correlationId: req.correlationId,
+        desktops: [attachedDesktop({ id: 'd-old', name: 'Old', isActive: false, detachedAt: new Date().toISOString() })]
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(desktopStore.desktops.map((d) => d.id)).not.toContain('d-old');
+      expect(desktopStore.detachedDesktops).toEqual([
+        expect.objectContaining({ id: 'd-old', reattaching: false })
+      ]);
+    });
+
+    it('an error carrying someone else\'s correlation id is not ours', async () => {
+      detachedOld();
+      desktopStore.reattachDesktop('d-old');
+
+      emit('desktop:reattach:error', { correlationId: 'not-ours', error: 'Unknown desktop' });
+      await Promise.resolve();
+
+      expect(desktopStore.detachedDesktops).toEqual([
+        expect.objectContaining({ id: 'd-old', reattaching: true })
+      ]);
+    });
+
+    /**
+     * A silence timeout is not a failure REPORT, so nothing is deleted — but the user is still
+     * waiting on it. It used to put the flag down and say nothing at all: the entry reverted
+     * after the deadline with no toast and no log line, and clicking again just repeated it.
+     */
+    it('says so when the reattach is never confirmed, and keeps the entry', async () => {
+      vi.useFakeTimers();
+      detachedOld();
+      desktopStore.reattachDesktop('d-old');
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(desktopStore.detachedDesktops).toEqual([
+        expect.objectContaining({ id: 'd-old', reattaching: false })
+      ]);
+      const toast = notificationStore.notifications.find(
+        (n) => n.title === 'Could not confirm the reattach');
+      expect(toast).toBeDefined();
+      expect(toast!.message).toContain('may still be detached');
+      vi.useRealTimers();
+    });
+
+    it('ignores a reattach for something that is not detached', () => {
+      restore([attachedDesktop()]);
+      desktopStore.reattachDesktop('d-live');
+      expect(sent('desktop:reattach')).toHaveLength(0);
+    });
   });
 });
 

@@ -261,7 +261,7 @@ internal sealed class PortForwardService : IDisposable
             DiagnosticLog.Log($"[port-forward] bind failed for {_host}:{remotePort}: {ex.Message}");
             _send("forward:error", new
             {
-                sessionManagerId = _sessionManagerId, remotePort, error = ex.Message,
+                sessionManagerId = _sessionManagerId, remotePort, error = ErrorSanitizer.ForClient(ex),
             });
             return;
         }

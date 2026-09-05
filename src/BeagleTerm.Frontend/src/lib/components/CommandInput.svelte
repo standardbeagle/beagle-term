@@ -2,6 +2,7 @@
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount, tick, flushSync, getContext } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
@@ -636,6 +637,14 @@
   export function focus() {
     inputElement?.focus();
   }
+
+  /**
+   * The failed restore connect for the tab in front, if there is one. Scoped to the foreground
+   * process: another tab's failure is another tab's Retry.
+   */
+  const connectFailure = $derived(
+    restoreStatus.connectFailure(desktopStore.activeForegroundProcess?.id ?? '')
+  );
 </script>
 
 <div class="command-input" bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined}>
@@ -683,6 +692,24 @@
       class:connecting={!desktopStore.isSessionReady && desktopStore.connectionStatus}
     ></textarea>
   </div>
+
+  <!--
+    A restore whose `sm:connect` failed used to be nothing but this text in a disabled textarea's
+    placeholder: the tab stayed unusable for the life of the page and closing it — which detaches
+    the desktop — was the only way out. Retrying reconnects under the SAME session key, which is
+    what makes it a reattach to the tab's own runspace rather than a new one.
+  -->
+  {#if connectFailure}
+    <button
+      type="button"
+      class="connect-retry"
+      data-testid="connect-retry"
+      title={connectFailure.message}
+      onclick={() => restoreStatus.retryConnect(connectFailure.processId)}
+    >
+      Retry connection
+    </button>
+  {/if}
 
   {#if !inputFocused && focusCombo && desktopStore.isSessionReady}
     <button
@@ -775,6 +802,18 @@
 </div>
 
 <style>
+  .connect-retry {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 2px 8px;
+    margin-left: var(--spacing-xs);
+    cursor: pointer;
+    font: inherit;
+    font-size: 0.85em;
+  }
+
   .command-input {
     display: flex;
     align-items: flex-start;

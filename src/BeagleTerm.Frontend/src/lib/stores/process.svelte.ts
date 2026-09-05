@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { interruptions } from '$lib/stores/interruptions.svelte';
 import { isRemoteSessionManager } from '$lib/utils/source';
 import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/session-models';
 import { tryTransition } from '$lib/types/session-models';
@@ -21,6 +22,23 @@ interface ProcessExitedPayload {
   exitCode: number;
 }
 
+/** `process:error` as the backend shapes it for a refused attach (see ProcessHandler). */
+interface ProcessErrorPayload {
+  error: string;
+  processId?: string;
+  correlationId?: string;
+  /** `held-elsewhere`: a live client other than this window holds the process. */
+  code?: string;
+  holderClientId?: string;
+}
+
+/** The daemon told this window that another client took a process it held. */
+interface ProcessDisplacedPayload {
+  processId: string;
+  sessionManagerId?: string;
+  reason?: string;
+  byClientId?: string;
+}
 
 interface PendingSpawn {
   sessionManagerId: string;
@@ -32,6 +50,23 @@ interface PendingSpawn {
 }
 
 type OutputCallback = (data: Uint8Array) => void;
+
+/**
+ * Base64-encode bytes without spreading them into one `String.fromCharCode(...bytes)` call.
+ *
+ * A spread passes every byte as a separate argument, and the engine's argument limit is in the
+ * low hundreds of thousands — a large paste into a terminal threw `RangeError: Maximum call
+ * stack size exceeded` and the input silently went nowhere. Chunked, so the argument count is
+ * bounded whatever the input size.
+ */
+const BASE64_CHUNK_BYTES = 0x8000;
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_BYTES) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK_BYTES));
+  }
+  return btoa(binary);
+}
 
 function createProcessStore() {
   let processes = $state<Map<string, ProcessModel>>(new Map());
@@ -225,7 +260,14 @@ function createProcessStore() {
     processId: string,
     sessionManagerId?: string,
     cols?: number,
-    rows?: number
+    rows?: number,
+    /**
+     * The client to displace, for a deliberate takeover. Only ever supplied by the user acting on
+     * a `held-elsewhere` marker: the daemon refuses an unnamed takeover, which is what stops two
+     * windows stealing each other's PTYs on every reload, so taking over has to name the holder
+     * the refusal reported.
+     */
+    takeover?: string
   ): void {
     // Background whatever held the foreground, same as foregroundProcess: attaching a restored
     // terminal makes it the visible one.
@@ -237,10 +279,17 @@ function createProcessStore() {
     }
 
     const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
+    // No takeover. A reload re-attaches through the same GUI bridge client, which the daemon
+    // always allows, and a GUI restart's old client is faulted, so the two legitimate cases
+    // need none. A live holder that is neither is another window, and the daemon is meant to
+    // refuse that — it used to be told `takeover: true` unconditionally, so two windows on the
+    // shared instance stole every PTY from each other on every reload. The refusal comes back
+    // as process:error with code 'held-elsewhere' (handled in initialize) and the block stays.
     const payload: Record<string, unknown> = { processId };
     if (smId) payload.sessionManagerId = smId;
     if (cols && cols > 0) payload.cols = cols;
     if (rows && rows > 0) payload.rows = rows;
+    if (takeover) payload.takeover = takeover;
 
     send('process:attach', payload);
     flushSync(() => { foregroundProcessId = processId; });
@@ -256,8 +305,7 @@ function createProcessStore() {
 
   function sendInput(processId: string, data: string, sessionManagerId?: string): void {
     // Session server expects base64-encoded bytes in process.input
-    const bytes = new TextEncoder().encode(data);
-    const base64 = btoa(String.fromCharCode(...bytes));
+    const base64 = bytesToBase64(new TextEncoder().encode(data));
     const payload: Record<string, string> = { processId, data: base64 };
     if (sessionManagerId) payload.sessionManagerId = sessionManagerId;
     send('process:input', payload);
@@ -399,6 +447,51 @@ function createProcessStore() {
         } else {
           bufferEarlyOutput(payload.processId, bytes);
         }
+      })
+    );
+
+    // A refused attach: a live client other than this window holds the process. It is alive,
+    // so nothing here is torn down — the record and the block stay, and the interruption store
+    // says why the pane is quiet. (Spawn failures carry a correlationId and are handled by the
+    // component that spawned; they never carry this code.)
+    unsubscribes.push(
+      on<ProcessErrorPayload>('process:error', (payload) => {
+        if (payload.code !== 'held-elsewhere' || !payload.processId) return;
+        const existing = processes.get(payload.processId);
+        interruptions.report({
+          sessionManagerId: existing?.sessionManagerId ?? '',
+          sessionIds: [payload.processId],
+          reason: 'held-elsewhere',
+          // Carried so the pane marker can offer a takeover. Without the holder there is nothing
+          // to displace and the marker can only describe the problem.
+          holderClientId: payload.holderClientId
+        });
+      })
+    );
+
+    // Another client named this window's bridge in a takeover and the daemon handed the
+    // process over. Stop showing it as running here: it is detached from THIS client, not
+    // exited, and the interruption says where it went.
+    unsubscribes.push(
+      on<ProcessDisplacedPayload>('process:displaced', (payload) => {
+        const existing = processes.get(payload.processId);
+        if (!existing) return;
+
+        const newState = tryTransition(existing, 'detached');
+        if (newState) {
+          flushSync(() => {
+            const next = new Map(processes);
+            next.set(payload.processId, { ...existing, state: newState });
+            processes = next;
+          });
+        }
+        interruptions.report({
+          sessionManagerId: payload.sessionManagerId ?? existing.sessionManagerId,
+          sessionIds: [payload.processId],
+          reason: 'held-elsewhere',
+          // Who took it. A take-back is the same act as a takeover, and needs the same name.
+          holderClientId: payload.byClientId
+        });
       })
     );
 

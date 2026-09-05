@@ -35,6 +35,7 @@ internal sealed class PtyEventCoordinator : IDisposable
         _unregisterSession = unregisterSession;
 
         WireSessionExited();
+        WireSessionUnverified();
         StartSweepTimer();
     }
 
@@ -82,6 +83,41 @@ internal sealed class PtyEventCoordinator : IDisposable
         _tracker.Track(
             () => _ptySessionManager.SessionExited += handler,
             () => _ptySessionManager.SessionExited -= handler);
+    }
+
+    /// <summary>
+    /// Forwards "the session could not be VERIFIED" as its own message, never as
+    /// <c>pty:exited</c>.
+    ///
+    /// <para>Nothing subscribed <c>WorkspacePtyTransport.SessionUnverified</c> when it was split
+    /// out of the synthetic <c>ProcessExited(-1)</c>, so a refused re-attach or an exhausted
+    /// reconnect went completely silent: the terminal stopped producing output and no indicator
+    /// changed. Routing it to <c>pty:exited</c> would be the older, worse bug — an exit DELETES
+    /// the session (see <see cref="WireSessionExited"/>: unregister, drop the created-marker,
+    /// reap), and this session is very likely still running on the daemon. So: no
+    /// <c>_unregisterSession</c>, no <c>_ptyCreatedSent</c> removal, no deferral. Release, not
+    /// close.</para>
+    /// </summary>
+    private void WireSessionUnverified()
+    {
+        EventHandler<PtyUnverifiedEventArgs> handler = (_, e) =>
+        {
+            DiagnosticLog.Log($"pty:unverified sessionId={e.SessionId} reason={e.Reason}");
+
+            try
+            {
+                _send("pty:unverified", new { sessionId = e.SessionId, reason = e.Reason });
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log(
+                    $"Failed to send pty:unverified for session {e.SessionId}: {ex.Message}");
+            }
+        };
+
+        _tracker.Track(
+            () => _ptySessionManager.SessionUnverified += handler,
+            () => _ptySessionManager.SessionUnverified -= handler);
     }
 
     private void StartSweepTimer()

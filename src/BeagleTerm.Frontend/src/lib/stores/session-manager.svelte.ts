@@ -39,11 +39,6 @@ interface SmCompletePayload {
   cwd?: string;
 }
 
-interface SmEnvPayload {
-  sessionManagerId: string;
-  env: Record<string, string>;
-}
-
 export interface CreateSessionManagerResult {
   sessionManagerId: string;
   warning?: string;
@@ -69,7 +64,21 @@ export const EPHEMERAL_SESSION = Symbol('ephemeral-session');
 
 function createSessionManagerStore() {
   let managers = $state<Map<string, SessionManagerModel>>(new Map());
-  let connectingMessage = $state<string | null>(null);
+  /**
+   * Connect progress text, SCOPED — never one global string.
+   *
+   * It used to be one: every `sm:connecting` from every host overwrote it, and the only consumer
+   * renders it as the status of whichever tab is in front. Two tabs connecting to different hosts
+   * therefore each showed the other's stage message.
+   *
+   * Two maps because a connect has two identities at different times. Before the reply there is
+   * no session manager id at all, only the request's correlation id; after it, the manager id is
+   * what the rest of the app names the session by. An id-less message is answered only when
+   * exactly ONE connect is in flight — with two, we cannot say which tab it belongs to, and
+   * guessing is what produced the bug.
+   */
+  let connectingByManager = $state<Map<string, string>>(new Map());
+  let connectingByCorrelation = $state<Map<string, string>>(new Map());
   let unsubscribes: (() => void)[] = [];
 
   /**
@@ -154,7 +163,7 @@ function createSessionManagerStore() {
       };
 
       flushSync(() => {
-        connectingMessage = null;
+        clearConnecting(payload.correlationId, payload.sessionManagerId);
         const next = new Map(managers);
         next.set(payload.sessionManagerId, model);
         managers = next;
@@ -162,8 +171,11 @@ function createSessionManagerStore() {
 
       return { sessionManagerId: payload.sessionManagerId, warning: payload.warning };
     } catch (error) {
+      // The correlation id is minted inside `request` and never surfaces here, so a failed
+      // connect cannot name its own progress entry. Sweeping every id-less one is right anyway:
+      // the only thing that can still be waiting on one is a connect that has not failed.
       flushSync(() => {
-        connectingMessage = null;
+        connectingByCorrelation = new Map();
       });
       throw error instanceof Error ? error : new Error(String(error));
     }
@@ -191,7 +203,18 @@ function createSessionManagerStore() {
       on<{ correlationId?: string; sessionManagerId?: string; stage: string; message: string }>(
         'sm:connecting',
         (payload) => {
-          flushSync(() => { connectingMessage = payload.message; });
+          flushSync(() => {
+            if (payload.sessionManagerId) {
+              const next = new Map(connectingByManager);
+              next.set(payload.sessionManagerId, payload.message);
+              connectingByManager = next;
+              return;
+            }
+            if (!payload.correlationId) return;
+            const next = new Map(connectingByCorrelation);
+            next.set(payload.correlationId, payload.message);
+            connectingByCorrelation = next;
+          });
         }
       )
     );
@@ -202,7 +225,7 @@ function createSessionManagerStore() {
         if (!existing) return;
 
         flushSync(() => {
-          if (payload.state !== 'reconnecting') connectingMessage = null;
+          if (payload.state !== 'reconnecting') clearConnecting(undefined, payload.sessionManagerId);
           const next = new Map(managers);
           next.set(payload.sessionManagerId, { ...existing, state: payload.state });
           managers = next;
@@ -223,18 +246,6 @@ function createSessionManagerStore() {
       })
     );
 
-    unsubscribes.push(
-      on<SmEnvPayload>('sm:env', (payload) => {
-        const existing = managers.get(payload.sessionManagerId);
-        if (!existing) return;
-
-        flushSync(() => {
-          const next = new Map(managers);
-          next.set(payload.sessionManagerId, { ...existing, env: payload.env });
-          managers = next;
-        });
-      })
-    );
   }
 
   /**
@@ -256,7 +267,36 @@ function createSessionManagerStore() {
     }
     unsubscribes = [];
     managers = new Map();
-    connectingMessage = null;
+    connectingByManager = new Map();
+    connectingByCorrelation = new Map();
+  }
+
+  /** Drops the progress entries a settled connect owned, under either identity. */
+  function clearConnecting(correlationId?: string, sessionManagerId?: string): void {
+    if (correlationId && connectingByCorrelation.has(correlationId)) {
+      const next = new Map(connectingByCorrelation);
+      next.delete(correlationId);
+      connectingByCorrelation = next;
+    }
+    if (sessionManagerId && connectingByManager.has(sessionManagerId)) {
+      const next = new Map(connectingByManager);
+      next.delete(sessionManagerId);
+      connectingByManager = next;
+    }
+  }
+
+  /**
+   * The progress text for ONE session, or for the single connect in flight when the caller has
+   * no id yet. Null when it cannot be said which connect a message belongs to — an ambiguous
+   * answer here is a tab reporting another tab's host.
+   */
+  function connectingMessageFor(sessionManagerId?: string | null): string | null {
+    if (sessionManagerId) {
+      const scoped = connectingByManager.get(sessionManagerId);
+      if (scoped) return scoped;
+    }
+    if (connectingByCorrelation.size !== 1) return null;
+    return [...connectingByCorrelation.values()][0];
   }
 
   /**
@@ -324,9 +364,11 @@ function createSessionManagerStore() {
     get sessionManagers() {
       return managers;
     },
+    /** Unscoped progress text: only ever answered when exactly one connect is in flight. */
     get connectingMessage() {
-      return connectingMessage;
+      return connectingMessageFor(null);
     },
+    connectingMessageFor,
     getSessionManager,
     getCwd,
     createSessionManager,

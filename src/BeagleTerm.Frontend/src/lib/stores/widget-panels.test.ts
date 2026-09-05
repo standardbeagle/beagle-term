@@ -15,6 +15,7 @@ vi.mock('$lib/stores/messages', () => ({
       handlers.get(type)?.delete(handler);
     };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
     connectionListeners.add(handler);
     return () => connectionListeners.delete(handler);
@@ -364,19 +365,44 @@ describe('restore', () => {
    * A binding we cannot resolve right now is not proof the repository is gone. Deleting layout
    * state on a failed restore is what eroded desktops to nothing before.
    */
-  it('keeps a panel whose session has not connected yet, frozen, then adopts it', async () => {
+  it('keeps a panel whose session has not connected yet, frozen, then adopts and thaws it', async () => {
     widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
 
     const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
     expect(panel.connected).toBe(false);
+    expect(panel.wantsConnection).toBe(true);
     expect(panel.target.sessionManagerId).toBe('');
     expect(mockSend.mock.calls.filter(([t]) => t === 'desktop:forgetAttachment')).toHaveLength(0);
+    // Nothing is sent to a session that does not exist.
+    expect(mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh')).toHaveLength(0);
 
+    mockSend.mockClear();
     widgetPanelStore.bindSession(DESKTOP, 'proc-1', 'sm-late');
     expect(panel.target.sessionManagerId).toBe('sm-late');
-    // Still frozen: it was frozen because we could not resolve it, and binding does not decide
-    // for the user. It is the payload `connected` that governs, and that was false at restore.
+    // Thawed: it was frozen only because we could not resolve it, and the user never asked for
+    // it to be frozen (the payload said connected). Every restored panel used to come back
+    // frozen here — and then be PERSISTED frozen, so it stayed that way on every reload after.
+    expect(panel.connected).toBe(true);
+    expect(lastSent('git:statusRefresh').sessionId).toBe('sm-late');
+    expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(true);
+  });
+
+  it('persists the user\'s decision, not the momentary resolvability', () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
+    mockSend.mockClear();
+
+    // A frozen-while-waiting panel must never be written back as frozen-by-choice.
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    widgetPanelStore.bindSession(DESKTOP, 'proc-1', 'sm-late');
+    expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(true);
+
+    // Whereas a panel the user froze stays frozen through a rebind, and is persisted that way.
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+    mockSend.mockClear();
+    widgetPanelStore.bindSession(DESKTOP, 'proc-1', 'sm-later');
     expect(panel.connected).toBe(false);
+    expect(mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh')).toHaveLength(0);
+    expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(false);
   });
 
   it('rebinds a connected panel to its new session and refetches', () => {

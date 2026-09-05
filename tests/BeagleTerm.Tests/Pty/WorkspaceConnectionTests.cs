@@ -324,9 +324,11 @@ public class WrapWithPhaseContextTests
         Assert.True(result);
         // DESIGN-2: wrapping now produces a typed ConnectionFailedException so
         // the reason flows through to the state event.
-        Assert.IsType<ConnectionFailedException>(wrapped);
+        var cfx = Assert.IsType<ConnectionFailedException>(wrapped);
         Assert.Contains("bridge:connect", wrapped.Message);
-        Assert.Contains("The process has exited", wrapped.Message);
+        // The inner text is log-only detail: it must not reach the message the client sees.
+        Assert.DoesNotContain("The process has exited", wrapped.Message);
+        Assert.Contains("The process has exited", cfx.Detail);
         Assert.Same(inner, wrapped.InnerException);
     }
 
@@ -394,7 +396,8 @@ public class WrapWithPhaseContextTests
 
         Assert.True(result);
         Assert.Contains("ssh:connect", wrapped.Message);
-        Assert.Contains("Permission denied", wrapped.Message);
+        Assert.DoesNotContain("Permission denied", wrapped.Message);
+        Assert.Contains("Permission denied", ((ConnectionFailedException)wrapped).Detail);
     }
 
     [Fact]
@@ -405,7 +408,8 @@ public class WrapWithPhaseContextTests
 
         Assert.True(result);
         Assert.Contains("bootstrap:probe", wrapped.Message);
-        Assert.Contains("The process has exited", wrapped.Message);
+        Assert.DoesNotContain("The process has exited", wrapped.Message);
+        Assert.Contains("The process has exited", ((ConnectionFailedException)wrapped).Detail);
     }
 
     [Theory]

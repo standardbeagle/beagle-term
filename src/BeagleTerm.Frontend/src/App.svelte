@@ -15,11 +15,14 @@
   import ProcessPicker from '$lib/components/ProcessPicker.svelte';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
+  import RestoreStatusPanel from '$lib/components/RestoreStatusPanel.svelte';
   import DesktopSidebar from '$lib/components/DesktopSidebar.svelte';
   import ErrorFallback from '$lib/components/ErrorFallback.svelte';
   import StoreDebug from '$lib/components/StoreDebug.svelte';
   import KeybindingsHelp from '$lib/components/KeybindingsHelp.svelte';
   import AuthDialog from '$lib/components/AuthDialog.svelte';
+  import ConfirmReplaceServerDialog from '$lib/components/ConfirmReplaceServerDialog.svelte';
+  import { serverReplacePromptStore, type ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
   import AttachSessionDialog from '$lib/components/AttachSessionDialog.svelte';
   import SettingsOverlay from '$lib/components/SettingsOverlay.svelte';
   import FileTree from '$lib/components/FileTree.svelte';
@@ -79,6 +82,14 @@
   // Auto-show sidebar when background processes appear
   $effect(() => {
     if (hasBackgroundProcesses && !showSidebar) showSidebar = true;
+  });
+
+  // The attention store decides visibility from which desktop is the open tab, so it has to be
+  // told when that changes: looking at a desktop puts its indicator down, and leaving one whose
+  // agent is still waiting puts it back up. Passed in rather than read by the store so the store
+  // keeps no view of the desktop list.
+  $effect(() => {
+    attentionStore.noteActiveDesktop(desktopStore.activeDesktopId);
   });
 
   let isEmptyDesktop = $derived(
@@ -291,7 +302,6 @@
       const desktopId = desktopStore.findDesktopForNotificationSource(n.sourceId);
       if (!desktopId) return false;
       attentionStore.request(desktopId, `notification:${n.groupKey ?? n.sourceId}`, n.title, {
-        visible: desktopId === desktopStore.activeDesktopId,
         desktopName: desktopStore.desktops.find((d) => d.id === desktopId)?.name
       });
       return true;
@@ -388,6 +398,31 @@
         flushSync(() => {
           authPrompt = { requestId: payload.requestId, prompt: payload.prompt };
         });
+      }),
+      // A remote daemon on a different build is currently serving; replacing it ends its
+      // sessions, so the user decides. Unanswered is a refusal on the backend after 60s.
+      on<Partial<ServerReplacePrompt>>('auth:confirm-required', (payload) => {
+        flushSync(() => {
+          serverReplacePromptStore.request(payload);
+        });
+      }),
+      // The backend gave up on that question and dropped its requestId. Take the dialog down:
+      // left up, its buttons answer into a request nobody is listening for, so the click is a
+      // silent no-op while the user believes they approved the replacement.
+      on<{ requestId?: string; connectionKey?: string }>('auth:confirm-expired', (payload) => {
+        flushSync(() => {
+          serverReplacePromptStore.expire(payload);
+        });
+        // A dialog that just vanishes is indistinguishable from one the user answered, so say
+        // what happened and how to get the question back.
+        const notice = serverReplacePromptStore.expiredNotice;
+        if (notice) {
+          notificationStore.showToast('Session server left running', notice, 'warning', {
+            demand: 'Outcome',
+            groupKey: 'server-replace-expired'
+          });
+          serverReplacePromptStore.clearExpiredNotice();
+        }
       })
     ];
 
@@ -418,6 +453,12 @@
   <div class="content">
     <DesktopSidebar bind:this={sidebarRef} onAttachSession={() => { showAttachSessionDialog = true; }} />
     <main class="main">
+      <!--
+        The restore surface. It renders above the tabs so the blank-window case — no layout ever
+        arrived, so `desktops` is [] and nothing below this loop mounts — has something to say and
+        a button to press. Silent on the happy path.
+      -->
+      <RestoreStatusPanel />
       {#each desktopStore.desktops as desktop (desktop.id)}
         {@const overlay = overlayManager.getOrCreateOverlay(desktop.id)}
         {@const isActive = desktop.id === desktopStore.activeDesktopId}
@@ -647,6 +688,16 @@
         authPrompt = null;
       }}
     />
+  {/if}
+  {#if serverReplacePromptStore.current}
+    {#key serverReplacePromptStore.current.requestId}
+      <ConfirmReplaceServerDialog
+        prompt={serverReplacePromptStore.current}
+        onReplace={() => serverReplacePromptStore.replace()}
+        onKeep={() => serverReplacePromptStore.keep()}
+        onDismiss={() => serverReplacePromptStore.dismiss()}
+      />
+    {/key}
   {/if}
   {#if showAttachSessionDialog}
     <AttachSessionDialog

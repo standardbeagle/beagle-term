@@ -21,22 +21,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     private readonly ConcurrentDictionary<string, byte> _jobEventsWired = new();
 
     /// <summary>
-    /// Exposes the underlying PowerShellHost instances for backward compatibility
-    /// with SessionServer code that needs direct host access (e.g., session.create
-    /// reading PS env for PTY spawning).
-    /// </summary>
-    internal bool TryGetHost(string sessionId, out PowerShellHost host)
-    {
-        if (_sessionManagers.TryGetValue(sessionId, out var sm))
-        {
-            host = sm.Host;
-            return true;
-        }
-        host = null!;
-        return false;
-    }
-
-    /// <summary>
     /// Returns session manager metadata for session.list reporting.
     /// </summary>
     internal IEnumerable<(string SessionId, SessionManagerInstance Manager)> GetAllManagers()
@@ -654,11 +638,28 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 if (!_sessionManagers.TryGetValue(psSessionId, out var sm))
                     continue;
 
-                if (sm.ConnectionUri is not null)
+                // Id-checked, like every sibling detach (ManagedSession.DetachIf,
+                // ManagedProcess.DetachIf, AgentSessionEntry.DetachIf, the value-conditional
+                // _processOwners remove). A VPN blip gives the GUI a NEW bridge client that
+                // sm.connect-reattaches this manager before the host's sshd faults the old
+                // socket; the old client's cleanup then arrives last. Unconditional, it stamped
+                // DisconnectedAt on a live, attached manager (swept ~10min later) or disposed it
+                // outright — and the user's next sm.exec landed in a fresh empty runspace with
+                // the wrong cwd, no env and no history.
+                if (!sm.IsOwnedBy(clientId))
+                    continue;
+
+                if (sm.ConnectionUri is not null || sm.HasLiveWork)
                 {
                     // Reattachable: keep alive, detach for later reattach. Stays in
                     // _sessionManagers + _reattachIndex so sm.connect finds it.
-                    sm.MarkDisconnected();
+                    //
+                    // A manager WITHOUT a ConnectionUri is normally disposed here, but not while
+                    // it owns live work: a process spawned under it is reachable by id through
+                    // process.attach, and an executing command or job is the same
+                    // ownership-is-not-lifetime case the sweep guards. Marked detached instead,
+                    // it is reaped by SweepAbandonedSessionManagers once that work has ended.
+                    sm.MarkDisconnectedIf(clientId);
                 }
                 else if (_sessionManagers.TryRemove(psSessionId, out var dead))
                 {

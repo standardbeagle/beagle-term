@@ -75,10 +75,15 @@ export async function postMessageToIframe(client: TerminalClient, data: unknown)
  *
  * @param client - The connected TerminalClient.
  * @param handler - Callback invoked with the message data.
+ * @returns A function that removes exactly this handler. The handler is registered through
+ *   a private unwrapping closure, so `client.off("iframe.message", handler)` cannot find
+ *   it — the returned function is the only way to remove it.
  */
-export function onIframeMessage(client: TerminalClient, handler: (data: unknown) => void): void {
-  client.on("iframe.message", (params: unknown) => {
+export function onIframeMessage(client: TerminalClient, handler: (data: unknown) => void): () => void {
+  const wrapper = (params: unknown): void => {
     const p = params as { data?: unknown } | undefined;
     handler(p?.data);
-  });
+  };
+  client.on("iframe.message", wrapper);
+  return () => client.off("iframe.message", wrapper);
 }

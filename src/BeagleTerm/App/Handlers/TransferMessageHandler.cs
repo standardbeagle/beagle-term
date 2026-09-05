@@ -85,7 +85,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("transfer:error", new { transferId, error = ex.Message, fileName = Path.GetFileName(path) });
+            DiagnosticLog.Log($"[TransferMessageHandler] HandleDownload failed: {ex}");
+            _sender.Send("transfer:error", new { transferId, error = ErrorSanitizer.ForClient(ex), fileName = Path.GetFileName(path) });
         }
         finally
         {
@@ -135,7 +136,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("transfer:error", new { transferId, error = ex.Message, fileName = Path.GetFileName(localPath) });
+            DiagnosticLog.Log($"[TransferMessageHandler] HandleUpload failed: {ex}");
+            _sender.Send("transfer:error", new { transferId, error = ErrorSanitizer.ForClient(ex), fileName = Path.GetFileName(localPath) });
         }
         finally
         {
@@ -269,7 +271,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
-            return Task.FromResult((false, 0L, (string?)ex.Message));
+            DiagnosticLog.Log($"[TransferMessageHandler] GetContext failed: {ex}");
+            return Task.FromResult((false, 0L, (string?)ErrorSanitizer.ForClient(ex)));
         }
     }
 

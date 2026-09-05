@@ -56,8 +56,21 @@ public sealed class SessionStore : IDisposable
         Execute("PRAGMA journal_mode = WAL");
         Execute("PRAGMA foreign_keys = ON");
 
-        RunMigrations();
+        try
+        {
+            RunMigrations();
+        }
+        catch
+        {
+            // A store that failed to open must not keep the file locked: the caller gets the
+            // exception, not a handle it could dispose.
+            Dispose();
+            throw;
+        }
     }
+
+    /// <summary>The newest schema version this binary knows how to read and write.</summary>
+    public static int LatestSchemaVersion => Migrations[^1].Version;
 
     // -- Connection Profiles --------------------------------------------------
 
@@ -738,6 +751,14 @@ public sealed class SessionStore : IDisposable
             """);
 
         var currentVersion = GetSchemaVersion();
+
+        // Forward-version guard. Migrations only ever go up, so a database ahead of this binary was
+        // written by a newer build (the dev tree and an installed app share one sessions.db by
+        // default). Proceeding would not "just work": the newer schema may have renamed or rebuilt
+        // a table, and the failure then surfaces later as an opaque "no such table" from whichever
+        // query happens to run first. Say what is actually wrong, with both numbers.
+        if (currentVersion > LatestSchemaVersion)
+            throw new SessionStoreSchemaTooNewException(currentVersion, LatestSchemaVersion);
 
         foreach (var (version, sql) in Migrations)
         {

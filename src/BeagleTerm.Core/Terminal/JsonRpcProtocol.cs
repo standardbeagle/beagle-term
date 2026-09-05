@@ -192,7 +192,8 @@ public static class JsonRpcProtocol
                     ? c.GetInt32() : InternalError;
                 var message = e.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
                     ? m.GetString() ?? "Unknown error" : "Unknown error";
-                error = new JsonRpcError(code, message);
+                JsonElement? data = e.TryGetProperty("data", out var d) ? d.Clone() : null;
+                error = new JsonRpcError(code, message, data);
             }
 
             return new JsonRpcResponse(id, result, error);
@@ -246,6 +247,8 @@ public sealed record JsonRpcResponse(object? Id, JsonElement? Result, JsonRpcErr
 }
 
 /// <summary>
-/// Represents a JSON-RPC 2.0 error object.
+/// Represents a JSON-RPC 2.0 error object. <paramref name="Data"/> is the optional structured
+/// member (JSON-RPC 2.0 §5.1); a refusal that wants to tell the caller something machine-readable
+/// — the client id that holds a session, say — puts it here rather than in the message text.
 /// </summary>
-public sealed record JsonRpcError(int Code, string Message);
+public sealed record JsonRpcError(int Code, string Message, JsonElement? Data = null);

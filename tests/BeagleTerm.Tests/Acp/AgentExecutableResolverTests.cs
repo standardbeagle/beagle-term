@@ -1,7 +1,9 @@
 using BeagleTerm.Acp;
 using Xunit;
 
-namespace BeagleTerm.Tests.Acp;
+// Deliberately NOT BeagleTerm.Tests.Acp: the fast gate excludes that namespace (it holds the
+// SDK-backed /acp suites), and these are pure-logic tests that must run on every change.
+namespace BeagleTerm.Tests.AgentResolver;
 
 /// <summary>
 /// Covers resolving an agent command against the user's shell PATH.
@@ -64,6 +66,67 @@ public class AgentExecutableResolverTests : IDisposable
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    [Fact]
+    public void GetShellPathEntries_DoesNotCacheATimedOutProbe_ButCachesADefinitiveOne()
+    {
+        // A probe that timed out says nothing about the PATH. Caching it for good pinned "no
+        // supplemental PATH" for the daemon's whole lifetime after one slow rc file, so an
+        // agent that WAS on the shell PATH stayed unresolvable until restart. But re-probing
+        // on the IMMEDIATELY following call was the opposite defect: every resolve paid the
+        // full probe timeout. So a timeout is remembered for a bounded backoff, and the shell
+        // is asked again only once that has elapsed.
+        var now = new DateTime(2026, 9, 2, 12, 0, 0, DateTimeKind.Utc);
+        AgentExecutableResolver.ClockForTest = () => now;
+
+        var calls = 0;
+        AgentExecutableResolver.ProbeOverrideForTest = _ =>
+        {
+            calls++;
+            return calls == 1
+                ? new AgentExecutableResolver.ShellPathProbe([], Definitive: false)     // timed out
+                : new AgentExecutableResolver.ShellPathProbe(["/opt/agents"], Definitive: true);
+        };
+
+        Assert.Empty(AgentExecutableResolver.GetShellPathEntries(null));                 // probe 1: timeout
+        Assert.Empty(AgentExecutableResolver.GetShellPathEntries(null));                 // within backoff: no probe
+        Assert.Equal(1, calls);
+
+        now += AgentExecutableResolver.TimedOutProbeBackoff;                             // backoff elapsed
+        Assert.Equal(["/opt/agents"], AgentExecutableResolver.GetShellPathEntries(null)); // probe 2: definitive, cached
+        Assert.Equal(["/opt/agents"], AgentExecutableResolver.GetShellPathEntries(null)); // served from cache
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void GetShellPathEntries_ReprobesAfterEveryBackoffWindow_WhileTheShellKeepsTimingOut()
+    {
+        // The cost of a persistently slow rc file is bounded to one probe per window — not zero
+        // (that was the pin-forever bug) and not one per resolve (the stall bug).
+        var now = new DateTime(2026, 9, 2, 12, 0, 0, DateTimeKind.Utc);
+        AgentExecutableResolver.ClockForTest = () => now;
+
+        var calls = 0;
+        AgentExecutableResolver.ProbeOverrideForTest = _ =>
+        {
+            calls++;
+            return new AgentExecutableResolver.ShellPathProbe([], Definitive: false);
+        };
+
+        for (var i = 0; i < 5; i++) AgentExecutableResolver.GetShellPathEntries(null);
+        Assert.Equal(1, calls);
+
+        now += AgentExecutableResolver.TimedOutProbeBackoff - TimeSpan.FromMilliseconds(1);
+        AgentExecutableResolver.GetShellPathEntries(null);
+        Assert.Equal(1, calls);                                                           // one tick short
+
+        now += TimeSpan.FromMilliseconds(1);
+        AgentExecutableResolver.GetShellPathEntries(null);
+        Assert.Equal(2, calls);                                                           // window elapsed: re-probe
+
+        for (var i = 0; i < 5; i++) AgentExecutableResolver.GetShellPathEntries(null);
+        Assert.Equal(2, calls);                                                           // and backed off again
     }
 
     [Fact]

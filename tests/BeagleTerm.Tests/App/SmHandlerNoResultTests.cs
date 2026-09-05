@@ -1,0 +1,360 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Every <c>sm:*</c> route must be TOTAL: a reply the handler did not anticipate has to produce an
+/// answer, never silence.
+///
+/// <para>
+/// A daemon of a slightly different build answers <c>result: null</c>. That is not
+/// <see cref="JsonRpcResponse.IsError"/>, so no error path ran, and the success path was skipped —
+/// nothing at all reached the frontend. The caller cannot tell that from a lost reply: an
+/// <c>sm:connect</c> timed out and reported a connect failure that never happened, and
+/// <c>sm:get-history</c>'s restore subscriber (which has no timeout by design) waited forever
+/// behind a blank scrollback.
+/// </para>
+///
+/// <para>Also covers the daemonInstanceId forwarding and the reconnect bookkeeping, which share
+/// this harness rather than a second copy of it.</para>
+/// </summary>
+public sealed class SmHandlerNoResultTests : IDisposable
+{
+    private readonly RecordingTransport _transport = new();
+    private readonly StubBridge _bridge = new();
+    private readonly SessionTransportRegistry _registry = new();
+    private readonly SmHandler _handler;
+    private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
+
+    public SmHandlerNoResultTests()
+    {
+        var sender = new MessageSender(_transport,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        _handler = new SmHandler(sender, new StubBridgeManager(_bridge), new StubResolver(), _registry);
+        // The stub manager never announces a reconnect, so the dead-bridge path must fall
+        // through to its plain re-acquire quickly rather than wait the production budget.
+        _handler.DeadBridgeReconnectWait = TimeSpan.FromMilliseconds(100);
+        _handler.Register((type, handler) => _routes[type] = handler);
+    }
+
+    public void Dispose() => _handler.Dispose();
+
+    private Task Dispatch(string type, string payloadJson)
+        => _routes[type](JsonDocument.Parse(payloadJson).RootElement);
+
+    private (string Type, JsonElement Payload) SingleMessage()
+    {
+        var raw = Assert.Single(_transport.Snapshot());
+        using var doc = JsonDocument.Parse(raw);
+        return (doc.RootElement.GetProperty("type").GetString()!,
+            doc.RootElement.GetProperty("payload").Clone());
+    }
+
+    /// <summary>
+    /// One route per line: the message it answers, and the channel its caller is actually waiting
+    /// on. <c>sm:exec</c> settles the pending execution, a <c>tryRequest</c> route settles on
+    /// <c>{method}:error</c>, and the rest on <c>sm:error</c> — the same channel each route's
+    /// existing IsError branch uses, because that is what the frontend subscribes to.
+    /// </summary>
+    [Theory]
+    [InlineData("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""", "sm:error")]
+    [InlineData("sm:exec", """{ "sessionManagerId": "sm-1", "command": "ls", "executionId": "e1", "correlationId": "c1" }""", "sm:exec:error")]
+    [InlineData("sm:get-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:error")]
+    [InlineData("sm:list-processes", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:error")]
+    [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "correlationId": "c1" }""", "sm:completions:error")]
+    [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "correlationId": "c1" }""", "sm:children:error")]
+    public async Task NullResult_AnswersOnTheRoutesOwnErrorChannel(
+        string route, string payloadJson, string expectedType)
+    {
+        _bridge.NextResult = null;
+
+        await Dispatch(route, payloadJson);
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal(expectedType, type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        // Allowlisted text naming OUR method — no daemon internals, no exception message.
+        Assert.StartsWith("The host returned no result for sm.", payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// A result without <c>entries</c> settles the transcript subscriber with an empty transcript.
+    /// "This host has no history for you" is an answer; nothing is not, and that subscriber has no
+    /// timeout to rescue it.
+    /// </summary>
+    // --- A connect that lands on a dying bridge ---------------------------------------------
+    // Another client's daemon was just killed (a redeploy, a --stop-local, a test reset). For the
+    // ~10s until the watchdog notices, the manager still hands out the old connection, and the
+    // sm.connect on it throws "Session bridge disconnected". That used to escape to the
+    // dispatcher's catch-all, which answers on a channel the connect request does not listen on,
+    // so the tab waited out its whole silence deadline and reported a failure the next attempt
+    // would not have had. A second client must ride the reconnect, not be failed by it.
+
+    [Fact]
+    public async Task Connect_DeadBridgeOnFirstTry_ReacquiresAndSucceeds()
+    {
+        _bridge.DeadForNextRequests = 1;
+        _bridge.NextResult = """{ "sessionId": "sm-1", "daemonInstanceId": "d-1" }""";
+
+        await Dispatch("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""");
+
+        // Retried on the (re-acquired) bridge rather than given up.
+        Assert.Equal(2, _bridge.Sent.Count(m => m == "sm.connect"));
+        var types = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return doc.RootElement.GetProperty("type").GetString()!;
+        }).ToList();
+        Assert.DoesNotContain("sm:error", types);
+        Assert.Contains("sm:connected", types);
+        // The retry is announced as a stage, so the connecting tab says why it is taking longer.
+        Assert.Contains("sm:connecting", types);
+    }
+
+    [Fact]
+    public async Task Connect_DeadBridgeTwice_AnswersOnTheConnectsOwnErrorChannel()
+    {
+        _bridge.DeadForNextRequests = 2;
+
+        await Dispatch("sm:connect", """{ "connectionKind": "local", "correlationId": "c1" }""");
+
+        var errors = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return (Type: doc.RootElement.GetProperty("type").GetString()!,
+                    Payload: doc.RootElement.GetProperty("payload").Clone());
+        }).Where(m => m.Type == "sm:error").ToList();
+
+        var error = Assert.Single(errors);
+        Assert.Equal("c1", error.Payload.GetProperty("correlationId").GetString());
+        // Allowlisted text — never the IOException's own message.
+        Assert.DoesNotContain("stub", error.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task GetHistory_ResultWithoutEntries_AnswersWithAnEmptyTranscript()
+    {
+        _bridge.NextResult = """{ "sessionId": "sm-1" }""";
+
+        await Dispatch("sm:get-history", """{ "sessionManagerId": "sm-1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:history", type);
+        Assert.Equal(0, payload.GetProperty("entries").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task ListProcesses_ForwardsTheDaemonInstanceIdVerbatim()
+    {
+        _bridge.NextResult = """{ "processes": [], "daemonInstanceId": "daemon-xyz" }""";
+
+        await Dispatch("sm:list-processes", """{ "sessionManagerId": "sm-1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:processes", type);
+        Assert.Equal("daemon-xyz", payload.GetProperty("daemonInstanceId").GetString());
+    }
+
+    /// <summary>
+    /// A daemon older than the field omits it, and so must the reply: absent means "cannot prove a
+    /// restart", which keeps the pre-migration forget-on-missing behaviour. A null would compare
+    /// equal to the recorded null and read as proof of the same daemon.
+    /// </summary>
+    [Fact]
+    public async Task ListProcesses_OmitsTheDaemonInstanceIdWhenTheHostReportedNone()
+    {
+        _bridge.NextResult = """{ "processes": [] }""";
+
+        await Dispatch("sm:list-processes", """{ "sessionManagerId": "sm-1" }""");
+
+        var (_, payload) = SingleMessage();
+        Assert.False(payload.TryGetProperty("daemonInstanceId", out _));
+    }
+
+    /// <summary>
+    /// A superseded reconnect must remove ITS OWN entry. A by-key removal evicts whatever is
+    /// registered now — the successor — which then runs untracked: <c>sm:cancel-reconnect</c>
+    /// finds nothing to cancel and a third reconnect races it. Same defect, same fix, as
+    /// <c>RemoteConnectionManagerBase.StartReconnect</c>.
+    /// </summary>
+    [Fact]
+    public async Task Reconnect_SupersededAttempt_DoesNotEvictTheSuccessorsTracking()
+    {
+        var manager = new GatedBridgeManager();
+        var handler = new SmHandler(
+            new MessageSender(_transport,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new StubBridgeManager(_bridge),
+            new StubResolver(wslManager: manager),
+            _registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+        using var _ = handler;
+
+        _registry.Register("sm-r", new WslTransportConfig { Distro = "Ubuntu" });
+
+        // A: takes the tracking slot and blocks inside the manager.
+        await routes["sm:reconnect"](JsonDocument.Parse("""{ "sessionManagerId": "sm-r" }""").RootElement);
+        var first = await manager.NextAttempt();
+
+        // B: cancels A and takes the slot.
+        await routes["sm:reconnect"](JsonDocument.Parse("""{ "sessionManagerId": "sm-r" }""").RootElement);
+        var second = await manager.NextAttempt();
+        var trackedForB = handler.TrackedReconnect("sm-r");
+        Assert.NotNull(trackedForB);
+
+        // A is cancelled, so its finally has run (or is about to). The delay only guards against a
+        // slow continuation: correct code never removes B's entry, so this cannot fail spuriously
+        // — it can only fail to catch the by-key removal on an impossibly slow machine.
+        await first.Cancelled;
+        await Task.Delay(100);
+
+        Assert.Same(trackedForB, handler.TrackedReconnect("sm-r"));
+
+        // And the successor is still cancellable, which is the user-visible half.
+        await routes["sm:cancel-reconnect"](
+            JsonDocument.Parse("""{ "sessionManagerId": "sm-r" }""").RootElement);
+        await second.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    // -- Stubs ----------------------------------------------------------------
+
+    /// <summary>A bridge that answers every RPC with <see cref="NextResult"/> (null by default).</summary>
+    private sealed class StubBridge : ISessionBridge
+    {
+        /// <summary>Raw JSON for the next result, or null for a <c>result: null</c> answer.</summary>
+        public string? NextResult { get; set; }
+
+        /// <summary>
+        /// How many of the next requests fail as a DEAD bridge fails — the IOException
+        /// <c>SessionBridge.SendRequestAsync</c> throws once the transport has closed under it.
+        /// </summary>
+        public int DeadForNextRequests { get; set; }
+
+        /// <summary>Every method sent, in order, so a test can see a retry happened.</summary>
+        public List<string> Sent { get; } = [];
+
+        public string Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+            CancellationToken ct = default)
+        {
+            Sent.Add(method);
+            if (DeadForNextRequests > 0)
+            {
+                DeadForNextRequests--;
+                throw new IOException("Session bridge disconnected (stub)");
+            }
+            JsonElement? result = NextResult is null
+                ? null
+                : JsonDocument.Parse(NextResult).RootElement.Clone();
+            return Task.FromResult(new JsonRpcResponse(1L, result, null));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose()
+        {
+            NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs("noop", null));
+            Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("noop"));
+        }
+    }
+
+    private sealed class StubBridgeManager : ISessionBridgeManager
+    {
+        private readonly ISessionBridge _bridge;
+        public StubBridgeManager(ISessionBridge bridge) => _bridge = bridge;
+
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromResult(_bridge);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    /// <summary>One reconnect attempt: the token it was given, and when that token was cancelled.</summary>
+    private sealed record Attempt(CancellationToken Token, Task Cancelled);
+
+    /// <summary>
+    /// A bridge manager whose connect never completes on its own — it finishes only when the
+    /// caller's token is cancelled, which is what a reconnect being superseded looks like.
+    /// </summary>
+    private sealed class GatedBridgeManager : ISessionBridgeManager
+    {
+        private readonly ConcurrentQueue<Attempt> _attempts = new();
+        private readonly SemaphoreSlim _arrived = new(0);
+
+        public async Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+        {
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = ct.Register(() => cancelled.TrySetResult());
+            _attempts.Enqueue(new Attempt(ct, cancelled.Task));
+            _arrived.Release();
+
+            await cancelled.Task.ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("unreachable");
+        }
+
+        /// <summary>Waits for the next attempt to reach the manager.</summary>
+        public async Task<Attempt> NextAttempt()
+        {
+            await _arrived.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(_attempts.TryDequeue(out var attempt));
+            return attempt!;
+        }
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    private sealed class StubResolver : ITransportResolver
+    {
+        private readonly ISessionBridgeManager? _wslManager;
+        public StubResolver(ISessionBridgeManager? wslManager = null) => _wslManager = wslManager;
+
+        public bool TryParse(string? host, out TransportConfig? config)
+        {
+            config = null;
+            return false;
+        }
+
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config)
+            => config is WslTransportConfig ? _wslManager : null;
+
+        public bool IsRemoteDaemon(TransportConfig? config)
+            => config is WslTransportConfig or WorkspaceTransportConfig;
+
+        // False, so HandleSmReconnectAsync falls through to GetBridgeManager — the path the
+        // bookkeeping lives on.
+        public bool TriggerReconnect(string connectionKey) => false;
+
+        public bool CancelConnect(string connectionKey) => false;
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+
+        public void Send(string message) => _messages.Enqueue(message);
+        public string[] Snapshot() => _messages.ToArray();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

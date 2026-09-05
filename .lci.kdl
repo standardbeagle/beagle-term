@@ -1,0 +1,30 @@
+// Lightning Code Index Configuration for BeagleTerm
+project {
+    name "beagle-term"
+    root "."
+}
+
+index {
+    max_file_size "2MB"
+    max_total_size_mb 400
+    max_file_count 12000
+    smart_size_control true
+    priority_mode "balanced"
+    follow_symlinks false
+}
+
+performance {
+    max_memory_mb 800
+    max_goroutines 8
+    debounce_ms 200
+}
+
+search {
+    max_results 200
+    max_context_lines 30
+    enable_fuzzy true
+}
+
+include "**/*.cs" "**/*.ts" "**/*.svelte" "**/*.ps1" "**/*.psm1" "**/*.sh" "**/*.md"
+
+exclude "**/node_modules/**" "**/bin/**" "**/obj/**" "**/dist/**" "**/publish/**" "**/artifacts/**" "**/build/**" "**/test-results/**" "**/playwright-report/**" "**/wwwroot/**" "**/*.min.js" "**/*.map" "**/*.log" "**/*.stackdump" "**/website/**" "**/docs/solutions/**"

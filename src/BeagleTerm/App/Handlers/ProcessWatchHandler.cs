@@ -81,7 +81,8 @@ internal sealed class ProcessWatchHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.SendError($"Failed to get process details: {ex.Message}");
+            DiagnosticLog.Log($"[ProcessWatchHandler] HandleProcessViewDetails failed: {ex}");
+            _sender.ReplyError("process:viewDetails", RequestIds.From(payload), $"Failed to get process details: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 }

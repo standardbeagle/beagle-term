@@ -195,12 +195,15 @@ public class ViewMessageHandlerTests
     }
 
     [Fact]
-    public async Task ViewOpen_TraversalPath_ReturnsError()
+    public async Task ViewOpen_TraversalPath_FailsOnViewInfo()
     {
+        // ViewerOverlay waits on view:info only; a rejection on any other type leaves it spinning.
         await Dispatch("view:open", new { path = "../../etc/passwd" });
         var msgs = GetMessages();
         Assert.Single(msgs);
-        Assert.Equal("error", msgs[0].Type);
+        Assert.Equal("view:info", msgs[0].Type);
+        Assert.False(msgs[0].Payload.GetProperty("exists").GetBoolean());
+        Assert.Equal("view: path contains invalid traversal sequence", msgs[0].Payload.GetProperty("error").GetString());
     }
 
     [Fact]
@@ -230,7 +233,12 @@ public class ViewMessageHandlerTests
         await Dispatch("view:openExternal", new { path = "../../etc/passwd" });
         var msgs = GetMessages();
         Assert.Single(msgs);
-        Assert.Equal("error", msgs[0].Type);
+        // One channel per method: a rejection is an outcome like any other, so it goes out where
+        // every other openExternal outcome does. A `view:openExternal:error` has no subscriber.
+        Assert.Equal("view:openExternal:result", msgs[0].Type);
+        Assert.False(msgs[0].Payload.GetProperty("success").GetBoolean());
+        Assert.Equal("view: path contains invalid traversal sequence",
+            msgs[0].Payload.GetProperty("error").GetString());
     }
 
     [Fact]
@@ -239,7 +247,26 @@ public class ViewMessageHandlerTests
         await Dispatch("view:openExternal", new { path = "" });
         var msgs = GetMessages();
         Assert.Single(msgs);
-        Assert.Equal("error", msgs[0].Type);
+        Assert.Equal("view:openExternal:result", msgs[0].Type);
+        Assert.False(msgs[0].Payload.GetProperty("success").GetBoolean());
+        Assert.Equal("view: path is required", msgs[0].Payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// TreeViewer waits on <c>view:fileContent</c>, keyed by path, and clears its own loading
+    /// state only there — a rejection anywhere else leaves the viewer spinning forever.
+    /// </summary>
+    [Theory]
+    [InlineData("../../etc/passwd", "view: path contains invalid traversal sequence")]
+    [InlineData("", "view: path is required")]
+    public async Task ViewReadFile_RejectedPath_FailsOnViewFileContent(string path, string expected)
+    {
+        await Dispatch("view:readFile", new { path });
+        var msgs = GetMessages();
+        Assert.Single(msgs);
+        Assert.Equal("view:fileContent", msgs[0].Type);
+        Assert.Equal(path, msgs[0].Payload.GetProperty("path").GetString());
+        Assert.Equal(expected, msgs[0].Payload.GetProperty("error").GetString());
     }
 
     private sealed class RecordingTransport : IMessageTransport

@@ -191,7 +191,22 @@ internal static class DispatchOrdering
                 request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId"));
         }
 
-        // file.*, filetree.*, git.*, db.*, net.*, capabilities.*, health: independent reads and
+        // A database connection is a stream too. DbRpcHandler keeps one SqliteConnection per
+        // connectionId and SqliteConnection is not thread-safe: two queries racing on it
+        // corrupt each other's state, and one query's timeout `sqlite3_interrupt`s whichever
+        // statement the OTHER is running. db.connect names no connection yet, so it and any
+        // request that omits the id share the client's default chain (see Scoped) rather than
+        // running unordered.
+        //
+        // The cost of that choice, stated so it is not rediscovered: EVERY db.* request without
+        // a connectionId — db.connect included — serialises on the one default key, so a slow
+        // query on an unnamed connection delays a new db.connect from the same client until it
+        // finishes. Safe (nothing races a SqliteConnection), and bounded by the query timeout.
+        // A client that wants connects to overtake queries names its connections.
+        if (method.StartsWith("db.", StringComparison.Ordinal))
+            return Scoped(method, request.GetStringParam("connectionId"));
+
+        // file.*, filetree.*, git.*, net.*, capabilities.*, health: independent reads and
         // one-shot actions. They own no stream, so ordering them buys nothing and costs latency.
         return null;
     }

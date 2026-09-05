@@ -22,12 +22,14 @@ paths:
 
 | 訊 | 向 | 用 |
 |-------------|-----------|---------|
-| `pty:create` | 前 → 後 | 造 PTY 會話 |
-| `pty:created` | 後 → 前 | PTY 已立（含 correlationId）|
-| `pty:data` | 雙 | PTY 輸入輸出 |
-| `pty:resize` | 前 → 後 | 調終端大小 |
+| `process:spawn` | 前 → 後 | 造 PTY／pipes 程（昔 `pty:create`，已刪）|
+| `process:spawned` | 後 → 前 | 程已立（含 correlationId）|
+| `pty:input` | 前 → 後 | PTY 輸入 |
+| `pty:output` | 後 → 前 | PTY 輸出 |
+| `process:resize` | 前 → 後 | 調終端大小（昔 `pty:resize`，已刪）|
 | `pty:exited` | 後 → 前 | PTY 程歿 |
-| `terminal:execute` | 前 → 後 | 執命 |
+| `sm:exec` | 前 → 後 | 執命（昔 `execute`，已刪）|
+| `desktop:reattached` | 後 → 前 | 答 `desktop:reattach`；唯真復附時發，否則 `desktop:reattach:error` |
 | `session:created` | 後 → 前 | 會話備 |
 | `sessions:allClosed` | 後 → 前 | 盡閉 |
 
@@ -50,12 +52,8 @@ paths:
 | `createSession` | `session:create` | TerminalExecutionHandler |
 | `closeSession` | `session:close` | TerminalExecutionHandler |
 | `closeAllSessions` | `session:closeAll` | TerminalExecutionHandler |
-| `execute` | `terminal:execute` | TerminalExecutionHandler |
-| `cancel` | `terminal:cancel` | TerminalExecutionHandler |
 | `getEnvironment` | `environment:get` | EnvironmentHandler |
 | `getHistory` | `history:get` | HistoryHandler |
-| `getCompletions` | `completions:get` | TerminalExecutionHandler |
-| `getChildren` | `children:get` | TerminalExecutionHandler |
 | `getBackgroundOutput` | `background:getOutput` | BackgroundExecutionHandler |
 | `getJobOutput` | `job:getOutput` | JobMessageHandler |
 | `listBackgroundProcesses` | `background:list` | BackgroundExecutionHandler |
@@ -66,13 +64,15 @@ paths:
 | `stopJob` | `job:stop` | JobMessageHandler |
 | `backgroundExecution` | `background:execute` | BackgroundExecutionHandler |
 
+已刪（2026-09-02，前端無發者）：`execute`、`cancel`、`getCompletions`、`getChildren`、
+`pty:create`、`pty:resize`、`pty:list`、`pty:closeAll`、`session:list`、`desktop:layout-changed`、
+`pipeRoute:*`、`watchRule:*`、`sm:get-env`／`sm:env`、`sm:reconcile`、`process:list`、`process:detach`、
+`desktop:requestLayout`（後五者 2026-09-02 掃；daemon 側 RPC 不動）。
+
 ## 死訊（發而不訂，或訂而不發）
 
-一端有，一端無。當掃：
-
-| 訊 | 症 |
-|---|---|
-| （暫無） | — |
+一端有，一端無。當掃。今無待掃者（2026-09-02 查）。
+`closeAllSessions` 非死訊：Playwright 治具 `resetAppState` 發之，唯試用。
 
 已解諸訊：`terminal:object`（前訂已刪）、`process:state-changed`（前訂已刪）、`ai:bridgeFailed`（前訂已刪）、`copilot:closed`（後發已刪）、`sm:state-changed`（後有發，非死訊）、`slash:unknown`（前訂已添 — desktopStore toast）、`ai:localFallback`（後已添 handler — AiChatMessageHandler 強用本地 Copilot；前 CopilotChat「Run locally instead?」鈕觸之）。
 

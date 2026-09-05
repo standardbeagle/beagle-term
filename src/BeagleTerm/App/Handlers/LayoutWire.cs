@@ -22,10 +22,36 @@ internal static class LayoutWire
     /// Envelope for the boot-time desktop:restored reply. Same desktop shape;
     /// the frontend derives the active desktop from each desktop's isActive flag.
     /// </summary>
-    public static object ToRestoredPayload(LayoutSnapshot snapshot) => new
-    {
-        desktops = snapshot.Desktops.Select(ToDesktop).ToArray(),
-    };
+    /// <remarks>
+    /// A dictionary rather than an anonymous object for the same reason
+    /// <see cref="ToReattachedPayload"/> is one: the handler sends it through <c>ReplyAs</c>,
+    /// which stamps the request's ids on top. desktop:restore is a correlated request — a lost
+    /// or failed restore used to leave an empty window with no error and no retry.
+    /// </remarks>
+    public static Dictionary<string, object?> ToRestoredPayload(LayoutSnapshot snapshot)
+        => new(StringComparer.Ordinal)
+        {
+            ["desktops"] = snapshot.Desktops.Select(ToDesktop).ToArray(),
+        };
+
+    /// <summary>
+    /// Envelope for the desktop:reattached reply: the one desktop that was just brought back,
+    /// in the restored shape, so the frontend can render it through the same path a reload
+    /// uses. Nothing consumes the desktop:layout broadcast for this — a reattached desktop's
+    /// processes, attachments and transcript have to be re-bootstrapped, which is restore's
+    /// job, not a structural reconcile's.
+    /// </summary>
+    /// <remarks>
+    /// Returned as a dictionary rather than an anonymous object so the handler can send it
+    /// through <c>ReplyAs</c>, which stamps the request's ids on top — the reply to a
+    /// <c>desktop:reattach</c> has to echo its correlation id like every other reply.
+    /// </remarks>
+    public static Dictionary<string, object?> ToReattachedPayload(string id, LayoutSnapshot snapshot)
+        => new(StringComparer.Ordinal)
+        {
+            ["id"] = id,
+            ["desktops"] = snapshot.Desktops.Where(d => d.Id == id).Select(ToDesktop).ToArray(),
+        };
 
     private static object ToDesktop(DesktopSnapshot d) => new
     {

@@ -13,6 +13,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
     connectionListeners.add(handler);
     return () => connectionListeners.delete(handler);
@@ -383,41 +384,6 @@ describe('sessionManagerStore', () => {
 
       expect(sessionManagerStore.getSessionManager('sm-1')!.cwd).toBe('/home/host1/projects');
       expect(sessionManagerStore.getSessionManager('sm-2')!.cwd).toBe('/home/wsl');
-    });
-  });
-
-  describe('sm:env message', () => {
-    it('updates environment info in store', async () => {
-      const promise = sessionManagerStore.createSessionManager('ssh', 'ssh://user@host:22', undefined, EPHEMERAL_SESSION);
-      const correlationId = mockSend.mock.calls[0][1].correlationId;
-      emit('sm:connected', {
-        correlationId,
-        sessionManagerId: 'sm-ssh',
-        cwd: '/home/user',
-        env: { HOME: '/home/user' },
-        shell: '/bin/bash'
-      });
-      await promise;
-
-      emit('sm:env', {
-        sessionManagerId: 'sm-ssh',
-        env: { HOME: '/home/user', PATH: '/usr/bin', TERM: 'xterm-256color' }
-      });
-
-      expect(sessionManagerStore.getSessionManager('sm-ssh')!.env).toEqual({
-        HOME: '/home/user',
-        PATH: '/usr/bin',
-        TERM: 'xterm-256color'
-      });
-    });
-
-    it('ignores env updates for unknown session managers', () => {
-      emit('sm:env', {
-        sessionManagerId: 'unknown',
-        env: { FOO: 'bar' }
-      });
-
-      expect(sessionManagerStore.getSessionManager('unknown')).toBeUndefined();
     });
   });
 

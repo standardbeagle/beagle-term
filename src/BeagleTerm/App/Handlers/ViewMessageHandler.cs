@@ -53,11 +53,16 @@ internal sealed class ViewMessageHandler : IMessageHandler
 
         try
         {
-            var resolvedPath = ResolvePath(path);
-            if (resolvedPath == null) return;
+            // The overlay waits on view:info and nothing else — a rejection on view:open:error
+            // left it spinning until its own timer. Same shape as every other view:open failure.
+            if (ValidatePath(path) is { } invalid)
+            {
+                _sender.Send("view:info", new { path, exists = false, error = invalid });
+                return;
+            }
 
             var context = _contextResolver(sessionId);
-            var (exists, size, error) = await context.ProbeFileAsync(resolvedPath);
+            var (exists, size, error) = await context.ProbeFileAsync(path);
 
             if (!exists)
             {
@@ -79,7 +84,8 @@ internal sealed class ViewMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("view:info", new { path, exists = false, error = ex.Message });
+            DiagnosticLog.Log($"[ViewMessageHandler] HandleViewOpen failed: {ex}");
+            _sender.Send("view:info", new { path, exists = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -91,8 +97,15 @@ internal sealed class ViewMessageHandler : IMessageHandler
 
         try
         {
-            var resolvedPath = ResolvePath(path);
-            if (resolvedPath == null) return;
+            // Rejected on view:fileContent, the channel TreeViewer waits on (keyed by path, and
+            // it clears its own isLoading only there) — a view:readFile:error nobody subscribes
+            // to would leave the viewer spinning. Same reasoning as view:open / view:info.
+            if (ValidatePath(path) is { } invalid)
+            {
+                _sender.Send("view:fileContent", new { path, error = invalid });
+                return;
+            }
+            var resolvedPath = path;
 
             var context = _contextResolver(sessionId);
             var (content, truncated, totalSize, error) = await context.ReadFileContentAsync(resolvedPath, maxSize);
@@ -115,7 +128,8 @@ internal sealed class ViewMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("view:fileContent", new { path, error = ex.Message });
+            DiagnosticLog.Log($"[ViewMessageHandler] HandleViewReadFile failed: {ex}");
+            _sender.Send("view:fileContent", new { path, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -126,8 +140,14 @@ internal sealed class ViewMessageHandler : IMessageHandler
 
         try
         {
-            var resolvedPath = ResolvePath(path);
-            if (resolvedPath == null) return Task.CompletedTask;
+            // One channel per method: every other openExternal outcome, success or failure, goes
+            // out as view:openExternal:result, so the rejection does too.
+            if (ValidatePath(path) is { } invalid)
+            {
+                _sender.Send("view:openExternal:result", new { path, success = false, error = invalid });
+                return Task.CompletedTask;
+            }
+            var resolvedPath = path;
 
             // Only files that exist on the local GUI machine can be opened externally
             if (!File.Exists(resolvedPath))
@@ -147,7 +167,8 @@ internal sealed class ViewMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("view:openExternal:result", new { path, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[ViewMessageHandler] HandleViewOpenExternal failed: {ex}");
+            _sender.Send("view:openExternal:result", new { path, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
 
         return Task.CompletedTask;
@@ -162,26 +183,32 @@ internal sealed class ViewMessageHandler : IMessageHandler
     }
 
     /// <summary>
-    /// Resolve and validate a file path, preventing directory traversal attacks.
-    /// All sessions route through session bridges, so paths are passed through as-is
-    /// for the session context to resolve on the server side.
+    /// The allowlisted rejection for <paramref name="path"/>, or null when it is acceptable.
+    ///
+    /// <para>
+    /// It returns the text rather than sending it, because each <c>view:*</c> method must fail on
+    /// the channel its own caller is waiting on — <c>view:info</c>, <c>view:fileContent</c>,
+    /// <c>view:openExternal:result</c>. A shared helper that sent <c>{method}:error</c> put the
+    /// rejection somewhere nothing subscribed, and the overlay spun until its own timer.
+    /// </para>
+    ///
+    /// <para>
+    /// This is not containment: all sessions route through a session bridge and the path is
+    /// resolved on the server side. It rejects the obvious traversal shapes only; real
+    /// containment is <c>GitRpcHandler.ResolveContainedChild</c> (AGENTS.md security
+    /// requirement 1).
+    /// </para>
     /// </summary>
-    private string? ResolvePath(string path)
+    private static string? ValidatePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
-        {
-            _sender.SendError("view: path is required");
-            return null;
-        }
+            return "view: path is required";
 
         // Reject obvious traversal patterns
         if (PathContainsTraversal(path))
-        {
-            _sender.SendError("view: path contains invalid traversal sequence");
-            return null;
-        }
+            return "view: path contains invalid traversal sequence";
 
-        return path;
+        return null;
     }
 
     /// <summary>

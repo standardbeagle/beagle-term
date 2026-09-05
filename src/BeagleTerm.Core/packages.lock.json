@@ -4,7 +4,7 @@
     "net10.0": {
       "Microsoft.PowerShell.SDK": {
         "type": "Direct",
-        "requested": "[7.5.*, )",
+        "requested": "[7.5.10, )",
         "resolved": "7.5.10",
         "contentHash": "o5inCquqpAh+awPwLArnEyfJBKugo/S9r1aPIeg1N+7luERrV0t5Wb33qQSi3W4F78/e/d2FIixNTuAkzTWe9g==",
         "dependencies": {
@@ -78,7 +78,7 @@
         "type": "Direct",
         "requested": "[0.10.19, )",
         "resolved": "0.10.19",
-        "contentHash": "NrIsIi326xsqovxsqrSrbKsOgr4bY4YQrFPP6v8u7T8bBYvhqfSCLvOML6rP3HEdDmxMnQoJyVsQb2uPZ0insw==",
+        "contentHash": "/1/MdmmfAsIrrFM+X0xM6CfPhVNv2MvrLNrKYg0RuaEgIPNUHruNGoWL7w1B72jh7EJNZ+EKNE6zllHNYJRwyQ==",
         "dependencies": {
           "PsBash.Transpiler": "0.10.19"
         }
@@ -335,7 +335,7 @@
       "PsBash.Transpiler": {
         "type": "Transitive",
         "resolved": "0.10.19",
-        "contentHash": "xN4x7/MEOvsqkX1rdcqu5XumaU1OCt3cStv9t7ngSZ3TUUCpBzUwYfvwQ8eE2YIBu9oHf4yEKe4swSuuiVABPw==",
+        "contentHash": "GavjgoBCxKO0AcoFkoG6bVIb+syqw5Zm0cM8qbRu/6msUiMlqBFlSCp/ygY0vUpL9W/iDwY2BCkyjbT/fuSMIA==",
         "dependencies": {
           "Parlot": "1.5.7"
         }
@@ -733,7 +733,7 @@
     "net10.0/linux-x64": {
       "Microsoft.PowerShell.SDK": {
         "type": "Direct",
-        "requested": "[7.5.*, )",
+        "requested": "[7.5.10, )",
         "resolved": "7.5.10",
         "contentHash": "o5inCquqpAh+awPwLArnEyfJBKugo/S9r1aPIeg1N+7luERrV0t5Wb33qQSi3W4F78/e/d2FIixNTuAkzTWe9g==",
         "dependencies": {
@@ -1145,7 +1145,7 @@
     "net10.0/osx-arm64": {
       "Microsoft.PowerShell.SDK": {
         "type": "Direct",
-        "requested": "[7.5.*, )",
+        "requested": "[7.5.10, )",
         "resolved": "7.5.10",
         "contentHash": "o5inCquqpAh+awPwLArnEyfJBKugo/S9r1aPIeg1N+7luERrV0t5Wb33qQSi3W4F78/e/d2FIixNTuAkzTWe9g==",
         "dependencies": {
@@ -1557,7 +1557,7 @@
     "net10.0/osx-x64": {
       "Microsoft.PowerShell.SDK": {
         "type": "Direct",
-        "requested": "[7.5.*, )",
+        "requested": "[7.5.10, )",
         "resolved": "7.5.10",
         "contentHash": "o5inCquqpAh+awPwLArnEyfJBKugo/S9r1aPIeg1N+7luERrV0t5Wb33qQSi3W4F78/e/d2FIixNTuAkzTWe9g==",
         "dependencies": {

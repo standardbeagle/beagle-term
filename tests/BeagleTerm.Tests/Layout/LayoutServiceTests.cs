@@ -309,24 +309,190 @@ public class LayoutServiceTests : IDisposable
         Assert.True(proc.IsForeground);
     }
 
+    // -- Shared store: two services over one database --------------------------
+
+    /// <summary>
+    /// The documented default is one <c>sessions.db</c> shared by the dev backend and an installed
+    /// app. Persist used to be a full rewrite that deleted every desktop absent from the writer's
+    /// in-memory list, so any mutation in one process erased the other's desktops (and, by
+    /// cascade, their attachments).
+    /// </summary>
     [Fact]
-    public void ReplaceLayout_OverwritesEverything()
+    public void TwoServices_OneStore_AMutationInOneDoesNotDeleteTheOthersDesktop()
     {
-        var svc = new LayoutService(_store);
-        svc.GetLayout();
-        svc.CreateDesktop("ToBeReplaced");
+        var a = new LayoutService(_store);
+        var b = new LayoutService(_store);
 
-        var inputs = new List<DesktopInput>
-        {
-            new("d-new", "Fresh", new List<DesktopProcess> { Proc("px", "d-new", foreground: true) }),
-        };
-        svc.ReplaceLayout(inputs, "d-new");
+        var bDesktop = b.GetLayout().Desktops[0].Id;
+        b.AddProcess(bDesktop, Proc("b-proc", bDesktop));
 
-        var layout = svc.GetLayout();
-        Assert.Single(layout.Desktops);
-        Assert.Equal("Fresh", layout.Desktops[0].Name);
-        Assert.Equal("d-new", layout.ActiveDesktopId);
-        Assert.Equal("px", layout.Desktops[0].ForegroundProcessId);
+        var aDesktop = a.CreateDesktop("A's desktop");
+
+        // B mutates something that is only its own.
+        b.UpdateProcess("b-proc", state: "exited");
+
+        var rows = _store.GetAllDesktops();
+        Assert.Contains(rows, d => d.Id == aDesktop);
+        Assert.Contains(rows, d => d.Id == bDesktop);
+        Assert.Equal("exited", _store.GetProcessesForDesktop(bDesktop).Single().State);
     }
 
+    [Fact]
+    public void TwoServices_OneStore_EachSeesTheOthersDesktopOnItsNextMutation()
+    {
+        var a = new LayoutService(_store);
+        var b = new LayoutService(_store);
+        var aDesktop = a.CreateDesktop("A");
+
+        // B has never loaded A's desktop, yet a mutation aimed at it must land: mutations reload.
+        b.AddProcess(aDesktop, Proc("p-on-a", aDesktop));
+
+        Assert.Single(_store.GetProcessesForDesktop(aDesktop));
+        Assert.Single(a.GetLayout().Desktops.Single(d => d.Id == aDesktop).Processes);
+    }
+
+    /// <summary>
+    /// The active desktop is per process. Two GUIs over one database each show their own tab;
+    /// Load used to reset <c>_activeDesktopId</c> from the store and Persist wrote <c>is_active</c>
+    /// for every row, so any mutation in one process flipped the other's active tab and they
+    /// ping-ponged. A fresh process still adopts the stored value — that is what the column is for.
+    /// </summary>
+    [Fact]
+    public void TwoServices_OneStore_EachKeepsItsOwnActiveDesktopWhenTheOtherPersists()
+    {
+        var a = new LayoutService(_store);
+        var first = a.GetLayout().Desktops[0].Id;
+        var second = a.CreateDesktop("Second");          // a: second; store: second
+
+        var b = new LayoutService(_store);
+        // A fresh instance adopts the stored active desktop on its first load.
+        Assert.Equal(second, b.GetLayout().ActiveDesktopId);
+
+        b.SetActiveDesktop(first);                       // b: first; store: first
+        Assert.Equal(first, b.GetLayout().ActiveDesktopId);
+        // a did not change its mind, so b's persist must not have changed a's tab.
+        Assert.Equal(second, a.GetLayout().ActiveDesktopId);
+
+        // a persists something unrelated to the active marker...
+        a.RenameDesktop(second, "renamed by a");
+        // ...and keeps its own active desktop, without moving b's or the store's.
+        Assert.Equal(second, a.GetLayout().ActiveDesktopId);
+        Assert.Equal(first, b.GetLayout().ActiveDesktopId);
+        Assert.Equal(first, _store.GetAllDesktops().Single(d => d.IsActive).Id);
+
+        // A third process adopts the last one that actually CHANGED its active desktop (b), not
+        // the last one that happened to persist (a).
+        Assert.Equal(first, new LayoutService(_store).GetLayout().ActiveDesktopId);
+    }
+
+    [Fact]
+    public void ActiveDesktop_FallsBackToTheStoredOne_WhenTheRememberedOneWasDetachedElsewhere()
+    {
+        var a = new LayoutService(_store);
+        var first = a.GetLayout().Desktops[0].Id;
+        var second = a.CreateDesktop("Second");
+        Assert.Equal(second, a.GetLayout().ActiveDesktopId);
+
+        // Another process detaches a's active desktop; its own active marker moves to `first`.
+        var b = new LayoutService(_store);
+        b.DetachDesktop(second);
+
+        // a cannot keep showing a detached desktop as active, so it adopts what the store says.
+        Assert.Equal(first, a.GetLayout().ActiveDesktopId);
+    }
+
+    [Fact]
+    public void TwoServices_OneStore_AnExplicitShutdownStillDeletes()
+    {
+        var a = new LayoutService(_store);
+        var b = new LayoutService(_store);
+        var first = a.GetLayout().Desktops[0].Id;
+        var doomed = a.CreateDesktop("Doomed");
+
+        b.ShutdownDesktop(doomed);
+
+        var rows = _store.GetAllDesktops();
+        Assert.DoesNotContain(rows, d => d.Id == doomed);
+        Assert.Contains(rows, d => d.Id == first);
+    }
+
+    [Fact]
+    public void RemoveProcess_DeletesTheRowFromTheStore()
+    {
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.AddProcess(d, Proc("p1", d));
+        svc.AddProcess(d, Proc("p2", d));
+
+        svc.RemoveProcess("p1");
+
+        Assert.Equal(new[] { "p2" }, _store.GetProcessesForDesktop(d).Select(p => p.Id));
+    }
+
+    // -- Detached desktops are never active -----------------------------------
+
+    [Fact]
+    public void SetActiveDesktop_RefusesADetachedDesktop()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("B");
+        svc.DetachDesktop(second);
+        Assert.Equal(first, svc.GetLayout().ActiveDesktopId);
+
+        svc.SetActiveDesktop(second);
+
+        Assert.Equal(first, svc.GetLayout().ActiveDesktopId);
+    }
+
+    [Fact]
+    public void CreateDesktop_DuplicateIdOfADetachedDesktop_DoesNotActivateIt()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("B");
+        svc.DetachDesktop(second);
+
+        var returned = svc.CreateDesktop("B again", second);
+
+        var layout = svc.GetLayout();
+        Assert.Equal(second, returned);
+        Assert.Equal(first, layout.ActiveDesktopId);
+        Assert.NotNull(layout.Desktops.Single(d => d.Id == second).DetachedAt);
+        Assert.Equal(2, layout.Desktops.Count);
+    }
+
+    [Fact]
+    public void ReorderDesktop_IndexesTheAttachedListLikeTheGuiDoes()
+    {
+        // Full order: [a, detached, b, c]. The GUI shows [a, b, c] and drags within that list, so
+        // moving tab 0 to tab 2 must yield tabs [b, c, a] — and leave the detached one in place.
+        var svc = new LayoutService(_store);
+        var a = svc.GetLayout().Desktops[0].Id;
+        var detached = svc.CreateDesktop("Detached");
+        var b = svc.CreateDesktop("B");
+        var c = svc.CreateDesktop("C");
+        svc.DetachDesktop(detached);
+
+        svc.ReorderDesktop(0, 2);
+
+        var all = svc.GetLayout().Desktops;
+        Assert.Equal(new[] { b, detached, c, a }, all.Select(d => d.Id));
+        Assert.Equal(new[] { b, c, a }, all.Where(d => d.DetachedAt is null).Select(d => d.Id));
+    }
+
+    [Fact]
+    public void ReorderDesktop_OutOfRangeForTheAttachedList_IsANoOp()
+    {
+        var svc = new LayoutService(_store);
+        var a = svc.GetLayout().Desktops[0].Id;
+        var detached = svc.CreateDesktop("Detached");
+        var b = svc.CreateDesktop("B");
+        svc.DetachDesktop(detached);
+
+        // Index 2 exists in the full list (3 rows) but not among the 2 tabs.
+        svc.ReorderDesktop(0, 2);
+
+        Assert.Equal(new[] { a, detached, b }, svc.GetLayout().Desktops.Select(d => d.Id));
+    }
 }

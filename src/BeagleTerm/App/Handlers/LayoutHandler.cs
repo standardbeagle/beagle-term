@@ -19,17 +19,52 @@ internal sealed class LayoutHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
     private readonly LayoutService _layout;
+    private readonly bool _failRestore;
 
-    public LayoutHandler(MessageSender sender, LayoutService layout)
+    /// <summary>
+    /// Test seam: with <c>BEAGLE_E2E_FAIL_RESTORE=1</c> in the backend's environment,
+    /// <c>desktop:restore</c> answers <c>desktop:restore:error</c> exactly as a throwing
+    /// <see cref="LayoutService.GetLayout"/> would. The real failure is a <c>SQLITE_BUSY</c> from
+    /// two processes sharing one <c>sessions.db</c>, which an E2E run cannot provoke on demand;
+    /// without a seam the retry/error UI is only ever exercised by unit tests.
+    /// <para>Read once, at construction: an env var is process-wide and does not change under us.</para>
+    /// </summary>
+    internal const string FailRestoreEnvVar = "BEAGLE_E2E_FAIL_RESTORE";
+
+    /// <summary>
+    /// How many <c>desktop:restore</c> requests the seam fails before behaving normally. The value
+    /// is a COUNT, not a flag: the frontend retries a failed restore three times on its own, so a
+    /// seam that failed forever could only ever show the error panel, never prove that its Retry
+    /// recovers. <c>BEAGLE_E2E_FAIL_RESTORE=3</c> exhausts the automatic retries and lets the
+    /// user's Retry succeed; <c>=1</c> is absorbed by the automatic retries and shows nothing.
+    /// </summary>
+    private static readonly int FailRestoreCountFromEnvironment =
+        int.TryParse(Environment.GetEnvironmentVariable(FailRestoreEnvVar), out var n) && n > 0 ? n : 0;
+
+    private int _failuresRemaining;
+
+    /// <param name="failRestore">
+    /// Overrides the <see cref="FailRestoreEnvVar"/> seam. Injected rather than read from the
+    /// environment in tests, so a test cannot depend on mutating a value another test already
+    /// captured into a static.
+    /// </param>
+    public LayoutHandler(MessageSender sender, LayoutService layout, bool? failRestore = null)
     {
         _sender = sender;
         _layout = layout;
+        _failRestore = failRestore ?? FailRestoreCountFromEnvironment > 0;
+        // An injected `true` fails every request (the unit tests assert the error shape, not
+        // recovery); the environment seam fails its configured count and then recovers.
+        _failuresRemaining = failRestore is null ? FailRestoreCountFromEnvironment : (failRestore.Value ? int.MaxValue : 0);
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("desktop:restore", p => { HandleRestore(); return Task.CompletedTask; });
-        register("desktop:requestLayout", p => { HandleRequestLayout(); return Task.CompletedTask; });
+        register("desktop:restore", p => { HandleRestore(p); return Task.CompletedTask; });
+        // desktop:requestLayout is gone: nothing in the frontend sent it, and nothing consumes the
+        // desktop:layout broadcast it answered with — every layout mutation is optimistic-local
+        // plus a granular command, and a mutation that needs the backend's contents gets an
+        // explicit reply (desktop:reattached). See .claude/rules/message-naming.md, dead messages.
 
         register("desktop:create", p => { HandleCreate(p); return Task.CompletedTask; });
         // Closing a tab DETACHES. It used to delete the desktop, which left its sessions running
@@ -53,18 +88,45 @@ internal sealed class LayoutHandler : IMessageHandler
         // were already aliases of one handler, and which would have become six for widget panels.
         register("desktop:recordAttachment", p => { HandleRecordAttachment(p); return Task.CompletedTask; });
         register("desktop:forgetAttachment", p => { HandleForgetAttachment(p); return Task.CompletedTask; });
-
-        // Compatibility: bulk snapshot push from the legacy frontend persist path.
-        register("desktop:layout-changed", p => { HandleLayoutChanged(p); return Task.CompletedTask; });
     }
 
     // -- Reads ----------------------------------------------------------------
 
-    private void HandleRestore()
-        => _sender.Send("desktop:restored", LayoutWire.ToRestoredPayload(_layout.GetLayout()));
+    /// <summary>Allowlisted <c>desktop:restore:error</c> message. Never the exception's own text.</summary>
+    internal const string RestoreFailed = "Could not load the saved desktop layout";
 
-    private void HandleRequestLayout()
-        => _sender.Send("desktop:layout", LayoutWire.ToLayoutPayload(_layout.GetLayout()));
+    /// <summary>
+    /// Answers desktop:restore. The reply echoes the request's ids so the frontend can settle it
+    /// through <c>rpc.ts</c> — with a silence deadline and a retry — instead of arming a one-shot
+    /// subscriber that waits forever.
+    ///
+    /// <para>
+    /// Every failure is answered too. <c>GetLayout()</c> reads SQLite, and the documented default
+    /// is two processes sharing one <c>sessions.db</c>, so a <c>SQLITE_BUSY</c> throw is routine.
+    /// It used to escape into the dispatcher's catch-all, which replies with the ids of a payload
+    /// that carried none: the window stayed empty forever with no error and no retry affordance.
+    /// </para>
+    /// </summary>
+    private void HandleRestore(JsonElement p)
+    {
+        var ids = RequestIds.From(p);
+        Dictionary<string, object?> payload;
+        try
+        {
+            if (_failRestore && Interlocked.Decrement(ref _failuresRemaining) >= 0)
+                throw new InvalidOperationException($"{FailRestoreEnvVar} is set");
+            payload = LayoutWire.ToRestoredPayload(_layout.GetLayout());
+        }
+        catch (Exception ex)
+        {
+            // Allowlisted text only (AGENTS.md security requirement 3); the detail goes to the log.
+            DiagnosticLog.Log($"[LayoutHandler] desktop:restore failed: {ex}");
+            _sender.ReplyError("desktop:restore", ids, RestoreFailed);
+            return;
+        }
+
+        _sender.ReplyAs("desktop:restored", ids, payload);
+    }
 
     // -- Desktop commands -----------------------------------------------------
 
@@ -81,10 +143,37 @@ internal sealed class LayoutHandler : IMessageHandler
         if (id is not null) _layout.DetachDesktop(id);
     }
 
+    /// <summary>Allowlisted <c>desktop:reattach:error</c> messages — both echo nothing but the outcome.</summary>
+    internal const string ReattachUnknownDesktop = "Unknown desktop";
+    internal const string ReattachAlreadyAttached = "Desktop is already attached";
+    internal const string ReattachMissingId = "desktop:reattach requires an id";
+
     private void HandleReattach(JsonElement p)
     {
+        var ids = RequestIds.From(p);
         var id = Str(p, "id");
-        if (id is not null) _layout.ReattachDesktop(id);
+        if (id is null)
+        {
+            _sender.ReplyError("desktop:reattach", ids, ReattachMissingId);
+            return;
+        }
+
+        // Only a real detached → attached transition is answered with desktop:reattached. The
+        // frontend rebuilds the tab from that reply, so sending it for a desktop that was already
+        // a tab replaced the live tab with a restore of itself, and for an unknown id rendered a
+        // tab out of an empty desktops array.
+        if (!_layout.ReattachDesktop(id))
+        {
+            _sender.ReplyError("desktop:reattach", ids,
+                _layout.IsKnownDesktop(id) ? ReattachAlreadyAttached : ReattachUnknownDesktop);
+            return;
+        }
+
+        // The tab has to be rebuilt client-side — processes re-bootstrapped, attachments
+        // re-verified, transcript restored — and nothing renders the desktop:layout broadcast,
+        // so answer with this desktop in the restored shape, stamped with the request's ids.
+        // See LayoutWire.ToReattachedPayload.
+        _sender.ReplyAs("desktop:reattached", ids, LayoutWire.ToReattachedPayload(id, _layout.GetLayout()));
     }
 
     /// <summary>
@@ -176,48 +265,6 @@ internal sealed class LayoutHandler : IMessageHandler
     {
         var id = Str(p, "id");
         if (id is not null) _layout.ForgetAttachment(id);
-    }
-
-    // -- Compatibility bulk push ----------------------------------------------
-
-    private void HandleLayoutChanged(JsonElement p)
-    {
-        try
-        {
-            HandleLayoutChangedCore(p);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[Layout] layout-changed FAILED: {ex.Message}");
-        }
-    }
-
-    private void HandleLayoutChangedCore(JsonElement p)
-    {
-        if (!p.TryGetProperty("desktops", out var desktopsEl) || desktopsEl.ValueKind != JsonValueKind.Array)
-            return;
-
-        var inputs = new List<DesktopInput>();
-        string? activeId = null;
-        foreach (var dEl in desktopsEl.EnumerateArray())
-        {
-            var id = Str(dEl, "id");
-            if (id is null) continue;
-            var name = Str(dEl, "name") ?? "Desktop";
-            if (Bool(dEl, "isActive")) activeId = id;
-
-            var procs = new List<DesktopProcess>();
-            if (dEl.TryGetProperty("processes", out var procsEl) && procsEl.ValueKind == JsonValueKind.Array)
-                foreach (var procEl in procsEl.EnumerateArray())
-                {
-                    var pid = Str(procEl, "id");
-                    if (pid is not null) procs.Add(ParseProcess(procEl, id));
-                }
-
-            inputs.Add(new DesktopInput(id, name, procs));
-        }
-
-        _layout.ReplaceLayout(inputs, activeId);
     }
 
     // -- Parsing helpers ------------------------------------------------------

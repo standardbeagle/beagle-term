@@ -14,6 +14,22 @@ import type { SessionInfo } from "./session.js";
 /** Default timeout in milliseconds for a single RPC request. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
+/**
+ * Notification emitted when the socket closes or errors, after every pending request has been
+ * rejected.
+ *
+ * The client does NOT reconnect — deliberately, unlike the app's own frontend bridge, which
+ * re-dials every 2s and replays a bounded queue. A library that silently re-dials hides a
+ * connection lifetime its consumer may care about (the daemon it was talking to has been
+ * replaced, and every session id it holds is stale). So the lifetime is reported instead, and a
+ * consumer that wants reconnection implements the policy it wants on top of `connect()`.
+ *
+ * ```ts
+ * client.on(DISCONNECTED_EVENT, () => reconnectWithYourOwnPolicy());
+ * ```
+ */
+export const DISCONNECTED_EVENT = "client:disconnected";
+
 /** Environment variable name for the socket path. */
 const ENV_SOCKET_PATH = "BEAGLE_TERMINAL_SOCKET";
 
@@ -301,12 +317,16 @@ export class TerminalClient {
    * Register a handler for messages received from the iframe.
    *
    * @param handler - Callback invoked with the message data.
+   * @returns A function that removes exactly this handler (the registered listener is a
+   *   private unwrapping closure, so `off("iframe.message", handler)` cannot find it).
    */
-  onIframeMessage(handler: (data: unknown) => void): void {
-    this.on("iframe.message", (params: unknown) => {
+  onIframeMessage(handler: (data: unknown) => void): () => void {
+    const wrapper = (params: unknown): void => {
       const p = params as { data?: unknown } | undefined;
       handler(p?.data);
-    });
+    };
+    this.on("iframe.message", wrapper);
+    return () => this.off("iframe.message", wrapper);
   }
 
   /**
@@ -325,14 +345,17 @@ export class TerminalClient {
    *
    * @param topic - The event topic.
    * @param handler - Callback invoked when an event is delivered.
+   * @returns A function that removes this subscription's local handler and, once no other
+   *   subscription on this client still holds the topic, unsubscribes it on the server.
    */
-  async subscribe(topic: string, handler: (data: unknown) => void): Promise<void> {
+  async subscribe(topic: string, handler: (data: unknown) => void): Promise<() => Promise<void>> {
     const { subscribe } = await import("./events.js");
-    await subscribe(this, topic, handler);
+    return await subscribe(this, topic, handler);
   }
 
   /**
-   * Unsubscribe from events on a given topic.
+   * Unsubscribe from events on a given topic on the server. Local handlers registered by
+   * `subscribe()` stay registered — use the function `subscribe()` returned to remove both.
    *
    * @param topic - The event topic.
    */
@@ -439,6 +462,8 @@ export class TerminalClient {
       this.closed = true;
     }
     this.rejectAllPending("Connection closed by server");
+    // After the rejections, so a handler that reconnects cannot observe a half-settled client.
+    this.emitter.emit(DISCONNECTED_EVENT, { reason: "closed" });
   }
 
   /**
@@ -446,6 +471,7 @@ export class TerminalClient {
    */
   private onError(err: Error): void {
     this.rejectAllPending(`Socket error: ${err.message}`);
+    this.emitter.emit(DISCONNECTED_EVENT, { reason: "error", message: err.message });
   }
 
   /**

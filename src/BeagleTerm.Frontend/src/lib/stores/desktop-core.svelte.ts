@@ -6,6 +6,8 @@
  */
 import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { getConnectionKind } from '$lib/utils/source';
 import type { Desktop } from '$lib/types/desktop';
@@ -110,13 +112,70 @@ export function createDesktopCore(ctx: DesktopContext) {
     send('desktop:close', { id });
   }
 
-  /** Brings a detached desktop back as a tab. The layout broadcast supplies its contents. */
+  /**
+   * Brings a detached desktop back as a tab. The `desktop:reattached` reply supplies its contents
+   * and is rendered by `renderRestoredLayout(..., { only })`, which is also what removes it from
+   * the Detached list.
+   *
+   * The entry is NOT removed here. Until the reply arrives the desktop would otherwise be in
+   * neither list, and the OverlayManager reads "in neither list" as "shut down" — it closed the
+   * desktop's editor, viewer and backgrounded chats in the gap. So the entry is only marked
+   * pending, which is also the "reattaching…" affordance the sidebar shows.
+   */
   function reattachDesktop(id: string) {
-    if (!ctx.getDetachedDesktops().some((d) => d.id === id)) return;
+    const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
+    if (!entry || entry.reattaching) return;
     flushSync(() => {
-      ctx.setDetachedDesktops(ctx.getDetachedDesktops().filter((d) => d.id !== id));
+      setReattaching(id, true);
     });
-    send('desktop:reattach', { id });
+
+    void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id }, {
+      resultTypes: ['desktop:reattached'],
+      errorTypes: ['desktop:reattach:error']
+    }).then((outcome) => {
+      if (outcome.ok) {
+        // OUR reply, by correlation id — every window on the shared instance receives the
+        // `desktop:reattached` broadcast, and rendering it in each of them ran the reattach
+        // bootstrap once per window. Only the window that asked renders it.
+        ctx.renderReattachedDesktop(id, outcome.value.desktops ?? []);
+        return;
+      }
+      // A silence timeout is not a failure REPORT, so nothing is deleted — but it is still a
+      // failure the user is waiting on. It used to put the flag down and say nothing: the entry
+      // reverted from "reattaching…" after ten seconds with no toast and no log line, and
+      // clicking again just repeated it. The desktop may well still be detached, so the entry
+      // stays and the message says as much.
+      if (outcome.error.code !== 'backend') {
+        flushSync(() => setReattaching(id, false));
+        notificationStore.showToast(
+          'Could not confirm the reattach',
+          `${entry.name}: ${outcome.error.message}. The desktop may still be detached — try again.`,
+          'warning'
+        );
+        return;
+      }
+      flushSync(() => {
+        // The backend refused: the id is unknown, or the desktop is already a tab. If it is a
+        // tab here too the entry is stale and goes; otherwise it stays, so the user can retry
+        // or shut it down, and the failure is shown rather than swallowed.
+        if (ctx.getDesktops().some((d) => d.id === id)) {
+          ctx.setDetachedDesktops(ctx.getDetachedDesktops().filter((d) => d.id !== id));
+        } else {
+          setReattaching(id, false);
+        }
+      });
+      notificationStore.showToast(
+        'Could not reattach desktop',
+        `${entry.name}: ${outcome.error.message}`,
+        'error'
+      );
+    });
+  }
+
+  function setReattaching(id: string, reattaching: boolean) {
+    ctx.setDetachedDesktops(
+      ctx.getDetachedDesktops().map((d) => (d.id === id ? { ...d, reattaching } : d))
+    );
   }
 
   /**
@@ -191,7 +250,12 @@ export function createDesktopCore(ctx: DesktopContext) {
     const updated = [...desktops];
     const [moved] = updated.splice(fromIndex, 1);
     updated.splice(toIndex, 0, moved);
-    ctx.setDesktops(updated);
+    // Mirror what LayoutService.ReorderDesktop does to sortOrder: the tabs keep the set of slots
+    // they occupied and are written back into those slots in the new order (detached desktops
+    // keep theirs). Without this the tabs' recorded orders went stale after a drag, and a later
+    // reattach — placed by sortOrder among them — landed where the tab USED to be.
+    const slots = desktops.map((d) => d.sortOrder);
+    ctx.setDesktops(updated.map((d, i) => (d.sortOrder === slots[i] ? d : { ...d, sortOrder: slots[i] })));
     send('desktop:reorder', { fromIndex, toIndex });
   }
 

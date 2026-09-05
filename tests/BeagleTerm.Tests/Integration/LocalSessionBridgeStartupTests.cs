@@ -7,27 +7,53 @@ namespace BeagleTerm.Tests.Integration;
 /// <summary>
 /// Exercises the production local-bridge startup path that <see cref="InProcessSessionServer"/>
 /// bypasses: LocalSessionBridge.TryCreateAsync spawns the real BeagleTerm.SessionServer.dll
-/// subprocess, reads its port from stdout, connects via TCP, and verifies health.
+/// subprocess, connects over its owner-only socket, and verifies health.
 ///
-/// This test catches subprocess-spawn failures, port-read hangs, health-check errors,
+/// This test catches subprocess-spawn failures, socket-read hangs, health-check errors,
 /// and ExecutionPolicy/module-load issues that would be invisible to in-process tests.
 ///
+/// <para>
+/// <b>Every test here owns an instance and stops what it started.</b> The local bridge is
+/// reconnect-or-spawn against a PERSISTENT daemon that survives its creator by design, so
+/// "the test disposed its bridge" says nothing about whether a daemon is still running — and
+/// with no instance override it would be running in the developer's default namespace, on their
+/// real <c>sessions.db</c>. <see cref="LocalDaemonInstanceScope"/> gives each test its own
+/// namespace and runs the graceful stop in teardown; see its docs for the whole argument.
+/// </para>
+///
 /// Run with:
-///   dotnet test --filter "FullyQualifiedName~LocalSessionBridgeStartup"
+///   tman testf "FullyQualifiedName~LocalSessionBridgeStartup"
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("IntegrationServer")]
-public class LocalSessionBridgeStartupTests
+[Collection("LocalDaemon")]
+public class LocalSessionBridgeStartupTests : IAsyncLifetime
 {
     private readonly ITestOutputHelper _output;
+    private LocalDaemonInstanceScope _instance = null!;
 
     public LocalSessionBridgeStartupTests(ITestOutputHelper output)
     {
         _output = output;
     }
 
+    // xunit builds a new class instance per test, so this is per-test isolation, not per-class:
+    // no test can adopt the daemon another one spawned.
+    public Task InitializeAsync()
+    {
+        _instance = LocalDaemonInstanceScope.Enter(_output);
+        return Task.CompletedTask;
+    }
+
+    // Runs whether the test passed, failed, or threw — which is the whole requirement: a daemon
+    // left behind by a FAILING test is the one that goes unnoticed.
+    public Task DisposeAsync()
+    {
+        _instance.Dispose();
+        return Task.CompletedTask;
+    }
+
     /// <summary>
-    /// TryCreateAsync spawns the real subprocess, connects via TCP, and passes health check.
+    /// TryCreateAsync spawns the real subprocess, connects, and passes health check.
     /// This is the production path; failures here mean real sessions would be stuck on "Connecting...".
     /// </summary>
     [Fact]
@@ -70,8 +96,8 @@ public class LocalSessionBridgeStartupTests
             bridge = await LocalSessionBridge.TryCreateAsync(cts.Token);
             Assert.NotNull(bridge);
 
-            var response = await bridge!.SendRequestAsync("health", null,
-                new CancellationTokenSource(TimeSpan.FromSeconds(5)).Token);
+            using var rpcCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var response = await bridge!.SendRequestAsync("health", null, rpcCts.Token);
 
             Assert.Null(response.Error);
             Assert.True(response.Result.HasValue, "health response should have a result");
@@ -88,34 +114,48 @@ public class LocalSessionBridgeStartupTests
     }
 
     /// <summary>
-    /// Dispose shuts down the subprocess cleanly — a second TryCreateAsync succeeds
-    /// (no port already-in-use or zombie process blocking the next instance).
+    /// Dispose detaches without breaking the next client: a second TryCreateAsync succeeds
+    /// (no zombie, no socket left in a state that blocks the next instance).
     /// </summary>
+    /// <remarks>
+    /// Restructured only in its teardown: the second bridge used to be disposed on the happy path
+    /// alone, so a failing assertion above it leaked a live client handle in addition to the
+    /// daemon. Both bridges now release in <c>finally</c>, and the daemon itself is stopped by the
+    /// instance scope — this test does not, and must not, rely on Dispose killing the server, which
+    /// it deliberately does not do.
+    /// </remarks>
     [Fact]
-    public async Task Dispose_KillsSubprocess_NextInstanceSucceeds()
+    public async Task Dispose_DetachesCleanly_NextInstanceSucceeds()
     {
         FindServerBinaryOrSkip();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-        // First instance
-        var first = await LocalSessionBridge.TryCreateAsync(cts.Token);
-        Assert.NotNull(first);
-        _output.WriteLine("First bridge created");
+        LocalSessionBridge? first = null;
+        LocalSessionBridge? second = null;
+        try
+        {
+            first = await LocalSessionBridge.TryCreateAsync(cts.Token);
+            Assert.NotNull(first);
+            _output.WriteLine("First bridge created");
 
-        first!.Dispose();
-        _output.WriteLine("First bridge disposed");
+            first!.Dispose();
+            first = null;
+            _output.WriteLine("First bridge disposed");
 
-        // Brief settle to let the OS reclaim the port
-        await Task.Delay(200, cts.Token);
+            // Brief settle to let the OS reclaim the endpoint.
+            await Task.Delay(200, cts.Token);
 
-        // Second instance — should not fail due to zombie or port conflict
-        using var cts2 = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var second = await LocalSessionBridge.TryCreateAsync(cts2.Token);
-        Assert.NotNull(second);
-        _output.WriteLine("Second bridge created after dispose");
-
-        second!.Dispose();
+            using var cts2 = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            second = await LocalSessionBridge.TryCreateAsync(cts2.Token);
+            Assert.NotNull(second);
+            _output.WriteLine("Second bridge created after dispose");
+        }
+        finally
+        {
+            first?.Dispose();
+            second?.Dispose();
+        }
     }
 
     private string FindServerBinaryOrSkip()

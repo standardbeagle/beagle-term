@@ -61,7 +61,7 @@ internal sealed class JobMessageHandler : IMessageHandler
 
         if (jobId == null)
         {
-            _sender.SendError("Job not found");
+            _sender.ReplyError("getJobOutput", RequestIds.From(payload), "Job not found");
             return;
         }
 
@@ -84,7 +84,7 @@ internal sealed class JobMessageHandler : IMessageHandler
         }
         else
         {
-            _sender.SendError($"Failed to get output for job: {jobId}");
+            _sender.ReplyError("getJobOutput", RequestIds.From(payload), $"Failed to get output for job: {jobId}");
         }
     }
 
@@ -109,7 +109,7 @@ internal sealed class JobMessageHandler : IMessageHandler
 
         if (jobId == null)
         {
-            _sender.SendError("Job not found");
+            _sender.ReplyError("stopJob", RequestIds.From(payload), "Job not found");
             return;
         }
 
@@ -139,7 +139,7 @@ internal sealed class JobMessageHandler : IMessageHandler
 
         if (jobId == null)
         {
-            _sender.SendError("Job not found");
+            _sender.ReplyError("removeJob", RequestIds.From(payload), "Job not found");
             return;
         }
 

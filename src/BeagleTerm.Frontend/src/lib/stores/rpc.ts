@@ -30,7 +30,7 @@
  * `requestId` is accepted as an inbound alias while the older call sites migrate; both are sent.
  */
 
-import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { send, on, onConnectionChange, discardQueued } from '$lib/stores/messages';
 
 /** Silence budget before a request is declared dead. Restarted by every progress tick. */
 export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
@@ -228,6 +228,10 @@ export function tryRequest<TResult = unknown>(
       pending.delete(correlationId);
       for (const unsubscribe of unsubscribes.splice(0)) unsubscribe();
       options.signal?.removeEventListener('abort', onAbort);
+      // A request that failed without a reply may still be sitting in the bus's reconnect-gap
+      // queue, waiting to be replayed to a backend whose answer nobody will read. Pull it out:
+      // the caller has been told it failed, and a request must not run after that.
+      if (!outcome.ok) discardQueued(correlationId);
       resolve(outcome as RpcOutcome<TResult>);
     }
 

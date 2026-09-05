@@ -214,6 +214,46 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void QueriesOnOneDatabaseConnectionStayOrdered()
+    {
+        // A SqliteConnection is not thread-safe. Two db.query calls on the same connectionId
+        // used to run concurrently (db.* was unordered), and a timeout on one of them
+        // sqlite3_interrupt-ed the other mid-statement.
+        var a = DispatchOrdering.KeyFor(Request("db.query", """{"connectionId":"c1","sql":"select 1"}"""), true);
+        var b = DispatchOrdering.KeyFor(Request("db.query", """{"connectionId":"c1","sql":"select 2"}"""), true);
+        var other = DispatchOrdering.KeyFor(Request("db.query", """{"connectionId":"c2","sql":"select 1"}"""), true);
+
+        Assert.NotNull(a);
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, other);
+    }
+
+    [Fact]
+    public void ADatabaseRequestWithoutAConnectionIdIsStillOrdered()
+    {
+        // db.connect names no connection yet; it falls onto the client's default db chain
+        // instead of being unordered — the same "absent id is not no stream" rule as ps.*.
+        var connect = DispatchOrdering.KeyFor(Request("db.connect", """{"path":"/x.db"}"""), true);
+        var another = DispatchOrdering.KeyFor(Request("db.connect", """{"path":"/y.db"}"""), true);
+        var named = DispatchOrdering.KeyFor(Request("db.query", """{"connectionId":"c1"}"""), true);
+
+        Assert.NotNull(connect);
+        Assert.Equal(connect, another);
+        Assert.NotEqual(connect, named);
+    }
+
+    [Fact]
+    public void ADatabaseConnectionDoesNotShareAChainWithASessionOfTheSameId()
+    {
+        // Different id-spaces: a db connection id colliding with a session id must not
+        // serialize a query against a PowerShell exec.
+        var db = DispatchOrdering.KeyFor(Request("db.query", """{"connectionId":"x"}"""), true);
+        var sm = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"x"}"""), true);
+
+        Assert.NotEqual(db, sm);
+    }
+
+    [Fact]
     public void EverythingIsOrderedUntilTheClientIsAuthenticated()
     {
         // Auth is a state every later request reads; racing it would let a method be refused by

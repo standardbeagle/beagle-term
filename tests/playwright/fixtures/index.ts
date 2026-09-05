@@ -246,6 +246,88 @@ export async function closeAllSessions(): Promise<void> {
 }
 
 /**
+ * Whether the GUI backend answers `/health` right now.
+ *
+ * node:http rather than global fetch: the tsconfig pulls in `@types/node` alone, so `fetch`
+ * is not typed here even where the runtime has it.
+ */
+export async function backendHealthy(timeoutMs = 3_000): Promise<boolean> {
+  const http = await import("node:http");
+  const port = process.env.BACKEND_PORT || "5280";
+  return new Promise<boolean>((resolveHealth) => {
+    const req = http.get(
+      { host: "127.0.0.1", port: Number(port), path: "/health", timeout: timeoutMs },
+      (res) => {
+        res.resume();
+        resolveHealth(res.statusCode === 200);
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolveHealth(false);
+    });
+    req.on("error", () => resolveHealth(false));
+  });
+}
+
+/**
+ * The E2E instance's local session daemons, read from their discovery files.
+ *
+ * The runtime dir is `%TEMP%eagle-term-<uid>-<instance>`; the E2E backend runs as instance
+ * `e2e`, so its dirs end in `-e2e`. The file is three lines: socket path, pid, start ticks
+ * (see LocalServerDiscovery.Endpoint).
+ */
+export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
+  const fs = require("node:fs") as typeof import("node:fs");
+  const path = require("node:path") as typeof import("node:path");
+  const tmp = process.env.TEMP ?? process.env.TMP ?? "/tmp";
+  const out: { infoPath: string; pid: number }[] = [];
+  for (const dir of fs.readdirSync(tmp)) {
+    if (!dir.startsWith("beagle-term-") || !dir.endsWith("-e2e")) continue;
+    const infoPath = path.join(tmp, dir, "local-server.info");
+    try {
+      const lines = fs.readFileSync(infoPath, "utf8").split(/\r?\n/);
+      const pid = Number(lines[1]);
+      if (Number.isInteger(pid) && pid > 0) out.push({ infoPath, pid });
+    } catch {
+      /* no daemon recorded in this dir */
+    }
+  }
+  return out;
+}
+
+/**
+ * Kills the E2E instance's local session daemon(s) and waits for the GUI backend to bring a NEW
+ * one up (LocalSessionBridgeManager's bounded reconnect re-spawns it, and the discovery file's
+ * pid changes). Returns the old pids, or an empty list when none was recorded.
+ *
+ * This is the restart the restore path exists to survive: the GUI keeps its rows, the daemon
+ * that owned the sessions is gone, and `daemonInstanceId` is what lets restore say so instead
+ * of silently forgetting. It is NOT done through tman: tman reaps orphans on every invocation
+ * and a Playwright run started by `tman e2e1` is one of the things it reaps. It is still
+ * destructive to every sibling spec's sessions, so callers gate it behind an opt-in env var.
+ */
+export async function restartSessionDaemon(timeoutMs = 90_000): Promise<number[]> {
+  const before = e2eSessionDaemons();
+  for (const d of before) {
+    try {
+      process.kill(d.pid);
+    } catch {
+      /* already gone */
+    }
+  }
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const oldPids = new Set(before.map((d) => d.pid));
+  const upBy = Date.now() + timeoutMs;
+  while (Date.now() < upBy) {
+    const now = e2eSessionDaemons();
+    if (now.length > 0 && now.every((d) => !oldPids.has(d.pid))) break;
+    await sleep(1_000);
+  }
+  return before.map((d) => d.pid);
+}
+
+/**
  * Navigate to the app, auto-start a local session, and wait for it to be ready.
  * Uses ?auto-session to skip the connection picker.
  *
@@ -498,6 +580,37 @@ export async function checkWslSessionServer(): Promise<boolean> {
  * Cancels running commands, closes overlays/panels/sidebar, closes extra tabs, clears
  * execution output. Call this in beforeEach when sharing a page across tests.
  */
+/**
+ * Shuts down every desktop in the sidebar's Detached list. Bounded: at most 50 clicks, each with a
+ * short timeout, so a sidebar that cannot be driven degrades to "nothing cleaned" rather than to a
+ * reset that blows its own hook budget.
+ */
+async function shutdownDetachedDesktops(page: Page): Promise<void> {
+  const items = page.locator("nav.sidebar .detached-list .detached-item");
+  const header = page.locator("nav.sidebar .detached-header");
+  if (!(await header.isVisible({ timeout: 500 }).catch(() => false))) return;
+  if ((await header.getAttribute("aria-expanded")) === "false") {
+    await header.click({ timeout: 2_000 }).catch(() => {});
+  }
+  for (let i = 0; i < 50; i++) {
+    const count = await items.count();
+    if (count === 0) return;
+    page.once("dialog", (dialog) => dialog.accept().catch(() => {}));
+    const clicked = await items
+      .first()
+      .locator(".detached-action.shutdown")
+      .click({ timeout: 3_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!clicked) return;
+    const shrank = await expect(items)
+      .toHaveCount(count - 1, { timeout: 5_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!shrank) return;
+  }
+}
+
 export async function resetAppState(page: Page): Promise<void> {
   // ── Step 1: Close extra tabs and switch to Desktop 1 FIRST ──────────────────
   // Do this before any other UI cleanup so we always operate on the correct
@@ -530,6 +643,15 @@ export async function resetAppState(page: Page): Promise<void> {
   }
   // Always click the first tab to ensure it's the active desktop.
   await page.locator(".tab-bar .tab").first().click();
+
+  // ── Step 1b: shut down desktops earlier tests DETACHED ──────────────────────
+  // Closing a tab above is a detach, not a shutdown: the desktop keeps its processes and moves
+  // to the sidebar's Detached list, and that list is persisted in the E2E instance's own
+  // sessions.db. Left alone it grows by one per run of every spec that closes a tab, so a test
+  // that asserts on the Detached list sees ten strangers with the same name. Shutdown is the
+  // deliberate act (it asks via confirm(), which is accepted here) — the fixture is the one
+  // place that legitimately ends work another test left running.
+  await shutdownDetachedDesktops(page);
 
   // The surviving desktop may be one that was never connected — a test can create a desktop
   // and reorder it to position 0 (see "context menu move to top"), leaving a card that still

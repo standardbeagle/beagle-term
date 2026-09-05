@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+const { handlers, mockSend, mockDiscardQueued, connectionListeners } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
+  mockDiscardQueued: vi.fn(),
   connectionListeners: new Set<(change: unknown) => void>()
 }));
 
@@ -15,6 +16,7 @@ vi.mock('$lib/stores/messages', () => ({
       handlers.get(type)?.delete(handler);
     };
   }),
+  discardQueued: (...args: unknown[]) => mockDiscardQueued(...args),
   onConnectionChange: vi.fn((handler: (change: unknown) => void) => {
     connectionListeners.add(handler);
     return () => connectionListeners.delete(handler);
@@ -48,6 +50,7 @@ function lastCorrelationId(method: string): string {
 beforeEach(() => {
   vi.useFakeTimers();
   mockSend.mockClear();
+  mockDiscardQueued.mockClear();
 });
 
 afterEach(() => {
@@ -215,6 +218,36 @@ describe('transport loss', () => {
       expect((outcome as { error: RpcError }).error.code).toBe('disconnected');
     }
     expect(inFlightCount()).toBe(0);
+  });
+
+  /**
+   * The bus queues sends during the reconnect gap and replays them on reconnect. A request this
+   * layer has already failed must be pulled out of that queue: replaying it runs a request whose
+   * caller was told it failed, and its reply then matches nothing.
+   */
+  it('withdraws a failed request from the reconnect-gap queue', async () => {
+    const a = tryRequest('demo:a', {});
+    const id = lastCorrelationId('demo:a');
+
+    drop();
+    await a;
+
+    expect(mockDiscardQueued).toHaveBeenCalledWith(id);
+  });
+
+  it('withdraws a timed-out request from the queue too, but not a successful one', async () => {
+    const slow = tryRequest('demo:slow', {});
+    const slowId = lastCorrelationId('demo:slow');
+    const fast = tryRequest('demo:fast', {});
+    const fastId = lastCorrelationId('demo:fast');
+
+    emit('demo:fast:result', { correlationId: fastId, ok: 1 });
+    await fast;
+    vi.advanceTimersByTime(DEFAULT_RPC_TIMEOUT_MS + 1);
+    await slow;
+
+    expect(mockDiscardQueued).toHaveBeenCalledWith(slowId);
+    expect(mockDiscardQueued).not.toHaveBeenCalledWith(fastId);
   });
 });
 

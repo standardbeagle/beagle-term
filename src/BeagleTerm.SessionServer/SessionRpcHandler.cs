@@ -71,6 +71,44 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// Disposes and removes sessions whose PTY exited before <paramref name="cutoff"/>. The
+    /// <c>session.*</c> counterpart of <see cref="SessionManagerInstance.ReapExitedProcesses(DateTime)"/>,
+    /// with the same grace: an exited session is kept for the TTL so a GUI that was disconnected
+    /// at exit time still learns the exit code (via <c>session.list</c> / <c>session.attach</c>)
+    /// when it reattaches. Running sessions are never touched.
+    /// </summary>
+    internal int ReapExitedSessions(DateTime cutoff) =>
+        ReapExitedSessions(_sessions, cutoff, s => s.Exited -= OnSessionExited);
+
+    /// <summary>
+    /// The reaping policy, over the session map directly so it is unit-testable without a server.
+    /// <paramref name="onRemoved"/> runs after a session has been won from the map and before it
+    /// is disposed (the caller unhooks its exit handler there).
+    /// </summary>
+    internal static int ReapExitedSessions(
+        ConcurrentDictionary<string, ManagedSession> sessions, DateTime cutoff,
+        Action<ManagedSession>? onRemoved = null)
+    {
+        var reaped = 0;
+        foreach (var (id, session) in sessions)
+        {
+            if (session.IsRunning) continue;
+            // ExitedAt is stamped only once the exit is finalised (code known, Exited fired); a
+            // session mid-drain has IsRunning=false and no ExitedAt yet, and is left alone.
+            if (session.ExitedAt is not { } exitedAt || exitedAt >= cutoff) continue;
+
+            // Remove first: only the winner of the race disposes, so a concurrent sweep or
+            // session.close can't double-dispose the PTY connection.
+            if (!sessions.TryRemove(id, out var dead)) continue;
+
+            onRemoved?.Invoke(dead);
+            try { dead.Dispose(); } catch { /* best effort — the fd is going away regardless */ }
+            reaped++;
+        }
+        return reaped;
+    }
+
+    /// <summary>
     /// Saves all session metadata to the provided list for crash recovery.
     /// </summary>
     internal List<SessionInfo> GetSessionInfos()
@@ -201,23 +239,57 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!request.IsNotification)
-        {
-            await client.WriteResponseAsync(request.Id, new
-            {
-                sessionId,
-                name,
-                pid = ptyConnection.Pid,
-                command,
-                cwd
-            }, cancellationToken);
-            ServerLog.Log($"Response sent for session.create {sessionId}");
-        }
-
-        // Start reading AFTER the response is sent to avoid concurrent writes
-        // to the client StreamWriter (response vs output notifications).
+        // Start reading UNCONDITIONALLY, and before the reply can fail. This is the only place
+        // the read loop is ever started, and a PTY with no reader is a silent leak: nothing
+        // drains its output, ReadOutputAsync never observes the exit, so ExitedAt is never
+        // stamped and ReapExitedSessions (which requires it) never reclaims the fd or the child.
+        // The client's own drop is exactly the window that used to skip this — WriteLineAsync
+        // rethrows OperationCanceledException when the CALLER's token is cancelled, so the
+        // StartReading() below the reply was never reached. Ordering against the reply is not a
+        // concern: WebSocket/StreamWriter sends are serialised per client, and the ring holds
+        // output for a client that has not been told its sessionId yet. Mirrors
+        // ProcessRpcHandler.HandleProcessSpawn, which documented this first.
         session.StartReading();
         ServerLog.Log($"Reading started for session {sessionId}");
+
+        var replyLanded = true;
+        if (!request.IsNotification)
+        {
+            try
+            {
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    sessionId,
+                    name,
+                    pid = ptyConnection.Pid,
+                    command,
+                    cwd
+                }, cancellationToken);
+                // WriteLineAsync swallows transport errors and marks the client faulted instead
+                // of throwing, so a "successful" write can still have gone nowhere.
+                replyLanded = !client.IsFaulted;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                replyLanded = false;
+                RpcErrorScrub.LogFault("session.create reply", ex);
+            }
+            catch (OperationCanceledException)
+            {
+                replyLanded = false;
+            }
+            ServerLog.Log($"Response sent for session.create {sessionId} (landed={replyLanded})");
+        }
+
+        if (!replyLanded)
+        {
+            // The client never learned this sessionId, so it must not hold the session: bound to
+            // a dead client the session is one a later attach has to fight, and it reads as
+            // attached-and-receiving when nobody is. Detached, it is exactly the reattachable
+            // state session.list and session.attach already understand.
+            session.DetachIf(client.Id);
+            ServerLog.Log($"session.create: reply to {client.Id} failed; {sessionId} left unattached");
+        }
     }
 
     private async Task HandleSessionAttach(ServerClient client, JsonRpcRequest request,
@@ -240,7 +312,23 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        session.Attach(client);
+        // `takeover` names the holder the caller expects to displace — the owner reconnecting
+        // after a bridge loss names its own dead bridge's client id, which sshd has not yet
+        // faulted. Absent (or the legacy `true`, which is ignored): a live foreign holder refuses.
+        var takeover = AttachTakeover.Parse(request);
+
+        if (!session.Attach(client, takeover: takeover))
+        {
+            // Same refusal the process.* path gives: a live client holds it, and taking it over
+            // would let one GUI silently steal another's terminal. The holder's id rides in
+            // `data` so the caller can make an informed takeover next time; the message stays
+            // fixed text.
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    AttachTakeover.RefusedMessage,
+                    new { holderClientId = session.AttachedClientId }, cancellationToken);
+            return;
+        }
 
         if (!request.IsNotification)
         {
@@ -279,6 +367,16 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Id-checked: detach releases the HOLDER's stream, so an unowned caller doing it would
+        // silently cut another window's terminal off from its output while leaving it looking
+        // attached. DetachIf is the same guard the disconnect path uses; the refusal here makes
+        // the attempt visible rather than a no-op.
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, session.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
         session.Detach();
 
         if (!request.IsNotification)
@@ -300,6 +398,16 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     "Missing required 'sessionId' parameter", cancellationToken);
+            return;
+        }
+
+        // Owner-checked BEFORE the remove: closing kills the PTY, and on the shared default
+        // instance one window could otherwise end another's terminal by id. A detached session
+        // has no holder and stays closable by anyone (the reattach contract). See OwnershipGuard.
+        if (_sessions.TryGetValue(sessionId, out var held)
+            && await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, held.AttachedClientId, cancellationToken))
+        {
             return;
         }
 
@@ -359,7 +467,9 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             });
         }
 
-        await client.WriteResponseAsync(request.Id, new { sessions }, cancellationToken);
+        // See ProcessRpcHandler.HandleProcessList for why the instance id rides on the LIST.
+        await client.WriteResponseAsync(request.Id,
+            new { sessions, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
     }
 
     private async Task HandleSessionRename(ServerClient client, JsonRpcRequest request,
@@ -432,9 +542,12 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
+            // Opaque public error; the raw text (PTY/ioctl detail) stays in the server log.
             if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    ex.Message, cancellationToken);
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "session.resize", ex,
+                    cancellationToken);
+            else
+                RpcErrorScrub.LogFault("session.resize", ex);
             return;
         }
 
@@ -484,9 +597,12 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
+            // Opaque public error; the raw text (stream/IO detail) stays in the server log.
             if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    ex.Message, cancellationToken);
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "session.input", ex,
+                    cancellationToken);
+            else
+                RpcErrorScrub.LogFault("session.input", ex);
             return;
         }
 

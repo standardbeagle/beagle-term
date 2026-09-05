@@ -45,9 +45,3 @@ export function onTerminalRegistered(fn: (term: Terminal) => void): () => void {
     listeners.delete(fn);
   };
 }
-
-/** Test seam: forget every registration. */
-export function resetLiveTerminals(): void {
-  terminals.clear();
-  listeners.clear();
-}

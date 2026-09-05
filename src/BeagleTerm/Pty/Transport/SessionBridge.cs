@@ -39,6 +39,8 @@ internal sealed class SessionBridge : ISessionBridge
     // drained. A request enqueued after that drain would otherwise never be completed — nothing
     // reads responses anymore — so SendRequestAsync fails fast instead of hanging forever.
     private int _pendingClosed;
+    // 1 once ReadLoopAsync has entered its finally. Dispose reads it to avoid waiting on itself.
+    private int _readLoopEnding;
     private int _outputNotificationCount;
 
     /// <summary>Fired when a notification arrives from the remote server.</summary>
@@ -55,6 +57,26 @@ internal sealed class SessionBridge : ISessionBridge
     /// from a <em>dead</em> one (silent), so a slow command never looks like a disconnect.
     /// </summary>
     public DateTime LastActivityUtc { get; private set; } = DateTime.UtcNow;
+
+    /// <inheritdoc />
+    public string? ClientId { get; private set; }
+
+    /// <summary>
+    /// Records our daemon-side client id from a <c>health</c> reply. Every bridge is health-probed
+    /// on verify, so the id is known before any session is attached through it.
+    /// </summary>
+    private JsonRpcResponse Observe(string method, JsonRpcResponse response)
+    {
+        if (method == "health"
+            && response.Result is { } result
+            && result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("clientId", out var idEl)
+            && idEl.ValueKind == JsonValueKind.String)
+        {
+            ClientId = idEl.GetString();
+        }
+        return response;
+    }
 
     public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay)
     {
@@ -147,7 +169,7 @@ internal sealed class SessionBridge : ISessionBridge
             {
                 PerfTrace.RecordSince("rpc.write", startTicks, method);
                 var waitStart = PerfTrace.Now();
-                try { return await tcs.Task; }
+                try { return Observe(method, await tcs.Task); }
                 finally
                 {
                     PerfTrace.RecordSince("rpc.wait", waitStart, method);
@@ -155,7 +177,7 @@ internal sealed class SessionBridge : ISessionBridge
                 }
             }
 
-            return await tcs.Task;
+            return Observe(method, await tcs.Task);
         }
         catch
         {
@@ -304,6 +326,11 @@ internal sealed class SessionBridge : ISessionBridge
         {
             DiagnosticLog.Log($"Bridge [{_hostDisplay}] read loop ended, outputNotifications={_outputNotificationCount}");
 
+            // The loop is unwinding: Dispose, reachable synchronously from the Disconnected
+            // handler below (connection → manager → connection.Dispose → TeardownBridge), must
+            // not wait on the task that is running it — that wait can only expire.
+            Volatile.Write(ref _readLoopEnding, 1);
+
             // Close the request path BEFORE draining so a request racing in during the drain sees
             // the flag and fails itself rather than lingering forever.
             Volatile.Write(ref _pendingClosed, 1);
@@ -377,8 +404,14 @@ internal sealed class SessionBridge : ISessionBridge
         _readCts?.Cancel();
         CancelAllPending();
 
-        try { _readTask?.Wait(TimeSpan.FromSeconds(2)); }
-        catch { }
+        // Skip the wait when Dispose runs from inside the read loop's own finally (see
+        // ReadLoopAsync): nothing remains for that task to do, and waiting on it from within
+        // it burned the full 2s on every EOF-driven disconnect.
+        if (Volatile.Read(ref _readLoopEnding) == 0)
+        {
+            try { _readTask?.Wait(TimeSpan.FromSeconds(2)); }
+            catch { }
+        }
 
         _readCts?.Dispose();
         _writeLock.Dispose();

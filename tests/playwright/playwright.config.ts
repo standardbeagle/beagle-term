@@ -35,6 +35,12 @@ const claudeMockEnvironment = {
     path.resolve(__dirname, 'fixtures', 'mock-copilot.js'),
 };
 const isolatedRuntimeEnvironment = {
+  // A named instance isolates BOTH halves (AGENTS.md § Instance isolation): its own socket
+  // namespace AND its own sessions.db. Setting only UID isolated the sockets and left a CI run
+  // writing desktops and migrations into the runner's real database — the half-measure
+  // scripts/start-backend.ps1 -IsolatedRuntime exists to prevent; this is the same value it
+  // sets, so a CI-started and a hand-started backend-e2e drive one database, not two.
+  BEAGLETERM_INSTANCE: 'e2e',
   // SocketPathBuilder uses UID as its per-user fallback namespace. A run-specific
   // value prevents the test app from reconnecting to a developer's persistent
   // local SessionServer while still exercising the real daemon discovery path.

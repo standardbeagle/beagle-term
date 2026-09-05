@@ -78,7 +78,8 @@ internal sealed class ViewFileServer
         }
         catch (Exception ex)
         {
-            await WriteErrorResponseAsync(context, 500, ex.Message);
+            DiagnosticLog.Log($"[ViewFileServer] HandleSessionFileRequestAsync failed: {ex}");
+            await WriteErrorResponseAsync(context, 500, ErrorSanitizer.ForClient(ex));
         }
 
         return true;

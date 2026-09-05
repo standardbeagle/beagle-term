@@ -66,18 +66,21 @@ Three-tier execution pipeline:
 ## Execution Flow
 
 ```
-Frontend: send("execute", { command, sessionId })
-  -> MessageRouter -> TerminalExecutionHandler.HandleExecuteEnqueue()
-  -> EnqueueSessionWork() -> SessionContextManager.GetContext(sessionId)
-  -> RemoteSessionContext.ExecuteAsync(command)
-  -> bridge.SendRequestAsync("ps.execute", { sessionId, command })
-  -> SessionServer.DispatchAsync() -> PsRpcHandler.HandlePsExecute()
+Frontend: send("sm:exec", { command, sessionManagerId, executionId, cwd?, bashMode?, correlationId })
+  (execution-actions.svelte.ts; the legacy `execute` route is gone — see docs/api/messages.md)
+  -> MessageRouter -> SmHandler.HandleSmExecAsync()
+     `clear`/`cls` short-circuit to terminal:clear + sm:exec:complete (a VIEW action, never run)
+  -> GetBridgeForSessionAsync(sessionManagerId) -> ISessionBridge
+  -> bridge.SendRequestAsync("sm.exec", { sessionId, command, cwd, bashMode })
+  -> SessionServer.DispatchAsync() -> SmRpcHandler (sm.exec)
+     reply { sessionId, executionId } -> GUI adds clientExecutionId -> sm:exec:started
   -> SessionManagerInstance.ExecuteAsync(command, callbacks)
   -> PowerShellHost.ExecuteAsync()
     -> BeginInvoke (async) with streaming DataAdded handlers
     -> Output: OutputBlock (text) or ObjectData (via converters)
     -> 16ms batched output notifications back through bridge
-  -> ps.complete notification with updated CWD
+       sm.output -> sm:output, sm.object -> sm:object, sm.error -> sm:exec:error
+  -> sm.complete notification (-> sm:complete) with updated CWD
 ```
 
 ## ps-bash Integration

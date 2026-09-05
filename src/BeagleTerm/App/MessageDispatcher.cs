@@ -42,10 +42,16 @@ internal sealed class MessageDispatcher : IDisposable
     internal JsonSerializerOptions JsonOptions => _jsonOptions;
 
     /// <summary>
-    /// Register a handler for a specific message type.
+    /// Register a handler for a specific message type. A second registration for the same type
+    /// is a wiring bug — the first handler would be silently replaced and its feature would stop
+    /// answering — so it throws rather than letting the last-registered handler win.
     /// </summary>
     public void RegisterHandler(string messageType, Func<JsonElement, Task> handler)
-        => _handlers[messageType] = handler;
+    {
+        if (!_handlers.TryAdd(messageType, handler))
+            throw new InvalidOperationException(
+                $"A handler for message type '{messageType}' is already registered.");
+    }
 
     /// <summary>
     /// Set a fallback handler called when no registered handler matches.
@@ -80,11 +86,17 @@ internal sealed class MessageDispatcher : IDisposable
 
             if (!root.TryGetProperty("type", out var typeElement))
             {
-                SendError("Missing 'type' in message", "invalid_message", requestId);
+                SendError("Missing 'type' in message", "invalid_message", default, requestId);
                 return;
             }
 
-            var type = typeElement.GetString();
+            // A non-string `type` ({"type":1}) used to throw InvalidOperationException out of
+            // GetString(), past the JsonException catch below, onto the transport read thread.
+            if (typeElement.ValueKind != JsonValueKind.String || typeElement.GetString() is not { Length: > 0 } type)
+            {
+                SendError("Invalid 'type' in message", "invalid_message", default, requestId);
+                return;
+            }
             // Clone the payload: `doc` (and its pooled buffer) is disposed when this method
             // returns, but HandleMessageAsync runs fire-and-forget afterwards — using the
             // original element would be a use-after-free of the JsonDocument buffer.
@@ -99,14 +111,17 @@ internal sealed class MessageDispatcher : IDisposable
             // workspace:connect that awaits the bridge) doesn't block unrelated input.
             // Per-stream ordering (PTY input/resize) is enforced downstream by the
             // session's execution queue, not here.
-            // Payload-level correlation is what the frontend actually stamps (the envelope-level
-            // requestId above is only ever set by internal callers). Read it here so dispatch can
-            // heartbeat the request without every handler having to opt in.
-            _ = HandleMessageAsync(type!, payload, requestId, RequestCorrelation.From(payload));
+            // Payload-level ids are what the frontend actually stamps (the envelope-level
+            // requestId above is only ever set by internal callers). Read them here so dispatch can
+            // heartbeat the request and stamp any error it emits without every handler opting in.
+            _ = HandleMessageAsync(type, payload, requestId, RequestIds.From(payload));
         }
         catch (JsonException ex)
         {
-            SendError($"Invalid JSON: {ex.Message}", "invalid_json", requestId);
+            // The parser's message quotes the offending input, which is the client's own — but
+            // the detail belongs in the log, and the reply is the same shape as every other error.
+            DiagnosticLog.Log($"[MessageDispatcher] Invalid JSON in inbound message: {ex}");
+            SendError("Invalid JSON in message", "invalid_json", default, requestId);
         }
         finally
         {
@@ -115,11 +130,11 @@ internal sealed class MessageDispatcher : IDisposable
     }
 
     private async Task HandleMessageAsync(string type, JsonElement payload, string? requestId,
-        string? correlationId)
+        RequestIds ids)
     {
         // Deadline-on-silence for the GUI->frontend hop. Null for fire-and-forget messages, so
         // the per-keystroke pty:input path allocates nothing. See GuiRequestProgress.
-        await using var progress = GuiRequestProgress.Begin(Send, correlationId, type);
+        await using var progress = GuiRequestProgress.Begin(Send, ids.CorrelationId, type);
 
         // Backend-side service time for this message, keyed by type. This is the single
         // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
@@ -132,8 +147,7 @@ internal sealed class MessageDispatcher : IDisposable
             // round-trip on every key). The session's execution queue and PtyMessageHandler
             // already trace input where it matters.
             if (type != "pty:input" &&
-                (type.StartsWith("pty:") || type.StartsWith("workspace:") || type == "createSession"
-                 || type == "execute" || type == "cancel"))
+                (type.StartsWith("pty:") || type.StartsWith("workspace:") || type == "createSession"))
                 DiagnosticLog.Log($">> {type}: {payload}");
 
             if (_handlers.TryGetValue(type, out var handler))
@@ -146,14 +160,31 @@ internal sealed class MessageDispatcher : IDisposable
             }
             else
             {
-                SendError($"Unknown message type: {type}", "unknown_type", requestId);
+                SendUnknownType(type, ids, requestId);
             }
         }
         catch (Exception ex)
         {
-            SendError($"Error handling '{type}': {ex.Message}", "handler_error", requestId);
+            // The detail stays on this side of the wire: an unhandled exception's message is the
+            // one channel through which paths, hosts and inner RPC text would otherwise reach the
+            // client without anyone deciding to send them.
+            DiagnosticLog.Log($"Handler for '{type}' threw: {ex}");
+            SendError($"Error handling '{type}': {ErrorSanitizer.ForClient(ex)}", "handler_error", ids, requestId);
         }
     }
+
+    /// <summary>
+    /// Answers a message no handler claims with the structured <c>unknown_type</c> error, stamped
+    /// with every id the payload carried. A fallback handler that does not recognise the type
+    /// calls this rather than composing its own error: the router always installs a fallback (for
+    /// <c>plugin:*</c>), so without it the dispatcher's own unknown-type branch never ran in
+    /// production and the two paths had drifted — one with a <c>code</c>, one without.
+    /// </summary>
+    public void ReplyUnknownType(string type, JsonElement payload)
+        => SendUnknownType(type, RequestIds.From(payload), envelopeRequestId: null);
+
+    private void SendUnknownType(string type, RequestIds ids, string? envelopeRequestId)
+        => SendError($"Unknown message type: {type}", "unknown_type", ids, envelopeRequestId);
 
     /// <summary>
     /// Send a typed message to the frontend.
@@ -165,11 +196,23 @@ internal sealed class MessageDispatcher : IDisposable
         _transport.Send(json);
     }
 
-    // Structured error: carries a stable `code` and, when the inbound message had one, the
-    // `requestId` so the frontend can tie the failure to the request instead of guessing.
-    private void SendError(string error, string code = "error", string? requestId = null)
+    // Structured error: carries a stable `code` plus every id the inbound payload carried, so the
+    // frontend can tie the failure to the request instead of guessing. The frontend routes the
+    // generic `error` type ONLY by payload-level correlation id (rpc.ts), and it never sets the
+    // envelope requestId — so an error stamped with the envelope id alone reached nobody, and the
+    // request it answered timed out instead. The envelope id is kept as a fallback for internal
+    // callers that do set it.
+    private void SendError(string error, string code, RequestIds ids, string? envelopeRequestId = null)
     {
-        Send("error", new { message = error, code, requestId });
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["message"] = error,
+            ["code"] = code,
+        };
+        ids.MergeInto(payload);
+        if (envelopeRequestId is not null && !payload.ContainsKey(RequestCorrelation.Legacy))
+            payload[RequestCorrelation.Legacy] = envelopeRequestId;
+        Send("error", payload);
     }
 
     public void Dispose()

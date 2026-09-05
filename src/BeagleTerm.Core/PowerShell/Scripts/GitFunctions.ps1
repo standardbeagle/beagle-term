@@ -1,3 +1,15 @@
+# The RepoPath a widget-bearing object carries. Always the worktree ROOT (`git rev-parse
+# --show-toplevel`), never $PWD: the file paths in these objects are root-relative porcelain
+# paths, and the panel hands them back to git.stage / git.unstage with RepoPath as the cwd.
+# A panel spawned from a subdirectory could not stage anything while RepoPath was $PWD.
+# Falls back to the directory itself outside a worktree so the object still renders.
+function Resolve-BeagleGitRepoPath {
+    param($Service, [string]$Dir, [System.Threading.CancellationToken]$Token)
+    $root = $Service.GetRepositoryRoot($Dir, $Token).GetAwaiter().GetResult()
+    if ([string]::IsNullOrWhiteSpace($root)) { return $Dir }
+    return [System.IO.Path]::GetFullPath($root)
+}
+
 function Get-GitLog {
     [CmdletBinding()]
     param(
@@ -79,8 +91,9 @@ function Get-GitStatus {
         PSTypeName = 'BeagleGitStatus'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         Branch = $status.Branch
         TrackingBranch = $status.TrackingBranch
         Ahead = $status.Ahead
@@ -484,8 +497,9 @@ function Show-GitDag {
         PSTypeName = 'BeagleGitDag'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         Nodes = @(foreach ($n in $dag.Nodes) {
             [PSCustomObject]@{
                 Hash = $n.Hash
@@ -536,8 +550,9 @@ function Get-GitBlame {
         PSTypeName = 'BeagleGitBlame'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         Path = $blame.Path
         Lines = @(foreach ($l in $blame.Lines) {
             [PSCustomObject]@{
@@ -806,8 +821,9 @@ function Start-GitBisect {
         PSTypeName = 'BeagleGitBisect'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         IsActive = $state.IsActive
         Status = $state.Status
         Current = $state.Current
@@ -862,8 +878,9 @@ function Step-GitBisect {
         PSTypeName = 'BeagleGitBisect'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         IsActive = $state.IsActive
         Status = $state.Status
         Current = $state.Current
@@ -908,8 +925,9 @@ function Get-GitBisectStatus {
         PSTypeName = 'BeagleGitBisect'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         IsActive = $state.IsActive
         Status = $state.Status
         Current = $state.Current
@@ -971,8 +989,9 @@ function Get-GitMergeState {
         PSTypeName = 'BeagleGitConflict'
         # The repository this object describes. A widget panel binds to (session, RepoPath) at
         # spawn time and stays on THAT repo: a later cd in the same session must not silently
-        # re-point an open panel at a different working tree.
-        RepoPath = $dir
+        # re-point an open panel at a different working tree. It is the worktree ROOT, not $PWD:
+        # the paths in this object are root-relative (porcelain v2), and stage/unstage run there.
+        RepoPath = (Resolve-BeagleGitRepoPath $svc $dir $ct)
         IsMerging = $state.IsMerging
         IsRebasing = $state.IsRebasing
         IsCherryPicking = $state.IsCherryPicking

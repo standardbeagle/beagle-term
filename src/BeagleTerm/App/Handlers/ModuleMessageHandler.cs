@@ -75,7 +75,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
                 }
                 catch (JsonException ex)
                 {
-                    _sender.Send("modules:list:result", new { modules = Array.Empty<object>(), error = $"Failed to parse module list: {ex.Message}. Raw: {jsonStr[..Math.Min(200, jsonStr.Length)]}" });
+                    DiagnosticLog.Log($"[ModuleMessageHandler] HandleModulesListAsync failed: {ex}");
+                    _sender.Send("modules:list:result", new { modules = Array.Empty<object>(), error = $"Failed to parse module list: {ErrorSanitizer.ForClient(ex)}. Raw: {jsonStr[..Math.Min(200, jsonStr.Length)]}" });
                     return;
                 }
             }
@@ -115,7 +116,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"Modules:List failed: {ex.Message}");
-            _sender.Send("modules:list:result", new { modules = Array.Empty<object>(), error = ex.Message });
+            _sender.Send("modules:list:result", new { modules = Array.Empty<object>(), error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -158,7 +159,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("modules:import:result", new { name, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[ModuleMessageHandler] HandleModuleImportAsync failed: {ex}");
+            _sender.Send("modules:import:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -187,7 +189,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("modules:install:result", new { name, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[ModuleMessageHandler] HandleModuleInstallAsync failed: {ex}");
+            _sender.Send("modules:install:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -234,7 +237,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("modules:update:result", new { name, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[ModuleMessageHandler] HandleModuleUpdateAsync failed: {ex}");
+            _sender.Send("modules:update:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -284,7 +288,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("modules:remove:result", new { name, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[ModuleMessageHandler] HandleModuleRemoveAsync failed: {ex}");
+            _sender.Send("modules:remove:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -354,12 +359,13 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             }
             catch (HttpRequestException ex)
             {
-                _sender.Send("modules:search:result", new { results = Array.Empty<object>(), error = $"Failed to connect to PowerShell Gallery: {ex.Message}" });
+                DiagnosticLog.Log($"[ModuleMessageHandler] HandleModuleSearchAsync failed: {ex}");
+                _sender.Send("modules:search:result", new { results = Array.Empty<object>(), error = $"Failed to connect to PowerShell Gallery: {ErrorSanitizer.ForClient(ex)}" });
                 return;
             }
             catch (System.Xml.XmlException ex)
             {
-                _sender.Send("modules:search:result", new { results = Array.Empty<object>(), error = $"Failed to parse gallery response: {ex.Message}" });
+                _sender.Send("modules:search:result", new { results = Array.Empty<object>(), error = $"Failed to parse gallery response: {ErrorSanitizer.ForClient(ex)}" });
                 return;
             }
 
@@ -367,7 +373,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("modules:search:result", new { results = Array.Empty<object>(), error = ex.Message });
+            DiagnosticLog.Log($"[ModuleMessageHandler] HandleModuleSearchAsync failed: {ex}");
+            _sender.Send("modules:search:result", new { results = Array.Empty<object>(), error = ErrorSanitizer.ForClient(ex) });
         }
     }
 

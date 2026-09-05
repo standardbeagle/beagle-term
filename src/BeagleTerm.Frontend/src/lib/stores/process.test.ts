@@ -14,6 +14,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn((handler: (change: { status: string; reconnected: boolean }) => void) => {
     connectionListeners.add(handler);
     return () => { connectionListeners.delete(handler); };
@@ -50,7 +51,8 @@ function fromBytes(data: Uint8Array): string {
   return new TextDecoder().decode(data);
 }
 
-import { processStore } from './process.svelte';
+import { processStore, bytesToBase64 } from './process.svelte';
+import { interruptions } from './interruptions.svelte';
 
 describe('processStore', () => {
   beforeEach(() => {
@@ -529,6 +531,31 @@ describe('processStore', () => {
 
       expect(mockSend).toHaveBeenCalledWith('process:input', { processId: 'proc-1', data: b64('ls -la\n') });
     });
+
+    /**
+     * `String.fromCharCode(...bytes)` passes every byte as an argument, and a large paste blew the
+     * engine's argument limit with a RangeError — the input went nowhere. Encoding is chunked.
+     */
+    it('encodes a paste far larger than the argument limit', () => {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls[0][1].correlationId;
+      emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      mockSend.mockClear();
+
+      const big = 'é'.repeat(600_000); // 1.2 MB of UTF-8, well past any spread limit
+      expect(() => processStore.sendInput('proc-1', big)).not.toThrow();
+
+      const data = mockSend.mock.calls[0][1].data as string;
+      const decoded = new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      expect(decoded).toBe(big);
+    });
+
+    it('chunks on byte boundaries without corrupting multi-byte characters', () => {
+      const text = 'ab' + '日本語'.repeat(20_000) + 'yz';
+      const encoded = bytesToBase64(new TextEncoder().encode(text));
+      const decoded = new TextDecoder().decode(Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0)));
+      expect(decoded).toBe(text);
+    });
   });
 
   describe('resizeProcess', () => {
@@ -689,6 +716,32 @@ describe('processStore', () => {
       emitConnectionChange({ status: 'disconnected', reconnected: false });
 
       expect(mockSend).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * The daemon refuses an unnamed takeover — which is what stops two windows stealing each
+   * other's PTYs on every reload — so a deliberate takeover has to name the holder the refusal
+   * reported. An ordinary attach must keep sending none.
+   */
+  describe('attach and takeover', () => {
+    it('sends no takeover for an ordinary attach', () => {
+      processStore.attachProcess('proc-1', 'sm-1');
+      const [, payload] = mockSend.mock.calls.find((c) => c[0] === 'process:attach')!;
+      expect(payload).not.toHaveProperty('takeover');
+    });
+
+    it('names the holder when the user takes a process over', () => {
+      processStore.attachProcess('proc-1', 'sm-1', 80, 24, 'client-other');
+      const [, payload] = mockSend.mock.calls.find((c) => c[0] === 'process:attach')!;
+      expect(payload).toMatchObject({ processId: 'proc-1', takeover: 'client-other' });
+    });
+
+    it('carries the holder into the interruption a refused attach raises', () => {
+      emit('process:error', {
+        processId: 'proc-held', code: 'held-elsewhere', error: 'held', holderClientId: 'client-2'
+      });
+      expect(interruptions.entryFor('proc-held')?.holderClientId).toBe('client-2');
     });
   });
 

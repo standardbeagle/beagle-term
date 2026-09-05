@@ -87,11 +87,31 @@ export interface BridgeConnectionChange {
 
 type ConnectionListener = (change: BridgeConnectionChange) => void;
 
+/**
+ * A message queued during a reconnect gap. The correlation id is kept beside the frame so a
+ * request the RPC layer has since given up on can be pulled back out before the flush.
+ */
+interface QueuedMessage {
+  json: string;
+  correlationId: string | null;
+}
+
+/** Reads the request id off an outbound payload, under either spelling. Blank means none. */
+function outboundCorrelationId(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  for (const field of ['correlationId', 'requestId'] as const) {
+    const value = record[field];
+    if (typeof value === 'string' && value.trim() !== '') return value;
+  }
+  return null;
+}
+
 class MessageBridge {
   private handlers = new Map<string, Set<MessageHandler>>();
   private initialized = false;
   private ws: WebSocket | null = null;
-  private pendingMessages: string[] = [];
+  private pendingMessages: QueuedMessage[] = [];
 
   // Transport-link status, distinct from any per-host remote connection state. Lets stores learn
   // the backend link dropped/reconnected (show a disconnected indicator, fail-fast pending RPCs).
@@ -137,12 +157,32 @@ class MessageBridge {
   }
 
   /** Enqueue a message that can't be sent right now (reconnect gap), bounded. */
-  private enqueuePending(json: string, type: string): void {
+  private enqueuePending(json: string, type: string, correlationId: string | null): void {
     if (this.pendingMessages.length >= MessageBridge.MAX_PENDING) {
       this.pendingMessages.shift(); // drop oldest
       console.warn('[MessageBridge] pending queue full, dropping oldest message before queueing:', type);
     }
-    this.pendingMessages.push(json);
+    this.pendingMessages.push({ json, correlationId });
+  }
+
+  /**
+   * Drop a queued request that nobody is waiting for any more.
+   *
+   * The reconnect-gap queue and the RPC layer disagree about a request sent during the gap: the
+   * queue holds the frame to replay on reconnect, while `rpc.ts` fails the request as
+   * `disconnected` (or times it out) the moment the link drops. Replaying it anyway runs a
+   * request whose caller has already been told it failed — a second `sm:connect`, a duplicate
+   * write — with a reply that matches nothing. The RPC layer calls this as it settles, so a
+   * settled request never reaches the wire.
+   */
+  discardQueued(correlationId: string): void {
+    if (this.pendingMessages.length === 0) return;
+    this.pendingMessages = this.pendingMessages.filter((m) => m.correlationId !== correlationId);
+  }
+
+  /** Number of messages waiting on the reconnect gap. Test/diagnostic use. */
+  queuedCount(): number {
+    return this.pendingMessages.length;
   }
 
   private initialize() {
@@ -226,7 +266,7 @@ class MessageBridge {
       this.pendingMessages = [];
       for (const msg of toSend) {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(msg);
+          ws.send(msg.json);
         }
       }
 
@@ -350,12 +390,12 @@ class MessageBridge {
         // CONNECTING, CLOSING, or CLOSED — queue for the (imminent) reconnect rather than
         // silently dropping. The onopen handler flushes the queue. Bounded so a long outage
         // can't grow it without limit.
-        this.enqueuePending(json, type);
+        this.enqueuePending(json, type, outboundCorrelationId(payload));
       }
     } else {
       // Dev mode during the reconnect gap: the socket has been nulled and not yet recreated.
       // Queue so the message survives to the next connect instead of being lost.
-      this.enqueuePending(json, type);
+      this.enqueuePending(json, type, outboundCorrelationId(payload));
     }
 
     if (perfEnabled()) perfMark('fe.msg.out', performance.now() - t0, type);
@@ -385,6 +425,14 @@ export function on<K extends keyof DatabaseResponseMap>(type: K, handler: (paylo
 export function on<T, K extends string = string>(type: K extends `db:${string}` ? never : K, handler: (payload: T) => void): () => void;
 export function on<T>(type: string, handler: (payload: T) => void): () => void {
   return messageBridge.on(type, handler);
+}
+
+/**
+ * Drop a reconnect-gap-queued request the RPC layer has already settled, so it is not replayed
+ * against a backend whose reply nobody is waiting for. See `MessageBridge.discardQueued`.
+ */
+export function discardQueued(correlationId: string): void {
+  messageBridge.discardQueued(correlationId);
 }
 
 /** Subscribe to GUI↔backend transport-link status changes. Returns an unsubscribe function. */

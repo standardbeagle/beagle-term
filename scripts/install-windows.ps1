@@ -64,11 +64,14 @@ if ($gui) {
 
 foreach ($d in $procs) {
     Write-Host "Stopping local session server (pid $($d.ProcessId)) — it holds the install directory" -ForegroundColor Gray
-    # Graceful first: --stop-local is the sanctioned shutdown and lets it clean up its socket
-    # and discovery file. Fall back to a kill if it does not go.
+    # Graceful first: --stop-local now asks the daemon to shut itself down over its own socket
+    # (server.shutdown), so it saves state and tells any attached GUI before going. Fall back to
+    # a kill if it does not go. --all-instances because an install replaces the binary these
+    # daemons are RUNNING, whichever instance namespace each of them lives in; a scoped stop would
+    # leave the others holding the install directory and the copy below would fail.
     $dll = Join-Path $appDir 'BeagleTerm.SessionServer.dll'
     if (Test-Path $dll) {
-        & dotnet $dll --stop-local 2>&1 | Out-Null
+        & dotnet $dll --stop-local --all-instances 2>&1 | Out-Null
     }
     Start-Sleep -Seconds 2
     if (Get-Process -Id $d.ProcessId -ErrorAction SilentlyContinue) {

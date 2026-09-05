@@ -1,6 +1,7 @@
 using System.Text;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace BeagleTerm.Tests.Integration;
 
@@ -10,13 +11,45 @@ namespace BeagleTerm.Tests.Integration;
 /// and resumes its session state instead of getting a clean-slate server. This is the local
 /// analogue of the WSL/SSH attach-after-restart behaviour.
 ///
-/// Spawns a real local SessionServer child process. By design the daemon is left running on
-/// dispose (that is the feature under test) — subsequent runs reconnect to it, so at most one
-/// local daemon persists per user rather than leaking one per run.
+/// <para>
+/// Spawns a real local SessionServer child process, in an instance of this test's own — see
+/// <see cref="LocalDaemonInstanceScope"/>. Surviving a client's dispose is precisely the feature
+/// under test, so this class CANNOT rely on disposing the bridge to clean up: the daemon it
+/// leaves behind is deliberate, and it is stopped by the scope's teardown instead. The previous
+/// version reasoned that "subsequent runs reconnect to it, so at most one daemon persists per
+/// user" — true, and the problem: that one persistent daemon was the DEVELOPER'S, serving their
+/// default socket namespace and their real <c>~/.config/beagleterm/sessions.db</c>, and it went on
+/// running after the suite finished.
+/// </para>
 /// </summary>
 [Trait("Category", "Integration")]
-public class LocalDaemonReconnectTests
+[Collection("LocalDaemon")]
+public class LocalDaemonReconnectTests : IAsyncLifetime
 {
+    private readonly ITestOutputHelper _output;
+    private LocalDaemonInstanceScope _instance = null!;
+
+    public LocalDaemonReconnectTests(ITestOutputHelper output)
+    {
+        _output = output;
+    }
+
+    public Task InitializeAsync()
+    {
+        _instance = LocalDaemonInstanceScope.Enter(_output);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Runs on every outcome, including a throw out of the middle of the test — which is the case
+    /// that used to leak, since the daemon is spawned before the first assertion.
+    /// </summary>
+    public Task DisposeAsync()
+    {
+        _instance.Dispose();
+        return Task.CompletedTask;
+    }
+
     [Fact]
     public async Task LocalSession_SurvivesClientRestart_ViaPersistentDaemon()
     {

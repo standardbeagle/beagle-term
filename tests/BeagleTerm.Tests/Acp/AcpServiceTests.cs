@@ -169,3 +169,62 @@ public class AcpServiceTests
         }
     }
 }
+
+/// <summary>
+/// The command spec is tokenized shell-style. A plain whitespace split turned
+/// <c>"C:\Program Files\Agent\agent.exe"</c> into a command named <c>"C:\Program</c>, which the
+/// resolver then reported as not found — the quotes were the user's way of saying otherwise.
+/// </summary>
+public class AcpCommandLineTokenizerTests
+{
+    [Fact]
+    public void DoubleQuotedPathWithSpace_IsOneToken()
+    {
+        var parts = AcpService.SplitCommandLine(@"""C:\Program Files\Agent\agent.exe"" --serve");
+        Assert.Equal(new[] { @"C:\Program Files\Agent\agent.exe", "--serve" }, parts);
+    }
+
+    [Fact]
+    public void SingleQuotesGroupToo()
+    {
+        var parts = AcpService.SplitCommandLine("'/opt/my agent/bin/agent' acp");
+        Assert.Equal(new[] { "/opt/my agent/bin/agent", "acp" }, parts);
+    }
+
+    [Fact]
+    public void EscapedSpace_JoinsTokens()
+    {
+        var parts = AcpService.SplitCommandLine(@"/opt/my\ agent/agent --flag");
+        Assert.Equal(new[] { "/opt/my agent/agent", "--flag" }, parts);
+    }
+
+    [Fact]
+    public void BackslashesInWindowsPaths_AreLiteral()
+    {
+        // `\A` is not an escape outside quotes; a Windows path must survive untouched.
+        var parts = AcpService.SplitCommandLine(@"C:\Tools\agent.exe");
+        Assert.Equal(new[] { @"C:\Tools\agent.exe" }, parts);
+    }
+
+    [Fact]
+    public void RunsOfWhitespace_AreOneSeparator()
+    {
+        Assert.Equal(new[] { "a", "b", "c" }, AcpService.SplitCommandLine("  a \t b   c  "));
+    }
+
+    [Fact]
+    public void ResolveAgentCommand_UsesTheTokenizer()
+    {
+        var (cmd, args) = AcpService.ResolveAgentCommand(@"""C:\Program Files\opencode\opencode.exe""");
+        Assert.Equal(@"C:\Program Files\opencode\opencode.exe", cmd);
+        // Registry match is on the file name, so the quoted path still gets its activation arg.
+        Assert.Equal(new[] { "acp" }, args);
+    }
+
+    [Fact]
+    public void EmptySpec_IsAUserFacingError()
+    {
+        // Composed for the user and allowed through both scrubbers — see AcpUserFacingException.
+        Assert.Throws<AcpUserFacingException>(() => AcpService.ResolveAgentCommand("\"\""));
+    }
+}

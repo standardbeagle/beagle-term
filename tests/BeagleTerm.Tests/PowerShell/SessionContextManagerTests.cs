@@ -258,6 +258,42 @@ public class SessionContextManagerTests : IDisposable
         Assert.Equal("s1", context.Id);
     }
 
+    [Fact]
+    public void GetContextForSession_UnknownId_ThrowsRatherThanFallingBackToLocal()
+    {
+        // A request that NAMES a session must never be answered by a different one. This used
+        // to return the local context, so file:read for a torn-down WSL session read the GUI
+        // machine's disk and reported success.
+        var config = new WslTransportConfig { Distro = "Ubuntu" };
+        _manager.RegisterBridgeSession("s1", config);
+
+        var ex = Assert.Throws<UnknownSessionException>(() => _manager.GetContextForSession("nope"));
+        Assert.Equal("nope", ex.SessionId);
+    }
+
+    [Fact]
+    public void GetContextForSession_NullId_MeansLocal()
+    {
+        // Null is "the local session", not "any session": with a remote registered and no local
+        // one, the answer is the local-context failure, not the remote context.
+        var config = new WslTransportConfig { Distro = "Ubuntu" };
+        _manager.RegisterBridgeSession("s1", config);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => _manager.GetContextForSession(null));
+        Assert.IsNotType<UnknownSessionException>(ex);
+        Assert.IsNotType<UnknownSessionException>(
+            Assert.Throws<InvalidOperationException>(() => _manager.GetContextForSession("  ")));
+    }
+
+    [Fact]
+    public void GetContextForSession_ResolvesSessionManagerAlias()
+    {
+        var config = new WslTransportConfig { Distro = "Ubuntu" };
+        _manager.RegisterBridgeSession("sm-1", config);
+
+        Assert.Same(_manager.GetContext("sm-1"), _manager.GetContextForSession("sm-1"));
+    }
+
     // --- Dispose ---
 
     [Fact]

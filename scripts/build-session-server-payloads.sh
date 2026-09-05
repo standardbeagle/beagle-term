@@ -21,37 +21,16 @@ SESSION_SERVER="$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer
 CONFIGURATION="${1:-Release}"
 RID=linux-x64
 
-# Restore cannot be run in locked mode here, and it is worth saying why so nobody "fixes" it:
-#   * with no -r, the referenced projects have an empty runtime graph while their lockfiles
-#     carry linux-x64 -> NU1004 (the same failure verify-current-source-security.ps1 hits);
-#   * with -r linux-x64, BeagleTerm.SessionServer's own lockfile lists
-#     linux-x64;osx-arm64;osx-x64 -> NU1004 again, from the other direction.
-# No single RID satisfies both, so the restore runs unlocked — and an unlocked restore will
-# quietly RESOLVE NEWER PACKAGES (a first run here bumped four lockfiles, 7.5.9 -> 7.5.10 among
-# them). AGENTS.md § "Never commit packages.lock.json RID churn" tells humans to git-checkout
-# the lockfiles afterwards; doing it here means the footgun cannot fire at all.
-LOCKFILES=(
-    "$REPO_ROOT/src/BeagleTerm.Capabilities/packages.lock.json"
-    "$REPO_ROOT/src/BeagleTerm.Core/packages.lock.json"
-    "$REPO_ROOT/src/BeagleTerm.Services/packages.lock.json"
-    "$REPO_ROOT/src/BeagleTerm.SessionServer/packages.lock.json"
-)
-
-restore_lockfiles() {
-    local changed=0
-    for f in "${LOCKFILES[@]}"; do
-        if ! git -C "$REPO_ROOT" diff --quiet -- "$f" 2>/dev/null; then
-            changed=1
-            git -C "$REPO_ROOT" checkout -- "$f"
-        fi
-    done
-    [ "$changed" = 1 ] && echo "==> Reverted packages.lock.json churn from the unlocked restore."
-    return 0
-}
-trap restore_lockfiles EXIT
-
-echo "==> Restoring $RID"
-dotnet restore "$SESSION_SERVER" -r "$RID" --nologo -v:q
+# A PLAIN restore, on purpose (AGENTS.md security requirement 5). Every project the session
+# server references declares `<RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>`,
+# so a plain restore writes all three net10.0/<rid> lockfile sections for every project.
+# `-r linux-x64` narrows the restore to one RID and STRIPS the other two from the lockfiles —
+# the same damage the old "git checkout the lockfiles afterwards" trap used to paper over, and
+# which that trap would also have hidden if a RuntimeIdentifiers line went missing. If this
+# restore ever diffs a lockfile, that is the signal: a RID declaration has gone missing, and the
+# fix is in the csproj, not here.
+echo "==> Restoring"
+dotnet restore "$SESSION_SERVER" --nologo -v:q
 
 publish_variant() {
     local self_contained="$1" outdir="$2"

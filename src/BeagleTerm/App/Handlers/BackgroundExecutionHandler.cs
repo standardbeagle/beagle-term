@@ -41,13 +41,31 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
 
     private void HandleBackgroundExecution(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var executionId = payload.GetProperty("executionId").GetString()!;
         var command = payload.GetProperty("command").GetString()!;
-        var sessionId = payload.TryGetProperty("sessionId", out var sidElement)
-            ? sidElement.GetString() ?? "default"
-            : "default";
+        var sessionId = ids.SessionId;
 
-        var context = _sessionContextManager.GetContext(sessionId);
+        ISessionContext context;
+        try
+        {
+            // Null means the local session; an unknown id is answered as an error rather than
+            // silently backgrounding the command in a different session.
+            context = _sessionContextManager.GetContextForSession(sessionId);
+        }
+        catch (UnknownSessionException ex)
+        {
+            DiagnosticLog.Log($"[BackgroundExecutionHandler] backgroundExecution: {ex.Message}");
+            _sender.ReplyError("backgroundExecution", ids, ErrorSanitizer.ForClient(ex));
+            return;
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Null id, and the local session is not registered yet (startup race, not a fault).
+            DiagnosticLog.Log($"[BackgroundExecutionHandler] backgroundExecution: local session not available: {ex.Message}");
+            _sender.ReplyError("backgroundExecution", ids, HandlerErrors.NoLocalSessionYet);
+            return;
+        }
 
         var process = _backgroundManager.Create(executionId, command, context.Id);
 
@@ -137,7 +155,7 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
 
         if (process == null)
         {
-            _sender.SendError($"Background process not found: {processId}");
+            _sender.ReplyError("getBackgroundOutput", RequestIds.From(payload), $"Background process not found: {processId}");
             return;
         }
 
@@ -162,7 +180,7 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
 
         if (process == null)
         {
-            _sender.SendError($"Background process not found: {processId}");
+            _sender.ReplyError("killBackgroundProcess", RequestIds.From(payload), $"Background process not found: {processId}");
             return;
         }
 

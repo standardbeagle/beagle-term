@@ -67,7 +67,7 @@ public sealed class DesktopLifecycleTests : IDisposable
 
         // A different instance reattaches it — the common case after a restart.
         var other = new LayoutService(_store);
-        other.ReattachDesktop(second);
+        Assert.True(other.ReattachDesktop(second));
 
         var layout = new LayoutService(_store).GetLayout();
         Assert.Null(Find(layout, second)!.DetachedAt);
@@ -157,15 +157,22 @@ public sealed class DesktopLifecycleTests : IDisposable
         Assert.Equal(first, Find(svc.GetLayout(), second)!.DetachedAt);
     }
 
+    /// <summary>
+    /// A reattach that did not happen must say so: the handler answers <c>desktop:reattached</c>
+    /// only on a real detached → attached transition, because the frontend rebuilds the tab from
+    /// that reply. <see cref="LayoutService.IsKnownDesktop"/> tells the two false cases apart.
+    /// </summary>
     [Fact]
-    public void ReattachingSomethingThatWasNeverDetached_DoesNothing()
+    public void ReattachingSomethingThatWasNeverDetached_DoesNothing_AndReportsIt()
     {
         var svc = new LayoutService(_store);
         var only = svc.GetLayout().Desktops[0].Id;
 
-        svc.ReattachDesktop(only);
-        svc.ReattachDesktop("no-such-desktop");
+        Assert.False(svc.ReattachDesktop(only));
+        Assert.False(svc.ReattachDesktop("no-such-desktop"));
 
+        Assert.True(svc.IsKnownDesktop(only));
+        Assert.False(svc.IsKnownDesktop("no-such-desktop"));
         Assert.Single(Attached(svc.GetLayout()));
     }
 

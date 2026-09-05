@@ -113,6 +113,26 @@ function Get-TrxFailures {
             durationMs = $null
         }
     }
+
+    # A crashed test host never produces a Failed UnitTestResult for the test that killed it —
+    # the whole run just stops. vstest records what happened in ResultSummary/RunInfos instead
+    # ("The active test run was aborted. Reason: Test host process crashed ..."), which is the
+    # only place the crash text exists once the console scrollback is gone.
+    # Only when NO individual failure was parsed: xUnit also mirrors every [FAIL] and [SKIP]
+    # console line into RunInfos (as Error / Warning), which would otherwise duplicate each
+    # failure and record every skipped test as one. The crash case is the one with nothing else.
+    if ($failures.Count -gt 0) { return $failures }
+    foreach ($info in $doc.SelectNodes("//*[local-name()='RunInfos']/*[local-name()='RunInfo']")) {
+        if ($info.outcome -ne 'Error') { continue }
+        $text = $info.SelectSingleNode(".//*[local-name()='Text']")
+        if ($text -and $text.InnerText -match '^\[xUnit\.net [0-9:.]+\]\s+\S+ \[(FAIL|SKIP)\]') { continue }
+        $failures += [pscustomobject]@{
+            test    = "(run info: $($info.outcome))"
+            message = if ($text) { $text.InnerText } else { '' }
+            stack   = ''
+            durationMs = $null
+        }
+    }
     return $failures
 }
 
@@ -123,6 +143,18 @@ function Get-VitestFailures {
     $report = Get-Content $Path -Raw | ConvertFrom-Json
     $failures = @()
     foreach ($suite in @($report.testResults)) {
+        # A suite that failed to LOAD (import error, syntax error, a hung collect) has no
+        # assertionResults at all — its only evidence is the suite-level message. Without this
+        # branch such a run recorded "no parsed failures" and the reason was lost.
+        if ($suite.status -eq 'failed' -and @($suite.assertionResults).Count -eq 0) {
+            $failures += [pscustomobject]@{
+                test       = "(suite failed without running tests) $($suite.name)"
+                message    = [string]$suite.message
+                stack      = $suite.name
+                durationMs = $null
+            }
+            continue
+        }
         foreach ($t in @($suite.assertionResults)) {
             if ($t.status -ne 'failed') { continue }
             $failures += [pscustomobject]@{
@@ -136,7 +168,20 @@ function Get-VitestFailures {
     return $failures
 }
 
-$failures = if ($Runner -eq 'dotnet') { Get-TrxFailures $artifacts[0] } else { Get-VitestFailures $artifacts[0] }
+# A crashed or killed host leaves a truncated TRX (or an empty JSON), and under
+# $ErrorActionPreference = 'Stop' the [xml] cast / ConvertFrom-Json throws — which used to abort
+# this script right here, before the run-level record below was written, and replaced the
+# runner's exit code with pwsh's 1. That is precisely the case the record exists for, so a
+# parse failure is itself recorded (as "no parsed failures") and never fatal.
+$failures = @()
+$parseError = $null
+try {
+    $failures = @(if ($Runner -eq 'dotnet') { Get-TrxFailures $artifacts[0] } else { Get-VitestFailures $artifacts[0] })
+} catch {
+    $parseError = $_.Exception.Message
+    Write-Host "Could not parse $($artifacts[0]): $parseError" -ForegroundColor Yellow
+    if ($exit -eq 0) { $exit = 1 }  # a run whose evidence is unreadable is not a green run
+}
 
 # --- record ------------------------------------------------------------------------------
 
@@ -162,9 +207,11 @@ if ($failures.Count -gt 0) {
     Write-Host "Recorded $($failures.Count) failure(s) -> $journal" -ForegroundColor Yellow
     foreach ($f in $failures) { Write-Host "  $($f.test)" -ForegroundColor Yellow }
     Write-Host "  full detail: $($artifacts[0])" -ForegroundColor DarkGray
-} else {
+} elseif ($exit -eq 0) {
     # A green run's artifacts are worthless, and keeping them is what would force a retention
-    # policy that eventually deletes a failure someone still needs.
+    # policy that eventually deletes a failure someone still needs. Retention is keyed on the
+    # EXIT CODE, not on whether failures parsed: a nonzero exit with nothing parsed is the run
+    # that died outside the tests, and its artifact is the only evidence of how.
     foreach ($a in $artifacts) {
         if (Test-Path $a) { Remove-Item $a -Force -ErrorAction SilentlyContinue }
     }
@@ -174,6 +221,7 @@ if ($failures.Count -gt 0) {
 # error, crashed host, bad filter). That is worth a record too — it is exactly the case where
 # console scrollback is all anyone has, and it is why an investigation comes up empty later.
 if ($exit -ne 0 -and $failures.Count -eq 0) {
+    $kept = $artifacts | Where-Object { Test-Path $_ } | ForEach-Object { (Resolve-Path $_).Path }
     $record = [ordered]@{
         runId    = $runId
         at       = $startedAt.ToString('o')
@@ -181,13 +229,18 @@ if ($exit -ne 0 -and $failures.Count -eq 0) {
         label    = $Label
         exitCode = $exit
         test     = '(run failed without reporting individual test failures)'
-        message  = "Runner exited $exit with no failed test results parsed - build failure, crash, or an empty/invalid filter."
+        message  = if ($parseError) {
+            "Runner exited $exit and its result file could not be parsed ($parseError) - truncated TRX/JSON from a crashed or killed host."
+        } else {
+            "Runner exited $exit with no failed test results parsed - build failure, crash, or an empty/invalid filter."
+        }
         stack    = ''
         durationMs = [int]($finishedAt - $startedAt).TotalMilliseconds
-        artifact = ''
+        artifact = (@($kept) -join ';')
     }
     Add-Content -Path $journal -Value ($record | ConvertTo-Json -Compress -Depth 6)
     Write-Host "Recorded run-level failure (exit $exit) -> $journal" -ForegroundColor Yellow
+    if ($kept) { Write-Host "  kept artifact(s): $(@($kept) -join '; ')" -ForegroundColor DarkGray }
 }
 
 exit $exit

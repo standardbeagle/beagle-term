@@ -12,14 +12,15 @@ param(
     # Never writes to user/system SSH files (see AGENTS.md security requirement 4).
     [switch]$SshTestState,
 
-    # Put the local SessionServer daemon in its own socket namespace.
+    # Put the local SessionServer daemon in its own INSTANCE: socket namespace AND database.
     #
     # SocketPathBuilder falls back to {Temp}/beagle-term-{UID|UserName}, so by default every
     # BeagleTerm on the machine — dev backend, an INSTALLED app, another checkout — shares one
     # discovery file and therefore one daemon. During E2E that means the tests can silently be
     # driving a daemon spawned by the installed Release build instead of the dev tree, which
-    # shows up as tests that fail differently on each run. playwright.config.ts does the same
-    # thing for the backend it starts in CI.
+    # shows up as tests that fail differently on each run. playwright.config.ts sets the same
+    # BEAGLETERM_INSTANCE=e2e for the backend it starts in CI (it used to set only UID, which
+    # isolated the sockets and left CI writing the runner's real sessions.db).
     [switch]$IsolatedRuntime,
 
     # Substitute tests/playwright/fixtures/mock-claude.js for the real Claude CLI, so the
@@ -39,8 +40,10 @@ param(
     [switch]$CopilotMock
 )
 
-$env:PSHOME = (Get-Command pwsh).Source | Split-Path
-Write-Host "PSHOME: $env:PSHOME" -ForegroundColor Gray
+# PSHOME is deliberately NOT set here. The GUI sets it to its own AppContext.BaseDirectory
+# unconditionally (Program.cs), because the PowerShell SDK it ships is the one it must load;
+# pre-setting it to the installed pwsh made the dev backend load a different module set than
+# the published app.
 
 if ($SshTestState) {
     $stateDir = Join-Path $PSScriptRoot '..\tests\playwright\.ssh-test-state'
@@ -62,6 +65,12 @@ if ($IsolatedRuntime) {
     $env:BEAGLETERM_INSTANCE = 'e2e'
     $env:UID = 'beagle-e2e'
     Write-Host "Instance: e2e (own daemon namespace AND own database)" -ForegroundColor Gray
+    # Headless: nobody can answer "replace the running session server?", so after a rebuild
+    # every WSL/SSH connect timed out on the question and attached to the STALE daemon. This is
+    # the documented auto-approve for fixtures that must run the build under test (see
+    # MessageRouter.AutoReplaceServerEnvVar). Never set it for a real user.
+    $env:BEAGLE_AUTO_REPLACE_SERVER = '1'
+    Write-Host "Replace stale remote session servers without asking (headless)" -ForegroundColor Gray
 }
 
 if ($ClaudeMock) {

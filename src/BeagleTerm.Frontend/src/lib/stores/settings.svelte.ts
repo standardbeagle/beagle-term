@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
 import {
@@ -80,7 +81,7 @@ function createSettingsStore() {
 
   let initialized = false;
   let loaded = $state(false);
-  let unsub: (() => void) | null = null;
+  let unsubs: Array<() => void> = [];
 
   /**
    * Apply a stored typography value WITHOUT persisting it. The load path must never write back:
@@ -174,7 +175,7 @@ function createSettingsStore() {
       // This fires from a WebSocket on() callback, outside Svelte's event context, so $state
       // mutations must be wrapped in flushSync or the DOM (and the `loaded` gate that unblocks
       // persist) won't update until the next unrelated event. See .claude/rules/flush-sync.md.
-      unsub = on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
+      unsubs.push(on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
         if (!ALL_KEYS.includes(p.key as (typeof ALL_KEYS)[number])) return; // not one of ours
         flushSync(() => {
           switch (p.key) {
@@ -217,14 +218,28 @@ function createSettingsStore() {
           received.add(p.key);
           if (received.size >= ALL_KEYS.length) loaded = true;
         });
-      });
+      }));
+
+      // The backend answers a rejected get/set with `ui:pref:error`, and nothing listened: a
+      // setting that failed to save looked saved until the next launch. The error names no
+      // key, so the optimistic in-memory value is left alone — it IS what the user chose — and
+      // the failure is surfaced instead of vanishing.
+      unsubs.push(on<{ error?: string }>('ui:pref:error', (p) => {
+        const detail = p?.error ?? 'unknown error';
+        console.error(`[settings] preference store error: ${detail}`);
+        notificationStore.showToast(
+          'Setting not saved',
+          `${detail} — the value shown will not survive a restart`,
+          'error',
+          { demand: 'Outcome', groupKey: 'settings:save-failed' }
+        );
+      }));
 
       for (const key of ALL_KEYS) send('ui:pref:get', { key });
     },
 
     cleanup() {
-      unsub?.();
-      unsub = null;
+      for (const unsub of unsubs.splice(0)) unsub();
       initialized = false;
     },
   };

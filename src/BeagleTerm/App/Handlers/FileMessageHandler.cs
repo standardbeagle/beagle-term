@@ -67,7 +67,8 @@ internal sealed class FileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("file:read:result", new { requestId, error = ex.Message });
+            DiagnosticLog.Log($"[FileMessageHandler] HandleFileRead failed: {ex}");
+            _sender.Send("file:read:result", new { requestId, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -93,7 +94,8 @@ internal sealed class FileMessageHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("file:write:result", new { requestId, error = ex.Message });
+            DiagnosticLog.Log($"[FileMessageHandler] HandleFileWrite failed: {ex}");
+            _sender.Send("file:write:result", new { requestId, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 

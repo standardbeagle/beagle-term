@@ -303,6 +303,48 @@ public class ManagedSessionDeliveryTests
         finally { session.Dispose(); }
     }
 
+    /// <summary>
+    /// Attach must not steal a session from a client that is alive and healthy — the rule the
+    /// <c>process.*</c> id-space already enforced while <c>session.attach</c> overwrote the holder
+    /// unconditionally, so one GUI could silently take another's terminal. A holder whose
+    /// transport has died is a different case: taking over from it is a restart, not a theft.
+    /// </summary>
+    [Fact]
+    public async Task Attach_RefusesToStealFromAHealthyClient_ButTakesOverAFaultedOne()
+    {
+        var pty = new FakePtyConnection();
+        var session = NewSession(pty);
+        try
+        {
+            session.StartReading();
+
+            var sinkA = new CaptureStream();
+            var a = CaptureClient(sinkA);
+            Assert.True(session.Attach(a, expectPaint: false));
+
+            var sinkB = new CaptureStream();
+            var b = CaptureClient(sinkB);
+            Assert.False(session.Attach(b, expectPaint: false), "a live client must not be displaced");
+            Assert.Equal(a.Id, session.AttachedClientId);
+
+            pty.Reader.Feed(Encoding.UTF8.GetBytes("still-a;"));
+            await PollAsync(() => string.Concat(DecodeOutputs(sinkA)).Contains("still-a;"));
+            Assert.Empty(DecodeOutputs(sinkB));
+
+            // Re-attaching the holder itself is always allowed (a reload behind the same bridge).
+            Assert.True(session.Attach(a, expectPaint: false));
+
+            // A holder whose transport died is taken over.
+            await a.DisposeAsync();
+            Assert.True(session.Attach(b, expectPaint: false));
+            Assert.Equal(b.Id, session.AttachedClientId);
+
+            pty.Reader.Feed(Encoding.UTF8.GetBytes("now-b;"));
+            await PollAsync(() => string.Concat(DecodeOutputs(sinkB)).Contains("now-b;"));
+        }
+        finally { session.Dispose(); }
+    }
+
     [Fact]
     public async Task AttachDuringContinuousOutput_DeliversContiguousMonotonicSequence()
     {

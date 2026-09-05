@@ -122,6 +122,21 @@ function getProcessConnectionUri(proc: { sessionManagerId?: string }): string | 
   return sessionManagerStore.getSessionManager(proc.sessionManagerId)?.connectionUri ?? undefined;
 }
 
+/**
+ * The connection key a process's sessions live on. `local` is a key like any other.
+ *
+ * The backend now reports `connection:stateChanged` for the LOCAL bridge too — the local daemon
+ * can die and be respawned exactly as a remote one can. Deriving the key from the URI alone
+ * answered `undefined` for every local process, so a local failure matched no process and no
+ * desktop: the tabs showed nothing, and the one transport whose death is invisible from a status
+ * bar stayed invisible.
+ */
+export const LOCAL_CONNECTION_KEY = 'local';
+
+function processConnectionKey(proc: { sessionManagerId?: string }): string {
+  return connectionKeyFromUri(getProcessConnectionUri(proc)) ?? LOCAL_CONNECTION_KEY;
+}
+
 function createConnectionStore() {
   let connectionStates = $state<Map<string, ConnectionState>>(new Map());
   // Status of the GUI↔backend transport link itself (distinct from per-host remote state above).
@@ -176,8 +191,7 @@ function createConnectionStore() {
     for (const desktop of desktopStore.desktops) {
       const proc = desktop.processes.find((p) => p.id === processId);
       if (proc) {
-        const key = connectionKeyFromUri(getProcessConnectionUri(proc));
-        return key ? connectionStates.get(key) : undefined;
+        return connectionStates.get(processConnectionKey(proc));
       }
     }
     return undefined;
@@ -189,8 +203,7 @@ function createConnectionStore() {
   function getActiveDesktopConnectionState(): ConnectionState | undefined {
     const proc = desktopStore.activeForegroundProcess;
     if (!proc) return undefined;
-    const key = connectionKeyFromUri(getProcessConnectionUri(proc));
-    return key ? connectionStates.get(key) : undefined;
+    return connectionStates.get(processConnectionKey(proc));
   }
 
   /**
@@ -200,7 +213,7 @@ function createConnectionStore() {
     const ids: string[] = [];
     for (const desktop of desktopStore.desktops) {
       for (const proc of desktop.processes) {
-        if (connectionKeyFromUri(getProcessConnectionUri(proc)) === connectionKey) {
+        if (processConnectionKey(proc) === connectionKey) {
           ids.push(proc.id);
         }
       }
@@ -215,7 +228,7 @@ function createConnectionStore() {
     const ids: string[] = [];
     for (const desktop of desktopStore.desktops) {
       const hasAffected = desktop.processes.some(
-        (p) => connectionKeyFromUri(getProcessConnectionUri(p)) === connectionKey
+        (p) => processConnectionKey(p) === connectionKey
       );
       if (hasAffected) {
         ids.push(desktop.id);

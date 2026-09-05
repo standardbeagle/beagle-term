@@ -19,6 +19,7 @@ public sealed class PtySession : IDisposable
     private int _isRunning; // 0 = not running, 1 = running (for thread-safe atomic operations)
     private int _detached; // 0 = attached, 1 = detached (for thread-safe atomic operations)
     private int _transportDisconnected; // 1 = transport dropped (process still alive on server)
+    private int _readLoopDrained; // 1 = read loop delivered its last output; Dispose need not wait on it
     private readonly TaskCompletionSource<int> _exitCodeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TerminalSocket? _terminalSocket;
 
@@ -224,6 +225,7 @@ public sealed class PtySession : IDisposable
         _transport = TransportFactory.Create(options.Transport);
         _transport.ProcessExited += OnTransportProcessExited;
         _transport.Disconnected += OnTransportDisconnected;
+        SubscribeUnverified();
 
         var startOptions = new TransportStartOptions
         {
@@ -263,6 +265,7 @@ public sealed class PtySession : IDisposable
         _transport = TransportOverrideForTest?.Invoke(config) ?? TransportFactory.Create(config); // override: tests only
         _transport.ProcessExited += OnTransportProcessExited;
         _transport.Disconnected += OnTransportDisconnected;
+        SubscribeUnverified();
 
         var startOptions = new TransportStartOptions
         {
@@ -424,6 +427,10 @@ public sealed class PtySession : IDisposable
         ExitCode = exitCode;
         Volatile.Write(ref _isRunning, 0);
         _monitor.Reset();
+        // Everything this loop will ever produce has been delivered. Dispose (reachable
+        // synchronously from the Exited handler below) reads this to skip waiting on the task
+        // that is running it.
+        Volatile.Write(ref _readLoopDrained, 1);
         Exited?.Invoke(this, new PtyExitEventArgs(Id, exitCode));
     }
 
@@ -617,6 +624,92 @@ public sealed class PtySession : IDisposable
     /// </summary>
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+    /// <summary>
+    /// The transport could not VERIFY this session (refused/errored re-attach, or reconnect
+    /// exhausted). Deliberately NOT <see cref="Exited"/>: an exit reaps and disposes the session
+    /// record, and "we could not check" is not "it died" — the process may well still be running
+    /// on the daemon, waiting for the next attach.
+    /// </summary>
+    public event EventHandler<PtyUnverifiedEventArgs>? Unverified;
+
+    /// <summary>
+    /// Subscribes the transport's unverified signal, when it has one. Paired <c>-=</c> in
+    /// <see cref="Dispose"/>; the transport is owned by this session, so the lifetimes match
+    /// (same shape as the ProcessExited/Disconnected subscriptions beside it).
+    /// </summary>
+    private void SubscribeUnverified()
+    {
+        if (_transport is ISessionVerifyingTransport verifying)
+            verifying.SessionUnverified += OnTransportSessionUnverified;
+    }
+
+    /// <summary>
+    /// True when this session's transport can be asked to re-verify itself — i.e. it speaks to a
+    /// daemon. A local PTY owns its child directly and has nothing to re-attach to.
+    /// </summary>
+    internal bool SupportsReattach => _transport is ISessionVerifyingTransport;
+
+    /// <summary>
+    /// User-driven Retry for a session frozen by <see cref="Unverified"/>: re-runs the transport's
+    /// <c>session.attach</c> and, only if the daemon hands the session back, restores this session
+    /// to live and restarts the read loop.
+    ///
+    /// <para>The read loop is stopped and awaited BEFORE the attach, not after: the transport
+    /// replaces its output pipe on a successful re-attach, and a loop still reading the old,
+    /// completed one would see EOF and unwind — or worse, consume bytes from the NEW one and then
+    /// be cancelled, dropping them. Stopping first also means the tail runs while
+    /// <c>_transportDisconnected</c> is still 1, which is what stops it firing a bogus
+    /// <c>Exited</c> and reaping a session we are in the middle of recovering.</para>
+    /// </summary>
+    internal async Task<bool> TryReattachAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+
+        if (_transport is not ISessionVerifyingTransport verifying)
+            return false;
+
+        // BEFORE the cancel, unconditionally: the read loop's tail fires Exited for any loop that
+        // ends without this flag, and Exited REAPS the session — so a Retry on a session that was
+        // never unverified (an impatient user, a retry that raced the freeze) would delete the very
+        // session it was recovering. The flag says "not live in THIS client right now", which is
+        // exactly true from here until the attach answers.
+        var previousRead = _readTask;
+        Volatile.Write(ref _transportDisconnected, 1);
+        _readCts?.Cancel();
+        if (previousRead is not null)
+        {
+            try
+            {
+                await previousRead.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                // Best effort: a loop that will not unwind must not block the retry. It exits on
+                // its own cancelled token and its tail is a no-op while _transportDisconnected is 1.
+            }
+        }
+
+        if (!await verifying.TryReattachAsync(cancellationToken))
+            return false;
+
+        Volatile.Write(ref _transportDisconnected, 0);
+        Volatile.Write(ref _isRunning, 1);
+
+        _readCts?.Dispose();
+        _readCts = new CancellationTokenSource();
+        _readTask = ReadOutputAsync(_readCts.Token);
+        return true;
+    }
+
+    private void OnTransportSessionUnverified(object? sender, TransportDisconnectedEventArgs e)
+    {
+        // Release, not close. Mark the transport as down so the read loop does not paint this as
+        // an exit, then surface it — the session record stays in the manager for a later reattach.
+        Volatile.Write(ref _transportDisconnected, 1);
+        Unverified?.Invoke(this, new PtyUnverifiedEventArgs(Id, e.Reason));
+        _readCts?.CancelAfter(TimeSpan.FromSeconds(1));
+    }
+
     private void OnTransportProcessExited(object? sender, int exitCode)
     {
         _exitCodeTcs.TrySetResult(exitCode);
@@ -671,6 +764,8 @@ public sealed class PtySession : IDisposable
         {
             _transport.ProcessExited -= OnTransportProcessExited;
             _transport.Disconnected -= OnTransportDisconnected;
+            if (_transport is ISessionVerifyingTransport verifying)
+                verifying.SessionUnverified -= OnTransportSessionUnverified;
         }
 
         // Kill the process if still running, unless detached (process stays alive).
@@ -685,14 +780,23 @@ public sealed class PtySession : IDisposable
             catch { /* process may have already exited */ }
         }
 
-        // Wait for the read task to complete (the cancel above + Kill make it unwind).
-        try
+        // Wait for the read task to complete (the cancel above + Kill make it unwind) — unless
+        // this Dispose is running INSIDE that task. A natural exit reaches here synchronously
+        // from ReadOutputAsync's Exited event (PtySessionManager.OnSessionExited disposes the
+        // session on the same call stack), and waiting on the task that is currently executing
+        // us can only time out: a thread-second burned on every exit. The read loop has already
+        // drained everything by then (the flag is set after the flush, before Exited fires), so
+        // there is nothing left to wait for.
+        if (Volatile.Read(ref _readLoopDrained) == 0)
         {
-            _readTask?.Wait(TimeSpan.FromSeconds(1));
-        }
-        catch
-        {
-            // Ignore errors during cleanup
+            try
+            {
+                _readTask?.Wait(TimeSpan.FromSeconds(1));
+            }
+            catch
+            {
+                // Ignore errors during cleanup
+            }
         }
 
         if (shouldStop)
@@ -714,9 +818,18 @@ public sealed class PtySession : IDisposable
             }
         }
 
-        // Dispose resources
+        // Dispose resources. The transport's Dispose is guarded: a remote transport whose bridge
+        // has dropped must not be able to abort this cleanup, or the session stays marked running
+        // (IsRunning) with no process behind it.
         _readCts?.Dispose();
-        _transport?.Dispose();
+        try
+        {
+            _transport?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"PTY transport dispose failed for session {Id}: {ex.Message}");
+        }
 
         Volatile.Write(ref _isRunning, 0);
     }
@@ -763,6 +876,27 @@ public class PtyExitEventArgs : EventArgs
     {
         SessionId = sessionId;
         ExitCode = exitCode;
+    }
+}
+
+/// <summary>
+/// Event arguments for "the session could not be VERIFIED" — the sibling of
+/// <see cref="PtyExitEventArgs"/> that must never be mistaken for it. An exit deletes the session;
+/// this one keeps it, because a refused attach or an exhausted reconnect says nothing about
+/// whether the process is still running on the daemon.
+/// </summary>
+public class PtyUnverifiedEventArgs : EventArgs
+{
+    /// <summary>The session that could not be verified. It is still in the manager's list.</summary>
+    public string SessionId { get; }
+
+    /// <summary>Why verification failed, for display beside the tombstone/interruption.</summary>
+    public string Reason { get; }
+
+    public PtyUnverifiedEventArgs(string sessionId, string reason)
+    {
+        SessionId = sessionId;
+        Reason = reason;
     }
 }
 

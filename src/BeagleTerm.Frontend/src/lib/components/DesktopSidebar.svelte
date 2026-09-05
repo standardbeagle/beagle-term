@@ -4,6 +4,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import { send, on } from '$lib/stores/messages';
@@ -369,6 +370,24 @@
       assistive tech cannot announce "tab 2 of 4" without the owning list.
     -->
     <div class="sidebar-cards tab-bar" role="tablist" aria-label="Desktops" aria-orientation="vertical">
+      <!--
+        An empty list is ambiguous by itself: it looks identical whether the backend genuinely has
+        no desktops (it never does — LayoutService guarantees one) or the layout request was lost.
+        Saying which, with the same Retry the main area offers, is the difference between "loading"
+        and a window the user assumes is broken.
+      -->
+      {#if desktopStore.desktops.length === 0}
+        <div class="sidebar-empty" data-testid="sidebar-desktops-empty">
+          {#if restoreStatus.isBootstrapFailed}
+            <span>Could not load your desktops.</span>
+            <button type="button" class="sidebar-retry" onclick={() => restoreStatus.retry()}>
+              Retry
+            </button>
+          {:else}
+            <span>Loading desktops…</span>
+          {/if}
+        </div>
+      {/if}
       {#each desktopStore.desktops as desktop, idx (desktop.id)}
         {@const worstState = sessionManagerStore.getWorstStateForProcesses(desktop.processes)}
         {@const hasRemote = sessionManagerStore.hasRemoteProcesses(desktop.processes)}
@@ -445,19 +464,25 @@
                   <button
                     type="button"
                     class="detached-name"
-                    title={`Reattach ${d.name}`}
+                    title={d.reattaching ? `Reattaching ${d.name}…` : `Reattach ${d.name}`}
+                    disabled={d.reattaching}
                     onclick={() => desktopStore.reattachDesktop(d.id)}
                   >
                     <span class="detached-title">{d.name}</span>
                     <span class="detached-meta">
-                      {d.processCount} {d.processCount === 1 ? 'process' : 'processes'} · {describeAge(d.detachedAt)}
+                      {#if d.reattaching}
+                        reattaching…
+                      {:else}
+                        {d.processCount} {d.processCount === 1 ? 'process' : 'processes'} · {describeAge(d.detachedAt)}
+                      {/if}
                     </span>
                   </button>
                   <button
                     type="button"
                     class="detached-action"
-                    title={`Reattach ${d.name}`}
+                    title={d.reattaching ? `Reattaching ${d.name}…` : `Reattach ${d.name}`}
                     aria-label={`Reattach ${d.name}`}
+                    disabled={d.reattaching}
                     onclick={() => desktopStore.reattachDesktop(d.id)}
                   >⟳</button>
                   <button
@@ -517,6 +542,26 @@
 {/if}
 
 <style>
+  .sidebar-empty {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm);
+    color: var(--text-secondary);
+    font-size: 0.85em;
+    text-align: center;
+  }
+
+  .sidebar-retry {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    padding: 2px 8px;
+    cursor: pointer;
+    font: inherit;
+  }
+
   .sidebar {
     display: flex;
     flex-shrink: 0;

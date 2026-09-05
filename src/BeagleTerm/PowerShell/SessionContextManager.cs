@@ -5,6 +5,23 @@ using BeagleTerm.Pty.Transport;
 namespace BeagleTerm.PowerShell;
 
 /// <summary>
+/// A request named a session that is not registered. Distinct from
+/// <see cref="InvalidOperationException"/> so a handler can answer it with an error reply
+/// (the id is client-supplied and safe to echo) while still treating any other failure as
+/// internal.
+/// </summary>
+public sealed class UnknownSessionException : InvalidOperationException
+{
+    public string SessionId { get; }
+
+    public UnknownSessionException(string sessionId)
+        : base($"Session '{sessionId}' is not registered.")
+    {
+        SessionId = sessionId;
+    }
+}
+
+/// <summary>
 /// Manages session contexts for all sessions (local, WSL, SSH).
 /// All sessions are routed through their respective <see cref="ISessionBridge"/>
 /// implementations as <see cref="BridgeSessionContext"/> instances.
@@ -188,18 +205,31 @@ public sealed class SessionContextManager : IDisposable
     }
 
     /// <summary>
-    /// Get the context for a specific session, falling back to the local context
-    /// when <paramref name="sessionId"/> is null or not registered.
-    /// This is the primary entry point for handlers that receive an optional sessionId.
+    /// The one resolver for handlers that receive an OPTIONAL session id.
+    /// <list type="bullet">
+    /// <item>null / blank — the request named no session, so it means the local one.</item>
+    /// <item>a registered id (either id-space) — that session's context.</item>
+    /// <item>an unknown id — <see cref="UnknownSessionException"/>, never the local context.</item>
+    /// </list>
+    /// <para>
+    /// The last case used to fall through to local. A request that NAMES a session and gets a
+    /// different one is the worst outcome available: <c>file:read</c> reads the GUI machine's
+    /// disk when the user asked for the WSL session's, and every reply looks successful. An
+    /// unknown id is an error the handler turns into an error reply, which is what a caller that
+    /// is racing session teardown needs to see.
+    /// </para>
     /// </summary>
     public ISessionContext GetContextForSession(string? sessionId)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (sessionId != null && _bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var ctx))
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return GetLocalContext();
+
+        if (_bridgeSessions.TryGetValue(ResolveSessionKey(sessionId), out var ctx))
             return ctx;
 
-        return GetLocalContext();
+        throw new UnknownSessionException(sessionId);
     }
 
     /// <summary>

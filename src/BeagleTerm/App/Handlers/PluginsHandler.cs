@@ -40,7 +40,7 @@ internal sealed class PluginsHandler : IMessageHandler
         var parts = type.Split(':', 3);
         if (parts.Length < 3 || string.IsNullOrEmpty(parts[1]) || string.IsNullOrEmpty(parts[2]))
         {
-            _sender.SendError($"Invalid plugin message format: {type} (expected plugin:name:type)");
+            _sender.SendError($"Invalid plugin message format: {type} (expected plugin:name:type)", RequestIds.From(payload));
             return;
         }
 
@@ -155,7 +155,8 @@ internal sealed class PluginsHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("plugins:enable:result", new { name, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[PluginsHandler] HandlePluginsEnable failed: {ex}");
+            _sender.Send("plugins:enable:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -170,7 +171,8 @@ internal sealed class PluginsHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("plugins:disable:result", new { name, success = false, error = ex.Message });
+            DiagnosticLog.Log($"[PluginsHandler] HandlePluginsDisable failed: {ex}");
+            _sender.Send("plugins:disable:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -184,7 +186,8 @@ internal sealed class PluginsHandler : IMessageHandler
         }
         catch (Exception ex)
         {
-            _sender.Send("plugins:refresh:result", new { success = false, error = ex.Message });
+            DiagnosticLog.Log($"[PluginsHandler] HandlePluginsRefresh failed: {ex}");
+            _sender.Send("plugins:refresh:result", new { success = false, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 

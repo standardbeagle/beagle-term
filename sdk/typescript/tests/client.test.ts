@@ -4,7 +4,7 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { TerminalClient, TerminalError, ConnectionError, ConfigError, ErrorCodes } from "../src/index.js";
+import { TerminalClient, TerminalError, ConnectionError, ConfigError, ErrorCodes, DISCONNECTED_EVENT } from "../src/index.js";
 
 // -- Mock server infrastructure --
 
@@ -14,6 +14,10 @@ interface MockServerState {
   server: net.Server;
   socketPath: string;
   clients: net.Socket[];
+  /** Topics each connection has subscribed to on the server, as the real event hub tracks them. */
+  subscriptions: Map<net.Socket, Set<string>>;
+  /** Every `event.unsubscribe` the server received, in order. */
+  unsubscribeCalls: string[];
 }
 
 /**
@@ -28,8 +32,11 @@ function createMockServer(handler?: (method: string, params: unknown, id: number
     try { fs.unlinkSync(socketPath); } catch { /* ignore */ }
 
     const clients: net.Socket[] = [];
+    const subscriptions = new Map<net.Socket, Set<string>>();
+    const unsubscribeCalls: string[] = [];
     const server = net.createServer((socket) => {
       clients.push(socket);
+      subscriptions.set(socket, new Set());
       let buffer = "";
       let authenticated = false;
 
@@ -175,6 +182,7 @@ function createMockServer(handler?: (method: string, params: unknown, id: number
             }
             case "event.subscribe": {
               const p = parsed.params as { topic?: string } | undefined;
+              if (p?.topic) subscriptions.get(socket)?.add(p.topic);
               const resp = JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
@@ -185,6 +193,10 @@ function createMockServer(handler?: (method: string, params: unknown, id: number
             }
             case "event.unsubscribe": {
               const p = parsed.params as { topic?: string } | undefined;
+              if (p?.topic) {
+                unsubscribeCalls.push(p.topic);
+                subscriptions.get(socket)?.delete(p.topic);
+              }
               const resp = JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
@@ -209,12 +221,13 @@ function createMockServer(handler?: (method: string, params: unknown, id: number
       socket.on("close", () => {
         const idx = clients.indexOf(socket);
         if (idx !== -1) clients.splice(idx, 1);
+        subscriptions.delete(socket);
       });
     });
 
     server.on("error", reject);
     server.listen(socketPath, () => {
-      resolve({ server, socketPath, clients });
+      resolve({ server, socketPath, clients, subscriptions, unsubscribeCalls });
     });
   });
 }
@@ -242,6 +255,18 @@ function sendNotification(state: MockServerState, method: string, params?: unkno
   const data = JSON.stringify(msg) + "\n";
   for (const client of state.clients) {
     client.write(data);
+  }
+}
+
+/**
+ * Delivers an event the way the real hub does: only to connections that are subscribed to the
+ * topic on the SERVER. `sendNotification` writes to every client regardless, which is what let a
+ * dispose that unsubscribed the whole topic look harmless to a sibling subscription.
+ */
+function deliverEvent(state: MockServerState, topic: string, data: unknown): void {
+  const msg = JSON.stringify({ jsonrpc: "2.0", method: "event.delivery", params: { topic, data } }) + "\n";
+  for (const client of state.clients) {
+    if (state.subscriptions.get(client)?.has(topic)) client.write(msg);
   }
 }
 
@@ -433,6 +458,70 @@ describe("TerminalClient", () => {
       await client.subscribe("myapp:data", () => {});
     });
 
+    it("subscribe returns a function that removes exactly its own handler", async () => {
+      mockServer.unsubscribeCalls.length = 0;
+      const seen: unknown[] = [];
+      const kept: unknown[] = [];
+      const dispose = await client.subscribe("myapp:data", (data) => seen.push(data));
+      const disposeKept = await client.subscribe("myapp:data", (data) => kept.push(data));
+
+      deliverEvent(mockServer, "myapp:data", 1);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(seen, [1]);
+      assert.deepEqual(kept, [1]);
+
+      // Removes the private wrapper (which client.off(topic, handler) could never find). The
+      // sibling still holds the topic, so the SERVER subscription must stay: the server tracks
+      // topics per connection, and an unsubscribe here would silence the sibling too.
+      await dispose();
+      assert.deepEqual(mockServer.unsubscribeCalls, []);
+      deliverEvent(mockServer, "myapp:data", 2);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(seen, [1]);
+      assert.deepEqual(kept, [1, 2]);
+
+      // The last local handler going is what unsubscribes on the server — exactly once.
+      await disposeKept();
+      assert.deepEqual(mockServer.unsubscribeCalls, ["myapp:data"]);
+      deliverEvent(mockServer, "myapp:data", 3);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(kept, [1, 2]);
+
+      // Disposing twice is a no-op, not a second unsubscribe.
+      await disposeKept();
+      assert.deepEqual(mockServer.unsubscribeCalls, ["myapp:data"]);
+    });
+
+    it("sends one server subscribe for concurrent subscriptions on the same topic", async () => {
+      mockServer.unsubscribeCalls.length = 0;
+      const got: unknown[] = [];
+      const [a, b] = await Promise.all([
+        client.subscribe("myapp:burst", (d) => got.push(["a", d])),
+        client.subscribe("myapp:burst", (d) => got.push(["b", d])),
+      ]);
+      deliverEvent(mockServer, "myapp:burst", 1);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(got, [["a", 1], ["b", 1]]);
+
+      await a();
+      assert.deepEqual(mockServer.unsubscribeCalls, []);
+      await b();
+      assert.deepEqual(mockServer.unsubscribeCalls, ["myapp:burst"]);
+    });
+
+    it("re-subscribes on the server after a topic was fully disposed", async () => {
+      const got: unknown[] = [];
+      const first = await client.subscribe("myapp:again", (d) => got.push(d));
+      await first();
+      assert.equal(mockServer.subscriptions.get(mockServer.clients[0])?.has("myapp:again"), false);
+
+      const second = await client.subscribe("myapp:again", (d) => got.push(d));
+      deliverEvent(mockServer, "myapp:again", 7);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(got, [7]);
+      await second();
+    });
+
     it("should unsubscribe from events", async () => {
       await client.unsubscribe("myapp:data");
     });
@@ -455,6 +544,28 @@ describe("TerminalClient", () => {
         });
 
         assert.deepEqual(received, { type: "click", x: 10 });
+      } finally {
+        client.close();
+      }
+    });
+
+    it("onIframeMessage returns a function that removes exactly its own handler", async () => {
+      const client = await TerminalClient.connect(mockServer.socketPath, AUTH_KEY);
+
+      try {
+        const seen: unknown[] = [];
+        const kept: unknown[] = [];
+        const off = client.onIframeMessage((data) => seen.push(data));
+        client.onIframeMessage((data) => kept.push(data));
+
+        sendNotification(mockServer, "iframe.message", { data: "a" });
+        await new Promise((r) => setTimeout(r, 20));
+        off();
+        sendNotification(mockServer, "iframe.message", { data: "b" });
+        await new Promise((r) => setTimeout(r, 20));
+
+        assert.deepEqual(seen, ["a"]);
+        assert.deepEqual(kept, ["a", "b"]);
       } finally {
         client.close();
       }
@@ -531,6 +642,26 @@ describe("TerminalClient", () => {
           return true;
         },
       );
+    });
+  });
+
+  /**
+   * The client does not reconnect — deliberately, unlike the app's own bridge. What it owes a
+   * consumer instead is the fact that the lifetime ENDED, so a policy can be written on top of
+   * it; before this the socket closed, every pending request rejected, and nothing announced it.
+   */
+  describe("disconnect notification", () => {
+    it("announces the end of the connection", async () => {
+      const client = await TerminalClient.connect(mockServer.socketPath, AUTH_KEY);
+      const seen: unknown[] = [];
+      client.on(DISCONNECTED_EVENT, (params) => seen.push(params));
+
+      // Drop the connection from the SERVER side: a client-side close is the caller's own act.
+      mockServer.clients.forEach((c) => c.destroy());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      assert.equal(seen.length >= 1, true);
+      client.close();
     });
   });
 

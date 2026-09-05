@@ -11,6 +11,7 @@
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import CommandInput from './CommandInput.svelte';
   import ExecutionBlock from './ExecutionBlock.svelte';
+  import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
@@ -799,6 +800,25 @@
     desktopId ? desktopStore.executionsForDesktop(desktopId) : desktopStore.executions
   );
 
+  /**
+   * The foreground process of THIS terminal's desktop, when its pty-space session has been
+   * frozen by `pty:unverified` — a re-attach the daemon refused, or an exhausted reconnect.
+   *
+   * The pane simply stopped producing output and nothing on screen said why; the marker is
+   * where the user finds that out and where Retry lives. It renders nothing unless the
+   * interruption store has actually marked this session, so the happy path is untouched.
+   */
+  const unverifiedProcess = $derived.by(() => {
+    const desktop = desktopId
+      ? desktopStore.desktops.find((d) => d.id === desktopId)
+      : desktopStore.activeDesktop;
+    if (!desktop) return undefined;
+    const fg = (desktop.foregroundProcessId
+      ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
+      : undefined) ?? desktop.processes[0];
+    return fg?.sessionId ? fg : undefined;
+  });
+
   function dispatchPtyRequest(event: PtyRequestEvent) {
     if (onPtyRequest) {
       onPtyRequest(event);
@@ -867,6 +887,16 @@
     ptyRefreshToken++;
   }
 
+  /*
+   * Live inline PTY sessions are the STORE's (desktopStore.getLiveInlinePtySession), not this
+   * component's. This Terminal outlives its ExecutionBlocks — switching the foreground
+   * PowerShell tab swaps `scopedExecutions` and unmounts every block of the old tab — and on
+   * remount ExecutionBlock gets the recorded id back as `attachSessionId`, so InlinePtyTerminal
+   * re-attaches instead of spawning a second process. An unmount never kills. Killing happens
+   * where executions are REMOVED (execution-actions.removeExecutions: Ctrl+L, `cls`, retention),
+   * which is why the registry cannot live here: those paths run in the store and used to wipe
+   * blocks this component had no chance to end first.
+   */
   function handlePtySessionCreated(executionId: string, sessionId: string) {
     // InlinePtyTerminal owns the session lifecycle, so the store deliberately does
     // NOT create a DesktopProcess here. Record the desktop→session link anyway:
@@ -876,10 +906,11 @@
   }
 
   function handlePtySessionExited(executionId: string, exitCode: number | null, sessionId?: string) {
+    const live = sessionId ?? desktopStore.getLiveInlinePtySession(executionId);
     desktopStore.completePtyExecution(executionId, exitCode);
     // The session is gone, so drop its restore record — otherwise the next reload
     // resurrects a tile for a dead process.
-    if (sessionId) desktopStore.forgetInlinePtySession(sessionId);
+    if (live) desktopStore.forgetInlinePtySession(live);
     if (fullscreenExecutionId === executionId) {
       fullscreenExecutionId = null;
     }
@@ -937,6 +968,8 @@
     // Ctrl+L to clear terminal output
     if (event.ctrlKey && event.key === 'l') {
       event.preventDefault();
+      // clear() ends the inline PTYs of the blocks it removes (the unmount that follows is a
+      // detach, not a kill) — the same path `cls` takes, so neither can orphan a process.
       desktopStore.clear();
     }
 
@@ -1031,6 +1064,12 @@
   ondrop={handleDrop}
 >
   <div class="output-container" bind:this={outputContainer}>
+    {#if unverifiedProcess?.sessionId}
+      <PaneInterruptionMarker
+        sessionId={unverifiedProcess.sessionId}
+        sessionManagerId={unverifiedProcess.sessionManagerId}
+      />
+    {/if}
     {#each scopedExecutions as execution (execution.id)}
       <ExecutionBlock
         {execution}
@@ -1041,6 +1080,7 @@
         onPtyBlur={handlePtyBlur}
         onPtySessionCreated={handlePtySessionCreated}
         onPtySessionExited={handlePtySessionExited}
+        liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
       />
     {/each}
 

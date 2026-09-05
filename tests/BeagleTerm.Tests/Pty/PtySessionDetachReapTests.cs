@@ -16,6 +16,7 @@ namespace BeagleTerm.Tests.Pty;
 ///   (b) process exits WHILE detached → exactly one Exited fires with the correct exit code.
 ///   (c) multi-session isolation: detaching one desktop's session doesn't reap another's.
 /// </summary>
+[Collection(PtyTransportOverrideCollection.Name)]
 public sealed class PtySessionDetachReapTests : IDisposable
 {
     private static readonly TransportConfig AnyConfig = new WorkspaceTransportConfig { Hostname = "test" };
@@ -37,7 +38,9 @@ public sealed class PtySessionDetachReapTests : IDisposable
         public string Host => "test";
 
         public event EventHandler<int>? ProcessExited;
+#pragma warning disable CS0067 // required by IPtyTransport; this fake never raises it
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+#pragma warning restore CS0067
 
         public Task StartAsync(TransportStartOptions options, CancellationToken ct = default) => Task.CompletedTask;
         public void Resize(int cols, int rows) { }

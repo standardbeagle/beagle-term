@@ -23,13 +23,20 @@ paths:
 **伺上之會話非此類。** PTY 會話、`/acp` 之 agent、Copilot 之談 — 皆居會話伺。越 GUI 而存。
 組件之毀有二因。不可混：
 
-- **用戶閉之**（按 X、桌被刪）→ `session.close()` 已置 `init` 為 null。故 `sess.active` 為假。
+- **用戶閉之**（按 X、桌被刪）→ `session.close()` 置 `closing` 為真。
   此時方發 `acp:close`。真殺之。
-- **順帶之毀**（重繪、頁卸、桌切）→ `sess.active` 猶真。**勿發 close**。
+- **順帶之毀**（重繪、頁卸、桌切）→ `sess.closing` 為假。**勿發 close**。
   離而不殺。連線一斷。伺自 detach（見 `AgentSessionJournal`）。
 
-見 `AcpChat.svelte` 之歸函：`if (sess.sessionId && !sess.active)`。
+見 `AcpChat.svelte` 之歸函：`if (boundSessionId && sess.closing)`。
 無此判。則一次重繪即殺一運行中之 agent。此即 tmux 之反。
+
+**戒：歸函中勿讀 `$state` 以斷。** Svelte 執 teardown 時。諸 signal 皆復為此批之前值
+（Batch 之 previous）。故 `close()` 雖已置 `init` 為 null、`sessionId` 為 null。
+歸函中讀 `sess.active` 猶真。讀 `sess.sessionId` 猶存。
+昔判 `if (sess.sessionId && !sess.active)`。永不可達。三 chat 皆未發 `*:close`。
+agent 於閉後續行。重載復開已閉之 chat。
+`closing` 乃**平字段**。非 signal。故不復。`boundSessionId` 亦組件平變量。
 
 ## 式
 

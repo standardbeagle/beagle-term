@@ -1,0 +1,505 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+/**
+ * The restore pipeline's failure paths.
+ *
+ * Every step below the root had a budget and the root itself had none: a lost `desktop:restored`
+ * left `desktops` empty forever, with no message, no retry, and a status bar still reporting
+ * "connected" because the link was fine. These tests pin the contract that closed that, plus the
+ * three failures beside it — a verification that could not be completed must never be read as
+ * "gone", a second window must not re-run this window's bootstrap, and a link that comes back
+ * must re-establish the sessions rather than leaving a live-looking desktop that is inert.
+ */
+
+// Hoisted: `vi.mock` factories run before module-level consts are initialised.
+const { handlers, mockSend, connectionListeners } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  connectionListeners: new Set<(change: { status: string; reconnected: boolean }) => void>()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  discardQueued: vi.fn(),
+  onConnectionChange: vi.fn((handler: (change: { status: string; reconnected: boolean }) => void) => {
+    connectionListeners.add(handler);
+    return () => connectionListeners.delete(handler);
+  }),
+  getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+const mockGetSessionManager = vi.fn(() => ({
+  id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-A'
+}));
+const mockCreateSessionManager = vi.fn((..._args: any[]) =>
+  Promise.resolve({ sessionManagerId: 'sm-1' })
+);
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: {
+    connectingMessageFor: () => null,
+    get sessionManagers() { return new Map(); },
+    getSessionManager: (...args: any[]) => mockGetSessionManager(...(args as [])),
+    createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    adoptSessionManager: vi.fn(),
+    reconnect: vi.fn()
+  }
+}));
+
+vi.mock('$lib/stores/process.svelte', () => ({
+  processStore: {
+    adoptProcess: vi.fn(),
+    foregroundProcess: vi.fn(),
+    onOutput: vi.fn(() => () => {})
+  }
+}));
+
+import { desktopStore } from './desktop.svelte';
+import { restoreStatus } from './restore-status.svelte';
+import { interruptions } from './interruptions.svelte';
+import { RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS } from './desktop-restore';
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+function sent(type: string): Record<string, unknown>[] {
+  return mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+}
+
+/** The bootstrap only asks for the layout once `sm:list-active` answers (or times out). */
+function answerActiveList() {
+  emit('sm:active-list', { sessionManagers: [] });
+}
+
+function desktopWire(over: Record<string, unknown> = {}) {
+  return {
+    id: 'd1',
+    name: 'Desktop 1',
+    sortOrder: 0,
+    isActive: true,
+    foregroundProcessId: 'proc-1',
+    processes: [{
+      id: 'proc-1', name: 'PowerShell', type: 'powershell',
+      state: 'running', isForeground: true, sourceKind: 'local'
+    }],
+    attachments: [],
+    ...over
+  };
+}
+
+/** Settles the promise chain a connect + verify runs through. */
+async function settle() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+beforeEach(() => {
+  handlers.clear();
+  connectionListeners.clear();
+  mockSend.mockClear();
+  mockCreateSessionManager.mockClear();
+  mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-1' });
+  mockGetSessionManager.mockReturnValue({
+    id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-A'
+  });
+  interruptions.reset();
+  desktopStore.cleanup();
+  desktopStore.initialize();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+// --- C1 / F1: the root request has a deadline, retries, and a retry surface ---
+
+describe('desktop:restore is a correlated request with a budget', () => {
+  it('carries a correlation id', () => {
+    answerActiveList();
+    expect(sent('desktop:restore')[0]).toHaveProperty('correlationId');
+  });
+
+  it('retries on silence and then exposes an actionable failure', async () => {
+    vi.useFakeTimers();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    answerActiveList();
+
+    for (let attempt = 1; attempt <= RESTORE_MAX_ATTEMPTS; attempt++) {
+      await vi.advanceTimersByTimeAsync(RESTORE_TIMEOUT_MS + 1);
+      await vi.advanceTimersByTimeAsync(RESTORE_RETRY_DELAYS_MS[0] + RESTORE_RETRY_DELAYS_MS[1]);
+    }
+
+    expect(sent('desktop:restore').length).toBe(RESTORE_MAX_ATTEMPTS);
+    expect(restoreStatus.isBootstrapFailed).toBe(true);
+    expect(restoreStatus.error).toBeTruthy();
+    // And the desktops are empty — which is exactly why the surface has to say something.
+    expect(desktopStore.desktops).toHaveLength(0);
+  });
+
+  it('re-sends the request when the user retries', async () => {
+    vi.useFakeTimers();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    answerActiveList();
+    for (let attempt = 1; attempt <= RESTORE_MAX_ATTEMPTS; attempt++) {
+      await vi.advanceTimersByTimeAsync(RESTORE_TIMEOUT_MS + 1);
+      await vi.advanceTimersByTimeAsync(RESTORE_RETRY_DELAYS_MS[0] + RESTORE_RETRY_DELAYS_MS[1]);
+    }
+    const before = sent('desktop:restore').length;
+
+    restoreStatus.retry();
+    await Promise.resolve();
+
+    expect(sent('desktop:restore').length).toBe(before + 1);
+  });
+
+  it('renders the reply that echoes its own correlation id', async () => {
+    answerActiveList();
+    const correlationId = sent('desktop:restore')[0].correlationId as string;
+
+    emit('desktop:restored', { correlationId, desktops: [desktopWire()] });
+    await settle();
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1']);
+    expect(restoreStatus.phase).toBe('ready');
+  });
+
+  // F3: every window on a shared instance receives the reply. Rendering another window's would
+  // re-run this window's bootstrap — connecting session managers under its keys and taking its
+  // PTYs over.
+  it('ignores a desktop:restored that answers ANOTHER window', async () => {
+    answerActiveList();
+
+    emit('desktop:restored', { correlationId: 'some-other-window', desktops: [desktopWire()] });
+    await settle();
+
+    expect(desktopStore.desktops).toHaveLength(0);
+  });
+
+  // A host that predates the echo answers with a bare broadcast; this window must still come up.
+  it('accepts an uncorrelated reply, for a backend that does not echo ids', async () => {
+    answerActiveList();
+
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1']);
+  });
+});
+
+// --- F11: the restored process is marked running through the context, inside a flush ---
+
+describe('a restored process is marked running immediately', () => {
+  it('does not wait for the connect to reassign it', async () => {
+    // The connect never settles, which is what used to leave the tab rendering as `detached`.
+    mockCreateSessionManager.mockReturnValue(new Promise(() => {}));
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+
+    expect(desktopStore.desktops[0].processes[0].state).toBe('running');
+  });
+});
+
+// --- C2: a verification that could not be completed keeps the records ---
+
+describe('a failed liveness list means "could not verify", never "gone"', () => {
+  const withPty = () => desktopWire({
+    attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
+      daemonInstanceId: 'daemon-A' }]
+  });
+
+  it('keeps the record and offers a retry when the list errors', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [withPty()] });
+    await settle();
+
+    const listed = sent('sm:list-processes').at(-1)!;
+    emit('sm:error', { correlationId: listed.correlationId, error: 'bridge unavailable' });
+    await settle();
+
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(restoreStatus.verifyFailures).toHaveLength(1);
+    expect(restoreStatus.verifyFailures[0].what).toBe('terminals');
+  });
+
+  it('re-issues the list when the user retries', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [withPty()] });
+    await settle();
+    emit('sm:error', {
+      correlationId: sent('sm:list-processes').at(-1)!.correlationId, error: 'nope'
+    });
+    await settle();
+    const before = sent('sm:list-processes').length;
+
+    restoreStatus.retryVerify(restoreStatus.verifyFailures[0].id);
+
+    expect(sent('sm:list-processes').length).toBe(before + 1);
+    expect(restoreStatus.verifyFailures).toHaveLength(0);
+  });
+
+  it('keeps the records on a silence timeout too', async () => {
+    vi.useFakeTimers();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    answerActiveList();
+    emit('desktop:restored', { desktops: [withPty()] });
+    await settle();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(restoreStatus.verifyFailures.length).toBeGreaterThan(0);
+  });
+});
+
+// --- C3: forget-on-missing only when the daemon proves it is the same daemon ---
+
+describe('the list\'s own daemonInstanceId decides forget vs casualty', () => {
+  const withPty = (daemonInstanceId: string | null) => desktopWire({
+    attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
+      daemonInstanceId }]
+  });
+
+  async function restoreAndList(recordedDaemon: string | null, listDaemon?: string) {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [withPty(recordedDaemon)] });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: listDaemon });
+    await settle();
+  }
+
+  it('forgets a session that exited on the SAME daemon', async () => {
+    await restoreAndList('daemon-A', 'daemon-A');
+
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-top' });
+    expect(interruptions.reasonFor('p-top')).toBeUndefined();
+  });
+
+  it('keeps and reports one lost to a DIFFERENT daemon', async () => {
+    await restoreAndList('daemon-A', 'daemon-B');
+
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(interruptions.reasonFor('p-top')).toBe('daemon-restarted');
+  });
+
+  it('falls back to forget-on-missing when the record predates the id', async () => {
+    await restoreAndList(null, 'daemon-B');
+
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-top' });
+  });
+});
+
+// --- F8: a tombstone is dismissible, and dismissing retires the record ---
+
+describe('a daemon-restart tombstone can be cleared for good', () => {
+  async function restoreLostPty() {
+    answerActiveList();
+    emit('desktop:restored', {
+      desktops: [desktopWire({
+        attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
+          daemonInstanceId: 'daemon-OLD' }]
+      })]
+    });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-NEW' });
+    await settle();
+  }
+
+  it('renders one tombstone naming the lost command', async () => {
+    await restoreLostPty();
+
+    const tombstones = desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top');
+    expect(tombstones).toHaveLength(1);
+    expect(tombstones[0].outputs[0]).toMatchObject({ type: 'error' });
+    expect((tombstones[0].outputs[0] as { message: string }).message).toMatch(/session lost/i);
+    expect((tombstones[0].outputs[0] as { message: string }).message).toContain('top');
+  });
+
+  it('does not stack a second tombstone when the verification runs again', async () => {
+    await restoreLostPty();
+    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-NEW' });
+    await settle();
+
+    expect(desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top')).toHaveLength(1);
+  });
+
+  it('dismissing removes the block and retires the layout record', async () => {
+    await restoreLostPty();
+
+    desktopStore.dismissLostSession('p-top');
+
+    expect(desktopStore.executionsForDesktop('d1').filter((e) => e.lostSessionId === 'p-top')).toHaveLength(0);
+    // The record is what would otherwise resurrect the tombstone on the next reload.
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-top' });
+    expect(interruptions.reasonFor('p-top')).toBeUndefined();
+  });
+});
+
+// --- C4 / F2: coming back re-establishes the sessions ---
+
+describe('a link that comes back re-runs the connects', () => {
+  it('re-issues sm:connect under the same session key on a WebSocket reconnect', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    connectionListeners.forEach((h) => h({ status: 'connected', reconnected: true }));
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+    // The KEY is what makes it a reattach to this tab's own runspace rather than a new one.
+    expect(mockCreateSessionManager.mock.calls.at(-1)![3]).toBe('proc-1');
+    // And no second layout request: this is a warm rebind, not a cold bootstrap.
+    expect(sent('desktop:restore')).toHaveLength(1);
+  });
+
+  it('does not re-run the bootstrap on a first connect of a host', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore);
+  });
+
+  it('re-runs the connects for a bridge that reconnected — including local', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'disconnected' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+  });
+
+  it('leaves another host\'s processes alone', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'failed' });
+    emit('connection:stateChanged', { connectionKey: 'Ubuntu-24.04', state: 'connected' });
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore);
+  });
+
+  it('does not double the terminal blocks it already rendered', async () => {
+    answerActiveList();
+    emit('desktop:restored', {
+      desktops: [desktopWire({
+        attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
+          daemonInstanceId: 'daemon-A' }]
+      })]
+    });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1',
+      processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }],
+      daemonInstanceId: 'daemon-A'
+    });
+    await settle();
+    const blocksBefore = desktopStore.executionsForDesktop('d1').length;
+
+    connectionListeners.forEach((h) => h({ status: 'connected', reconnected: true }));
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-1',
+      processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }],
+      daemonInstanceId: 'daemon-A'
+    });
+    await settle();
+
+    expect(desktopStore.executionsForDesktop('d1').length).toBe(blocksBefore);
+  });
+});
+
+// --- F9: a failed connect on restore is retryable ---
+
+describe('a failed sm:connect during restore', () => {
+  it('is reported with a retry that reconnects under the same key', async () => {
+    mockCreateSessionManager.mockRejectedValueOnce(new Error('bridge down'));
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+
+    const failure = restoreStatus.connectFailure('proc-1');
+    expect(failure?.message).toContain('bridge down');
+
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-1' });
+    restoreStatus.retryConnect('proc-1');
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.at(-1)![3]).toBe('proc-1');
+    expect(restoreStatus.connectFailure('proc-1')).toBeUndefined();
+  });
+});
+
+// --- F10: overlapping lists settle on their own replies ---
+
+describe('two liveness lists in flight', () => {
+  it('each carries its own correlation id', async () => {
+    answerActiveList();
+    emit('desktop:restored', {
+      desktops: [
+        desktopWire({
+          attachments: [{ id: 'p-a', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
+            daemonInstanceId: 'daemon-A' }]
+        }),
+        desktopWire({
+          id: 'd2', name: 'Desktop 2', isActive: false, sortOrder: 1,
+          foregroundProcessId: 'proc-2',
+          processes: [{ id: 'proc-2', name: 'PowerShell', type: 'powershell',
+            state: 'running', isForeground: true, sourceKind: 'local' }],
+          attachments: [{ id: 'p-b', kind: 'pty', command: 'htop', ownerProcessId: 'proc-2',
+            daemonInstanceId: 'daemon-A' }]
+        })
+      ]
+    });
+    await settle();
+
+    const ids = sent('sm:list-processes').map((p) => p.correlationId);
+    expect(ids.filter(Boolean)).toHaveLength(ids.length);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+// --- F12: cleanup leaves nothing behind ---
+
+describe('cleanup', () => {
+  it('clears the Detached list and the restore surface as well as the tabs', async () => {
+    answerActiveList();
+    emit('desktop:restored', {
+      desktops: [desktopWire(), desktopWire({ id: 'd-det', name: 'Detached', detachedAt: 'now' })]
+    });
+    await settle();
+    expect(desktopStore.detachedDesktops).toHaveLength(1);
+
+    desktopStore.cleanup();
+
+    expect(desktopStore.detachedDesktops).toHaveLength(0);
+    expect(desktopStore.desktops).toHaveLength(0);
+    expect(restoreStatus.phase).toBe('idle');
+    expect(restoreStatus.verifyFailures).toHaveLength(0);
+  });
+});

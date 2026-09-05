@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { messageBridge, on, send } from './messages';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { messageBridge, on, send, discardQueued } from './messages';
 
 /** Simulate an incoming message by calling the private handleIncomingMessage. */
 function simulateIncoming(type: string, payload: unknown) {
@@ -86,5 +86,55 @@ describe('MessageBridge', () => {
   it('send with no subscribers does not crash', () => {
     // No handlers registered for this type -- simulate incoming to verify no error
     expect(() => simulateIncoming('orphan:message', { lonely: true })).not.toThrow();
+  });
+
+  /**
+   * Sends during the reconnect gap are queued for replay. The RPC layer fails its in-flight
+   * requests the moment the link drops, so a queued request it has settled must NOT be replayed —
+   * the caller was told it failed, and a reply to it would match nothing.
+   */
+  describe('reconnect-gap queue', () => {
+    const bridge = messageBridge as any;
+
+    beforeEach(() => {
+      bridge.pendingMessages = [];
+      // Dev mode during the gap: a window with no native bridge, and the socket nulled.
+      (globalThis as any).window = {};
+      bridge.ws = null;
+    });
+
+    afterEach(() => {
+      delete (globalThis as any).window;
+      bridge.pendingMessages = [];
+    });
+
+    it('queues a send while the socket is down', () => {
+      send('demo:a', { correlationId: 'c-1' });
+      expect(bridge.queuedCount()).toBe(1);
+    });
+
+    it('withdraws a queued request by correlation id and leaves the rest', () => {
+      send('demo:a', { correlationId: 'c-1' });
+      send('demo:b', { requestId: 'c-2' });
+      send('pty:data', { data: 'x' });
+
+      discardQueued('c-1');
+
+      expect(bridge.queuedCount()).toBe(2);
+      const remaining = bridge.pendingMessages.map((m: { json: string }) => JSON.parse(m.json).type);
+      expect(remaining).toEqual(['demo:b', 'pty:data']);
+    });
+
+    it('matches under either id spelling', () => {
+      send('demo:b', { requestId: 'c-2' });
+      discardQueued('c-2');
+      expect(bridge.queuedCount()).toBe(0);
+    });
+
+    it('ignores a discard for an id that is not queued', () => {
+      send('pty:data', { data: 'x' });
+      discardQueued('nope');
+      expect(bridge.queuedCount()).toBe(1);
+    });
   });
 });

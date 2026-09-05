@@ -9,11 +9,18 @@ using BeagleTerm.Pty.Transport;
 using BeagleTerm.Plugins;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App;
 
 public sealed class MessageRouter : IDisposable
 {
+    /// <summary>
+    /// Set to <c>1</c> by a HEADLESS backend (the E2E harness) to replace a running session
+    /// server on a different build without asking. See <c>RegisterCredentialHandlers</c>.
+    /// </summary>
+    public const string AutoReplaceServerEnvVar = "BEAGLE_AUTO_REPLACE_SERVER";
+
     private readonly MessageDispatcher _dispatcher;
     private readonly ServiceContainer _services;
     private readonly PtyEventCoordinator _ptyCoordinator;
@@ -137,7 +144,7 @@ public sealed class MessageRouter : IDisposable
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
-            _environmentHandler, _backgroundedExecutions, _services.SessionStore, _services.LayoutService,
+            _backgroundedExecutions, _services.LayoutService,
             bridge =>
             {
                 _smHandler.WireIfNeeded(bridge);
@@ -153,8 +160,7 @@ public sealed class MessageRouter : IDisposable
 
             new PtyMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
-                _services.SessionStore, transportResolver, _ptyCoordinator.BackgroundedPtySessions,
-                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent),
+                _ptyCoordinator.BackgroundedPtySessions),
 
             new GitMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
@@ -207,13 +213,10 @@ public sealed class MessageRouter : IDisposable
             // Null when the router has no window (tests / non-Photino hosts); filtered out below.
             _attention is not null ? new AttentionMessageHandler(_attention) : null,
 
-            new WatchRuleHandler(_dispatcher.Sender, _services.NotificationService, _services.SessionStore),
-
-            new PipeRouteHandler(_dispatcher.Sender, _services.NotificationService),
-
             _pluginsHandler,
 
-            new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager),
+            new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager,
+                _ptyCoordinator.PtyCreatedSent),
 
             new ConfigHandler(_dispatcher.Sender),
 
@@ -236,15 +239,53 @@ public sealed class MessageRouter : IDisposable
                 _pluginsHandler.HandlePluginMessage(type, payload);
                 return Task.CompletedTask;
             }
-            _dispatcher.Send("error", new { message = $"Unknown message type: {type}" });
+            // One behaviour for an unknown type, owned by the dispatcher (code + ids). This used
+            // to compose a code-less error of its own, which is what the frontend actually saw
+            // while the dispatcher's structured branch was dead in production.
+            _dispatcher.ReplyUnknownType(type, payload);
             return Task.CompletedTask;
         });
     }
 
     private void RegisterCredentialHandlers()
     {
-        var credentialPrompt = new CredentialPromptService(_dispatcher.Sender);
+        // The SERVICE is per-router (it has to send over this router's transport); the state it
+        // works over is not. A webview reload builds a new router, and with the pending map on the
+        // instance the reply to a dialog that was already on screen arrived at a service that had
+        // never heard of that requestId — so it was dropped, the connect sat out its full budget
+        // and refused, and the user's click had visibly done nothing. CredentialPromptState.Shared
+        // keeps the in-flight requests and the remembered answers across that boundary.
+        var credentialPrompt = new CredentialPromptService(
+            _dispatcher.Sender, CredentialPromptState.Shared);
         WorkspaceConnectionManager.Default.PasswordProvider = credentialPrompt.CreatePasswordProvider();
+        WorkspaceConnectionManager.Default.CancellablePasswordProvider =
+            credentialPrompt.CreateCancellablePasswordProvider();
+
+        // A bare ssh:// PTY builds its transport straight from TransportFactory, outside any
+        // connection manager, so it had no provider at all: password and encrypted-key auth
+        // failed with no dialog ever shown. Same service, same dialog, same budgets.
+        SshPtyTransport.DefaultPasswordProvider = credentialPrompt.CreatePasswordProvider();
+        SshPtyTransport.DefaultCancellablePasswordProvider =
+            credentialPrompt.CreateCancellablePasswordProvider();
+
+        // Without this the replace-a-serving-daemon question had nobody to ask, so it was
+        // answered NO by default and a genuinely stale daemon could never be replaced. Both
+        // managers get the same confirmer: an explicit answer is remembered per (connection key,
+        // question, remote build) across a reconnect storm rather than asked once per attempt.
+        //
+        // A HEADLESS backend (the E2E harness) has nobody to click, so the question times out,
+        // is declined, and every connect after a rebuild attaches to the stale daemon — which
+        // is how a green run tests last week's session server. The opt-in below is the
+        // "decision on the record" IServerReplacementConfirmer describes: auto-approve, set
+        // only by fixtures that must always run the build under test. Never default it.
+        IServerReplacementConfirmer replacementConfirmer = credentialPrompt;
+        if (Environment.GetEnvironmentVariable(AutoReplaceServerEnvVar) is "1" or "true")
+        {
+            DiagnosticLog.Log($"[MessageRouter] {AutoReplaceServerEnvVar} set: a running session server on a different build is replaced without asking");
+            replacementConfirmer = AllowServerReplacement.Instance;
+        }
+        WorkspaceConnectionManager.Default.ReplacementConfirmer = replacementConfirmer;
+        WslConnectionManager.Default.ReplacementConfirmer = replacementConfirmer;
 
         _dispatcher.RegisterHandler("auth:response", p =>
         {
@@ -262,6 +303,11 @@ public sealed class MessageRouter : IDisposable
                 credentialPrompt.HandleCancel(requestId);
             return Task.CompletedTask;
         });
+
+        // Put any question that is still open back on screen. The page that was asked is gone; the
+        // connect waiting on the answer is not. Surviving state alone is not enough — the new
+        // webview has no dialog for a message it never received.
+        credentialPrompt.ResendPendingConfirmations();
     }
 
     public void HandleMessage(string message) => _dispatcher.HandleMessage(message);
@@ -271,15 +317,11 @@ public sealed class MessageRouter : IDisposable
     internal SessionContextManager SessionContextManager => _services.SessionContextManager;
     internal ServiceContainer Services => _services;
 
-    public (string SocketPath, string AuthKey) GetControlSocketInfo()
-        => (_services.ControlSocket.SocketPath, _services.ControlSocket.AuthKey);
-
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
 
-        _terminalHandler?.Dispose();
         _eventBridge?.Dispose();
         _dispatcher?.Dispose();
         _ptyCoordinator?.Dispose();

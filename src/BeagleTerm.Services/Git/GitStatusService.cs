@@ -96,7 +96,11 @@ public sealed class GitStatusService : GitServiceBase
     }
 
     /// <summary>
-    /// Stages specific files.
+    /// Stages specific files. <paramref name="paths"/> are resolved by git relative to
+    /// <paramref name="dir"/>; the paths <see cref="GetStatus"/> reports are relative to the
+    /// worktree ROOT, so a caller feeding status paths back in must pass the root as
+    /// <paramref name="dir"/> (the Git RPC authority canonicalizes to it; the PowerShell
+    /// objects carry it as <c>RepoPath</c>).
     /// </summary>
     public async Task<GitCommandResult> StageFiles(
         string dir, IEnumerable<string> paths, CancellationToken ct = default)

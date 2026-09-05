@@ -13,14 +13,19 @@ namespace BeagleTerm.Tests.Sockets;
 /// with a platform errno that says nothing about length, on that machine only — so the length
 /// budget has to be enforced where the path is built, not discovered in the field.
 /// </summary>
+// Same collection as the discovery tests: both mutate XDG_RUNTIME_DIR (and this one
+// BEAGLETERM_INSTANCE), which are process-wide, so they must not run in parallel with each other.
+[Collection("LocalServerDiscoveryNamespace")]
 public sealed class SocketPathBuilderTests : IDisposable
 {
     private readonly string? _originalXdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+    private readonly string? _originalInstance = Environment.GetEnvironmentVariable(BeagleTermPaths.InstanceVariable);
     private readonly List<string> _tempDirs = [];
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _originalXdg);
+        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, _originalInstance);
         foreach (var dir in _tempDirs)
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
@@ -51,6 +56,44 @@ public sealed class SocketPathBuilderTests : IDisposable
         var path = SocketPathBuilder.Build("session-server");
 
         Assert.EndsWith("session-server.sock", path);
+    }
+
+    /// <summary>
+    /// Instance isolation is "both halves or neither" (see BeagleTermPaths), and the socket half
+    /// used to be missing on any host with XDG_RUNTIME_DIR set: only the temp fallback applied
+    /// the instance suffix, so two named instances on Linux shared one socket directory — and
+    /// therefore one daemon.
+    /// </summary>
+    [Fact]
+    public void NamedInstance_GetsItsOwnDirectoryUnderXdgRuntimeDir()
+    {
+        var runtime = UseRuntimeDir(ShortDirName());
+        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, "e2e");
+
+        var named = SocketPathBuilder.Build("session-server");
+
+        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, null);
+        var shared = SocketPathBuilder.Build("session-server");
+
+        Assert.Equal(Path.Combine(runtime, "beagle-term-e2e", "session-server.sock"), named);
+        Assert.Equal(Path.Combine(runtime, "beagle-term", "session-server.sock"), shared);
+        Assert.NotEqual(named, shared);
+    }
+
+    [Fact]
+    public void InstanceSuffix_IsAppliedTheSameWayInBothBranches()
+    {
+        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, "work");
+
+        UseRuntimeDir(ShortDirName());
+        var underXdg = Path.GetFileName(Path.GetDirectoryName(SocketPathBuilder.Build("x"))!);
+
+        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
+        var underTemp = Path.GetFileName(Path.GetDirectoryName(SocketPathBuilder.Build("x"))!);
+
+        Assert.Equal("-work", SocketPathBuilder.InstanceSuffix());
+        Assert.EndsWith("-work", underXdg);
+        Assert.EndsWith("-work", underTemp);
     }
 
     [Fact]

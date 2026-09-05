@@ -56,22 +56,6 @@ public sealed class SessionManager : IDisposable
     }
 
     /// <summary>
-    /// Replace the default session with a new one, returning the old session.
-    /// Used when backgrounding a process so the user gets a fresh session.
-    /// </summary>
-    public Session ReplaceDefaultSession()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        lock (_defaultLock)
-        {
-            var oldSession = _defaultSession ?? CreateSession("Default");
-            _defaultSession = CreateSession("Default");
-            return oldSession;
-        }
-    }
-
-    /// <summary>
     /// Get a session by ID
     /// </summary>
     public Session? GetSession(string id)

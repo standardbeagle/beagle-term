@@ -13,6 +13,10 @@ $testFilter = @(
     'FullyQualifiedName~GitProxyTests'
     'FullyQualifiedName~GitServiceTests'
     'FullyQualifiedName~ProcessRunnerSecurityTests'
+    # The PowerShell git functions (GitFunctions.ps1) drive the same containment surface from
+    # the runspace side. Their namespace (.PowerShell.Git.) is excluded from the fast gate, and
+    # until this line they ran under neither the gate nor this script — only under `tman test`.
+    'FullyQualifiedName~GitFunctionIntegrationTests'
 ) -join '|'
 $lockSnapshots = @{}
 Get-ChildItem -Path $repoRoot -Filter packages.lock.json -File -Recurse | ForEach-Object {

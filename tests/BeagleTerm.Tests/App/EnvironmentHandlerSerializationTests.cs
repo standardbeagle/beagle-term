@@ -54,9 +54,6 @@ public sealed class EnvironmentHandlerSerializationTests : IDisposable
         // WSL config routes through the wsl bridge manager argument (the FakeBridgeManager).
         _contextManager = new SessionContextManager(_sessionManager, _bridgeManager, _bridgeManager);
 
-        // "default" backs getEnvironment with no sessionId; the explicit id backs the
-        // session-scoped path that the frontend uses on refresh.
-        _contextManager.RegisterBridgeSession("default", new WslTransportConfig { Distro = "Ubuntu" });
         _contextManager.RegisterBridgeSession(SessionId, new WslTransportConfig { Distro = "Ubuntu" });
 
         _handler = new EnvironmentHandler(_dispatcher.Sender, _contextManager, _dispatcher.JsonOptions);
@@ -153,18 +150,57 @@ public sealed class EnvironmentHandlerSerializationTests : IDisposable
     }
 
     [Fact]
-    public async Task GetEnvironment_NoSessionId_UsesDefaultAndStaysCamelCase()
+    public async Task GetEnvironment_EchoesCorrelationId()
     {
         QueueEnvironmentResponse();
 
-        // No sessionId in the request -> handler resolves the "default" session.
-        var payload = await DispatchGetEnvironmentAsync(new { });
-        var keys = payload.EnumerateObject().Select(p => p.Name).ToHashSet();
+        var payload = await DispatchGetEnvironmentAsync(new { sessionId = SessionId, correlationId = "corr-env" });
 
-        Assert.Contains("cwd", keys);
-        Assert.Contains("powerShellVersion", keys);
-        Assert.DoesNotContain("Cwd", keys);
-        Assert.DoesNotContain("PowerShellVersion", keys);
+        Assert.Equal("corr-env", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task GetEnvironment_UnknownSessionId_RepliesErrorOnRequestId()
+    {
+        // An unknown id used to resolve to the LOCAL context (or throw on "default", which
+        // nothing registers). It is the caller's error, answered on the caller's own id — never
+        // another session's environment.
+        var element = JsonDocument.Parse(JsonSerializer.Serialize(new
+        {
+            sessionId = "no-such-session",
+            correlationId = "corr-missing",
+        })).RootElement;
+        await _routes["getEnvironment"](element);
+
+        var raw = Assert.Single(_transport.Messages);
+        using var doc = JsonDocument.Parse(raw);
+        Assert.Equal("getEnvironment:error", doc.RootElement.GetProperty("type").GetString());
+        var payload = doc.RootElement.GetProperty("payload");
+        Assert.Equal("corr-missing", payload.GetProperty("correlationId").GetString());
+        Assert.Contains("no-such-session", payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// environment.svelte.ts sends <c>getEnvironment {}</c> at startup, before createSession has
+    /// registered the local session. That used to escape as an InvalidOperationException into
+    /// the dispatcher's catch-all — a generic <c>handler_error</c> on every launch. It is a
+    /// routine race, answered on the request's own error type with an allowlisted message.
+    /// </summary>
+    [Theory]
+    [InlineData("getEnvironment")]
+    [InlineData("env:list")]
+    public async Task NoSessionNamed_NoLocalSessionYet_RepliesOnTheRequestsOwnErrorType(string method)
+    {
+        // Only a WSL session is registered; nothing with ConnectionKey "local".
+        var element = JsonDocument.Parse("""{ "correlationId": "corr-startup" }""").RootElement;
+        await _routes[method](element);
+
+        var raw = Assert.Single(_transport.Messages);
+        using var doc = JsonDocument.Parse(raw);
+        Assert.Equal($"{method}:error", doc.RootElement.GetProperty("type").GetString());
+        var payload = doc.RootElement.GetProperty("payload");
+        Assert.Equal("corr-startup", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(HandlerErrors.NoLocalSessionYet, payload.GetProperty("error").GetString());
     }
 
     private sealed class RecordingTransport : IMessageTransport

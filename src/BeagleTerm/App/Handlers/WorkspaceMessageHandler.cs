@@ -226,7 +226,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.Send("workspace:error", new { host, error = ex.Message });
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceConnectAsync failed: {ex}");
+            _sender.Send("workspace:error", new { host, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -236,9 +237,22 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             ? hostElement.GetString()
             : null;
 
+        // Both spellings, because the one producer disagrees with this reader: the frontend
+        // (`pty.svelte.ts` attachWorkspaceSession) has always sent `sessionId`, so every
+        // workspace:attach it issued was answered "requires a remoteSessionId" and attaching to a
+        // listed remote session never worked from the UI. `remoteSessionId` is the more honest
+        // name here (it names an id in the DAEMON's space, not this GUI's) so it is read first and
+        // stays the documented one; `sessionId` is accepted so the existing caller works.
         var remoteSessionId = payload.TryGetProperty("remoteSessionId", out var rsidElement)
             ? rsidElement.GetString()
             : null;
+
+        if (string.IsNullOrWhiteSpace(remoteSessionId)
+            && payload.TryGetProperty("sessionId", out var sidElement)
+            && sidElement.ValueKind == JsonValueKind.String)
+        {
+            remoteSessionId = sidElement.GetString();
+        }
 
         if (string.IsNullOrEmpty(host))
         {
@@ -246,9 +260,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
-        if (string.IsNullOrEmpty(remoteSessionId))
+        if (string.IsNullOrWhiteSpace(remoteSessionId))
         {
-            _sender.Send("workspace:error", new { host, error = "workspace:attach requires a remoteSessionId" });
+            _sender.Send("workspace:error", new { host, error = "workspace:attach requires a remoteSessionId (or sessionId)" });
             return;
         }
 
@@ -301,7 +315,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.Send("workspace:error", new { host, error = ex.Message });
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceAttachAsync failed: {ex}");
+            _sender.Send("workspace:error", new { host, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -388,7 +403,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"Bridge creation FAILED: {ex}");
-            _sender.Send("workspace:error", new { host, processId, error = $"Connection failed: {ex.Message}" });
+            _sender.Send("workspace:error", new { host, processId, error = $"Connection failed: {ErrorSanitizer.ForClient(ex)}" });
             return;
         }
 
@@ -464,7 +479,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.Send("workspace:doctor:error", new { host, error = ex.Message });
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceDoctorAsync failed: {ex}");
+            _sender.Send("workspace:doctor:error", new { host, error = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -515,7 +531,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            _sender.Send("workspace:doctor:error", new { host, error = $"Fix failed: {ex.Message}" });
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceDoctorFixAsync failed: {ex}");
+            _sender.Send("workspace:doctor:error", new { host, error = $"Fix failed: {ErrorSanitizer.ForClient(ex)}" });
         }
     }
 

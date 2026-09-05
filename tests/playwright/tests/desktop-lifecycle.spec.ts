@@ -205,11 +205,11 @@ test.describe('Overlay state across desktop switch', () => {
     await textarea(page).fill('/claude test-message-for-switch');
     await textarea(page).press('Enter');
 
-    const chatVisible = await claudeChat(page)
-      .waitFor({ state: 'visible', timeout: 8_000 })
-      .then(() => true)
-      .catch(() => false);
-    test.skip(!chatVisible, 'Claude not available');
+    // Skip only on a missing FIXTURE (backend started without -ClaudeMock). Once the mock is
+    // present, the chat not appearing is a failure — "skip if it did not show up" is the pattern
+    // that hid the /claude restore path being broken for months.
+    test.skip(!process.env.BEAGLE_CLAUDE_PATH, 'BEAGLE_CLAUDE_PATH is not set — start the backend with the mock-claude fixture');
+    await expect(claudeChat(page)).toBeVisible({ timeout: 15_000 });
 
     // Wait for response
     await expect(chatMessages(page)).toContainText('Echo:', { timeout: 20_000 });
@@ -232,11 +232,11 @@ test.describe('Overlay state across desktop switch', () => {
     await textarea(page).fill('/claude stability-test');
     await textarea(page).press('Enter');
 
-    const chatVisible = await claudeChat(page)
-      .waitFor({ state: 'visible', timeout: 8_000 })
-      .then(() => true)
-      .catch(() => false);
-    test.skip(!chatVisible, 'Claude not available');
+    // Skip only on a missing FIXTURE (backend started without -ClaudeMock). Once the mock is
+    // present, the chat not appearing is a failure — "skip if it did not show up" is the pattern
+    // that hid the /claude restore path being broken for months.
+    test.skip(!process.env.BEAGLE_CLAUDE_PATH, 'BEAGLE_CLAUDE_PATH is not set — start the backend with the mock-claude fixture');
+    await expect(claudeChat(page)).toBeVisible({ timeout: 15_000 });
 
     // Collect console errors
     const errors: string[] = [];

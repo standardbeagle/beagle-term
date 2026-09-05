@@ -25,10 +25,10 @@
 //   tman fixtures              # start/refresh Docker SSH + PTY fixtures
 //   tman dev-e2e               # backend wired to the SSH fixture host aliases
 //   tman e2e                   # full Playwright suite
-//   tman e2e1 -- tests/pty.spec.ts      # one spec
+//   tman e2e1 tests/pty.spec.ts      # one spec
 //
 // Focused / occasional:
-//   tman testf -- "FullyQualifiedName~FileTree"
+//   tman testf "FullyQualifiedName~FileTree"
 //   tman lint                  # event-subscription lint (CI-blocking)
 //   tman security              # current-source security verification
 //   tman unlock                # free Debug DLL locks (running app/daemon)
@@ -56,6 +56,9 @@ alias "build" {
 // THE per-change gate (AGENTS.md): ~45s, ~2056 tests. Excludes Live/SSH/Integration
 // infra tiers and whole namespaces (.Integration., .SessionServer., .Copilot., .Acp.,
 // .PowerShell.Git.) plus the documented always-failing ExecuteAsync_AddsToHistory.
+// The namespace exclusions are for the SDK/infra-backed suites that live there. A pure-logic
+// test must NOT be placed in .Copilot. or .Acp. — it would silently never run here
+// (AgentExecutableResolverTests lived in .Acp. for exactly that reason and was never gated).
 //
 // WARNING: because it excludes entire namespaces, a criterion "proven" by this filter
 // alone is false assurance for anything living in them — run `tman testf` with a
@@ -79,7 +82,7 @@ alias "test" {
 }
 
 // Focused run — append the filter expression after `--`:
-//   tman testf -- "FullyQualifiedName~FileTree&Category!=Live"
+//   tman testf "FullyQualifiedName~FileTree&Category!=Live"
 alias "testf" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
@@ -132,8 +135,8 @@ alias "e2e" {
 }
 
 // One spec / filtered run — append args after `--`, forwarded to `playwright test`:
-//   tman e2e1 -- tests/pty.spec.ts
-//   tman e2e1 -- --grep "keeps its cwd"
+//   tman e2e1 tests/pty.spec.ts
+//   tman e2e1 --grep "keeps its cwd"
 alias "e2e1" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-e2e.ps1"
@@ -231,9 +234,15 @@ alias "unlock" {
 
 // The persistent local SessionServer survives GUI restarts by design (tmux model), so
 // restarting the dev server does NOT reload it. Stop it explicitly when its code changed.
+//
+// --all-instances is passed deliberately, and it is no longer the default: this alias exists to
+// reap a daemon that will otherwise go on serving pre-rebuild code, and the one it most often has
+// to reach — an isolated E2E backend's — lives in a SIBLING runtime namespace that a scoped stop
+// cannot see. Note this stops every instance's daemon, including another checkout's; each is
+// asked to shut down gracefully first and is killed only if it does not go.
 alias "stop-daemon" {
     command "dotnet"
-    args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--stop-local"
+    args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--stop-local" "--all-instances"
     max-time "2m"
 }
 

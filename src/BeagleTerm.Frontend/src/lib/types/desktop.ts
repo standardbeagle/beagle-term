@@ -54,6 +54,12 @@ export interface OutputBlock {
 export interface Desktop {
   id: string;
   name: string;
+  /**
+   * The backend's tab position, as delivered by `desktop:restored` / `desktop:reattached`. Used
+   * to put a reattached desktop back where a reload would render it. Absent on a desktop created
+   * locally this session; the layout broadcast is not consumed, so it is never updated here.
+   */
+  sortOrder?: number;
   processes: DesktopProcess[];
   foregroundProcessId: string | null;
   outputStream: OutputBlock[];

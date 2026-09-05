@@ -40,23 +40,35 @@ public static class SocketPathBuilder
     /// </summary>
     private static string GetBaseDir()
     {
+        // A named instance gets its own socket namespace, so its daemon is not merely a different
+        // process but an unreachable one: discovery cannot find the other instance's socket, so
+        // there is no id by which one could attach to, or shut down, the other's sessions. The
+        // default instance keeps the historical directory, or every existing daemon is orphaned.
+        //
+        // Computed once and applied to BOTH branches. It used to apply only to the temp fallback,
+        // so on any host with XDG_RUNTIME_DIR set (every Linux desktop) two instances that were
+        // supposed to be isolated shared one socket directory — and one daemon.
+        var suffix = InstanceSuffix();
+
         var xdgRuntime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         if (!string.IsNullOrEmpty(xdgRuntime) && Directory.Exists(xdgRuntime))
         {
-            return Path.Combine(xdgRuntime, "beagle-term");
+            return Path.Combine(xdgRuntime, $"beagle-term{suffix}");
         }
 
         var uid = Environment.GetEnvironmentVariable("UID")
             ?? Environment.UserName;
 
-        // A named instance gets its own socket namespace, so its daemon is not merely a different
-        // process but an unreachable one: discovery cannot find the other instance's socket, so
-        // there is no id by which one could attach to, or shut down, the other's sessions. The
-        // default instance keeps the historical directory, or every existing daemon is orphaned.
-        var instance = BeagleTermPaths.InstanceName;
-        var suffix = BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{instance}";
         return Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}{suffix}");
     }
+
+    /// <summary>
+    /// The per-instance suffix appended to the socket directory name: empty for the default
+    /// instance, <c>-{name}</c> otherwise. Public so discovery can enumerate sibling namespaces
+    /// with the same rule rather than a second copy of it.
+    /// </summary>
+    public static string InstanceSuffix()
+        => BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{BeagleTermPaths.InstanceName}";
 
     /// <summary>
     /// Builds the full path for a named Unix domain socket.

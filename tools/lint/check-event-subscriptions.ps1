@@ -20,12 +20,22 @@ Set-Location $repoRoot
 
 $allowlistPath = Join-Path $scriptDir 'event-subscription-allowlist.txt'
 # Also catch `.Event += (` param-lambda subscriptions, not just `+= identifier`.
-# Tracker wrappers (`() =>`) are still filtered out below.
-$pattern = '\.\w+\s*\+=\s*[\w(]'
+# The regex is character-for-character the .sh PATTERN (with [[:space:]] as \s) so the two
+# scripts flag the same set: `\w` would also match a leading digit, and `[\w(]` a digit after
+# `+=`, neither of which the .sh version accepts.
+$pattern = '\.[A-Za-z_][A-Za-z0-9_]*\s*\+=\s*[A-Za-z_(]'
 
+# Tracker wrappers have `() =>` BEFORE the `+=` (`() => X.Event += h`). Only THOSE are
+# skipped — a bare `X.Event += () => Refresh()` (handler lambda, `+=` first) is still
+# inspected. Matching any line containing `() =>` skipped those, which the .sh did not.
+#
+# rg honours .gitignore and so never sees src/**/bin and src/**/obj; Get-ChildItem -Recurse
+# does, and generated sources under obj/ (e.g. regex/source-generator output) would be flagged
+# here and nowhere else. Exclude them explicitly.
 $rawMatches = Get-ChildItem -Path src -Recurse -Filter *.cs |
+    Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } |
     Select-String -Pattern $pattern |
-    Where-Object { $_.Line -notmatch '\(\) =>' }
+    Where-Object { $_.Line -notmatch '\(\) =>.*\+=' }
 
 $repoPrefix = (Resolve-Path .).Path + [IO.Path]::DirectorySeparatorChar
 

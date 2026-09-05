@@ -28,9 +28,28 @@ await assertNotHasMarker(page, 'desktop-2-marker');
 
 ## 整合式
 
+```typescript
+// E2E: drive the app's own backend socket (tests/playwright/fixtures/database-capability.ts,
+// git-capability.ts). `pty:create` no longer exists — a PTY is a daemon process, spawned with
+// process:spawn in a session manager, and the reply that claims it is matched by correlationId.
+const correlationId = `pty-e2e-${Date.now()}`;
+const socket = (window as any).__beagleBackendSocket as WebSocket;
+socket.addEventListener('message', (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.type === 'process:spawned' && msg.payload.correlationId === correlationId) { /* ours */ }
+  if (msg.type === 'process:error'   && msg.payload.correlationId === correlationId) { /* ours */ }
+});
+socket.send(JSON.stringify({
+  type: 'process:spawn',
+  payload: { sessionManagerId, command: 'htop', cols: 80, rows: 24, correlationId },
+}));
+// Most specs never send this by hand: runCommand(page, 'htop') goes through sm:exec and the
+// backend's pty:resolveCommand decides it needs a PTY (single-source-of-truth rule).
+```
+
 ```csharp
-// Use correlationId to prevent cross-session leaks
-var correlationId = Guid.NewGuid().ToString();
-send('pty:create', { correlationId, ... });
-// Verify created event has matching correlationId
+// Unit: assert a reply is matched on the request's own ids, never on null === null.
+// RequestIds.From(payload) parses them once; every Reply/ReplyError echoes them (MergeInto).
+var ids = RequestIds.From(payload);            // correlationId, sessionId, sessionManagerId, ...
+_sender.Reply("sm:children", ids, fields);     // -> sm:children:result { ...fields, correlationId }
 ```

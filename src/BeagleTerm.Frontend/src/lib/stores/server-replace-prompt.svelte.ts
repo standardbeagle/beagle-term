@@ -1,0 +1,164 @@
+/**
+ * The "may I restart the session server that is currently serving?" question.
+ *
+ * The GUI backend asks it (`auth:confirm-required`) when a remote daemon's version hash does not
+ * match the build we are about to deploy: replacing it ends every PTY session and agent chat that
+ * daemon holds, so it is the user's call, not ours. The answer goes back over the credential
+ * channel — `auth:response` with a yes/no credential, or `auth:cancel` for a dismissal — because
+ * that path already carries the requestId correlation and the backend's pending map.
+ *
+ * Every non-answer is a refusal on the backend (the prompter's human budget, then the connect
+ * keeps the old daemon), so a prompt that is never rendered costs the user an upgrade, never
+ * their sessions.
+ * That is also why a second question does not overwrite the first: it queues, and each one gets
+ * an explicit answer instead of being silently dropped into a timeout.
+ */
+
+import { send } from '$lib/stores/messages';
+
+/**
+ * Why we are asking. The two cases warrant different words: a version mismatch is an upgrade
+ * decision, while an unrecognized health reply is "we cannot tell what is running there" — and
+ * replacing on that basis ends sessions we could not even enumerate.
+ *
+ * `UnreachableRelay` is a third: the daemon's socket answers, so neither of the other two gates
+ * fires, but nothing can be done with it — replacing it is a transport decision, not an upgrade.
+ *
+ * Optional: a host that does not send it gets the version-mismatch wording, which is what every
+ * prompt meant before the field existed.
+ */
+export type ServerReplaceQuestion = 'VersionMismatch' | 'UnrecognizedHealth' | 'UnreachableRelay';
+
+export interface ServerReplacePrompt {
+  requestId: string;
+  connectionKey: string;
+  localVersion: string;
+  remoteVersion: string;
+  prompt: string;
+  question: ServerReplaceQuestion;
+  /**
+   * How long the BACKEND will wait for this answer, in ms. The dialog counts down from this and
+   * nothing else. It used to count down from the credential prompt's 180s, copied from the
+   * password dialog, while the connect gave up at 60s — so from t=60s the dialog was still on
+   * screen and still clickable, answering into a requestId that had already been dropped. The
+   * click was a silent no-op and the user believed they had approved the replacement.
+   */
+  timeoutMs: number;
+}
+
+/**
+ * The backend's budget when a host does not send one. It is the connect's figure, not the
+ * credential dialog's: erring long is what produced the silent no-op above.
+ */
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+/** The credential values `CredentialPromptService.ConfirmReplaceAsync` reads as yes / no. */
+export const REPLACE_ANSWER_YES = 'yes';
+export const REPLACE_ANSWER_NO = 'no';
+
+function normalize(payload: Partial<ServerReplacePrompt> | null | undefined): ServerReplacePrompt | null {
+  if (!payload || typeof payload.requestId !== 'string' || payload.requestId === '') return null;
+  return {
+    requestId: payload.requestId,
+    connectionKey: payload.connectionKey ?? '',
+    localVersion: payload.localVersion ?? '',
+    remoteVersion: payload.remoteVersion ?? '',
+    prompt: payload.prompt ?? 'Replace the session server on this host?',
+    question:
+      payload.question === 'UnrecognizedHealth' || payload.question === 'UnreachableRelay'
+        ? payload.question
+        : 'VersionMismatch',
+    timeoutMs:
+      typeof payload.timeoutMs === 'number' && payload.timeoutMs > 0
+        ? payload.timeoutMs
+        : DEFAULT_TIMEOUT_MS
+  };
+}
+
+function createServerReplacePromptStore() {
+  let queue = $state<ServerReplacePrompt[]>([]);
+  let expiredNotice = $state<string | null>(null);
+
+  function answer(credential: string) {
+    const current = queue[0];
+    if (!current) return;
+    send('auth:response', { requestId: current.requestId, credential });
+    queue = queue.slice(1);
+  }
+
+  return {
+    /** The question on screen, or null when there is none. */
+    get current(): ServerReplacePrompt | null {
+      return queue[0] ?? null;
+    },
+
+    /** Questions asked but not yet shown — one dialog at a time, nothing dropped. */
+    get pendingCount(): number {
+      return queue.length;
+    },
+
+    /** Records an `auth:confirm-required`. A payload without a requestId is unanswerable; drop it. */
+    request(payload: Partial<ServerReplacePrompt> | null | undefined): void {
+      const prompt = normalize(payload);
+      if (!prompt) return;
+      if (queue.some((p) => p.requestId === prompt.requestId)) return;
+      queue = [...queue, prompt];
+    },
+
+    /** Approve: restart the remote daemon, ending the sessions it holds. */
+    replace(): void {
+      answer(REPLACE_ANSWER_YES);
+    },
+
+    /** Refuse: keep the running daemon and its sessions, at the cost of an older build. */
+    keep(): void {
+      answer(REPLACE_ANSWER_NO);
+    },
+
+    /** Dismissed without choosing. The backend treats a cancel as a refusal. */
+    dismiss(): void {
+      const current = queue[0];
+      if (!current) return;
+      send('auth:cancel', { requestId: current.requestId });
+      queue = queue.slice(1);
+    },
+
+    /**
+     * The backend gave up on a question (`auth:confirm-expired`) — it timed out, or the connect
+     * that asked was cancelled. Take the dialog away and say why.
+     *
+     * The requestId is matched anywhere in the queue, not just at the head: a queued question can
+     * expire while an earlier one is still on screen, and leaving it there would put a dialog up
+     * whose buttons answer into a request nobody is listening for. Which is the whole defect —
+     * a click that silently does nothing while the user believes they approved a replacement.
+     */
+    expire(payload: { requestId?: string; connectionKey?: string } | null | undefined): void {
+      const requestId = payload?.requestId;
+      if (typeof requestId !== 'string' || requestId === '') return;
+      const victim = queue.find((p) => p.requestId === requestId);
+      if (!victim) return;
+      queue = queue.filter((p) => p.requestId !== requestId);
+      const host = payload?.connectionKey || victim.connectionKey;
+      expiredNotice = host
+        ? `The connect to ${host} went ahead with the running server; reconnect to be asked again.`
+        : 'The connect went ahead with the running server; reconnect to be asked again.';
+    },
+
+    /** Why the dialog vanished, or null. Cleared once the user has seen it. */
+    get expiredNotice(): string | null {
+      return expiredNotice;
+    },
+
+    clearExpiredNotice(): void {
+      expiredNotice = null;
+    },
+
+    /** Drop everything without answering — used by tests and on teardown. */
+    reset(): void {
+      queue = [];
+      expiredNotice = null;
+    }
+  };
+}
+
+export const serverReplacePromptStore = createServerReplacePromptStore();

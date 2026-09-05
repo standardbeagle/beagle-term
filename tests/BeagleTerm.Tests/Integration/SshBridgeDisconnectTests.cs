@@ -460,9 +460,11 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
     {
         var source = ReadSourceFileOrSkip("WorkspaceConnection.cs");
 
-        // The retry pattern must exist inside ConnectAsync
-        Assert.True(source.Contains("await VerifyBridgeAliveAsync(ct)"),
-            "ConnectAsync must call VerifyBridgeAliveAsync to detect dead bridges.");
+        // The retry pattern must exist inside ConnectAsync. The verify now runs through the shared
+        // restart-or-retry policy on RemoteConnectionBase (VerifyBridgeWithRetryAsync), which
+        // wraps VerifyBridgeAliveCoreAsync — the same probe, one decision for both transports.
+        Assert.True(source.Contains("await VerifyBridgeWithRetryAsync(ct)"),
+            "ConnectAsync must verify the bridge (VerifyBridgeWithRetryAsync) to detect dead bridges.");
 
         Assert.True(source.Contains("CleanupBridge()"),
             "ConnectAsync must call CleanupBridge() before retry — old bridge must be torn down.");

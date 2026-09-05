@@ -90,8 +90,20 @@ export interface WidgetPanel {
   readonly ownerProcessId: string | null;
   /** The most recent payload for this panel. Retained while frozen so the view survives. */
   data: Record<string, unknown>;
-  /** False once disconnected. The data on screen is then a snapshot, not live. */
+  /**
+   * False once disconnected. The data on screen is then a snapshot, not live.
+   *
+   * Live state, not intent: a restored panel whose session has not connected yet is also
+   * `false` here, because it has nowhere to send a request. See {@link wantsConnection}.
+   */
   connected: boolean;
+  /**
+   * What the USER decided — the half of `connected` that is persisted. Disconnect clears it and
+   * Reconnect sets it; an unresolvable binding at restore does not touch it. Keeping the two
+   * apart is what stops a panel that was merely frozen-while-waiting from being persisted as
+   * frozen-by-choice and coming back frozen on every reload after.
+   */
+  wantsConnection: boolean;
   /** True when a refresh arrived for a frozen panel and was not applied. */
   stale: boolean;
   /**
@@ -144,7 +156,9 @@ function createWidgetPanelStore() {
       payload: {
         widgetKind: panel.kind,
         repoPath: panel.target.repoPath,
-        connected: panel.connected
+        // The decision, not the live state: a panel waiting on its session is not one the
+        // user froze, and persisting it as frozen would make every reload after come back frozen.
+        connected: panel.wantsConnection
       } satisfies WidgetPanelPayload
     });
   }
@@ -191,6 +205,7 @@ function createWidgetPanelStore() {
       ownerProcessId,
       data,
       connected: true,
+      wantsConnection: true,
       stale: false,
       client: createGitClient(target)
     });
@@ -232,8 +247,13 @@ function createWidgetPanelStore() {
 
       const client = createGitClient(target);
       // Frozen if the user froze it, and also if we could not resolve its session — a panel with
-      // no session must not sit there issuing requests that cannot be routed.
-      const connected = (payload?.connected ?? true) && !!sessionManagerId;
+      // no session must not sit there issuing requests that cannot be routed. The two are kept
+      // apart: `wantsConnection` is the user's decision and is what gets persisted; `connected`
+      // is whether the panel can talk right now. Restore runs before sessions finish connecting,
+      // so "not resolvable yet" is the common case, and bindSession thaws it once the owner
+      // process has its session.
+      const wantsConnection = payload?.connected ?? true;
+      const connected = wantsConnection && !!sessionManagerId;
       if (!connected) client.disconnect();
 
       const panel: WidgetPanel = $state({
@@ -244,6 +264,7 @@ function createWidgetPanelStore() {
         // Contents are re-derived, never restored — see SELF_REFRESHING.
         data: {},
         connected,
+        wantsConnection,
         // Nothing on screen yet, so there is nothing to have gone stale.
         stale: false,
         client
@@ -292,7 +313,9 @@ function createWidgetPanelStore() {
 
   /**
    * Re-point a restored panel at the session its owning process ended up with. Restore runs before
-   * sessions finish connecting, so a panel can be created frozen and adopted a moment later.
+   * sessions finish connecting, so a panel can be created frozen and adopted a moment later — and
+   * adopting it THAWS it if the user never froze it. Binding does not decide for the user: a panel
+   * they disconnected stays disconnected on its new session.
    */
   function bindSession(desktopId: string, ownerProcessId: string, sessionManagerId: string): void {
     for (const panel of panelsFor(desktopId)) {
@@ -305,9 +328,13 @@ function createWidgetPanelStore() {
       // The client captured the old target, so it is replaced rather than mutated.
       panel.client.dispose();
       const client = createGitClient(panel.target);
-      if (!panel.connected) client.disconnect();
+      if (!panel.wantsConnection) client.disconnect();
       flushSync(() => {
         panel.client = client;
+        // Resolvable now, so the live state follows the user's decision. This must land before
+        // persist(): the persisted flag is `wantsConnection`, but the refill below is gated on
+        // `connected`, and a thawed panel with no contents is the bug this exists to fix.
+        panel.connected = panel.wantsConnection;
       });
       if (panel.connected) void refill(desktopId, panel);
       persist(desktopId, panel);
@@ -339,6 +366,7 @@ function createWidgetPanelStore() {
     panel.client.disconnect();
     flushSync(() => {
       panel.connected = false;
+      panel.wantsConnection = false;
     });
     persist(desktopId, panel);
   }
@@ -350,6 +378,7 @@ function createWidgetPanelStore() {
     panel.client.connect();
     flushSync(() => {
       panel.connected = true;
+      panel.wantsConnection = true;
     });
     persist(desktopId, panel);
     void refill(desktopId, panel);

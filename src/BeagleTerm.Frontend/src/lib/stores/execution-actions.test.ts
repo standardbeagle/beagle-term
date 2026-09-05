@@ -9,6 +9,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => { handlers.get(type)?.delete(handler); };
   }),
+  discardQueued: vi.fn(),
   onConnectionChange: vi.fn(() => () => {})
 }));
 
@@ -44,20 +45,33 @@ import { send } from '$lib/stores/messages';
 import { createExecutionActions } from './execution-actions.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import type { DesktopContext, TabState } from './desktop-shared';
-import { createDefaultTabState } from './desktop-shared';
+import { createDefaultTabState, MAX_EXECUTIONS } from './desktop-shared';
+import { processStore } from './process.svelte';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
 
 const mockSend = send as ReturnType<typeof vi.fn>;
 
-function createMockContext(): DesktopContext & { processStates: Map<string, TabState>; executionProcessMap: Map<string, string> } {
+function createMockContext(): DesktopContext & {
+  processStates: Map<string, TabState>;
+  executionProcessMap: Map<string, string>;
+  liveInlinePtys: Map<string, string>;
+} {
   const processStates = new Map<string, TabState>();
   const executionProcessMap = new Map<string, string>();
+  const liveInlinePtys = new Map<string, string>();
   const desktops: Desktop[] = [];
 
   return {
     processStates,
     executionProcessMap,
+    liveInlinePtys,
+    getLiveInlinePtySession: (id) => liveInlinePtys.get(id),
+    takeLiveInlinePtySession: (id) => {
+      const s = liveInlinePtys.get(id);
+      liveInlinePtys.delete(id);
+      return s;
+    },
     getDesktops: () => desktops,
     setDesktops: (d) => { desktops.length = 0; desktops.push(...d); },
     getActiveDesktopId: () => desktops[0]?.id ?? null,
@@ -103,7 +117,8 @@ function createMockContext(): DesktopContext & { processStates: Map<string, TabS
     setPendingAgentRestore: () => {},
     takePendingAgentRestores: () => [],
     getDetachedDesktops: () => [],
-    setDetachedDesktops: () => {}
+    setDetachedDesktops: () => {},
+    renderReattachedDesktop: () => {}
   };
 }
 
@@ -956,4 +971,122 @@ describe('widget panel spawning', () => {
     const exec = ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId);
     expect(exec!.outputs).toHaveLength(1);
   });
+});
+
+/**
+ * Removing an execution block is the one thing that can orphan an inline PTY: the block is where
+ * the process is re-attached from, and the unmount that follows a removal is a detach, not a kill
+ * (InlinePtyTerminal never kills on cleanup, so a tab switch can re-attach). Every removal path
+ * therefore has to end the PTYs it drops — Ctrl+L and `cls` used to disagree about this, and
+ * `cls` left the process running unseen and still recorded for the next restore to resurrect.
+ */
+describe('removing executions ends the inline PTYs they hold', () => {
+  let ctx: ReturnType<typeof createMockContext>;
+  let actions: ReturnType<typeof createExecutionActions>;
+  let unsubs: (() => void)[];
+  const processId = 'proc-1';
+
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    ctx = createMockContext();
+    ctx.processStates.set(processId, createDefaultTabState());
+    ctx.getForegroundProcessId = () => processId;
+    actions = createExecutionActions(ctx);
+    unsubs = actions.subscribeTerminalEvents();
+  });
+
+  afterEach(() => {
+    unsubs.forEach((u) => u());
+  });
+
+  /** A PTY execution with a live server-side process behind it, the way InlinePtyTerminal leaves one. */
+  function liveInlinePty(executionId: string, sessionId: string) {
+    const id = actions.createPtyExecutionForProcess(processId, 'htop', { args: [] });
+    expect(id).not.toBeNull();
+    // Re-key so the assertions can name it. The store adopts the process (as reattach does) so
+    // killProcess knows which session manager to address.
+    const state = ctx.processStates.get(processId)!;
+    state.executions.find((e) => e.id === id)!.id = executionId;
+    ctx.liveInlinePtys.set(executionId, sessionId);
+    processStore.adoptProcess(sessionId, 'sm-1', 'htop');
+  }
+
+  function killsSent() {
+    return mockSend.mock.calls.filter(([t]) => t === 'process:kill').map(([, p]) => p as { processId: string });
+  }
+
+  function forgetsSent() {
+    return mockSend.mock.calls.filter(([t]) => t === 'desktop:forgetAttachment').map(([, p]) => p as { id: string });
+  }
+
+  it('clear() (Ctrl+L) kills the live PTYs of the cleared blocks and forgets their restore rows', () => {
+    liveInlinePty('pty-a', 'process:a');
+    liveInlinePty('pty-b', 'process:b');
+    mockSend.mockClear();
+
+    actions.clear();
+
+    expect(ctx.processStates.get(processId)!.executions).toEqual([]);
+    expect(killsSent().map((k) => k.processId).sort()).toEqual(['process:a', 'process:b']);
+    expect(forgetsSent().map((f) => f.id).sort()).toEqual(['process:a', 'process:b']);
+    // Taken, not just read: nothing is left to kill twice.
+    expect(ctx.liveInlinePtys.size).toBe(0);
+  });
+
+  it('terminal:clear (cls / Clear-Host) takes the same path as Ctrl+L', () => {
+    liveInlinePty('pty-a', 'process:a');
+    mockSend.mockClear();
+
+    emit('terminal:clear', { sessionId: undefined });
+
+    expect(ctx.processStates.get(processId)!.executions).toEqual([]);
+    expect(killsSent().map((k) => k.processId)).toEqual(['process:a']);
+    expect(forgetsSent().map((f) => f.id)).toEqual(['process:a']);
+  });
+
+  it('terminal:clear addressed to a mapped session clears that process, not the foreground one', () => {
+    ctx.processStates.set('proc-2', createDefaultTabState());
+    ctx.findProcessBySessionId = (sid) => (sid === 'sess-2' ? { desktopId: 'd', processId: 'proc-2' } : undefined);
+    const id = actions.createPtyExecutionForProcess('proc-2', 'vim', { args: [] })!;
+    ctx.liveInlinePtys.set(id, 'process:two');
+    processStore.adoptProcess('process:two', 'sm-1', 'vim');
+    liveInlinePty('pty-a', 'process:a');
+    mockSend.mockClear();
+
+    emit('terminal:clear', { sessionId: 'sess-2' });
+
+    expect(ctx.processStates.get('proc-2')!.executions).toEqual([]);
+    expect(ctx.processStates.get(processId)!.executions).toHaveLength(1);
+    expect(killsSent().map((k) => k.processId)).toEqual(['process:two']);
+    expect(ctx.liveInlinePtys.get('pty-a')).toBe('process:a');
+  });
+
+  it('a block without a live PTY is removed without any kill', () => {
+    wireStaticExecution();
+    mockSend.mockClear();
+
+    actions.clear();
+
+    expect(killsSent()).toEqual([]);
+    expect(forgetsSent()).toEqual([]);
+  });
+
+  it('retention never evicts a block whose PTY is still running', () => {
+    liveInlinePty('pty-live', 'process:live');
+    for (let i = 0; i < MAX_EXECUTIONS + 5; i++) {
+      actions.createPtyExecutionForProcess(processId, `echo ${i}`, { args: [] });
+    }
+    const ids = ctx.processStates.get(processId)!.executions.map((e) => e.id);
+    // The cap still holds — a newer, finished block was evicted in the live one's place.
+    expect(ids).toContain('pty-live');
+    expect(ids.length).toBe(MAX_EXECUTIONS);
+    expect(killsSent()).toEqual([]);
+  });
+
+  function wireStaticExecution() {
+    ctx.processStates.get(processId)!.executions.push({
+      id: 'exec-static', command: 'Get-Date', sessionId: 'sess-1', startTime: new Date(), outputs: []
+    });
+  }
 });

@@ -88,6 +88,21 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>Cancelled when the manager is disposed; every reconnect loop links to it.</summary>
     protected CancellationToken DisposeToken => _disposeCts.Token;
 
+    /// <summary>
+    /// Asked before a connect (initial or reconnect) restarts a session server that is SERVING,
+    /// which ends every PTY session and agent chat it holds. Handed to every connection this
+    /// manager builds. The GUI assigns one that asks the user; when nobody has assigned one the
+    /// answer is NO — the daemon stays and the client attaches to the older build — because a
+    /// default of "yes" in front of a real user is precisely the silent restart the question
+    /// exists to prevent. Headless callers that want the old behaviour assign
+    /// <see cref="Utilities.AllowServerReplacement.Instance"/> explicitly.
+    /// </summary>
+    public Utilities.IServerReplacementConfirmer? ReplacementConfirmer { get; set; }
+
+    /// <summary>The confirmer a new connection is given: the assigned one, else refuse.</summary>
+    protected Utilities.IServerReplacementConfirmer EffectiveReplacementConfirmer
+        => ReplacementConfirmer ?? Utilities.RefuseServerReplacement.Instance;
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
@@ -165,8 +180,25 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// </summary>
     protected virtual void OnBootstrapFailed(string key, TConfig config, Exception ex) { }
 
-    /// <summary>Called right after a dropped connection is evicted from the registry.</summary>
-    protected virtual void OnConnectionDropped(string? key, TConn connection) { }
+    /// <summary>
+    /// Called right after a dropped connection is evicted from the registry. The default —
+    /// and what every transport wants — is to DISPOSE it.
+    ///
+    /// <para>A reconnect always builds a brand-new connection (no transport reuses the dropped
+    /// instance), so once it is out of the registry nothing else can release it. Skipping the
+    /// dispose leaks whatever it holds (an SshClient and its channels, a live <c>wsl.exe</c>
+    /// bridge process) and — worse — never runs <c>TeardownBridge</c>, so
+    /// <c>SessionBridge.Dispose</c> → <c>CancelAllPending</c> never runs either. On a
+    /// watchdog-declared death there is no EOF, so the read loop is still blocked on a live pipe
+    /// and its <c>finally</c> (the only other caller of <c>FailAllPending</c>) cannot run:
+    /// every in-flight request with a long-lived token then hangs forever.</para>
+    ///
+    /// <para>This was an SSH-only override for a while and WSL inherited a no-op — which is
+    /// precisely the normal WSL death path (<c>wsl.exe --attach</c> does not EOF when the daemon
+    /// inside dies). The default lives here so a new transport cannot reintroduce it.</para>
+    /// </summary>
+    protected virtual void OnConnectionDropped(string? key, TConn connection)
+        => connection.Dispose();
 
     /// <summary>Called after eviction, before the reconnect loop is started.</summary>
     protected virtual void OnBeforeReconnect(string key, TConn connection) { }
@@ -203,7 +235,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>Tears down this loop's bookkeeping. Runs in the loop's <c>finally</c>.</summary>
     protected virtual void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {
-        ReconnectTasks.TryRemove(key, out _);
+        // The ReconnectTasks entry is removed by StartReconnect's wrapper, by VALUE: a by-key
+        // removal here evicted a successor loop that had already replaced this one.
         cts.Dispose();
     }
 
@@ -212,9 +245,26 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
     // --- Shared plumbing ----------------------------------------------------
 
-    /// <summary>The per-key connect lock. One bootstrap per connection key at a time.</summary>
+    /// <summary>
+    /// The per-key connect lock. One bootstrap per connection key at a time — where "bootstrap"
+    /// includes the reconnect loop's, because that path probes, asks the user whether a SERVING
+    /// daemon may be replaced, kills it by PID and deploys over it. A manager that takes this only
+    /// to publish is not serialising the destructive part.
+    /// </summary>
     protected SemaphoreSlim GetConnectLock(string key)
         => _connectLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+
+    /// <summary>
+    /// Test seam: the same lock instance <see cref="GetConnectLock"/> hands out, so a test can
+    /// hold it and observe that a reconnect attempt waits for it instead of bootstrapping beside
+    /// a user-initiated connect.
+    /// </summary>
+    internal SemaphoreSlim GetConnectLockForTest(string key) => GetConnectLock(key);
+
+    /// <summary>Test seam: one reconnect attempt, exactly as <see cref="ReconnectAsync"/> runs it.</summary>
+    internal Task<TConn?> RunOneReconnectAttemptForTestAsync(
+        string key, TConfig config, CancellationToken ct)
+        => TryReconnectAttemptAsync(key, config, attempt: 1, ct);
 
     /// <summary>
     /// Gets or creates the connection for <paramref name="config"/>. Connections are shared per
@@ -258,11 +308,17 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             // SSH and WSL connects stay directly comparable.
             var timedProgress = PerfStageTimer.Wrap(WrapConnectProgress(key, progress), key);
 
+            // The connect budget counts MACHINE time only. The connection is handed the deadline
+            // so a step that waits on a person (the replace-running-server confirmation) can stop
+            // its clock for the duration — see RemoteConnectionBase.ConfirmDeploymentAsync.
+            using var connectDeadline = new ConnectDeadline(ConnectTimeout);
+            connection.ConnectDeadline = connectDeadline;
+
             try
             {
                 await ConnectionTimeout.RunWithDeadlineAsync(
                     connectionKey: key,
-                    deadline: ConnectTimeout,
+                    deadline: connectDeadline,
                     bootstrap: c => BootstrapAsync(connection, c, timedProgress),
                     onState: OnBootstrapStateChanged,
                     ct: inProgressCts.Token).ConfigureAwait(false);
@@ -283,11 +339,58 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // alike — a slow failure is as interesting as a slow success.
                 PerfStageTimer.DisposeIfTimer(timedProgress);
                 _inProgressCts.TryRemove(key, out _);
+                connection.ConnectDeadline = null;
             }
         }
         finally
         {
             connectLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Runs one RECONNECT attempt against a freshly built connection under this manager's connect
+    /// budget, and guarantees that a connection which never reached the registry is unsubscribed
+    /// and disposed.
+    ///
+    /// <para>Both halves are load-bearing. Without the budget an attempt is bounded only by the
+    /// SUM of its stage timeouts, which on WSL is ~3.5 minutes with no <c>Failed(Timeout)</c> to
+    /// show for it; the deadline is handed to the connection (not just used as a token) so a step
+    /// that waits on a PERSON can suspend it. Without the disposal, a retry ramp against a host
+    /// that stays down leaks one half-built connection — and one live <c>Disconnected</c>
+    /// subscription — per attempt.</para>
+    ///
+    /// <para><paramref name="attempt"/> returns the connection it PUBLISHED, which may be a
+    /// different one another caller won the race with; anything other than the connection built
+    /// here is treated as "this one was not published" and released.</para>
+    /// </summary>
+    protected async Task<TConn?> RunReconnectAttemptAsync(
+        string key, TConfig config,
+        Func<TConn, ConnectDeadline, CancellationToken, Task<TConn?>> attempt,
+        CancellationToken ct)
+    {
+        var connection = CreateConnection(key, config);
+        TConn? published = null;
+
+        using var deadline = new ConnectDeadline(ConnectTimeout);
+        connection.ConnectDeadline = deadline;
+
+        try
+        {
+            published = await attempt(connection, deadline, ct).ConfigureAwait(false);
+            return published;
+        }
+        finally
+        {
+            // The deadline dies with this attempt; a published connection must not keep
+            // pointing at it.
+            connection.ConnectDeadline = null;
+
+            if (!ReferenceEquals(published, connection))
+            {
+                connection.Disconnected -= OnConnectionDisconnected;
+                connection.Dispose();
+            }
         }
     }
 
@@ -374,10 +477,64 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         StartReconnect(disconnectedKey, GetConfig(connection));
     }
 
+    // Keys whose reconnect loop has SUCCEEDED and is raising its success events, but whose task
+    // is still in ReconnectTasks because its finally has not run yet. A drop during those
+    // handlers — the new bridge dies while BridgeReconnected subscribers are re-attaching — used
+    // to find that finishing task, conclude a loop was already running, and start none: a lost
+    // wakeup, and that key never reconnected again. StartReconnect treats a finishing loop as
+    // absent.
+    private readonly ConcurrentDictionary<string, byte> _finishingReconnects = new();
+
     /// <summary>Starts a reconnect loop for the key unless one is already running.</summary>
+    /// <remarks>
+    /// The loop is built lazily and published before it is released: <see cref="CreateReconnectCts"/>
+    /// has a side effect on SSH (it registers the CTS for <c>CancelReconnect</c>), so it must not
+    /// run for a loop that turns out to be redundant. A task that has completed, or is in its
+    /// success handlers (<see cref="_finishingReconnects"/>), is replaced rather than deferred to.
+    /// </remarks>
     protected void StartReconnect(string key, TConfig config)
     {
-        _ = ReconnectTasks.GetOrAdd(key, k => ReconnectAsync(k, config, CreateReconnectCts(k)));
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? self = null;
+        self = RunReleasedLoopAsync();
+
+        while (true)
+        {
+            if (ReconnectTasks.TryAdd(key, self))
+            {
+                release.TrySetResult(true);
+                return;
+            }
+
+            if (ReconnectTasks.TryGetValue(key, out var existing)
+                && !existing.IsCompleted
+                && !_finishingReconnects.ContainsKey(key))
+            {
+                release.TrySetResult(false); // a live loop owns this key
+                return;
+            }
+
+            if (existing is not null)
+                ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                    .Remove(new KeyValuePair<string, Task>(key, existing));
+        }
+
+        async Task RunReleasedLoopAsync()
+        {
+            if (!await release.Task.ConfigureAwait(false)) return;
+            try
+            {
+                await ReconnectAsync(key, config, CreateReconnectCts(key)).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Remove THIS entry only. A loop started after this one was marked finishing
+                // owns the key now, and a by-key removal would evict it.
+                if (self is not null)
+                    ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                        .Remove(new KeyValuePair<string, Task>(key, self));
+            }
+        }
     }
 
     /// <summary>
@@ -435,6 +592,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 Console.Error.WriteLine(
                     $"[{LogPrefix}] Reconnected to {key} on attempt {attempt}");
 
+                // From here this loop only raises events. A drop inside those handlers must be
+                // able to start a NEW loop rather than finding this one and deferring to it.
+                _finishingReconnects[key] = 0;
+
                 RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
                     key, ConnectionStateKind.Connected));
                 OnReconnected(key, reconnected);
@@ -448,14 +609,17 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 $"[{LogPrefix}] Reconnect ended for {key} " +
                 $"(cancelled={ct.IsCancellationRequested}) — giving up");
 
+            // Forwarded to the frontend by EventBridge: same allowlist as a reply, so the raw
+            // transport text (attach command lines, paths) stays in the log.
             RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
-                key, ConnectionStateKind.Failed, error: lastException.Message));
+                key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException)));
             OnReconnectFailed(key, lastException);
             BridgeReconnectFailed?.Invoke(this,
                 new SessionBridgeReconnectFailedEventArgs(key, lastException));
         }
         finally
         {
+            _finishingReconnects.TryRemove(key, out _);
             OnReconnectLoopEnded(key, cts);
         }
     }

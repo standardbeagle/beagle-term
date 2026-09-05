@@ -93,21 +93,88 @@ public sealed class ConnectionTimeoutException : Exception
 /// <see cref="ConnectionFailureReason"/>. The reason flows through to the
 /// connection:stateChanged event so the frontend can show a tailored message.
 /// </summary>
+/// <summary>
+/// A classified connection failure. <see cref="Exception.Message"/> is composed HERE, from the
+/// <see cref="Reason"/> (plus the stage and the host the client asked for), and is therefore safe
+/// to forward to the frontend verbatim — which is why <c>ErrorSanitizer</c> allowlists the type.
+/// Whatever the transport knew beyond that — the inner exception's text, a remote command line,
+/// a deploy path, stderr — goes in <see cref="Detail"/> and reaches only the diagnostic log
+/// (<see cref="ToString"/> includes it).
+///
+/// <para>
+/// Before this the allowlist trusted the type while every construction site interpolated the raw
+/// inner exception into the message, so a failed <c>sm:connect</c> replied with the daemon attach
+/// command line and host. An allowlist by type is only sound when the TYPE controls the message;
+/// this constructor is the one place that does.
+/// </para>
+/// </summary>
 public sealed class ConnectionFailedException : Exception
 {
     public ConnectionFailureReason Reason { get; }
 
-    public ConnectionFailedException(ConnectionFailureReason reason, string message)
-        : base(message)
+    /// <summary>The bootstrap stage the failure happened in (e.g. <c>ssh:connect</c>), if known.</summary>
+    public string? Stage { get; }
+
+    /// <summary>
+    /// Diagnostic text for the log: never part of <see cref="Exception.Message"/>, never sent to a
+    /// client.
+    /// </summary>
+    public string? Detail { get; }
+
+    /// <param name="reason">The classified reason; the message is derived from it.</param>
+    /// <param name="detail">Log-only diagnostic text (inner exception text, stderr, command lines).</param>
+    /// <param name="inner">The underlying exception, kept for the log.</param>
+    /// <param name="stage">The bootstrap stage, named in the message.</param>
+    /// <param name="host">The host the client asked to connect to, named in the message.</param>
+    public ConnectionFailedException(
+        ConnectionFailureReason reason,
+        string? detail = null,
+        Exception? inner = null,
+        string? stage = null,
+        string? host = null)
+        : base(UserMessage(reason, stage, host), inner)
     {
         Reason = reason;
+        Stage = stage;
+        Detail = detail;
     }
 
-    public ConnectionFailedException(ConnectionFailureReason reason, string message, Exception inner)
-        : base(message, inner)
+    /// <summary>
+    /// The user-facing message for a reason. Fixed phrases only: the stage and host are the two
+    /// pieces of context the client itself supplied (it asked to connect to that host), nothing
+    /// from the transport's internals is interpolated.
+    /// </summary>
+    public static string UserMessage(ConnectionFailureReason reason, string? stage = null, string? host = null)
     {
-        Reason = reason;
+        var phrase = reason switch
+        {
+            ConnectionFailureReason.Timeout => "the connection timed out",
+            ConnectionFailureReason.Cancelled => "the connection was cancelled",
+            ConnectionFailureReason.AuthFailed => "authentication failed",
+            ConnectionFailureReason.HostUnreachable => "the host could not be reached",
+            ConnectionFailureReason.BootstrapFailed => "the session server could not be set up on the host",
+            ConnectionFailureReason.ProbeFailed => "the host could not be inspected",
+            ConnectionFailureReason.UploadFailed => "the session server could not be uploaded to the host",
+            ConnectionFailureReason.DeployFailed => "the session server could not be deployed on the host",
+            ConnectionFailureReason.DaemonStartFailed => "the session server did not start on the host",
+            ConnectionFailureReason.BridgeFailed => "the session server did not answer over the bridge",
+            ConnectionFailureReason.Disconnected => "the connection was lost",
+            _ => "the connection failed",
+        };
+
+        var sb = new System.Text.StringBuilder("Connection");
+        if (!string.IsNullOrEmpty(host)) sb.Append(" to ").Append(host);
+        sb.Append(" failed");
+        if (!string.IsNullOrEmpty(stage)) sb.Append(" during ").Append(stage);
+        sb.Append(": ").Append(phrase).Append(". See the diagnostic log for details.");
+        return sb.ToString();
     }
+
+    /// <summary>Includes <see cref="Detail"/>, so a logged exception keeps what the message hides.</summary>
+    public override string ToString()
+        => string.IsNullOrEmpty(Detail)
+            ? base.ToString()
+            : $"{base.ToString()}{Environment.NewLine}Detail: {Detail}";
 }
 
 /// <summary>
@@ -131,12 +198,28 @@ public static class ConnectionTimeout
         Action<ConnectionStateChangedEventArgs> onState,
         CancellationToken ct)
     {
+        using var connectDeadline = new ConnectDeadline(deadline);
+        return await RunWithDeadlineAsync(connectionKey, connectDeadline, bootstrap, onState, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// As <see cref="RunWithDeadlineAsync{T}(string,TimeSpan,Func{CancellationToken,Task{T}},Action{ConnectionStateChangedEventArgs},CancellationToken)"/>,
+    /// against a caller-owned <see cref="ConnectDeadline"/>. The caller keeps the handle so the
+    /// bootstrap can suspend the clock while it waits on a person; the caller disposes it.
+    /// </summary>
+    public static async Task<T> RunWithDeadlineAsync<T>(
+        string connectionKey,
+        ConnectDeadline deadline,
+        Func<CancellationToken, Task<T>> bootstrap,
+        Action<ConnectionStateChangedEventArgs> onState,
+        CancellationToken ct)
+    {
         onState(new ConnectionStateChangedEventArgs(
             connectionKey, ConnectionStateKind.Connecting));
 
-        using var deadlineCts = new CancellationTokenSource(deadline);
         using var linkedCts =
-            CancellationTokenSource.CreateLinkedTokenSource(ct, deadlineCts.Token);
+            CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
 
         Task<T> bootstrapTask;
         try
@@ -145,7 +228,7 @@ public static class ConnectionTimeout
         }
         catch (Exception ex)
         {
-            EmitFailure(onState, connectionKey, ex, deadline,
+            EmitFailure(onState, connectionKey, ex, deadline.Budget,
                 callerCancelled: ct.IsCancellationRequested);
             throw;
         }
@@ -157,7 +240,7 @@ public static class ConnectionTimeout
                 connectionKey, ConnectionStateKind.Connected));
             return result;
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException)
         {
             // Only the CALLER's token means a cancellation. Everything else that cancels is a
             // deadline expiring somewhere, and reporting it as "cancelled" tells the user they
@@ -183,9 +266,9 @@ public static class ConnectionTimeout
                 throw;
             }
 
-            if (deadlineCts.IsCancellationRequested)
+            if (deadline.IsExpired)
             {
-                var timeoutEx = new ConnectionTimeoutException(connectionKey, deadline);
+                var timeoutEx = new ConnectionTimeoutException(connectionKey, deadline.Budget);
                 onState(new ConnectionStateChangedEventArgs(
                     connectionKey, ConnectionStateKind.Failed,
                     error: timeoutEx.Message,
@@ -208,7 +291,7 @@ public static class ConnectionTimeout
         }
         catch (Exception ex)
         {
-            EmitFailure(onState, connectionKey, ex, deadline,
+            EmitFailure(onState, connectionKey, ex, deadline.Budget,
                 callerCancelled: ct.IsCancellationRequested);
             throw;
         }
@@ -228,6 +311,20 @@ public static class ConnectionTimeout
             async c => { await bootstrap(c).ConfigureAwait(false); return null; },
             onState, ct);
 
+    /// <summary>
+    /// Non-generic overload against a caller-owned <see cref="ConnectDeadline"/>.
+    /// </summary>
+    public static Task RunWithDeadlineAsync(
+        string connectionKey,
+        ConnectDeadline deadline,
+        Func<CancellationToken, Task> bootstrap,
+        Action<ConnectionStateChangedEventArgs> onState,
+        CancellationToken ct)
+        => RunWithDeadlineAsync<object?>(
+            connectionKey, deadline,
+            async c => { await bootstrap(c).ConfigureAwait(false); return null; },
+            onState, ct);
+
     private static void EmitFailure(
         Action<ConnectionStateChangedEventArgs> onState,
         string connectionKey,
@@ -236,9 +333,12 @@ public static class ConnectionTimeout
         bool callerCancelled)
     {
         var reason = ClassifyException(ex, callerCancelled);
+        // The state event is forwarded to the frontend as-is (EventBridge), so the error text
+        // is bound by the same allowlist as a reply: a raw transport message here carried
+        // command lines and paths around the scrub.
         onState(new ConnectionStateChangedEventArgs(
             connectionKey, ConnectionStateKind.Failed,
-            error: ex.Message,
+            error: App.ErrorSanitizer.ForClient(ex),
             failureReason: reason));
     }
 
@@ -385,6 +485,12 @@ public sealed class WorkspaceConnectionManager
     public Func<string, Task<string>>? PasswordProvider { get; set; }
 
     /// <summary>
+    /// Cancellable form of <see cref="PasswordProvider"/>, preferred when set: the token is the
+    /// connection's credential-prompt budget, so an expired prompt is dismissed, not abandoned.
+    /// </summary>
+    public Func<string, CancellationToken, Task<string>>? CancellablePasswordProvider { get; set; }
+
+    /// <summary>
     /// Fired when a connection is re-established after a transient drop.
     /// </summary>
     public event EventHandler<WorkspaceReconnectedEventArgs>? Reconnected;
@@ -416,6 +522,7 @@ public sealed class WorkspaceConnectionManager
     protected override WorkspaceConnection CreateConnection(string key, WorkspaceTransportConfig config)
     {
         var connection = new WorkspaceConnection(config);
+        connection.ReplacementConfirmer = EffectiveReplacementConfirmer;
         connection.PasswordProvider = PasswordProvider is null
             ? null
             : async host =>
@@ -429,6 +536,20 @@ public sealed class WorkspaceConnectionManager
                     });
                 }
                 return await PasswordProvider(host).ConfigureAwait(false);
+            };
+        connection.CancellablePasswordProvider = CancellablePasswordProvider is null
+            ? null
+            : async (host, ct) =>
+            {
+                if (BeagleTrace.IsEnabled(BeagleTrace.Category.Auth))
+                {
+                    BeagleTrace.Emit(BeagleTrace.Category.Auth, "auth_prompt", new
+                    {
+                        connectionKey = key,
+                        host,
+                    });
+                }
+                return await CancellablePasswordProvider(host, ct).ConfigureAwait(false);
             };
         connection.Disconnected += OnConnectionDisconnected;
 
@@ -627,16 +748,10 @@ public sealed class WorkspaceConnectionManager
 
     // --- Base hooks: disconnect → reconnect ---------------------------------
 
-    protected override void OnConnectionDropped(string? key, WorkspaceConnection connection)
-    {
-        // Dispose the dead connection. TryReconnectAttemptAsync always builds a brand-new
-        // WorkspaceConnection (it never reuses this instance), so once it's out of the registry
-        // nothing else can release it. On a watchdog-declared death (no EOF), skipping Dispose
-        // leaks the SshClient, the read loop, and every pending request TCS — and callers with
-        // long-lived tokens hang forever because FailAllPending only runs from the read-loop's
-        // finally, which won't run here.
-        connection.Dispose();
-    }
+    // OnConnectionDropped is NOT overridden: disposing a dropped connection is the base class's
+    // default now, because no transport wants anything else and WSL silently inherited a no-op
+    // for as long as this was an SSH-only override. See RemoteConnectionManagerBase for the
+    // hang-forever consequence.
 
     protected override void OnBeforeReconnect(string key, WorkspaceConnection connection)
         => ConnectionStateChanged?.Invoke(this,
@@ -665,23 +780,46 @@ public sealed class WorkspaceConnectionManager
     protected override async Task<WorkspaceConnection?> TryReconnectAttemptAsync(
         string key, WorkspaceTransportConfig config, int attempt, CancellationToken ct)
     {
-        // If someone called GetOrCreateAsync during reconnect, a new connection may already
-        // be in place. Adopt it instead of reconnecting.
-        if (Connections.TryGetValue(key, out var current) && IsConnected(current))
-        {
-            Console.Error.WriteLine(
-                $"[{LogPrefix}] Connection for {key} " +
-                "already re-established externally, skipping reconnect");
-            return current;
-        }
+        // The per-key connect lock is held across the WHOLE attempt, exactly as WSL's is — not
+        // just around the publish, which is all this used to take.
+        //
+        // The bootstrap it wraps is not a passive dial: it probes, asks the user whether a SERVING
+        // daemon may be replaced, kills that daemon by PID and deploys over it. Running it outside
+        // the lock let a user-initiated GetOrCreateAsync bootstrap the SAME host concurrently with
+        // the reconnect loop — two confirmation dialogs for one host, two kills racing one
+        // deploy, and a publish that could only discover the collision after both had already
+        // acted on it. The lock scope is not one of SSH's deliberate asymmetries (the connect and
+        // verify BUDGETS are); it was the omission that made the race reachable.
+        var connectLock = GetConnectLock(key);
+        await connectLock.WaitAsync(ct).ConfigureAwait(false);
 
         WorkspaceConnection? newConnection = null;
         var published = false;
         try
         {
+            // If someone called GetOrCreateAsync during reconnect, a new connection may already
+            // be in place. Adopt it instead of reconnecting.
+            if (Connections.TryGetValue(key, out var current) && IsConnected(current))
+            {
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Connection for {key} " +
+                    "already re-established externally, skipping reconnect");
+                return current;
+            }
+
             newConnection = new WorkspaceConnection(config);
             newConnection.PasswordProvider = PasswordProvider;
+            newConnection.CancellablePasswordProvider = CancellablePasswordProvider;
+            newConnection.ReplacementConfirmer = EffectiveReplacementConfirmer;
             newConnection.Disconnected += OnConnectionDisconnected;
+
+            // The same machine-time budget the initial connect gets, handed to the connection
+            // for the same reason: a reconnect can hit a hash mismatch (the GUI was upgraded
+            // while the link was down) and ask the user, and the question must not run the
+            // connect clock. The TimeSpan overload used here before never set ConnectDeadline,
+            // so the prompt on a reconnect ran under an unsuspended deadline.
+            using var reconnectDeadline = new ConnectDeadline(ConnectTimeout);
+            newConnection.ConnectDeadline = reconnectDeadline;
 
             // Forward per-stage progress reports to the frontend so the reconnect overlay shows
             // which phase (ssh:auth, bootstrap:probe, bootstrap:upload, bootstrap:deploy,
@@ -699,7 +837,7 @@ public sealed class WorkspaceConnectionManager
 
             await ConnectionTimeout.RunWithDeadlineAsync(
                 connectionKey: key,
-                deadline: ConnectTimeout,
+                deadline: reconnectDeadline,
                 bootstrap: c => newConnection.ConnectAsync(c, reconnectProgress),
                 onState: e =>
                 {
@@ -709,30 +847,27 @@ public sealed class WorkspaceConnectionManager
                 },
                 ct: ct).ConfigureAwait(false);
 
-            // Publish under the per-key connect lock so we don't clobber a connection
-            // that GetOrCreateAsync established concurrently (it holds this same lock for
-            // its whole bootstrap and writes the registry at the end). Without this,
-            // an unconditional overwrite here orphans that live connection. If GetOrCreate
-            // won the race, keep its connection and drop ours (the finally disposes it).
-            var connectLock = GetConnectLock(key);
-            await connectLock.WaitAsync(ct).ConfigureAwait(false);
-            try
-            {
-                if (Connections.TryGetValue(key, out var concurrent) && IsConnected(concurrent))
-                    return concurrent;
+            // The publish happens under the same lock that has been held since before the
+            // bootstrap, so nothing can have established a connection for this key in the
+            // meantime. The check stays as a cheap assertion of that invariant rather than as the
+            // race guard it used to be — if it ever fires, the lock scope has been narrowed again.
+            if (Connections.TryGetValue(key, out var concurrent) && IsConnected(concurrent))
+                return concurrent;
 
-                Connections[key] = newConnection;
-                _lastConfigs[key] = config;
-                published = true;
-                return newConnection;
-            }
-            finally
-            {
-                connectLock.Release();
-            }
+            Connections[key] = newConnection;
+            _lastConfigs[key] = config;
+            published = true;
+            return newConnection;
         }
         finally
         {
+            connectLock.Release();
+
+            // The deadline is disposed with this attempt; a published connection must not keep
+            // pointing at it.
+            if (newConnection is not null)
+                newConnection.ConnectDeadline = null;
+
             // A failed/cancelled/lost-the-race attempt must not leak its half-built connection
             // (SSH socket, spawned processes, event subscription). A full retry ramp otherwise
             // leaks one per attempt.

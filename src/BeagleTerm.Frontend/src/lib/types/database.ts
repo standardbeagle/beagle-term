@@ -1,13 +1,17 @@
 /**
  * Wire types for the `db:*` capability.
  *
- * These now mirror `BeagleTerm.Capabilities/DbContracts.cs` field for field. They did not: the
- * store described a protocol (`db:connected`, `db:result`, `db:detached`, `db:error`, a
- * `connection` string, a `handle`, `columns: string[]`) that **no backend has ever spoken**. The
- * real handler registers `db:connect` / `db:query` / `db:schema` only, replies on
- * `{method}:result` with `{ result, error, sessionId, correlationId }`, and there is no
- * `db.detach` capability at all. Nothing caught it because the only consumer was a unit test that
- * mocked the bus with the store own vocabulary on both sides.
+ * These mirror `BeagleTerm.Capabilities/DbContracts.cs` field for field. Their consumers are the
+ * database widgets under `components/database/*`, which issue `db:connect` / `db:query` /
+ * `db:schema` through `$lib/stores/rpc` and read the `{ result, error, sessionId, correlationId }`
+ * reply, and the message type maps in `stores/messages.ts`, which key these payloads by type.
+ *
+ * There is deliberately no store in between. The one that used to sit here
+ * (`stores/database.svelte.ts`) described a protocol — `db:connected`, `db:result`,
+ * `db:detached`, `db:error`, a `connection` string, a `handle`, `columns: string[]` — that no
+ * backend has ever spoken, and nothing caught it because its only consumer was a unit test that
+ * mocked the bus with the store's own vocabulary on both sides. Keep these types bound to the
+ * C# contracts, not to a frontend-side idea of them.
  */
 
 /** Mirrors `DbBlob`. `byteLength` is the real size; `base64` may be a truncated prefix. */

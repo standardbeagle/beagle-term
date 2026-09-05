@@ -286,6 +286,111 @@ public class SmProcessHandlerTests : IAsyncLifetime
             StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task SmExec_WithExecutionId_FailsOnExecErrorCarryingIds()
+    {
+        // A pending execution listens on sm:exec:error (the event the daemon's sm.error maps
+        // to), keyed by executionId. Failing it on sm:error with no ids left the execution
+        // spinning forever.
+        await Dispatch("sm:exec", new { executionId = "exec-1", correlationId = "corr-1" });
+
+        Assert.Null(FindMessage("sm:error"));
+        var msg = FindMessage("sm:exec:error");
+        Assert.NotNull(msg);
+        var payload = msg.Value.Payload;
+        Assert.Equal("exec-1", payload.GetProperty("executionId").GetString());
+        Assert.Equal("corr-1", payload.GetProperty("correlationId").GetString());
+        Assert.Contains("command", payload.GetProperty("error").GetString()!,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SmExec_BridgeUnavailable_FailsOnExecErrorWithSessionAndIds()
+    {
+        // The registered transport's bridge manager throws — the common WSL/SSH failure.
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-wsl", new WslTransportConfig { Distro = "Ubuntu" });
+        var resolver = new FakeTransportResolver(new ThrowingBridgeManager());
+        var smHandler = new SmHandler(_sender, new StubBridgeManager(_bridge), resolver, registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        smHandler.Register((type, handler) => routes[type] = handler);
+
+        var json = JsonSerializer.Serialize(new
+        {
+            sessionManagerId = "sm-wsl", command = "'x'", executionId = "exec-2", correlationId = "corr-2",
+        });
+        await routes["sm:exec"](JsonDocument.Parse(json).RootElement);
+
+        Assert.Null(FindMessage("sm:error"));
+        var msg = FindMessage("sm:exec:error");
+        Assert.NotNull(msg);
+        var payload = msg.Value.Payload;
+        Assert.Equal("exec-2", payload.GetProperty("executionId").GetString());
+        Assert.Equal("sm-wsl", payload.GetProperty("sessionId").GetString());
+        Assert.Equal("corr-2", payload.GetProperty("correlationId").GetString());
+        Assert.Contains("bridge", payload.GetProperty("error").GetString()!,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SmRoute_BridgeUnavailable_ErrorCarriesCorrelationId()
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-wsl", new WslTransportConfig { Distro = "Ubuntu" });
+        var resolver = new FakeTransportResolver(new ThrowingBridgeManager());
+        var smHandler = new SmHandler(_sender, new StubBridgeManager(_bridge), resolver, registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        smHandler.Register((type, handler) => routes[type] = handler);
+
+        var json = JsonSerializer.Serialize(new { sessionManagerId = "sm-wsl", correlationId = "corr-3" });
+        // Any route that fails onto the generic sm:error channel; sm:get-history is the
+        // representative one now that sm:get-env has been swept as a dead message.
+        await routes["sm:get-history"](JsonDocument.Parse(json).RootElement);
+
+        var msg = FindMessage("sm:error");
+        Assert.NotNull(msg);
+        Assert.Equal("corr-3", msg.Value.Payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-wsl", msg.Value.Payload.GetProperty("sessionManagerId").GetString());
+    }
+
+    /// <summary>
+    /// <c>sm:completions</c> and <c>sm:children</c> are issued through the frontend's
+    /// <c>tryRequest</c>, which settles on <c>{method}:error</c> and NOTHING else. They used to
+    /// fail onto <c>sm:error</c>, which only <c>sm:connect</c> listens on, so with the bridge down
+    /// tab completion and tree expansion sat for the full silence timeout instead of failing at
+    /// once — the error was correct, correlated, and delivered to a channel nobody was on.
+    /// </summary>
+    [Theory]
+    [InlineData("sm:completions")]
+    [InlineData("sm:children")]
+    public async Task SmTryRequestRoute_BridgeUnavailable_FailsOnItsOwnErrorChannel(string method)
+    {
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-wsl", new WslTransportConfig { Distro = "Ubuntu" });
+        var resolver = new FakeTransportResolver(new ThrowingBridgeManager());
+        var smHandler = new SmHandler(_sender, new StubBridgeManager(_bridge), resolver, registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        smHandler.Register((type, handler) => routes[type] = handler);
+
+        var json = JsonSerializer.Serialize(new
+        {
+            sessionManagerId = "sm-wsl",
+            correlationId = "corr-4",
+            input = "Get-Ch",
+            cursorPosition = 6,
+            path = "/tmp",
+        });
+        await routes[method](JsonDocument.Parse(json).RootElement);
+
+        Assert.Null(FindMessage("sm:error"));
+        var msg = FindMessage($"{method}:error");
+        Assert.NotNull(msg);
+        var payload = msg.Value.Payload;
+        Assert.Equal("corr-4", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-wsl", payload.GetProperty("sessionManagerId").GetString());
+        Assert.False(string.IsNullOrEmpty(payload.GetProperty("error").GetString()));
+    }
+
     // ---- sm:cancel tests ----
 
     [Fact]
@@ -301,48 +406,9 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.NotNull(msg);
     }
 
-    // ---- sm:get-env tests ----
-
-    [Fact]
-    public async Task SmGetEnv_AfterConnect_ReturnsEnvInfo()
-    {
-        // Connect first
-        await Dispatch("sm:connect", new { connectionKind = "local" });
-        _transport.Clear();
-
-        await Dispatch("sm:get-env", new { });
-
-        var msg = FindMessage("sm:env");
-        Assert.NotNull(msg);
-
-        var payload = msg.Value.Payload;
-        Assert.True(payload.TryGetProperty("env", out _), "Missing env in sm:env response");
-        Assert.True(payload.TryGetProperty("cwd", out _), "Missing cwd in sm:env response");
-    }
-
-    [Fact]
-    public async Task SmGetEnv_WithoutConnect_ReturnsError()
-    {
-        await Dispatch("sm:get-env", new { });
-
-        var msg = FindMessage("sm:error");
-        Assert.NotNull(msg);
-        Assert.Contains("No session manager", msg.Value.Payload.GetProperty("error").GetString()!);
-    }
-
-    // ---- sm:reconcile tests ----
-
-    [Fact]
-    public async Task SmReconcile_AfterConnect_ReturnsReconciled()
-    {
-        await Dispatch("sm:connect", new { connectionKind = "local" });
-        _transport.Clear();
-
-        await Dispatch("sm:reconcile", new { });
-
-        var msg = FindMessage("sm:reconciled");
-        Assert.NotNull(msg);
-    }
+    // sm:get-env and sm:reconcile had tests here and no sender anywhere else — the exact
+    // signature of a dead message (.claude/rules/message-naming.md). Both routes are gone from
+    // SmHandler; the daemon's sm.get-env / sm.reconcile RPCs still exist and are tested there.
 
     // ---- session:reconcile (GUI bridge reconnect) tests ----
 
@@ -619,10 +685,11 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.Contains("sm:connect", _routes.Keys);
         Assert.Contains("sm:exec", _routes.Keys);
         Assert.Contains("sm:cancel", _routes.Keys);
-        Assert.Contains("sm:get-env", _routes.Keys);
-        Assert.Contains("sm:reconcile", _routes.Keys);
         Assert.Contains("sm:get-history", _routes.Keys);
         Assert.Contains("sm:list-processes", _routes.Keys);
+        // Swept as dead messages: registered here, sent by nothing but these tests.
+        Assert.DoesNotContain("sm:get-env", _routes.Keys);
+        Assert.DoesNotContain("sm:reconcile", _routes.Keys);
     }
 
     [Fact]
@@ -634,9 +701,11 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.Contains("process:kill", _routes.Keys);
         Assert.Contains("process:background", _routes.Keys);
         Assert.Contains("process:foreground", _routes.Keys);
-        Assert.Contains("process:detach", _routes.Keys);
         Assert.Contains("process:attach", _routes.Keys);
-        Assert.Contains("process:list", _routes.Keys);
+        // Swept as dead messages: a client disconnect is what detaches, and the inventory comes
+        // from sm:list-processes. The daemon's process.detach / process.list RPCs remain.
+        Assert.DoesNotContain("process:detach", _routes.Keys);
+        Assert.DoesNotContain("process:list", _routes.Keys);
     }
 
     // ---- Notification forwarding tests ----
@@ -1142,6 +1211,28 @@ public class SmProcessHandlerTests : IAsyncLifetime
     /// Stub ISessionBridgeManager that returns an already-created bridge.
     /// Used in tests to inject an in-process bridge without starting a real local server.
     /// </summary>
+    /// <summary>
+    /// Bridge manager whose every connect attempt fails — the "bridge would not come up" case
+    /// that is the common sm:* failure on WSL/SSH.
+    /// </summary>
+    private sealed class ThrowingBridgeManager : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => throw new InvalidOperationException("bridge refused");
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+
+        internal void SuppressWarnings()
+        {
+            BridgeReconnected?.Invoke(this, null!);
+            BridgeReconnectFailed?.Invoke(this, null!);
+        }
+    }
+
     private sealed class StubBridgeManager : ISessionBridgeManager
     {
         private readonly ISessionBridge _bridge;

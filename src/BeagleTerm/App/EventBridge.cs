@@ -345,6 +345,83 @@ internal sealed class EventBridge : IDisposable
             }
         };
         _tracker.Track(() => wslCm.ConnectionStateChanged += onWslState, () => wslCm.ConnectionStateChanged -= onWslState);
+
+        WireLocalBridgeEvents();
+    }
+
+    /// <summary>
+    /// The local daemon dying is a connection state change like any other, and nothing used to
+    /// say so. <c>LocalSessionBridgeManager</c> raised <c>BridgeReconnectFailed("local", …)</c>
+    /// and NOBODY subscribed: the user's local terminals simply stopped producing output — no
+    /// toast, no tombstone, no state ring, every indicator still reporting the last known state —
+    /// while the next RPC silently spawned a fresh daemon, so the app looked healthy with every
+    /// previous local session gone. Emitted through the same <c>connection:stateChanged</c> +
+    /// <c>sm:state-changed</c> path SSH and WSL use, under connectionKey "local", so the existing
+    /// interruption/toast/reattach machinery covers it with no new frontend concept.
+    /// </summary>
+    private void WireLocalBridgeEvents()
+    {
+        var local = _services.LocalBridgeManager;
+
+        EventHandler<SessionBridgeReconnectFailedEventArgs> onLocalFailed = (_, e) =>
+        {
+            try
+            {
+                var state = new ConnectionStateChangedEventArgs(
+                    e.Key, ConnectionStateKind.Failed,
+                    // Allowlisted text only: the raw exception (socket paths, spawn command
+                    // lines) stays in the log, exactly as the remote managers do it.
+                    error: ErrorSanitizer.ForClient(e.LastException));
+
+                _sender.Send("connection:stateChanged", new
+                {
+                    connectionKey = state.ConnectionKey,
+                    state = state.State.ToString().ToLowerInvariant(),
+                    attempt = state.Attempt,
+                    maxAttempts = state.MaxAttempts,
+                    error = state.Error,
+                    failureReason = state.FailureReason?.ToString().ToLowerInvariant(),
+                    stage = state.Stage,
+                    stageMessage = state.StageMessage
+                });
+                EmitSmStateChanged(state);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"Failed to send connection:stateChanged (local): {ex.Message}");
+            }
+        };
+        _tracker.Track(
+            () => local.BridgeReconnectFailed += onLocalFailed,
+            () => local.BridgeReconnectFailed -= onLocalFailed);
+
+        EventHandler<SessionBridgeReconnectedEventArgs> onLocalReconnected = (_, e) =>
+        {
+            try
+            {
+                var state = new ConnectionStateChangedEventArgs(e.Key, ConnectionStateKind.Connected);
+
+                _sender.Send("connection:stateChanged", new
+                {
+                    connectionKey = state.ConnectionKey,
+                    state = state.State.ToString().ToLowerInvariant(),
+                    attempt = state.Attempt,
+                    maxAttempts = state.MaxAttempts,
+                    error = state.Error,
+                    failureReason = state.FailureReason?.ToString().ToLowerInvariant(),
+                    stage = state.Stage,
+                    stageMessage = state.StageMessage
+                });
+                EmitSmStateChanged(state);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"Failed to send connection:stateChanged (local reconnect): {ex.Message}");
+            }
+        };
+        _tracker.Track(
+            () => local.BridgeReconnected += onLocalReconnected,
+            () => local.BridgeReconnected -= onLocalReconnected);
     }
 
     /// <summary>
@@ -471,27 +548,5 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to send notification: {ex.Message}"); }
         };
         _tracker.Track(() => ns.NotificationEmitted += onNotif, () => ns.NotificationEmitted -= onNotif);
-
-        Action<PipeRoute, string> onRouted = (route, message) =>
-        {
-            try
-            {
-                switch (route.Target)
-                {
-                    case PtyPipeTarget pty:
-                        _services.PtySessionManager.GetSession(pty.SessionId)?.Write(message + "\n");
-                        break;
-                    case CommandPipeTarget cmd:
-                        var cmdLine = cmd.CommandTemplate.Replace("{message}", message);
-                        DiagnosticLog.Log($"PipeRoute command: {cmdLine}");
-                        break;
-                }
-            }
-            catch (Exception ex)
-            {
-                DiagnosticLog.Log($"Failed to deliver pipe route message: {ex.Message}");
-            }
-        };
-        _tracker.Track(() => ns.PipeRouter.MessageRouted += onRouted, () => ns.PipeRouter.MessageRouted -= onRouted);
     }
 }
