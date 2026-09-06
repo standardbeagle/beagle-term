@@ -174,6 +174,16 @@
    */
   const CREATE_SILENCE_MS = 60_000;
 
+  /**
+   * The session/update kinds that only occur inside a turn (ACP: agent_message_chunk,
+   * agent_thought_chunk, tool_call, tool_call_update, plan). Everything else —
+   * available_commands_update, current_mode_update, config_option_update, session_info_update —
+   * is the agent describing itself, and says nothing about a turn.
+   */
+  const TURN_UPDATE_KINDS: ReadonlySet<string> = new Set([
+    'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'
+  ]);
+
   function sendCreate(sess: AiChatSession) {
     reattachFailure = null;
     settleAttach();
@@ -478,7 +488,12 @@
         sess.noteActivity();
         // flushSync: activity state mutated from a WS handler — paint now.
         flushSync(() => {
-          sess.isProcessing = true;
+          // Only a TURN's updates mean the agent is working. A real agent also reports its
+          // available commands, current mode and config options right after session/new, with
+          // no turn running and therefore no idle to follow — treating those as "processing"
+          // left a freshly opened chat on "Waiting for response..." with a stalled ring, for
+          // good. The mock sends nothing at startup, which is why only real agents showed it.
+          if (TURN_UPDATE_KINDS.has(payload.kind)) sess.isProcessing = true;
           activity.apply(payload.kind, payload.update ?? {});
           placeBatchMarker(sess);
         });
