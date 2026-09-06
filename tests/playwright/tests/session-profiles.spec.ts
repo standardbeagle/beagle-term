@@ -46,16 +46,25 @@ async function openConnectionEditor(page: import('@playwright/test').Page): Prom
   } else {
     // No picker means no profiles exist — the "+" button just created a desktop.
     // We need to seed a profile via the message bridge, then try again.
-    // Use page.evaluate to send a profile:create message directly.
+    // Drive the app's own backend socket (the same seam database-capability.ts and
+    // git-capability.ts use). `__beagleBridge` was an older hook that no longer exists, and an
+    // optional-chained call on it seeded nothing — so the picker never appeared and the "+"
+    // click kept creating desktops.
     await page.evaluate(() => {
-      (window as any).__beagleBridge?.send('profile:create', {
-        profile: {
-          name: '__seed_profile__',
-          transportKind: 'ssh',
-          hostname: 'seed.example.com',
-          port: 22,
+      const socket = (window as any).__beagleBackendSocket as WebSocket | undefined;
+      if (!socket) throw new Error('__beagleBackendSocket is not exposed — cannot seed a profile');
+      socket.send(JSON.stringify({
+        type: 'profile:create',
+        payload: {
+          correlationId: `seed-profile-${Date.now()}`,
+          profile: {
+            name: '__seed_profile__',
+            transportKind: 'ssh',
+            hostname: 'seed.example.com',
+            port: 22,
+          },
         },
-      });
+      }));
     });
     // Wait for the profile to be created
     await page.waitForTimeout(1000);
@@ -126,6 +135,10 @@ async function deleteAllProfiles(page: import('@playwright/test').Page): Promise
 // ── Profile Editor ───────────────────────────────────────────────────────────
 
 test.describe('Connection Profile Management', () => {
+  // deleteAllProfiles walks the list one confirm-click at a time, and the E2E instance's
+  // database accumulates profiles across runs (the SSH-config import adds one per host alias),
+  // so the default 30s budget was being spent inside the cleanup rather than the test.
+  test.describe.configure({ timeout: 120_000 });
 
   test('opens profile editor from sidebar Manage Connections', async ({ localPage: page }) => {
     await openConnectionEditor(page);
@@ -373,11 +386,11 @@ test.describe('Connection Profile Management', () => {
     await expect(importBtn).toBeVisible();
     await importBtn.click();
 
-    // The button should show "Importing..." while in progress
-    await expect(importBtn).toContainText('Importing...', { timeout: 2_000 });
-
-    // Wait for import to complete (button text reverts)
-    await expect(importBtn).toContainText('Import SSH', { timeout: 5_000 });
+    // "Importing..." is a transient label the import can outrun (an empty or small ~/.ssh/config
+    // resolves in well under a frame), so it is not asserted. What IS asserted: the flow
+    // completes and the button comes back — and the button never stays disabled.
+    await expect(importBtn).toContainText('Import SSH', { timeout: 10_000 });
+    await expect(importBtn).toBeEnabled({ timeout: 5_000 });
 
     // Whether profiles were actually imported depends on the backend having
     // a ~/.ssh/config file. We just verify the import flow completed without errors.

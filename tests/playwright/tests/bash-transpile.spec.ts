@@ -22,7 +22,19 @@ import type { Page } from '@playwright/test';
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
+  // The worker page is shared with other spec files; a dialog one of them left open (the
+  // connection editor, say) intercepts every click here. Escape closes it, and is a no-op
+  // otherwise.
+  await localPage.keyboard.press('Escape');
   await resetAppState(localPage);
+  // The page is worker-scoped and the bash/PS mode persists on it, so every case starts from
+  // the default (bash) rather than from wherever the previous case left the toggle. Without
+  // this the cases were order-dependent: each one that clicked "to PS" assumed bash first.
+  const toggle = modeToggle(localPage);
+  if (await toggle.isVisible().catch(() => false)) {
+    if ((await toggle.textContent())?.trim() === 'PS') await toggle.click();
+    await expect(toggle).toHaveText('bash');
+  }
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -70,6 +82,10 @@ test.describe('Bash mode toggle', () => {
 
   test('clicking toggle twice returns to bash mode', async ({ localPage: page }) => {
     const toggle = modeToggle(page);
+    // The page is worker-scoped and the mode persists on it, so the previous case leaves it
+    // in PS mode. Start from bash, which is what "twice returns to bash" is a statement about.
+    if ((await toggle.textContent())?.trim() === 'PS') await toggle.click();
+    await expect(toggle).toHaveText('bash');
     await toggle.click();
     await expect(toggle).toHaveText('PS');
     await toggle.click();
