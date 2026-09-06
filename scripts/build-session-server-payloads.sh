@@ -34,6 +34,13 @@ dotnet restore "$SESSION_SERVER" --nologo -v:q
 
 publish_variant() {
     local self_contained="$1" outdir="$2"
+    # The FD flavor gets its own bin/obj: sharing them with the SC flavor makes the incremental
+    # deps.json generator hand the second publish the first flavor's file, and an FD payload with
+    # runtime pack entries fails on the host with "Could not resolve CoreCLR path".
+    local flavor_props=()
+    if [ "$self_contained" = false ]; then
+        flavor_props=(-p:OutputPath="bin/$CONFIGURATION/net10.0/$RID-fd/" -p:IntermediateOutputPath="obj/$CONFIGURATION/net10.0/$RID-fd/")
+    fi
     echo "==> Publishing session-server (SelfContained=$self_contained) -> $outdir"
     # dotnet publish does not clear its output, so a previous build's files survive and ship.
     rm -rf "$outdir"
@@ -41,6 +48,7 @@ publish_variant() {
         -c "$CONFIGURATION" \
         -r "$RID" \
         -p:SelfContained="$self_contained" \
+        "${flavor_props[@]}" \
         -o "$outdir" \
         --no-restore --nologo -v:q
 
@@ -53,6 +61,10 @@ publish_variant() {
             exit 1
         fi
     done
+    if [ "$self_contained" = false ] && grep -q runtimepack "$outdir/BeagleTerm.SessionServer.deps.json"; then
+        echo "ERROR: $outdir/BeagleTerm.SessionServer.deps.json lists runtime pack assets — the framework-dependent payload was built from the self-contained output." >&2
+        exit 1
+    fi
 }
 
 publish_variant true  "$REPO_ROOT/publish/session-server/$RID"

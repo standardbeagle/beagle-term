@@ -154,6 +154,8 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -c "$CONFIGURATION" \
         -r "$server_rid" \
         -p:SelfContained=false \
+        -p:OutputPath="bin/$CONFIGURATION/net10.0/$server_rid-fd/" \
+        -p:IntermediateOutputPath="obj/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -o "$server_fd_outdir" \
         --no-restore
 
@@ -172,6 +174,16 @@ for server_rid in "${SERVER_RIDS[@]}"; do
                 echo "ERROR: $variant_dir/$native_lib missing — refusing to ship a session-server package without its native SQLite asset." >&2
                 exit 1
             fi
+        done
+        # The FD flavor must not carry the SC flavor's deps.json (runtime pack entries make the
+        # host look for libcoreclr beside the app and fail with "Could not resolve CoreCLR path").
+        # It happens whenever both flavors share bin/obj, which is why the FD publish above pins
+        # its own OutputPath/IntermediateOutputPath.
+        if grep -q runtimepack "$server_fd_outdir/BeagleTerm.SessionServer.deps.json"; then
+            echo "ERROR: $server_fd_outdir/BeagleTerm.SessionServer.deps.json lists runtime pack assets — the framework-dependent payload was built from the self-contained output." >&2
+            exit 1
+        fi
+        for variant_dir in "$server_outdir" "$server_fd_outdir"; do
             if [ ! -f "$variant_dir/Microsoft.Data.Sqlite.dll" ]; then
                 echo "ERROR: $variant_dir/Microsoft.Data.Sqlite.dll missing — managed SQLite provider not packaged." >&2
                 exit 1

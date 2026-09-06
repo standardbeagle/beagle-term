@@ -165,8 +165,17 @@
          shared MSBuild server so the child spawns its own isolated process. -->
     <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained true -p:SkipSessionServer=true -p:SkipFrontend=true -o &quot;$(_SSDest)/linux-x64&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
-    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
+    <!-- The FD flavor gets its OWN bin/obj. Both publishes otherwise build into
+         bin/<cfg>/net10.0/linux-x64/, and GenerateBuildDependencyFile is incremental on inputs
+         that do not include SelfContained — so the second publish shipped the FIRST flavor's
+         deps.json. A framework-dependent payload carrying a self-contained deps.json (runtime
+         pack entries for libcoreclr et al.) fails on the host with "Could not resolve CoreCLR
+         path" while every Windows build stays green. -->
+    <Exec Command="dotnet publish &quot;$(_SSProj)&quot; -r linux-x64 -c $(Configuration) --self-contained false -p:SkipSessionServer=true -p:SkipFrontend=true -p:OutputPath=bin/$(Configuration)/net10.0/linux-x64-fd/ -p:IntermediateOutputPath=obj/$(Configuration)/net10.0/linux-x64-fd/ -o &quot;$(_SSDest)/linux-x64-fd&quot; -m:1 --nologo -v:q"
           EnvironmentVariables="DOTNET_CLI_USE_MSBUILD_SERVER=0" />
+    <!-- Refuse a contaminated FD payload rather than discovering it on the remote. -->
+    <Error Text="session-server/linux-x64-fd/BeagleTerm.SessionServer.deps.json lists runtime pack assets: the framework-dependent payload was built from the self-contained flavor's output and will not start on any host."
+           Condition="$([System.IO.File]::ReadAllText('$(_SSDest)/linux-x64-fd/BeagleTerm.SessionServer.deps.json').Contains('runtimepack'))" />
   </Target>
 
 </Project>

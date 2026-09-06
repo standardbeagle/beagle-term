@@ -79,6 +79,19 @@ WSL/SSH hosts, not the local daemon.
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
 
+**The FD and SC session-server flavors must not share `bin`/`obj`.** Both publish for
+`linux-x64`, so by default they build into the same `bin/<cfg>/net10.0/linux-x64/`, and the
+SDK's deps.json generator is incremental on inputs that do not include `SelfContained` — the
+second publish ships the first flavor's `BeagleTerm.SessionServer.deps.json`. An FD payload
+carrying the SC file lists runtime pack assets, so the host looks for `libcoreclr.so` beside the
+app and every WSL/SSH FD daemon dies at startup with *"Could not resolve CoreCLR path"* while
+every Windows build is green (and `dotnet --version` on the host looks fine, so the SC fallback
+is never chosen). The three publish sites (`BeagleTerm.csproj`, `scripts/build.sh`,
+`scripts/build-session-server-payloads.sh`) pin the FD flavor's `OutputPath` /
+`IntermediateOutputPath` to `…/linux-x64-fd/` and fail if the FD deps.json mentions
+`runtimepack`. Diagnose a dead FD daemon with `DOTNET_HOST_TRACE=1 dotnet …SessionServer.dll`:
+the tell is `is_framework_dependent=0` while the runtimeconfig says framework-dependent.
+
 **Every test failure is recorded, permanently.** `tman gate` / `test` / `testf` / `vitest` all run
 through `scripts/run-tests.ps1`, which writes two things under `test-results/` (gitignored):
 `failures.jsonl`, an append-only record of every failed test across every run forever, and
@@ -455,6 +468,25 @@ repository is gone, and deleting layout state on a failed restore is what eroded
 Only kinds that can re-derive their own contents are persisted at all (`SELF_REFRESHING`):
 `gitDag`/`gitBlame` need arguments the binding does not carry, so they would come back permanently
 blank, which is worse than not restoring them.
+
+**Dropped files and folders go to the host by the transport's own means.** A drop on a directory
+listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`
+with the real OS paths WebView2 attaches to dropped items — folders included, as ONE path each; a
+browser cannot give real paths for a folder's children, and it does not need to, the host walks
+it. `TransferMessageHandler` resolves the session's `ISessionContext` and calls `UploadTreeAsync`;
+each bridge implements `ITreeUploader` (`Pty/Transport/TreeUpload.cs`) in the way its host is
+reachable: `LocalSessionBridge` copies; `WslConnection` runs a script INSIDE the distro that
+translates the Windows path with the distro's own `wslpath` and then `rsync -a` (or `cp -a` when
+the distro has no rsync), because the distro can read the Windows filesystem through `/mnt` and
+nothing has to cross the bridge but the script; `WorkspaceConnection` streams a gzip tar of the
+tree (`TarTreeStreamer`, `System.Formats.Tar`) into `tar xzf -` on the SSH connection the session
+already holds — one channel, compressed, no temp files, nothing to install on Windows (rsync is
+not there by default; tar is on every host this app deploys to). The handler never names a
+transport and never branches on one; the listing pins its directory from its own rows (the parent
+of a `Get-ChildItem` row is the listed directory), not from the session's live cwd, which may have
+moved on. `transfer:started`'s payload carries both `fileName`/`filename` and
+`operation`/`direction`: the store read one spelling and the handler wrote the other, so every
+transfer rendered nameless until both were accepted.
 
 **Two producers feed a git panel and they disagree.** The PowerShell object it was spawned from is
 PascalCase with string file states; the `git.status` RPC it refreshes with is camelCase with ordinal
