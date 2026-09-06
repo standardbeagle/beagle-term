@@ -8,7 +8,12 @@
 
 'use strict';
 
-const sessionId = 'mock-' + Date.now() + '-' + process.pid;
+// `--resume <id>` is what the real CLI takes to continue a conversation; the mock honours it by
+// adopting that id and announcing the resume as its first assistant message, so a test can tell
+// "resumed the old conversation" from "started a new one" without a real transcript.
+const resumeIdx = process.argv.indexOf('--resume');
+const resumedId = resumeIdx >= 0 ? process.argv[resumeIdx + 1] : null;
+const sessionId = resumedId || ('mock-' + Date.now() + '-' + process.pid);
 const model = 'mock-claude-test';
 
 // Emit system init
@@ -22,8 +27,8 @@ process.stdout.write(JSON.stringify({
   permissionMode: 'default',
 }) + '\n');
 
-function emitResponse(content) {
-  const response = 'Echo: ' + content;
+function emitResponse(content, prefix) {
+  const response = (prefix || 'Echo: ') + content;
   process.stdout.write(JSON.stringify({
     type: 'assistant',
     message: {
@@ -66,6 +71,8 @@ for (let i = 0; i < args.length; i++) {
     i++;
   }
 }
+
+if (resumedId) emitResponse(resumedId, 'Resumed session: ');
 
 if (hasStreamInput) {
   // Stream-json mode: read user messages from stdin

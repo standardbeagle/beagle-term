@@ -1,0 +1,215 @@
+/**
+ * What a session daemon restart preserves for the agent chats, and what Resume does with it.
+ *
+ * connect-restore-robustness.spec.ts pins the PTY half (tombstone, Restart, recovered console
+ * transcript). These are the three chat surfaces, which restore by three different mechanisms:
+ *
+ *   /claude — a pipes process; its ring is persisted and handed back by process:transcript.
+ *             Resume re-spawns the CLI with `--resume <session_id>` from the replayed init.
+ *   /acp    — the journal's transcript is persisted; the journal reads it back as a recovered
+ *             session and attach replays it. Resume sends session/load with the agent's own id.
+ *   /pilot  — as /acp, but Resume asks the SDK to resume the session under the same id.
+ *
+ * The contract, for all three: the chat comes back READ-ONLY over its conversation and says so
+ * (`recovered-transcript`), never as a "lost" toast and never silently missing; Resume yields a
+ * chat that answers again.
+ *
+ * Opt-in like the PTY case (BEAGLE_E2E_DAEMON_RESTART=1): it kills the shared E2E daemon. Each
+ * mock is a fixture gate, not a skip-on-failure — with the fixture present, the recovered chat not
+ * appearing IS the defect (.claude/rules/e2e-test-requirements.md).
+ *
+ *   BEAGLE_E2E_DAEMON_RESTART=1 tman e2e1 tests/daemon-restart-recovery.spec.ts
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import {
+  closeAllSessions,
+  resetAppState,
+  restartSessionDaemon,
+  textarea,
+  claudeChat,
+  chatMessages,
+  acpChat,
+  acpChatHeader,
+  acpChatMessages,
+  acpChatInput,
+  copilotChat,
+} from '../fixtures';
+
+const active = '.desktop-content:not(.hidden) ';
+
+const claudeInput = (page: Page) => page.locator(`${active}.claude-layer .input-area textarea`);
+const pilotInput = (page: Page) => page.locator(`${active}.copilot-layer .input-area textarea`);
+const pilotMessages = (page: Page) => page.locator(`${active}.copilot-layer .messages`);
+
+/** The standing notice a recovered chat renders where its input would be, scoped to one layer. */
+const recoveredNotice = (page: Page, layer: 'claude-layer' | 'acp-layer' | 'copilot-layer') =>
+  page.locator(`${active}.${layer}`).getByTestId('recovered-transcript');
+
+async function waitForLayoutSave(page: Page): Promise<void> {
+  await page.waitForTimeout(800);
+}
+
+async function setupSession(page: Page): Promise<void> {
+  await closeAllSessions();
+  await page.goto('/?auto-session');
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  await resetAppState(page);
+}
+
+async function waitForRestoredSession(page: Page): Promise<void> {
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
+}
+
+test.describe('agent chats across a session daemon restart', () => {
+  test.skip(
+    process.env.BEAGLE_E2E_DAEMON_RESTART !== '1',
+    'daemon-restart cases are opt-in (set BEAGLE_E2E_DAEMON_RESTART=1) — they kill the shared session daemon'
+  );
+  test.setTimeout(600_000);
+
+  test('a /claude chat comes back read-only over its transcript, and Resume continues the conversation', async ({ browser }) => {
+    test.skip(!process.env.BEAGLE_CLAUDE_PATH, 'BEAGLE_CLAUDE_PATH is not set — start the backend with -ClaudeMock');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const marker = `claude-restart-${Date.now()}`;
+
+    try {
+      await setupSession(page);
+      await textarea(page).fill(`/claude ${marker}`);
+      await textarea(page).press('Enter');
+      await expect(claudeChat(page)).toBeVisible({ timeout: 15_000 });
+      await expect(chatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 20_000 });
+      await waitForLayoutSave(page);
+
+      const killed = await restartSessionDaemon();
+      expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      // Back, read-only, with the conversation: the daemon persisted the pipes ring and the chat
+      // read it back through process:transcript. Not a toast, not an empty panel.
+      await expect(claudeChat(page), 'the /claude chat did not reopen after the restart').toBeVisible({ timeout: 60_000 });
+      await expect(recoveredNotice(page, 'claude-layer'), 'the recovered chat carries no notice').toBeVisible({ timeout: 30_000 });
+      await expect(chatMessages(page), 'the recovered transcript is empty').toContainText(`Echo: ${marker}`);
+      await expect(claudeInput(page)).toBeDisabled();
+
+      // The replayed init carried the CLI's session id, so the offer is Resume, not Start new.
+      const resume = recoveredNotice(page, 'claude-layer').getByTestId('restart-recovered');
+      await expect(resume).toHaveText('Resume');
+      await resume.click();
+
+      // A fresh process, continuing the CLI's own conversation: the mock adopts the id it was
+      // given and announces it. Then it answers again.
+      await expect(recoveredNotice(page, 'claude-layer')).toHaveCount(0, { timeout: 15_000 });
+      await expect(chatMessages(page), 'the CLI was not resumed with the recovered session id')
+        .toContainText('Resumed session: ', { timeout: 30_000 });
+      const followUp = `after-resume-${Date.now()}`;
+      await expect(claudeInput(page)).toBeEnabled({ timeout: 15_000 });
+      await claudeInput(page).fill(followUp);
+      await claudeInput(page).press('Enter');
+      await expect(chatMessages(page)).toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('an /acp chat comes back read-only over its transcript, and Resume replays it through session/load', async ({ browser }) => {
+    test.skip(!process.env.BEAGLE_ACP_COMMAND, 'ACP mock not wired (set BEAGLE_ACP_COMMAND on the backend)');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const marker = `acp-restart-${Date.now()}`;
+
+    try {
+      await setupSession(page);
+      await textarea(page).fill('/acp');
+      await textarea(page).press('Enter');
+      await expect(acpChat(page)).toBeVisible({ timeout: 15_000 });
+      await expect(acpChatHeader(page)).not.toContainText('Starting...', { timeout: 30_000 });
+      await expect(acpChatInput(page)).toBeEnabled({ timeout: 15_000 });
+      await acpChatInput(page).fill(marker);
+      await acpChatInput(page).press('Enter');
+      await expect(acpChatMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+      await waitForLayoutSave(page);
+
+      const killed = await restartSessionDaemon();
+      expect(killed.length).toBeGreaterThan(0);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      // acp:list marks the session recovered (the journal read its file back); restore reopens it
+      // and attach replays the journal's transcript before acp:attached says the agent is gone.
+      await expect(acpChat(page), 'the /acp chat did not reopen after the restart').toBeVisible({ timeout: 60_000 });
+      await expect(recoveredNotice(page, 'acp-layer')).toBeVisible({ timeout: 30_000 });
+      await expect(acpChatMessages(page), 'the recovered transcript is empty').toContainText(`Echo: ${marker}`);
+      await expect(acpChatInput(page)).toBeDisabled();
+
+      // The agent's own session id was kept in the transcript header, so the offer is Resume.
+      const resume = recoveredNotice(page, 'acp-layer').getByTestId('restart-recovered');
+      await expect(resume).toHaveText('Resume');
+      await resume.click();
+
+      // A new agent process, asked to session/load the old id: the mock replays the exchange it
+      // stored on disk, so the marker reappears in a chat that is live again.
+      await expect(recoveredNotice(page, 'acp-layer')).toHaveCount(0, { timeout: 15_000 });
+      await expect(acpChatMessages(page), 'session/load replayed nothing — the agent id was not carried over')
+        .toContainText(`Echo: ${marker}`, { timeout: 45_000 });
+      const followUp = `after-resume-${Date.now()}`;
+      await expect(acpChatInput(page)).toBeEnabled({ timeout: 30_000 });
+      await acpChatInput(page).fill(followUp);
+      await acpChatInput(page).press('Enter');
+      await expect(acpChatMessages(page)).toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('a /pilot chat comes back read-only over its transcript, and Resume yields a chat that answers', async ({ browser }) => {
+    test.skip(!process.env.BEAGLE_COPILOT_PATH, 'Copilot mock not wired (set BEAGLE_COPILOT_PATH on the backend)');
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const marker = `pilot-restart-${Date.now()}`;
+
+    try {
+      await setupSession(page);
+      await textarea(page).fill('/pilot');
+      await textarea(page).press('Enter');
+      await expect(copilotChat(page)).toBeVisible({ timeout: 8_000 });
+      await expect(pilotInput(page)).toBeEnabled({ timeout: 30_000 });
+      await pilotInput(page).fill(marker);
+      await pilotInput(page).press('Enter');
+      await expect(pilotMessages(page)).toContainText(`Echo: ${marker}`, { timeout: 30_000 });
+      await waitForLayoutSave(page);
+
+      const killed = await restartSessionDaemon();
+      expect(killed.length).toBeGreaterThan(0);
+
+      await page.goto('/');
+      await waitForRestoredSession(page);
+
+      await expect(copilotChat(page), 'the /pilot chat did not reopen after the restart').toBeVisible({ timeout: 60_000 });
+      await expect(recoveredNotice(page, 'copilot-layer')).toBeVisible({ timeout: 30_000 });
+      await expect(pilotMessages(page), 'the recovered transcript is empty').toContainText(`Echo: ${marker}`);
+      await expect(pilotInput(page)).toBeDisabled();
+
+      // Copilot sessions are created under the GUI's id, so the recovered id is the SDK's own
+      // and Resume hands it back. The mock accepts any id; a real CLI that aged it out falls
+      // through to a fresh session — either way the chat must answer again.
+      const resume = recoveredNotice(page, 'copilot-layer').getByTestId('restart-recovered');
+      await expect(resume).toHaveText('Resume');
+      await resume.click();
+
+      await expect(recoveredNotice(page, 'copilot-layer')).toHaveCount(0, { timeout: 15_000 });
+      const followUp = `after-resume-${Date.now()}`;
+      await expect(pilotInput(page)).toBeEnabled({ timeout: 30_000 });
+      await pilotInput(page).fill(followUp);
+      await pilotInput(page).press('Enter');
+      await expect(pilotMessages(page), 'the resumed Copilot chat did not answer')
+        .toContainText(`Echo: ${followUp}`, { timeout: 30_000 });
+    } finally {
+      await context.close();
+    }
+  });
+});

@@ -13,11 +13,37 @@
 // (point BEAGLE_ACP_COMMAND at "node <this file>").
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
 let sessionCounter = 0;
 // cwd as the client declared it in session/new. Echoed back on prompt so a test can assert the
 // agent was started where the user actually is — an agent's cwd selects which project config it
 // loads, and a wrong one fails silently (the agent just answers about the wrong directory).
 let sessionCwd = null;
+
+// session/load is what a real agent offers to continue a conversation after its process is gone
+// (here: after the session daemon that spawned it restarted). The mock keeps each session's
+// exchanges in a file under the temp dir — memory would die with the process, which is the whole
+// point — and replays them as ordinary session/update notifications on load, the way opencode
+// does. A session id is a mock-minted token, but it is still used as a file name: keep only the
+// safe characters.
+const historyDir = path.join(os.tmpdir(), 'beagle-mock-acp');
+function historyPath(sessionId) {
+  return path.join(historyDir, String(sessionId).replace(/[^A-Za-z0-9_.-]/g, '_') + '.json');
+}
+function readHistory(sessionId) {
+  try { return JSON.parse(fs.readFileSync(historyPath(sessionId), 'utf8')); } catch (_) { return null; }
+}
+function appendHistory(sessionId, prompt, reply) {
+  try {
+    fs.mkdirSync(historyDir, { recursive: true });
+    const entries = readHistory(sessionId) || [];
+    entries.push({ prompt, reply });
+    fs.writeFileSync(historyPath(sessionId), JSON.stringify(entries));
+  } catch (_) { /* best effort: a test that needs it asserts on the replay */ }
+}
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
@@ -73,9 +99,32 @@ function handle(msg) {
     case 'initialize':
       reply(id, {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: false },
+        agentCapabilities: { loadSession: true },
       });
       break;
+    case 'session/load': {
+      // Unknown to this mock's store: refuse, the way an agent that aged the session out would.
+      // The client is expected to fall back to session/new rather than fail the chat.
+      const wanted = params && params.sessionId;
+      const entries = wanted ? readHistory(wanted) : null;
+      if (!entries) {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'unknown session: ' + wanted } });
+        break;
+      }
+      sessionCwd = (params && params.cwd) || sessionCwd;
+      for (const e of entries) {
+        notify('session/update', {
+          sessionId: wanted,
+          update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: e.prompt } },
+        });
+        notify('session/update', {
+          sessionId: wanted,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: e.reply } },
+        });
+      }
+      reply(id, {});
+      break;
+    }
     case 'session/new':
       sessionCounter += 1;
       sessionCwd = (params && params.cwd) || null;
@@ -84,7 +133,9 @@ function handle(msg) {
       // mishandles this block shows no picker for the session's whole life. Included here so the
       // ordering contract (acp.created before acp.configOptions) is testable without a real agent.
       reply(id, {
-        sessionId: 'acp-mock-' + sessionCounter,
+        // pid in the id: a session/load after a daemon restart reaches a NEW mock process, and
+        // a per-process counter alone would let it collide with the old process's ids.
+        sessionId: 'acp-mock-' + process.pid + '-' + sessionCounter,
         configOptions: [
           {
             id: 'model',
@@ -160,6 +211,7 @@ function handle(msg) {
       const body = text.trim() === '/cwd'
         ? 'CWD: ' + (sessionCwd === null ? '<none>' : sessionCwd) + ' PROC: ' + process.cwd()
         : 'Echo: ' + text;
+      appendHistory(sessionId, text, body);
       // Stream one assistant chunk (agent_message_chunk), then end the turn.
       notify('session/update', {
         sessionId,

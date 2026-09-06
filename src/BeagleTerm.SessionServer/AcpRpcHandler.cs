@@ -90,18 +90,24 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _journal.RecoverFromStore();
         _acp = new AcpService(msg => ServerLog.Log(msg));
 
+        // Gated on acp.created, all of them. Before the created goes out the GUI has no session id
+        // to match on and drops whatever arrives — which was invisible while nothing spoke during
+        // the handshake, and became a hole the moment session/load did: a resumed agent replays
+        // its whole history as deltas BEFORE session/load returns, so every one of them was
+        // recorded in the journal (a later attach showed them) and lost to the live chat. After
+        // MarkCreated the gate is open and these send straight through, in arrival order.
         Action<string, string> onDelta = (sid, content) =>
-            SendToOwner(sid, "acp.delta", new { sessionId = sid, content });
+            SendGated(sid, "acp.delta", new { sessionId = sid, content });
         Action<string, string> onReasoning = (sid, content) =>
-            SendToOwner(sid, "acp.reasoning", new { sessionId = sid, content });
+            SendGated(sid, "acp.reasoning", new { sessionId = sid, content });
         Action<string> onIdle = sid =>
-            SendToOwner(sid, "acp.idle", new { sessionId = sid });
+            SendGated(sid, "acp.idle", new { sessionId = sid });
         Action<string, string> onError = (sid, error) =>
-            SendToOwner(sid, "acp.error", new { sessionId = sid, error });
+            SendGated(sid, "acp.error", new { sessionId = sid, error });
         Action<string, string, string, string> onToolStart = (sid, callId, title, args) =>
-            SendToOwner(sid, "acp.toolStart", new { sessionId = sid, toolCallId = callId, toolName = title, args });
+            SendGated(sid, "acp.toolStart", new { sessionId = sid, toolCallId = callId, toolName = title, args });
         Action<string, string, string, string> onToolComplete = (sid, callId, title, status) =>
-            SendToOwner(sid, "acp.toolComplete", new { sessionId = sid, toolCallId = callId, toolName = title, result = status });
+            SendGated(sid, "acp.toolComplete", new { sessionId = sid, toolCallId = callId, toolName = title, result = status });
         Action<string, string> onPermission = (sid, request) =>
             SendToOwner(sid, "acp.permissionRequest", new { sessionId = sid, request });
         // The agent is gone, but the SESSION is not forgotten here: a client that was

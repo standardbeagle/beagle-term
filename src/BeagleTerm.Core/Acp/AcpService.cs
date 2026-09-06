@@ -249,6 +249,7 @@ public sealed class AcpService : IAsyncDisposable
             throw new InvalidOperationException($"ACP session ID collision: {sessionId}");
         }
 
+        var resumed = false;
         try
         {
             var initRes = await conn.RequestAsync("initialize", new
@@ -318,6 +319,7 @@ public sealed class AcpService : IAsyncDisposable
 
             if (session.AcpSessionId is null)
                 throw new InvalidOperationException("session/new returned no sessionId");
+            resumed = resuming;
 
             // The agent's configuration arrives HERE, in the session/new result — there is no
             // config file for this app to read. opencode reports `model` (drawn from the
@@ -338,6 +340,12 @@ public sealed class AcpService : IAsyncDisposable
         // After created, so the GUI has bound its sessionId before the options land.
         if (session.ConfigOptions.Count > 0)
             ConfigOptionsReceived?.Invoke(sessionId, session.ConfigOptions);
+
+        // A load replays the conversation as deltas and then simply returns: no turn ended, so
+        // nothing says the agent is idle, and a chat that took the deltas for a live answer sits
+        // on "waiting for response" forever. State it: the history is in, the agent is ready.
+        if (resumed)
+            SessionIdle?.Invoke(sessionId);
 
         if (sendInitialPrompt && !string.IsNullOrEmpty(initialPrompt))
         {
