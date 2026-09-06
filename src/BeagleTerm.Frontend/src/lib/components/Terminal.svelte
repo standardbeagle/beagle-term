@@ -1031,21 +1031,30 @@
       return;
     }
 
-    const result = validateDropFiles(event.dataTransfer);
+    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
     if (!result.ok) {
       desktopStore.addSystemInfo('(file drop)', result.error);
       return;
     }
 
-    const sessionId = proc?.sessionId ?? undefined;
-    for (const file of result.files) {
-      send('transfer:upload', { localPath: file.path, sessionId });
+    // One tree upload for the whole drop, into the session's current directory. Files and
+    // folders alike: the host's transport walks a folder, so nothing is enumerated here.
+    const targetDir = sessionManagerStore.getCwd(proc?.sessionManagerId);
+    if (!targetDir) {
+      desktopStore.addSystemInfo('(file drop)', 'The session has no known working directory yet');
+      return;
     }
+    send('transfer:uploadTree', {
+      localPaths: result.files.map((f) => f.path),
+      targetDir,
+      sessionManagerId: proc?.sessionManagerId,
+      sessionId: proc?.sessionId ?? undefined
+    });
 
-    const names = result.files.map((f) => f.name).join(', ');
+    const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
     desktopStore.addSystemInfo(
       '(file drop)',
-      `Uploading ${result.files.length} file${result.files.length > 1 ? 's' : ''}: ${names}`
+      `Uploading ${result.files.length} item${result.files.length > 1 ? 's' : ''} to ${targetDir}: ${names}`
     );
   }
 

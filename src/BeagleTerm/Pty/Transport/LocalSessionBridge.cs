@@ -15,8 +15,17 @@ namespace BeagleTerm.Pty.Transport;
 /// a fresh one, and Dispose detaches WITHOUT killing it. Falls back gracefully if the server binary
 /// cannot be found or started.
 /// </summary>
-internal sealed class LocalSessionBridge : ISessionBridge
+internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader
 {
+    /// <summary>
+    /// The local host is this machine: a dropped tree is copied, no transport involved. The
+    /// same contract the remote transports implement, so the handler asking is transport-blind.
+    /// </summary>
+    public Task<TreeUploadResult> UploadTreeAsync(
+        IReadOnlyList<string> localPaths, string remoteDir,
+        IProgress<TreeUploadProgress>? progress, CancellationToken ct)
+        => LocalTreeCopy.CopyAsync(localPaths, remoteDir, progress, ct);
+
     private const int StartTimeoutMs = 10_000;
     // 15s (not 5s) to survive a cold PowerShell runspace open on a freshly-spawned or just-woken
     // daemon — the same cold-runspace slowness that forced the WSL bridge verify timeout to 15s.

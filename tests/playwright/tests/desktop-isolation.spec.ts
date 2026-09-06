@@ -19,6 +19,7 @@ import {
   executionOutput,
   tabs,
   newTabButton,
+  addDesktop as addDesktopFixture,
   runCommand,
   waitForSession,
   checkWslFixture,
@@ -43,24 +44,11 @@ test.beforeEach(async ({ localPage }) => {
  * Create a new desktop tab with the given connection URI.
  * Waits for the session to become ready.
  */
+// The shared fixture handles the connection-picker popover the "+" button opens once any
+// profile exists; this file's own copy assumed a bare "+" and hung whenever a profile spec had
+// run earlier on the same E2E database.
 async function addDesktop(page: Page, connectionUri?: string): Promise<void> {
-  const tabsBefore = await tabs(page).count();
-  await newTabButton(page).click();
-  await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
-  await tabs(page).nth(tabsBefore).click();
-  await expect(tabs(page).nth(tabsBefore)).toHaveClass(/active/);
-
-  // New desktop shows connection picker
-  const autocomplete = page.locator('.autocomplete-input');
-  const pickerVisible = await autocomplete.isVisible({ timeout: 3_000 }).catch(() => false);
-  if (pickerVisible) {
-    await autocomplete.fill(connectionUri || 'local');
-    await autocomplete.press('Enter');
-  }
-
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 30_000,
-  });
+  await addDesktopFixture(page, connectionUri, 30_000);
 }
 
 function switchTo(page: Page, index: number) {

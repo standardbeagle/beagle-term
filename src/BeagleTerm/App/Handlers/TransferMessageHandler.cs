@@ -48,7 +48,123 @@ internal sealed class TransferMessageHandler : IMessageHandler
     {
         register("transfer:download", HandleDownload);
         register("transfer:upload", HandleUpload);
+        register("transfer:uploadTree", HandleUploadTree);
         register("transfer:cancel", p => { HandleCancel(p); return Task.CompletedTask; });
+    }
+
+    /// <summary>
+    /// Places dropped files and folders inside a directory on the session's host.
+    ///
+    /// <para>
+    /// This is what a drop onto a directory listing sends: the real OS paths WebView2 attaches
+    /// to dropped items (folders included), the listing's own directory as the target, and the
+    /// session manager the listing belongs to. The bytes move by whatever the session's transport
+    /// does best — <see cref="Pty.Transport.ITreeUploader"/> — through <see cref="ISessionContext"/>,
+    /// so nothing here knows or asks which transport it is. Unlike <c>transfer:upload</c>, which
+    /// reads one text file into a <c>file.write</c> bounded at 50 MB, this streams whole trees.
+    /// </para>
+    /// <para>
+    /// Progress rides the same <c>transfer:started/progress/complete/error</c> messages the single
+    /// file paths use, so the existing transfer widget renders it unchanged.
+    /// </para>
+    /// </summary>
+    private async Task HandleUploadTree(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var targetDir = payload.TryGetProperty("targetDir", out var tdEl) ? tdEl.GetString() : null;
+        var sessionKey = ids.RoutingSessionId;
+        var localPaths = new List<string>();
+        if (payload.TryGetProperty("localPaths", out var lpEl) && lpEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in lpEl.EnumerateArray())
+                if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } p) localPaths.Add(p);
+        }
+
+        if (localPaths.Count == 0)
+        {
+            _sender.Send("transfer:error", new { transferId = (string?)null, error = "localPaths is required" });
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(targetDir))
+        {
+            _sender.Send("transfer:error", new { transferId = (string?)null, error = "targetDir is required" });
+            return;
+        }
+        if (PathContainsTraversal(targetDir) || localPaths.Any(PathContainsTraversal))
+        {
+            _sender.Send("transfer:error", new { transferId = (string?)null, error = "path contains invalid traversal sequence" });
+            return;
+        }
+        // Every source is a real item on this machine, or the whole drop is refused up front —
+        // a partial upload that silently skipped one folder is worse than none.
+        var missing = localPaths.FirstOrDefault(p => !File.Exists(p) && !Directory.Exists(p));
+        if (missing is not null)
+        {
+            _sender.Send("transfer:error", new { transferId = (string?)null, error = "Dropped item not found", fileName = Path.GetFileName(missing) });
+            return;
+        }
+
+        var transferId = Guid.NewGuid().ToString("N");
+        var cts = new CancellationTokenSource();
+        _activeTransfers[transferId] = cts;
+        var label = localPaths.Count == 1
+            ? Path.GetFileName(Path.TrimEndingDirectorySeparator(localPaths[0]))
+            : $"{localPaths.Count} items";
+
+        try
+        {
+            var context = _contextResolver(sessionKey);
+            var (files, totalBytes) = Pty.Transport.LocalTreeInventory.Measure(localPaths);
+
+            // Dictionaries, not anonymous objects: the payload carries both spellings the two
+            // sides use (`fileName`/`operation` here, `filename`/`direction` in the store), and
+            // System.Text.Json refuses an anonymous type whose members differ only by case.
+            _sender.Send("transfer:started", new Dictionary<string, object?>
+            {
+                ["transferId"] = transferId, ["operation"] = "upload", ["direction"] = "upload",
+                ["fileName"] = label, ["filename"] = label, ["totalBytes"] = totalBytes,
+                ["files"] = files, ["targetDir"] = targetDir, ["host"] = context.Host,
+                ["correlationId"] = ids.CorrelationId
+            });
+
+            var sw = Stopwatch.StartNew();
+            long lastReported = -1;
+            var progress = new Progress<Pty.Transport.TreeUploadProgress>(p =>
+            {
+                if (p.BytesTransferred == lastReported) return;
+                lastReported = p.BytesTransferred;
+                _sender.Send("transfer:progress", new Dictionary<string, object?>
+                {
+                    ["transferId"] = transferId, ["bytesTransferred"] = p.BytesTransferred,
+                    ["totalBytes"] = p.TotalBytes,
+                    ["fileName"] = p.CurrentItem ?? label, ["filename"] = p.CurrentItem ?? label
+                });
+            });
+
+            var result = await context.UploadTreeAsync(localPaths, targetDir, progress, cts.Token);
+            sw.Stop();
+
+            _sender.Send("transfer:complete", new
+            {
+                transferId, filesTransferred = result.FilesTransferred, totalSize = result.TotalBytes,
+                bytesTransferred = result.TotalBytes, duration = sw.ElapsedMilliseconds,
+                localPath = targetDir, targetDir, method = result.Method, correlationId = ids.CorrelationId
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            _sender.Send("transfer:error", new { transferId, error = "Transfer cancelled", fileName = label });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[TransferMessageHandler] HandleUploadTree failed: {ex}");
+            _sender.Send("transfer:error", new { transferId, error = ErrorSanitizer.ForClient(ex), fileName = label, correlationId = ids.CorrelationId });
+        }
+        finally
+        {
+            _activeTransfers.TryRemove(transferId, out _);
+            cts.Dispose();
+        }
     }
 
     private async Task HandleDownload(JsonElement payload)

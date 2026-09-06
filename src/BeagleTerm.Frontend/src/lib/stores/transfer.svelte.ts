@@ -18,9 +18,14 @@ export interface TransferEntry {
 
 interface TransferStartedPayload {
   transferId: string;
-  filename: string;
-  direction: TransferDirection;
+  filename?: string;
+  direction?: TransferDirection;
   totalBytes: number;
+  // The backend's own spellings. TransferMessageHandler sends `fileName` and `operation`;
+  // the store read `filename` and `direction` and got undefined for both, so every transfer
+  // rendered nameless. Both are accepted now rather than picking a side and breaking the other.
+  fileName?: string;
+  operation?: TransferDirection;
 }
 
 interface TransferProgressPayload {
@@ -56,11 +61,11 @@ class TransferStore {
       on<TransferStartedPayload>('transfer:started', (payload) => {
         const entry: TransferEntry = {
           transferId: payload.transferId,
-          filename: payload.filename,
-          direction: payload.direction,
+          filename: payload.filename ?? payload.fileName ?? '',
+          direction: payload.direction ?? payload.operation ?? 'upload',
           status: 'active',
           bytesTransferred: 0,
-          totalBytes: payload.totalBytes,
+          totalBytes: payload.totalBytes ?? 0,
           startedAt: Date.now(),
           speedSamples: [],
         };

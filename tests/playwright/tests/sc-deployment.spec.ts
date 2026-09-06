@@ -131,7 +131,10 @@ test.describe('SC deployment: stale SC binary triggers auto-redeploy', () => {
 
   /** Kill the running daemon inside the no-dotnet container. */
   async function killContainerDaemon(): Promise<void> {
-    dockerExec(NODOTNET_CONTAINER, 'pkill -f BeagleTerm.SessionServer 2>/dev/null || true');
+    // The SC deploy renames the executable to workspace-server, so the old pattern on
+    // BeagleTerm.SessionServer matched nothing in this container: the stale daemon kept serving,
+    // the connect asked before replacing a live server, and headless E2E has nobody to answer.
+    dockerExec(NODOTNET_CONTAINER, 'pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true');
     await new Promise((r) => setTimeout(r, 500));
   }
 

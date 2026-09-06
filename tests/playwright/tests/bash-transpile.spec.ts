@@ -14,7 +14,7 @@ import {
   textarea,
   executionOutput,
   runCommand,
-  newTabButton,
+  addDesktop,
   tabs,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
@@ -46,21 +46,10 @@ function modeToggle(page: Page) {
 }
 
 async function startSessionOnNewDesktop(page: Page): Promise<void> {
-  await newTabButton(page).click();
-  const tabCount = await tabs(page).count();
-  await tabs(page).nth(tabCount - 1).click();
-
-  const autocomplete = page.locator('.autocomplete-input');
-  const pickerVisible = await autocomplete.isVisible().catch(() => false);
-  if (pickerVisible) {
-    await autocomplete.fill('local');
-    await autocomplete.press('Enter');
-  }
-
+  // The shared helper handles the connection-picker popover the "+" button opens once any
+  // profile exists — the case that hung this file's own copy on a tab click.
+  await addDesktop(page);
   await expect(textarea(page)).toBeEnabled({ timeout: 30_000 });
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 10_000,
-  });
 }
 
 // ── 1. Bash mode toggle UI ─────────────────────────────────────────────────

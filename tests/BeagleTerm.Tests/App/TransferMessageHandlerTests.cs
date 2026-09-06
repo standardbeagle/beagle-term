@@ -317,6 +317,73 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
+    public async Task UploadTree_CopiesFoldersAndFilesIntoTheTarget_AndReportsTheMethod()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-tree-{Guid.NewGuid():N}");
+        var src = Path.Combine(root, "proj");
+        var dst = Path.Combine(root, "dest");
+        Directory.CreateDirectory(Path.Combine(src, "sub"));
+        File.WriteAllText(Path.Combine(src, "a.txt"), "A");
+        File.WriteAllText(Path.Combine(src, "sub", "b.txt"), "BB");
+        var lone = Path.Combine(root, "lone.txt");
+        File.WriteAllText(lone, "L");
+
+        try
+        {
+            await Dispatch("transfer:uploadTree", new
+            {
+                localPaths = new[] { src, lone }, targetDir = dst, correlationId = "drop-1"
+            });
+            var msgs = GetMessages();
+            var error = msgs.FirstOrDefault(m => m.Type == "transfer:error");
+            Assert.True(error.Type is null, $"unexpected transfer:error: {error.Payload}");
+
+            var started = msgs.First(m => m.Type == "transfer:started");
+            Assert.Equal("upload", started.Payload.GetProperty("direction").GetString());
+            Assert.Equal(3, started.Payload.GetProperty("files").GetInt32());
+            Assert.Equal("drop-1", started.Payload.GetProperty("correlationId").GetString());
+
+            var complete = msgs.First(m => m.Type == "transfer:complete");
+            Assert.Equal(3, complete.Payload.GetProperty("filesTransferred").GetInt32());
+            Assert.Equal("copy", complete.Payload.GetProperty("method").GetString());
+            Assert.Equal(dst, complete.Payload.GetProperty("targetDir").GetString());
+            Assert.Equal("drop-1", complete.Payload.GetProperty("correlationId").GetString());
+
+            Assert.Equal("A", File.ReadAllText(Path.Combine(dst, "proj", "a.txt")));
+            Assert.Equal("BB", File.ReadAllText(Path.Combine(dst, "proj", "sub", "b.txt")));
+            Assert.Equal("L", File.ReadAllText(Path.Combine(dst, "lone.txt")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UploadTree_MissingItem_RefusesTheWholeDrop()
+    {
+        await Dispatch("transfer:uploadTree", new
+        {
+            localPaths = new[] { Path.Combine(Path.GetTempPath(), $"nope-{Guid.NewGuid():N}") },
+            targetDir = Path.GetTempPath()
+        });
+        var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+        Assert.Contains("not found", error.Payload.GetProperty("error").GetString());
+        Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:started");
+    }
+
+    [Fact]
+    public async Task UploadTree_TraversalInTarget_IsRefused()
+    {
+        await Dispatch("transfer:uploadTree", new
+        {
+            localPaths = new[] { Path.GetTempPath() }, targetDir = "/srv/../etc"
+        });
+        var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+        Assert.Contains("traversal", error.Payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
     public async Task Cancel_UnknownTransferId_DoesNotThrow()
     {
         await Dispatch("transfer:cancel", new { transferId = "nonexistent" });
@@ -331,6 +398,12 @@ public class TransferMessageHandlerTests
     {
         public string Id => "test-local";
         public string? Host => null;
+
+        // What a local bridge does: copy. The handler must not care which.
+        public Task<BeagleTerm.Pty.Transport.TreeUploadResult> UploadTreeAsync(
+            IReadOnlyList<string> localPaths, string remoteDir,
+            IProgress<BeagleTerm.Pty.Transport.TreeUploadProgress>? progress, CancellationToken ct = default)
+            => BeagleTerm.Pty.Transport.LocalTreeCopy.CopyAsync(localPaths, remoteDir, progress, ct);
 
         public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
             string path, CancellationToken ct = default)

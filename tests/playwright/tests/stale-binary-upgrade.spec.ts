@@ -60,7 +60,12 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
 
   /** Kill the running daemon inside the container. */
   async function killContainerDaemon(): Promise<void> {
-    dockerExec('pkill -f BeagleTerm.SessionServer 2>/dev/null || true');
+    // Both daemon shapes, qualified by --daemon so a bootstrap probe (whose shell cmdline names
+    // the dll) is not killed with it. The SC deploy renames the executable to workspace-server,
+    // so a pattern on BeagleTerm.SessionServer alone matched nothing there — the old daemon kept
+    // serving, the connect asked whether to replace a live server, nobody answered, and the
+    // "redeploy" this test asserts on never happened.
+    dockerExec('pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true');
     // Give the process table time to settle.
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -134,12 +139,15 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
     test.setTimeout(60_000);
     if (skipIfUnavailable()) return;
 
-    // After a successful redeploy (previous test), the binary in the container
-    // should match the expected binary from the app. Verify it is executable and
-    // non-empty — a simple smoke check that the deployed file is not truncated.
-    const sizeOutput = dockerExec(`stat -c%s ${BINARY_PATH} 2>/dev/null || echo 0`);
-    const size = parseInt(sizeOutput, 10);
-    expect(size, 'Redeployed binary should be larger than 1 MB').toBeGreaterThan(1024 * 1024);
+    // After a successful redeploy (previous test), the layout in the container must be the
+    // app's. This fixture has dotnet, so the deploy is the FRAMEWORK-DEPENDENT one: the daemon
+    // is BeagleTerm.SessionServer.dll launched via dotnet, and workspace-server is the small
+    // apphost stub the publish still emits (~78 KB). The old ">1 MB" check described the
+    // self-contained layout, which this fixture never receives (deployment-topology.md).
+    const dllSize = parseInt(dockerExec(`stat -c%s /home/testuser/.beagle-term/BeagleTerm.SessionServer.dll 2>/dev/null || echo 0`), 10);
+    expect(dllSize, 'Redeployed daemon dll is missing or truncated').toBeGreaterThan(100 * 1024);
+    const stubSize = parseInt(dockerExec(`stat -c%s ${BINARY_PATH} 2>/dev/null || echo 0`), 10);
+    expect(stubSize, 'Redeployed launcher is missing or empty').toBeGreaterThan(0);
 
     // Verify it is executable.
     const execCheck = dockerExec(`test -x ${BINARY_PATH} && echo yes || echo no`);
@@ -174,7 +182,8 @@ test.describe('WSL: stale binary triggers auto-redeploy', () => {
   }
 
   async function killWslDaemon(): Promise<void> {
-    wslExec('pkill -f BeagleTerm.SessionServer 2>/dev/null || true');
+    // Both daemon shapes (see killContainerDaemon above); --daemon keeps a bootstrap probe alive.
+    wslExec('pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true');
     wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');
     await new Promise((r) => setTimeout(r, 500));
   }

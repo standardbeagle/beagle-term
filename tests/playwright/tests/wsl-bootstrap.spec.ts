@@ -116,7 +116,10 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
       // in flight, which left the shared page bound to a local session.
       // No quotes inside: this string is JSON.stringify'd into a Windows command line, where
       // nested double quotes do not survive. The regex dot matches the space.
-      'pkill -f SessionServer.dll.--daemon 2>/dev/null || true'
+      // Both daemon shapes: the self-contained deploy runs as `workspace-server --daemon`,
+      // which the dll pattern alone never matched — so the daemon survived and the connect
+      // refused to replace a live server instead of bootstrapping.
+      'pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true'
     );
     // Remove version files that guard against unnecessary redeploy.
     await wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');

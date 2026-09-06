@@ -1053,6 +1053,15 @@ function createDesktopStore() {
 
   function initialize(options: { restore?: boolean } = {}) {
     cleanup();
+    // A read-only window into the active desktop for E2E specs that drive the backend socket
+    // directly and must name the session manager the active tab is on (the drop-upload spec).
+    // Getters only — nothing here mutates state — and the same precedent as `__beaglePerf`.
+    if (typeof window !== 'undefined') {
+      (window as unknown as { __beagleDesktop?: unknown }).__beagleDesktop = {
+        get activeSessionManagerId() { return activeForegroundProc?.sessionManagerId; },
+        get activeSessionId() { return activeSessionId; }
+      };
+    }
     const restoreUnsubs = initializeDesktops(options);
     unsubscribes.push(...restoreUnsubs);
     unsubscribes.push(...subscribeLifecycleEvents());

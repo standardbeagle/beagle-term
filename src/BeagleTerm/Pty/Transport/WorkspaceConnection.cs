@@ -34,8 +34,44 @@ public sealed class WorkspaceNotificationEventArgs : EventArgs
 /// if needed, and provides a JSON-RPC channel over an SSH exec bridge.
 /// Auth is resolved natively by Tmds.Ssh via ~/.ssh/config (including ProxyJump/Include).
 /// </summary>
-public sealed class WorkspaceConnection : RemoteConnectionBase
+public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 {
+    /// <summary>
+    /// An SSH host cannot see the local disk, so the tree travels as one gzip tar streamed into
+    /// <c>tar xzf -</c> on the connection this session already holds: a single channel,
+    /// compressed, no temp file on either side, and nothing to install on Windows (rsync is not
+    /// there by default; tar is on every Unix host this app deploys to). Disposing the stdin
+    /// stream sends EOF, which is what ends the remote tar.
+    /// </summary>
+    public async Task<TreeUploadResult> UploadTreeAsync(
+        IReadOnlyList<string> localPaths, string remoteDir,
+        IProgress<TreeUploadProgress>? progress, CancellationToken ct)
+    {
+        var client = _client ?? throw new InvalidOperationException(NotConnectedMessage);
+        var process = await client.ExecuteAsync(SshTreeUploadCommand.Build(remoteDir), ct);
+        using (process)
+        {
+            // Drain stdout/stderr concurrently with the upload: a tar that complains enough to
+            // fill its stderr pipe would otherwise stall, and the upload with it.
+            var drain = process.ReadToEndAsStringAsync(readStdout: true, readStderr: true, ct);
+
+            TreeUploadResult result;
+            await using (var stdin = process.StandardInputStream)
+            {
+                result = await TarTreeStreamer.WriteAsync(localPaths, stdin, progress, ct);
+            }
+
+            var (_, stderr) = await drain;
+            var exitCode = await process.GetExitCodeAsync(ct);
+            if (exitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"tar on {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
+            }
+            return result;
+        }
+    }
+
     private const string RemoteServerDir = ".beagle-term";
     private const string RemoteServerBinary = "workspace-server";
     private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";

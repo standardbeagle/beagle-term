@@ -23,6 +23,7 @@ import {
   textarea,
   tabs,
   newTabButton,
+  addDesktop as addDesktopFixture,
   waitForSession,
   checkWslFixture,
   checkWslSessionServer,
@@ -38,22 +39,10 @@ const connLabel = (page: Page) => page.locator('.status-bar .connection-label');
 const activeDesktop = (page: Page) => page.locator('.desktop-content:not(.hidden)');
 
 /** Add a desktop bound to `connectionUri` and wait for its prompt. */
+// See the shared fixture: it also handles the connection-picker popover the "+" button opens
+// once any profile exists, which this file's own copy did not.
 async function addDesktop(page: Page, connectionUri: string): Promise<void> {
-  const before = await tabs(page).count();
-  await newTabButton(page).click();
-  await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
-  await tabs(page).nth(before).click();
-  await expect(tabs(page).nth(before)).toHaveClass(/active/);
-
-  const autocomplete = page.locator('.autocomplete-input');
-  if (await autocomplete.isVisible({ timeout: 5_000 }).catch(() => false)) {
-    await autocomplete.fill(connectionUri);
-    await autocomplete.press('Enter');
-  }
-
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 120_000,
-  });
+  await addDesktopFixture(page, connectionUri, 120_000);
 }
 
 /** Reload through the restore path (no ?auto-session) and wait for a usable app. */

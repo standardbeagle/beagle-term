@@ -539,8 +539,19 @@ public sealed class ConnectionProfileService
         return (key, rest);
     }
 
+    /// <summary>
+    /// The SSH config the import reads. Honours <c>BEAGLETERM_SSH_CONFIG</c> exactly as the
+    /// transport does (<c>TransportConfig.DefaultSshConfigPath</c>): the E2E backend points that
+    /// at <c>tests/playwright/.ssh-test-state/</c>, and an import that ignored it pulled the
+    /// developer's real <c>~/.ssh/config</c> hosts into the E2E instance's database as read-only
+    /// profiles — undeletable through the app, and enough to turn every "+" click into a picker.
+    /// </summary>
     private static string DefaultSshConfigPath()
     {
+        var testConfig = Environment.GetEnvironmentVariable("BEAGLETERM_SSH_CONFIG");
+        if (!string.IsNullOrWhiteSpace(testConfig))
+            return Path.GetFullPath(testConfig);
+
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return Path.Combine(home, ".ssh", "config");
     }

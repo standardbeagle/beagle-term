@@ -153,4 +153,15 @@ public interface ISessionContext : IDisposable
     Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
         string command, string arguments, string? workingDirectory = null,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Places files and directory trees from the GUI machine inside <paramref name="remoteDir"/>
+    /// on this session's host, by whatever mechanism the session's transport does that best
+    /// (see <see cref="Pty.Transport.ITreeUploader"/>). The default says the context cannot,
+    /// which is the honest answer for a test stub; every bridge-backed context can.
+    /// </summary>
+    Task<Pty.Transport.TreeUploadResult> UploadTreeAsync(
+        IReadOnlyList<string> localPaths, string remoteDir,
+        IProgress<Pty.Transport.TreeUploadProgress>? progress, CancellationToken ct = default)
+        => throw new NotSupportedException("This session cannot receive uploaded trees");
 }

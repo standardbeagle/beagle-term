@@ -23,16 +23,14 @@ describe('getDropEligibilityError', () => {
     expect(getDropEligibilityError(undefined)).toBe('No active session');
   });
 
-  it('returns error for local sessions', () => {
+  it('allows local sessions — a local drop is a copy through the same tree upload', () => {
     mockGetSessionManager.mockReturnValue({ connectionKind: 'local', connectionUri: null });
-    const error = getDropEligibilityError('sm-local');
-    expect(error).toContain('only available for remote sessions');
+    expect(getDropEligibilityError('sm-local')).toBeNull();
   });
 
-  it('returns error for docker sessions', () => {
-    mockGetSessionManager.mockReturnValue({ connectionKind: 'docker', connectionUri: 'docker://c' });
-    const error = getDropEligibilityError('sm-docker');
-    expect(error).toContain('only available for remote sessions');
+  it('returns error for a session manager the store does not know', () => {
+    mockGetSessionManager.mockReturnValue(undefined);
+    expect(getDropEligibilityError('sm-gone')).toContain('connected session');
   });
 
   it('returns null for SSH sessions', () => {
@@ -47,7 +45,9 @@ describe('getDropEligibilityError', () => {
 });
 
 describe('validateDropFiles', () => {
-  function makeDataTransfer(files: Array<{ name: string; size: number; path?: string }>): DataTransfer {
+  function makeDataTransfer(
+    files: Array<{ name: string; size: number; path?: string; isDirectory?: boolean }>
+  ): DataTransfer {
     const fileList = files.map((f) => {
       const file = new File(['x'.repeat(Math.min(f.size, 100))], f.name);
       Object.defineProperty(file, 'size', { value: f.size });
@@ -56,6 +56,11 @@ describe('validateDropFiles', () => {
       }
       return file;
     });
+
+    // WebView2 answers a folder's DataTransferItem with a directory entry; mirror that.
+    const items = files.map((f) => ({
+      webkitGetAsEntry: () => ({ isDirectory: !!f.isDirectory, isFile: !f.isDirectory })
+    }));
 
     return {
       files: {
@@ -66,8 +71,28 @@ describe('validateDropFiles', () => {
         },
         ...Object.fromEntries(fileList.map((f, i) => [i, f])),
       },
+      items,
     } as unknown as DataTransfer;
   }
+
+  it('reports a dropped folder as a directory with its path, uncapped', () => {
+    const dt = makeDataTransfer([
+      { name: 'proj', size: 0, path: 'C:\\work\\proj', isDirectory: true },
+      { name: 'big.iso', size: 900 * 1024 * 1024, path: 'C:\\work\\big.iso' }
+    ]);
+
+    const capped = validateDropFiles(dt);
+    expect(capped.ok).toBe(false);
+
+    const tree = validateDropFiles(dt, { enforceSizeLimit: false });
+    expect(tree.ok).toBe(true);
+    if (tree.ok) {
+      expect(tree.files).toEqual([
+        { name: 'proj', path: 'C:\\work\\proj', size: 0, isDirectory: true },
+        { name: 'big.iso', path: 'C:\\work\\big.iso', size: 900 * 1024 * 1024, isDirectory: false }
+      ]);
+    }
+  });
 
   it('returns error when no files', () => {
     const dt = { files: { length: 0 } } as unknown as DataTransfer;

@@ -4,6 +4,7 @@ import {
   textarea,
   tabs,
   newTabButton,
+  addDesktop as addDesktopFixture,
   runCommand,
   checkSshFixture,
   checkWorkspaceServer,
@@ -41,18 +42,10 @@ async function openDrawer(page: Page): Promise<void> {
   await expect(drawer(page)).toBeVisible({ timeout: 5_000 });
 }
 
+// See the shared fixture: it also handles the connection-picker popover the "+" button opens
+// once any profile exists, which this file's own copy did not.
 async function addDesktop(page: Page, connectionUri: string): Promise<void> {
-  const before = await tabs(page).count();
-  await newTabButton(page).click();
-  await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
-  await tabs(page).nth(before).click();
-
-  const picker = page.locator('.autocomplete-input');
-  if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
-    await picker.fill(connectionUri);
-    await picker.press('Enter');
-  }
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+  await addDesktopFixture(page, connectionUri, 60_000);
 }
 
 test.describe.configure({ mode: 'serial' });

@@ -9,6 +9,9 @@
   import type { TransferEntry } from '$lib/stores/transfer.svelte';
   import { isTransferEligible } from '$lib/utils/source';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import DropZone from './DropZone.svelte';
 
   const overlayManager = getOverlayManager();
 
@@ -154,6 +157,86 @@
 
   function getPath(obj: ObjectData): string {
     return obj.path || (obj.properties?.FullName as string) || obj.displayName || '';
+  }
+
+  // --- Drop target: files and folders from the OS land in the LISTED directory ---
+
+  /** A directory listing: every row is a file-system entry. Only those accept a drop. */
+  const isFileListing = $derived(objects.length > 0 && objects.every((o) => isFileKind(o.kind)));
+
+  /**
+   * The directory this listing shows — the parent of its rows, which is the same for every row
+   * of a `Get-ChildItem` — pinned from the rows themselves rather than read from the session's
+   * live cwd, which may have moved on since. The cwd is only the fallback for a listing whose
+   * rows carry no path.
+   */
+  const listedDirectory = $derived.by(() => {
+    const first = objects[0] ? getPath(objects[0]) : '';
+    const cut = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\'));
+    if (cut > 0) return first.slice(0, cut);
+    if (cut === 0) return first.slice(0, 1);
+    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+    return sessionManagerStore.getCwd(smId) ?? '';
+  });
+
+  let dropDepth = $state(0);
+  const showDropZone = $derived(isFileListing && dropDepth > 0);
+  const dropLabel = $derived(getDropZoneLabel(undefined, listedDirectory));
+
+  function onDropEnter(event: DragEvent) {
+    if (!isFileListing || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropDepth++;
+  }
+
+  function onDropOver(event: DragEvent) {
+    if (!isFileListing || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'copy';
+  }
+
+  function onDropLeave() {
+    dropDepth = Math.max(0, dropDepth - 1);
+  }
+
+  function onDrop(event: DragEvent) {
+    if (!isFileListing) return;
+    event.preventDefault();
+    // Stop here: the terminal underneath has its own drop zone (the session's cwd), and a drop
+    // on a listing means THIS directory, which is not necessarily where the session is now.
+    event.stopPropagation();
+    dropDepth = 0;
+    if (!event.dataTransfer) return;
+
+    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+    const eligibilityError = getDropEligibilityError(smId);
+    if (eligibilityError) {
+      desktopStore.addSystemInfo('(file drop)', eligibilityError);
+      return;
+    }
+    const result = validateDropFiles(event.dataTransfer, { enforceSizeLimit: false });
+    if (!result.ok) {
+      desktopStore.addSystemInfo('(file drop)', result.error);
+      return;
+    }
+    if (!listedDirectory) {
+      desktopStore.addSystemInfo('(file drop)', 'Could not tell which directory this listing shows');
+      return;
+    }
+
+    send('transfer:uploadTree', {
+      localPaths: result.files.map((f) => f.path),
+      targetDir: listedDirectory,
+      sessionManagerId: smId,
+      sessionId: desktopStore.activeSessionId ?? undefined
+    });
+    const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
+    desktopStore.addSystemInfo(
+      '(file drop)',
+      `Uploading ${result.files.length} item${result.files.length > 1 ? 's' : ''} to ${listedDirectory}: ${names}`
+    );
   }
 
   const columns = $derived(objects[0]?.columns ?? []);
@@ -655,7 +738,18 @@
 {/snippet}
 
 {#if hasColumns}
-  <div class="object-table-wrapper">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="object-table-wrapper"
+    class:drop-target={isFileListing}
+    ondragenter={onDropEnter}
+    ondragover={onDropOver}
+    ondragleave={onDropLeave}
+    ondrop={onDrop}
+  >
+    {#if showDropZone}
+      <DropZone label={dropLabel} />
+    {/if}
     {#if hasProcesses}
       <div class="live-controls">
         <button
@@ -769,6 +863,11 @@
   .object-table-wrapper {
     display: flex;
     flex-direction: column;
+  }
+
+  /* The drop overlay positions against the listing, not the whole terminal. */
+  .object-table-wrapper.drop-target {
+    position: relative;
   }
 
   .live-controls {

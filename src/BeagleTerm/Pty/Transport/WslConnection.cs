@@ -23,8 +23,30 @@ public enum WslConnectionState
 /// Auto-deploys the server binary from the app's embedded session-server dir
 /// into ~/.beagle-term/ inside WSL on first connect.
 /// </summary>
-internal sealed class WslConnection : RemoteConnectionBase
+internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 {
+    /// <summary>
+    /// A WSL distro reads the Windows filesystem through its own <c>/mnt</c> view, so the
+    /// whole copy runs inside the distro: <c>wslpath</c> translates the dropped Windows path,
+    /// then <c>rsync -a</c> when the distro has it (delta transfer, permissions, resumable),
+    /// <c>cp -a</c> otherwise. Nothing crosses the bridge but the script and its exit status.
+    /// </summary>
+    public async Task<TreeUploadResult> UploadTreeAsync(
+        IReadOnlyList<string> localPaths, string remoteDir,
+        IProgress<TreeUploadProgress>? progress, CancellationToken ct)
+    {
+        var (files, bytes) = LocalTreeInventory.Measure(localPaths);
+        progress?.Report(new TreeUploadProgress(0, bytes, null));
+
+        // Budget scales with the payload: a floor for wsl.exe startup and rsync's scan, then
+        // a conservative 5 MB/s through drvfs, capped so a runaway never holds the handler.
+        var timeoutMs = (int)Math.Clamp(60_000 + bytes / (5L * 1024 * 1024) * 1000, 60_000, 30 * 60_000);
+        var stdout = await RunWslAsync(WslTreeUploadScript.Build(localPaths, remoteDir), ct, timeoutMs, "upload");
+
+        progress?.Report(new TreeUploadProgress(bytes, bytes, null));
+        return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout));
+    }
+
     private const string ServerDirName = ".beagle-term";
     private const string ServerBinaryName = "workspace-server";
     private const string ServerDllName = "BeagleTerm.SessionServer.dll";

@@ -26,6 +26,17 @@ export function isTransferEligible(sessionManagerId?: string): boolean {
 }
 
 /**
+ * Returns true when dropped files and folders can be uploaded INTO the session manager's host.
+ * Every connected session qualifies, local included: a local drop is a copy, and the same
+ * `transfer:uploadTree` message handles it — the transport decides the mechanism. Distinct from
+ * `isTransferEligible`, which gates the per-row Download actions that only make sense remotely.
+ */
+export function isUploadEligible(sessionManagerId?: string): boolean {
+  if (!sessionManagerId) return false;
+  return sessionManagerStore.getSessionManager(sessionManagerId) !== undefined;
+}
+
+/**
  * Returns the connection kind for a session manager, defaulting to 'local'.
  */
 export function getConnectionKind(sessionManagerId?: string): ConnectionKind {

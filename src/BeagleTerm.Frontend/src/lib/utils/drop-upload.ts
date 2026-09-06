@@ -1,11 +1,18 @@
-import { isTransferEligible } from '$lib/utils/source';
+import { isUploadEligible } from '$lib/utils/source';
 
+/**
+ * Cap for a single dropped FILE on the legacy single-file path (`transfer:upload`, which reads
+ * the whole file into one `file.write`). `transfer:uploadTree` streams, so a tree drop is not
+ * capped here; the per-host transport moves it in whatever way scales.
+ */
 const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100MB
 
 export interface DropUploadFile {
   name: string;
   path: string;
   size: number;
+  /** A dropped folder. Its size is meaningless (0); the host walks it. */
+  isDirectory: boolean;
 }
 
 export interface DropUploadResult {
@@ -28,27 +35,39 @@ export function getDropEligibilityError(sessionManagerId?: string): string | nul
   if (!sessionManagerId) {
     return 'No active session';
   }
-  if (!isTransferEligible(sessionManagerId)) {
-    return 'File upload is only available for remote sessions (SSH, WSL, or workspace)';
+  if (!isUploadEligible(sessionManagerId)) {
+    return 'File upload needs a connected session';
   }
   return null;
 }
 
 /**
  * Validate and extract files from a drop event's DataTransfer.
- * WebView2 (Photino) provides file.path on dropped files.
+ * WebView2 (Photino) provides file.path on dropped files — folders included: a dropped folder
+ * arrives as a `File` of size 0 whose `path` is the folder, and the matching
+ * `DataTransferItem.webkitGetAsEntry()` says it is a directory. The host walks the folder;
+ * nothing here enumerates it (a browser cannot give real paths for the children anyway).
+ *
+ * `enforceSizeLimit` is for the legacy single-file upload; a tree upload streams and is
+ * not capped client-side.
  */
-export function validateDropFiles(dataTransfer: DataTransfer): DropValidation {
+export function validateDropFiles(
+  dataTransfer: DataTransfer,
+  options: { enforceSizeLimit?: boolean } = {}
+): DropValidation {
   const fileList = dataTransfer.files;
   if (!fileList || fileList.length === 0) {
     return { ok: false, error: 'No files dropped' };
   }
+  const enforceSizeLimit = options.enforceSizeLimit ?? true;
 
   const files: DropUploadFile[] = [];
   const errors: string[] = [];
 
   for (let i = 0; i < fileList.length; i++) {
     const file = fileList[i];
+    const entry = dataTransfer.items?.[i]?.webkitGetAsEntry?.() ?? null;
+    const isDirectory = !!entry?.isDirectory;
 
     // WebView2 provides path via file.path (Electron-style)
     const filePath = (file as any).path as string | undefined;
@@ -57,7 +76,7 @@ export function validateDropFiles(dataTransfer: DataTransfer): DropValidation {
       continue;
     }
 
-    if (file.size > MAX_FILE_SIZE_BYTES) {
+    if (!isDirectory && enforceSizeLimit && file.size > MAX_FILE_SIZE_BYTES) {
       const sizeMB = Math.round(file.size / (1024 * 1024));
       errors.push(`${file.name}: ${sizeMB}MB exceeds 100MB limit`);
       continue;
@@ -66,7 +85,8 @@ export function validateDropFiles(dataTransfer: DataTransfer): DropValidation {
     files.push({
       name: file.name,
       path: filePath,
-      size: file.size,
+      size: isDirectory ? 0 : file.size,
+      isDirectory,
     });
   }
 

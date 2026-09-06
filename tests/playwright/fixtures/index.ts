@@ -85,6 +85,42 @@ export const newTabButton = (page: Page): Locator =>
   page.locator(".tab-new");
 
 /**
+ * Opens a new desktop and connects it, for a local session (no uri) or a connection uri.
+ *
+ * The "+" button has two behaviours: with no profiles it creates a desktop outright; with any
+ * profile present it opens the connection picker popover instead, and a click on the newest tab
+ * then lands on the popover's backdrop and hangs. Every spec used to carry its own copy of the
+ * first behaviour, written when the E2E database had no profiles; the profile specs (and an
+ * SSH-config import) leave profiles behind, so the copies hung on whichever run came after them.
+ * This handles both: the popover's "Local Terminal" item creates the desktop, and a uri is then
+ * typed into the new desktop's connection autocomplete exactly as before.
+ */
+export async function addDesktop(page: Page, connectionUri?: string, readyTimeoutMs = 60_000): Promise<void> {
+  const before = await tabs(page).count();
+  await newTabButton(page).click();
+
+  const popover = page.locator(".picker-popover");
+  if (await popover.isVisible({ timeout: 1_500 }).catch(() => false)) {
+    await popover.locator(".picker-item", { hasText: "Local Terminal" }).first().click();
+    await expect(popover).toHaveCount(0, { timeout: 5_000 });
+  }
+
+  await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
+  await tabs(page).nth(before).click();
+  await expect(tabs(page).nth(before)).toHaveClass(/active/, { timeout: 5_000 });
+
+  const autocomplete = page.locator(".autocomplete-input");
+  if (await autocomplete.isVisible({ timeout: 3_000 }).catch(() => false)) {
+    await autocomplete.fill(connectionUri || "local");
+    await autocomplete.press("Enter");
+  }
+
+  await expect(textarea(page)).toHaveAttribute("placeholder", /Enter command/, {
+    timeout: readyTimeoutMs,
+  });
+}
+
+/**
  * Status button locators.
  */
 

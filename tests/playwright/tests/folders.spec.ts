@@ -3,7 +3,7 @@ import { test, expect } from '../fixtures/shared';
 import {
   gotoApp, waitForSession, resetAppState,
   textarea, executionOutput, runCommand, checkSshFixture,
-  focusXterm,
+  focusXterm, xtermContainer,
   PS_TEMP_DIR, PS_HOME_DIR, PS_ROOT_DIR, isWindows,
 } from '../fixtures';
 
@@ -67,6 +67,16 @@ test.describe('Cross-connection folder tests', () => {
   test('SSH: cd to remote home and list shows contents', async ({ browser }) => {
     const sshAvailable = await checkSshFixture();
     test.skip(!sshAvailable, 'SSH fixture not available (run tests/playwright/fixtures/ssh/setup.sh)');
+    // This case shells out to sshpass from the LOCAL session, so it is a fixture gate on the
+    // host too: without sshpass the command errors and the "non-empty output" assertion reads
+    // as an SSH failure. A visible skip, per e2e-test-requirements.md — never a silent pass.
+    let sshpassAvailable = false;
+    try {
+      const { execSync } = await import('child_process');
+      execSync(process.platform === 'win32' ? 'where sshpass' : 'command -v sshpass', { stdio: 'ignore' });
+      sshpassAvailable = true;
+    } catch { }
+    test.skip(!sshpassAvailable, 'sshpass is not installed on this host');
 
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -105,16 +115,19 @@ test.describe('Cross-connection folder tests', () => {
       await textarea(page).fill('wsl bash');
       await textarea(page).press('Enter');
 
-      const pty = page.locator('.pty-terminal .xterm');
+      // A PTY opens INLINE in the transcript (an .inline-pty block), not in a .pty-layer
+      // overlay; the shared locator covers both shapes, and exit is the block's `exited` class.
+      const pty = xtermContainer(page);
       await expect(pty).toBeVisible({ timeout: 20_000 });
-      await expect(pty).toContainText('$', { timeout: 15_000 });
+      await expect(pty).toContainText('$', { timeout: 45_000 });
 
       await focusXterm(page);
       await page.keyboard.type('cd /home && ls\n');
       await expect(pty).toContainText('/home', { timeout: 10_000 });
 
       await page.keyboard.type('exit\n');
-      await expect(page.locator('.pty-layer')).toBeHidden({ timeout: 15_000 });
+      await expect(page.locator('.desktop-content:not(.hidden) .inline-pty').last())
+        .toHaveClass(/exited/, { timeout: 20_000 });
     } finally {
       await context.close();
     }

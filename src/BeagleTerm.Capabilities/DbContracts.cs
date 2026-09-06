@@ -25,7 +25,12 @@ public sealed record DbConnectRequest
     [JsonConstructor]
     public DbConnectRequest(string path, string driver = DbDrivers.Sqlite, string accessMode = DbAccessModes.ReadOnly)
     {
-        if (!System.IO.Path.IsPathFullyQualified(path))
+        // "Absolute on the HOST that runs the query", which this DTO cannot know: it is built on
+        // the Windows GUI for a request bound for a Linux daemon as often as not. So both shapes
+        // pass here — a fully qualified Windows path, or a POSIX-rooted one — and the daemon,
+        // which does know its host, applies the real containment (DbRpcHandler). Checking with
+        // Windows semantics alone rejected every WSL/SSH path before it left the GUI.
+        if (!IsAbsoluteHostPath(path))
             throw new ArgumentException("Database path must be an absolute host path.", nameof(path));
         if (!string.Equals(driver, DbDrivers.Sqlite, StringComparison.Ordinal))
             throw new ArgumentException("Only the sqlite driver is supported.", nameof(driver));
@@ -40,6 +45,12 @@ public sealed record DbConnectRequest
     [JsonPropertyName("path")] public string Path { get; }
     [JsonPropertyName("driver")] public string Driver { get; }
     [JsonPropertyName("accessMode")] public string AccessMode { get; }
+
+    /// <summary>A fully qualified Windows path, or a POSIX absolute path (rooted, no backslashes).</summary>
+    public static bool IsAbsoluteHostPath(string path)
+        => !string.IsNullOrWhiteSpace(path)
+           && (System.IO.Path.IsPathFullyQualified(path)
+               || (path.Length > 1 && path[0] == '/' && !path.Contains('\\')));
 }
 
 public sealed record DbConnectResult(

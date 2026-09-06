@@ -103,33 +103,41 @@ async function closeConnectionEditor(page: import('@playwright/test').Page): Pro
  * Delete all profiles via the editor to start clean.
  */
 async function deleteAllProfiles(page: import('@playwright/test').Page): Promise<void> {
-  // Delete via evaluate for speed — send profile:delete for each profile
-  await page.evaluate(async () => {
-    const bridge = (window as any).__beagleBridge;
-    if (!bridge) return;
-    // Request profile list
-    bridge.send('profile:list', {});
+  // Through the app's backend socket, and only the DELETABLE ones. SSH-config-sourced profiles
+  // are read-only by design (ConnectionProfileService.Delete throws for them), so the previous
+  // click-Delete-twice loop over the list could never shrink it past the first imported host
+  // and ran until the test timed out. The list a user sees is not the set a test may clear.
+  const deleted = await page.evaluate(async () => {
+    const socket = (window as any).__beagleBackendSocket as WebSocket | undefined;
+    if (!socket) throw new Error('__beagleBackendSocket is not exposed — cannot list profiles');
+
+    const request = <T>(type: string, payload: Record<string, unknown>, resultType: string) =>
+      new Promise<T>((resolve, reject) => {
+        const correlationId = `e2e-${type}-${Date.now()}-${Math.random()}`;
+        const onMessage = (event: MessageEvent) => {
+          try {
+            const msg = JSON.parse(String(event.data)) as { type?: string; payload?: any };
+            if (msg.payload?.correlationId !== correlationId) return;
+            if (msg.type === resultType) { socket.removeEventListener('message', onMessage); resolve(msg.payload as T); }
+            else if (msg.type === 'profile:error') { socket.removeEventListener('message', onMessage); reject(new Error(msg.payload?.error ?? 'profile error')); }
+          } catch { /* not ours */ }
+        };
+        socket.addEventListener('message', onMessage);
+        socket.send(JSON.stringify({ type, payload: { ...payload, correlationId } }));
+        setTimeout(() => { socket.removeEventListener('message', onMessage); reject(new Error(`${type} timed out`)); }, 10_000);
+      });
+
+    const list = await request<{ profiles: Array<{ id: string; sshConfigHost?: string | null }> }>(
+      'profile:list', {}, 'profile:list:result');
+    const deletable = (list.profiles ?? []).filter((p) => !p.sshConfigHost);
+    for (const p of deletable) {
+      await request('profile:delete', { id: p.id }, 'profile:deleted').catch(() => undefined);
+    }
+    return deletable.length;
   });
-  await page.waitForTimeout(500);
 
-  // Get profile count from the editor list
-  const profileItems = page.locator('.profile-list-item');
-  let count = await profileItems.count().catch(() => 0);
-
-  while (count > 0) {
-    // Click first profile
-    await profileItems.first().click();
-    await page.waitForTimeout(200);
-
-    // Click Delete twice (once to show confirm, once to confirm)
-    const deleteBtn = page.locator('.delete-btn');
-    await deleteBtn.click();
-    await page.waitForTimeout(200);
-    await deleteBtn.click();
-    await page.waitForTimeout(500);
-
-    count = await profileItems.count().catch(() => 0);
-  }
+  // The editor's list follows the store, which follows profile:deleted; give it a beat.
+  if (deleted > 0) await page.waitForTimeout(300);
 }
 
 // ── Profile Editor ───────────────────────────────────────────────────────────

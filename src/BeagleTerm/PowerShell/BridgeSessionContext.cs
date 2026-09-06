@@ -611,6 +611,21 @@ public sealed class BridgeSessionContext : ISessionContext
         string path, string? cwd, string content, CancellationToken ct = default)
         => _fileContext.WriteFileAsync(path, cwd, content, ct);
 
+    /// <summary>
+    /// The bridge does the moving. Local, WSL and SSH bridges each implement
+    /// <see cref="Pty.Transport.ITreeUploader"/> in the way their host is reachable; this only
+    /// asks whichever one the session has. No transport is named here on purpose.
+    /// </summary>
+    public async Task<Pty.Transport.TreeUploadResult> UploadTreeAsync(
+        IReadOnlyList<string> localPaths, string remoteDir,
+        IProgress<Pty.Transport.TreeUploadProgress>? progress, CancellationToken ct = default)
+    {
+        var bridge = await GetBridgeAsync(ct);
+        if (bridge is not Pty.Transport.ITreeUploader uploader)
+            throw new NotSupportedException($"The session on {Host ?? "this host"} cannot receive uploaded trees");
+        return await uploader.UploadTreeAsync(localPaths, remoteDir, progress, ct);
+    }
+
     public async Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(
         string command, string arguments, string? workingDirectory = null,
         CancellationToken ct = default)
