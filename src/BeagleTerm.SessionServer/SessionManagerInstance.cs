@@ -961,6 +961,20 @@ internal sealed class ConsoleProcess
             ServerLog.Log($"Console transcript load failed for {Model.SessionManagerId[..Math.Min(8, Model.SessionManagerId.Length)]}: {ex.GetType().Name}: {ex.Message}");
         }
 
+        // Only a transcript a DIFFERENT daemon wrote is recovered. One this daemon wrote belongs
+        // to a manager that was closed or swept while this daemon ran — the user ended it, or
+        // abandoned it for long enough that the sweep did — and a fresh connect under the same
+        // key must start clean, exactly as it always did. Remote managers key by host URI, so
+        // without this every new session to a host inherited the previous session's history,
+        // error blocks included. Unknown provenance is treated as this daemon's: not seeding is
+        // the old behaviour, and resurrecting a transcript needs proof of a restart.
+        if (recovered is not null
+            && (recovered.Header.DaemonInstanceId is null
+                || recovered.Header.DaemonInstanceId == SessionServer.InstanceId))
+        {
+            recovered = null;
+        }
+
         List<string> snapshot;
         lock (_lock)
         {

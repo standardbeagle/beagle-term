@@ -278,7 +278,12 @@ right ("could not VERIFY is not the same as dead") and the restart path now matc
 session — a remote session's history belongs to the remote host, the same reasoning as the
 PSReadLine history file): the console timeline behind `sm.getHistory` (kind `console`, keyed by
 the session manager's **index key**, because the id is minted per connect and the index key is
-what a reconnecting GUI presents), each agent journal's notification transcript (kinds `acp` /
+what a reconnecting GUI presents — and seeded ONLY when the file's `daemonInstanceId` is a
+different daemon's: a manager closed or swept on this daemon leaves a file stamped with this
+daemon's id, and the next connect under that key starts clean as it always did. Remote managers
+key by host URI, so without that rule every new session to a host inherited the previous session's
+history, error blocks included — which is how four SSH deployment E2E cases failed on a stale
+`stderr-msg` block), each agent journal's notification transcript (kinds `acp` /
 `copilot`, keyed by session id), and a pipes process's ring (kind `pipes`, keyed by process id —
 a `/claude` chat's JSONL; a PTY's ring is a hand-off buffer behind a screen and is not kept). On
 the next `sm.connect` under the same key the new `ConsoleProcess` is seeded from the file, open

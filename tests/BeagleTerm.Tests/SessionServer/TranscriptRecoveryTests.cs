@@ -136,6 +136,39 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Console_TranscriptFromThisDaemon_IsNotRecovered()
+    {
+        // A manager closed or swept on THIS daemon leaves a transcript stamped with this
+        // daemon's id. The next connect under the same key — a new session to the same remote
+        // host, keyed by URI — must start clean, as it always did, not inherit that history.
+        var self = BeagleTerm.SessionServer.SessionServer.InstanceId;
+        var first = new ConsoleProcess("sm-1");
+        await first.BindPersistenceAsync(_store, "uri:ssh://host", new TranscriptHeader { DaemonInstanceId = self });
+        first.AppendCommand("Write-Error boom", "x1");
+        first.AppendError("boom", "x1");
+
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(_store, "uri:ssh://host", new TranscriptHeader { DaemonInstanceId = self });
+
+        Assert.Null(second.Recovery);
+        Assert.Empty(second.GetHistory());
+    }
+
+    [Fact]
+    public async Task Console_TranscriptWithUnknownProvenance_IsNotRecovered()
+    {
+        var first = new ConsoleProcess("sm-1");
+        await first.BindPersistenceAsync(_store, "k", new TranscriptHeader { DaemonInstanceId = null });
+        first.AppendCommand("a", "x1");
+
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(_store, "k", new TranscriptHeader { DaemonInstanceId = "d-2" });
+
+        Assert.Null(second.Recovery);
+        Assert.Empty(second.GetHistory());
+    }
+
+    [Fact]
     public async Task Console_NothingPersisted_MeansNoRecovery()
     {
         var console = new ConsoleProcess("sm-1");
