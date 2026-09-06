@@ -161,8 +161,11 @@ test.describe('WSL workspace session', () => {
 
     // Specific check: must render .object-table-wrapper (rich table widget).
     // A plain .output-block would mean objects fell through to text rendering.
-    // An .error-message would mean the command failed.
-    await expect(page.locator('.error-message')).toHaveCount(0);
+    // An .error-message would mean the command failed. Say WHAT it said: a bare count is the
+    // difference between a product defect and a leaked prompt from another spec.
+    await expect(page.locator('.object-table-wrapper, .fallback-row, .error-message').first()).toBeVisible({ timeout: 15_000 });
+    const errors = await page.locator('.error-message').allInnerTexts();
+    expect(errors, `ls /tmp rendered an error: ${errors.join(' | ')}`).toEqual([]);
     await expect(page.locator('.object-table-wrapper, .fallback-row').first()).toBeVisible({ timeout: 15_000 });
   });
 

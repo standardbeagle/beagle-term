@@ -65,7 +65,7 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
     // so a pattern on BeagleTerm.SessionServer alone matched nothing there — the old daemon kept
     // serving, the connect asked whether to replace a live server, nobody answered, and the
     // "redeploy" this test asserts on never happened.
-    dockerExec('pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true');
+    dockerExec('pkill -f "[w]orkspace-server --daemon" 2>/dev/null; pkill -f "[S]essionServer.dll --daemon" 2>/dev/null || true');
     // Give the process table time to settle.
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -183,7 +183,7 @@ test.describe('WSL: stale binary triggers auto-redeploy', () => {
 
   async function killWslDaemon(): Promise<void> {
     // Both daemon shapes (see killContainerDaemon above); --daemon keeps a bootstrap probe alive.
-    wslExec('pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true');
+    wslExec('pkill -f "[w]orkspace-server --daemon" 2>/dev/null; pkill -f "[S]essionServer.dll --daemon" 2>/dev/null || true');
     wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -263,8 +263,13 @@ test.describe('WSL: stale binary triggers auto-redeploy', () => {
 
     // WSL prefers framework-dependent deployment when dotnet is compatible, so
     // either .version-fd or .version may be written depending on the distro.
-    const versionContent = wslExec('cat ~/.beagle-term/.version-fd ~/.beagle-term/.version 2>/dev/null || echo MISSING');
-    expect(versionContent, '.version or .version-fd file must exist after redeploy').not.toBe('MISSING');
-    expect(versionContent.trim()).not.toBe('');
+    // Polled: the previous test's connect can succeed while the redeploy it forced is still
+    // running (the marker is the last thing the deploy chain writes, ~15s after the socket).
+    const readMarker = () =>
+      wslExec('cat ~/.beagle-term/.version-fd ~/.beagle-term/.version 2>/dev/null || echo MISSING');
+    await expect
+      .poll(readMarker, { message: '.version or .version-fd file must exist after redeploy', timeout: 60_000 })
+      .not.toBe('MISSING');
+    expect((await readMarker()).trim()).not.toBe('');
   });
 });

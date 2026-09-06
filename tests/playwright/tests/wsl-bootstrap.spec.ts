@@ -119,7 +119,7 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
       // Both daemon shapes: the self-contained deploy runs as `workspace-server --daemon`,
       // which the dll pattern alone never matched — so the daemon survived and the connect
       // refused to replace a live server instead of bootstrapping.
-      'pkill -f workspace-server.--daemon 2>/dev/null; pkill -f SessionServer.dll.--daemon 2>/dev/null || true'
+      'pkill -f "[w]orkspace-server --daemon" 2>/dev/null; pkill -f "[S]essionServer.dll --daemon" 2>/dev/null || true'
     );
     // Remove version files that guard against unnecessary redeploy.
     await wslExec('rm -f ~/.beagle-term/.version ~/.beagle-term/.version-fd 2>/dev/null || true');
@@ -152,14 +152,19 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
       // topology ServerDeployment.IsDotNetCompatible chose: framework-dependent writes
       // `.version-fd`, self-contained writes `.version`. A host with .NET 10+ takes the FD
       // path, so asserting `.version` alone fails on exactly the common configuration.
-      const versionContent = await wslExec(
-        'cat ~/.beagle-term/.version-fd 2>/dev/null || cat ~/.beagle-term/.version 2>/dev/null || echo MISSING'
-      );
-      expect(
-        versionContent,
-        'a version marker (.version or .version-fd) should exist after bootstrap (stale-deploy detection failed)'
-      ).not.toBe('MISSING');
-      expect(versionContent.trim()).not.toBe('');
+      // Polled, not read once: the session can be usable before the deploy that this reset
+      // forced has finished — the connect rides the shared session manager's reconnect while
+      // bootstrap runs beside it, and the marker is the LAST thing the deploy chain writes.
+      // (Measured: marker present ~15s after the socket answered.)
+      const readMarker = () =>
+        wslExec('cat ~/.beagle-term/.version-fd 2>/dev/null || cat ~/.beagle-term/.version 2>/dev/null || echo MISSING');
+      await expect
+        .poll(readMarker, {
+          message: 'a version marker (.version or .version-fd) should exist after bootstrap (stale-deploy detection failed)',
+          timeout: 60_000,
+        })
+        .not.toBe('MISSING');
+      expect((await readMarker()).trim()).not.toBe('');
     } finally {
       await freshContext.close();
     }
@@ -244,12 +249,22 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
     test.setTimeout(60_000);
     if (skipIfUnavailable()) return;
 
-    await resetAppState(wslPage);
+    // A fresh context, like the tests before it: they call closeAllSessions() and kill the
+    // daemon under the SHARED page, whose desktop then answers from whatever session the
+    // reconnect left it on — observed as Get-Location printing C:\Users\... under a tab
+    // still badged WSL. That is a test reading a page another test invalidated, not a
+    // product result either way.
+    const freshContext = await wslPage.context().browser()!.newContext();
+    const freshPage = await freshContext.newPage();
+    try {
+      await waitForSession(freshPage, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
+      await runCommand(freshPage, 'Get-Location');
 
-    await runCommand(wslPage, 'Get-Location');
-
-    // Must produce a path (Linux path), not an error.
-    await expect(wslPage.locator('.error-message')).toHaveCount(0);
-    await assertTextOutput(wslPage, /\//);
+      // Must produce a path (Linux path), not an error.
+      await expect(freshPage.locator('.error-message')).toHaveCount(0);
+      await assertTextOutput(freshPage, /\//);
+    } finally {
+      await freshContext.close();
+    }
   });
 });

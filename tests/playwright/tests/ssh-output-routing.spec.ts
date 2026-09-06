@@ -30,7 +30,7 @@ import {
   textarea,
   executionOutput,
   tabs,
-  newTabButton,
+  addDesktop,
   runCommand,
   checkSshFixture,
   checkWorkspaceServer,
@@ -42,25 +42,6 @@ test.describe.configure({ mode: 'serial' });
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
-
-async function addDesktop(page: Page, connectionUri: string): Promise<void> {
-  const tabsBefore = await tabs(page).count();
-  await newTabButton(page).click();
-  await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
-  await tabs(page).nth(tabsBefore).click();
-  await expect(tabs(page).nth(tabsBefore)).toHaveClass(/active/);
-
-  const autocomplete = page.locator('.autocomplete-input');
-  const pickerVisible = await autocomplete.isVisible({ timeout: 3_000 }).catch(() => false);
-  if (pickerVisible) {
-    await autocomplete.fill(connectionUri);
-    await autocomplete.press('Enter');
-  }
-
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 30_000,
-  });
-}
 
 async function switchTo(page: Page, index: number): Promise<void> {
   await tabs(page).nth(index).click();

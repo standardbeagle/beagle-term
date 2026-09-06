@@ -26,7 +26,7 @@ import {
   executionOutput,
   runCommand,
   tabs,
-  newTabButton,
+  addDesktop,
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
@@ -43,20 +43,10 @@ test.describe.configure({ mode: 'serial' });
  * timeout (test failure), per the project skip rule.
  */
 async function addWslDesktop(page: Page, distro: string): Promise<number> {
+  // The shared fixture handles the connection picker that "+" opens once any profile exists
+  // (the profile specs leave some behind); the bare-click copy this replaced hung on it.
   const tabsBefore = await tabs(page).count();
-  await newTabButton(page).click();
-  await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
-  await tabs(page).nth(tabsBefore).click();
-  await expect(tabs(page).nth(tabsBefore)).toHaveClass(/active/);
-
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill(`wsl://${distro}`);
-  await autocomplete.press('Enter');
-
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 60_000,
-  });
+  await addDesktop(page, `wsl://${distro}`, 60_000);
   return tabsBefore; // index of the new tab
 }
 

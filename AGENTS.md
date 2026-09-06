@@ -65,6 +65,26 @@ A corollary for reading results: a test that fails in **0-2ms** did not run. Tha
 `beforeAll`, and it has two unrelated causes that look identical — cold Docker fixtures at the
 start of a run, or an exhausted backend late in one.
 
+**A remote session is not ready when the textarea first says "Enter command".** With
+`?auto-session=wsl://…` the restored Desktop 1 comes up on its LOCAL session first and the remote
+connect rebinds the process when it lands (measured: local ready at +0.5s, WSL bound at +13s). A
+command typed in that window runs on the local shell, its completion is dropped by the rebind,
+and the desktop sits at "Running..." until the test times out — which reads as "ls hangs on WSL".
+`waitForSession` / `addDesktop` therefore wait for the tab's connection badge (`.connection-badge`,
+absent for a local session) before accepting the placeholder, and widen the running test or hook
+to the cold-connect budget for remote URIs (a first connect after a rebuild deploys the payload and
+cold-starts the daemon; 30s default hook timeouts failed the first WSL spec of every run).
+
+**A `pkill -f` pattern must not match its own `sh -c`.** The daemon-reset in the deployment specs
+was `pkill -f workspace-server.--daemon; pkill -f SessionServer.dll.--daemon`: the first pattern
+matched the wrapper shell whose command line contained it, killed the shell, and the second pkill
+never ran — the daemon survived, no redeploy happened, and the "version file is written" tests
+read MISSING for a reason that had nothing to do with deployment. Use the bracket form
+(`'[S]essionServer.dll --daemon'`), which the literal `[S]` in the shell's cmdline does not match;
+`WslConnection` already does this for the same reason. The version marker is the LAST thing the
+deploy chain writes and a connect can be answered from the shared session manager's reconnect
+while the deploy still runs beside it, so those tests poll for the marker rather than read it once.
+
 **A published app needs `BeagleTerm.SessionServer.dll` next to its binary.**
 `LocalSessionBridge.FindServerBinary()` probes `AppContext.BaseDirectory`; its other probe
 is a dev-tree path that does not exist in an install, and the "falling back to in-process"

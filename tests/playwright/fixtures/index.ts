@@ -1,5 +1,5 @@
 import type { Page, Locator, Browser, BrowserContext } from "@playwright/test";
-import { expect } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
 
@@ -96,6 +96,8 @@ export const newTabButton = (page: Page): Locator =>
  * typed into the new desktop's connection autocomplete exactly as before.
  */
 export async function addDesktop(page: Page, connectionUri?: string, readyTimeoutMs = 60_000): Promise<void> {
+  const remoteUri = connectionUri ? remoteUriIn(connectionUri) : null;
+  if (remoteUri) widenForRemoteConnect(readyTimeoutMs);
   const before = await tabs(page).count();
   await newTabButton(page).click();
 
@@ -115,9 +117,47 @@ export async function addDesktop(page: Page, connectionUri?: string, readyTimeou
     await autocomplete.press("Enter");
   }
 
+  if (remoteUri) await expectActiveTabOn(page, remoteUri, readyTimeoutMs);
   await expect(textarea(page)).toHaveAttribute("placeholder", /Enter command/, {
     timeout: readyTimeoutMs,
   });
+}
+
+/** The remote connection URI named in a page URL or a bare URI, or null for a local session. */
+function remoteUriIn(urlOrUri: string): string | null {
+  const m = /(wsl|workspace|ssh):\/\/[^&\s]+/i.exec(decodeURIComponent(urlOrUri));
+  return m ? m[0] : null;
+}
+
+/**
+ * A remote session's FIRST connect after a rebuild deploys the payload and cold-starts the
+ * daemon and its PowerShell host: measured 25-60s on WSL, more on a cold distro. Every spec
+ * that opened one used to pay that against the 30s default test/hook timeout, so the first
+ * WSL/SSH spec of a run failed its beforeAll and the whole describe was skipped — a harness
+ * failure that reads as a product one. Widen the running test or hook; a local session keeps
+ * the default, because a slow local connect IS a defect.
+ */
+function widenForRemoteConnect(connectBudgetMs: number): void {
+  try {
+    const info = test.info();
+    if (info.timeout > 0 && info.timeout < connectBudgetMs + 30_000) test.setTimeout(connectBudgetMs + 30_000);
+  } catch { /* outside a test or hook — nothing to widen */ }
+}
+
+/**
+ * Waits until the ACTIVE tab's connection badge names the host of `remoteUri` — i.e. the
+ * desktop's foreground process is bound to that remote session manager, not to the local
+ * session it may have started on. `DesktopSidebar.getDesktopConnectionInfo` renders the badge
+ * as `<KIND> <uri without scheme>`.
+ */
+async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: number): Promise<void> {
+  // The badge is absent for a local session and `<KIND> <host>` otherwise. Its presence is
+  // the proof; neither half is matched, because the kind label is the session manager's
+  // (`workspace://` connects as `ssh`) and an SSH alias may render resolved.
+  await expect(
+    page.locator(".tab-bar .tab.active .connection-badge"),
+    `active tab never bound to ${remoteUri}`
+  ).toHaveText(/\S/, { timeout: timeoutMs });
 }
 
 /**
@@ -386,7 +426,25 @@ export async function gotoApp(page: Page): Promise<void> {
  * auto-session effect failed to fire (empty desktop / connection picker visible).
  */
 export async function waitForSession(page: Page, url: string): Promise<void> {
+  // A remote session's FIRST connect after a rebuild deploys the payload and cold-starts the
+  // daemon and its PowerShell host: measured 25-60s on WSL, more on a cold distro. Every spec
+  // that opens one in beforeAll used to pay that against the 30s default hook timeout, so the
+  // first WSL/SSH spec of a run failed its beforeAll and the whole describe was skipped — a
+  // harness failure that reads as a product one. Widen the running hook/test for remote URIs;
+  // local sessions keep the default (a slow local connect IS a defect).
+  const remoteUri = remoteUriIn(url);
+  const connectBudget = remoteUri ? 150_000 : 30_000;
+  if (remoteUri) widenForRemoteConnect(connectBudget);
+
   await page.goto(url);
+
+  // A remote auto-session is not "ready" when the textarea first says "Enter command": the
+  // restored Desktop 1 comes up on its LOCAL session first and the remote connect rebinds the
+  // process when it lands (measured: local ready at +0.5s, WSL bound at +13s). A command typed
+  // in that window runs on the local shell and its completion is then dropped by the rebind,
+  // leaving the desktop stuck at "Running...". The tab's connection badge only renders once the
+  // process is on a non-local session manager, so it is the proof the fixture needs.
+  if (remoteUri) await expectActiveTabOn(page, remoteUri, connectBudget);
 
   const ta = textarea(page);
 
@@ -409,7 +467,7 @@ export async function waitForSession(page: Page, url: string): Promise<void> {
     // with progress like "Starting session daemon...", "Opening session bridge...",
     // "Verifying connection..."). Give it the full remaining budget.
     await expect(ta).toHaveAttribute("placeholder", /Enter command/, {
-      timeout: 30_000,
+      timeout: connectBudget,
     });
     await expect(ta).toBeEnabled({ timeout: 5_000 });
     return;
@@ -648,6 +706,18 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
 }
 
 export async function resetAppState(page: Page): Promise<void> {
+  // ── Step 0: dismiss a credential prompt an earlier spec left pending ─────────
+  // The auth overlay intercepts every click beneath it, so a prompt leaked by an SSH
+  // password/passphrase spec fails the NEXT spec's reset with "<div role=dialog
+  // aria-label='Authentication required'> intercepts pointer events" — and that spec is
+  // usually a local one with nothing to do with SSH. Cancelling answers the request, so the
+  // backend side settles too; nothing here is a product assertion.
+  const authOverlay = page.locator('.overlay[aria-label="Authentication required"]');
+  for (let i = 0; i < 3 && (await authOverlay.isVisible().catch(() => false)); i++) {
+    await authOverlay.locator(".cancel-btn").first().click({ timeout: 2_000 }).catch(() => {});
+    await page.waitForTimeout(150);
+  }
+
   // ── Step 1: Close extra tabs and switch to Desktop 1 FIRST ──────────────────
   // Do this before any other UI cleanup so we always operate on the correct
   // (first) desktop. If Desktop 2+ is active and we try to click buttons on
