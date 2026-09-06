@@ -129,6 +129,9 @@ internal sealed class SessionManagerInstance : IDisposable
 
         _cwd = _host.GetCurrentDirectory();
         var cwdMs = Split();
+        // The runspace is idle here and never will be more reliably: read the version now so
+        // GetEnvironmentInfo never has to touch the runspace later.
+        _psVersion = ReadPsVersion();
 
         _console = new ConsoleProcess(sessionId);
         var consoleMs = Split();
@@ -188,12 +191,20 @@ internal sealed class SessionManagerInstance : IDisposable
     /// If the command was a cd to a nonexistent path, Set-Location will have failed
     /// inside PowerShell, so GetCurrentDirectory() returns the unchanged value.
     /// </summary>
+    /// <param name="syncCwd">
+    /// A directory the client believes the session is in, applied INSIDE this command's turn on
+    /// the runspace. It used to be applied by the caller before queueing, which put a
+    /// <c>Set-Location</c> on a runspace that was still running the previous command — the
+    /// "Pipelines cannot be executed concurrently" a user sees when typing a second command
+    /// while the first runs.
+    /// </param>
     public async Task ExecuteAsync(
         string command,
         Action<OutputBlock> onOutput,
         Action<ObjectData> onObject,
         Action<string> onError,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? syncCwd = null)
     {
         if (ConnectionKind != ConnectionKind.Local)
         {
@@ -207,6 +218,11 @@ internal sealed class SessionManagerInstance : IDisposable
         await _execGate.WaitAsync(cancellationToken);
         try
         {
+            if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
+            {
+                _host.SetCurrentDirectory(syncCwd);
+                RefreshCwd();
+            }
             await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken);
             LastExitCode = ReadCapturedExitCode();
             RefreshCwd();
@@ -238,8 +254,12 @@ internal sealed class SessionManagerInstance : IDisposable
         if (string.IsNullOrEmpty(path) || path == Cwd)
             return;
 
-        _host.SetCurrentDirectory(path);
-        RefreshCwd();
+        WithRunspace(() =>
+        {
+            _host.SetCurrentDirectory(path);
+            RefreshCwd();
+            return true;
+        }, ReadWait);
     }
 
     public void Cancel() => _host.Cancel();
@@ -252,11 +272,53 @@ internal sealed class SessionManagerInstance : IDisposable
         return _host.TryTranspileBash(command);
     }
 
+    /// <summary>
+    /// How long a read (completions, children, env, cwd sync) waits for the runspace when a
+    /// command holds it. Short: a completion request that blocks for the length of a running
+    /// command is worse than one that says "busy", and the caller can ask again.
+    /// </summary>
+    private static readonly TimeSpan ReadWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Runs <paramref name="op"/> with the runspace held. A PowerShell runspace runs ONE pipeline
+    /// at a time, and every read here — completions, Get-ChildItem, Env:, Set-Location, a
+    /// Get-Command for PTY routing — is itself a pipeline. Only <see cref="ExecuteAsync"/> took
+    /// the gate; the reads went straight to the runspace, which was fine until a command was
+    /// running, and then each of them threw "Pipelines cannot be executed concurrently on the
+    /// same runspace" — sometimes into the running command, sometimes into the file tree, and
+    /// at startup into whatever restore asked for first while a restored command was running.
+    /// The daemon's dispatcher orders requests per session, but an exec is answered before its
+    /// pipeline finishes, so ordering alone never covered this.
+    /// </summary>
+    /// <exception cref="RunspaceBusyException">
+    /// A command held the runspace for longer than <paramref name="wait"/>.
+    /// </exception>
+    private T WithRunspace<T>(Func<T> op, TimeSpan wait, CancellationToken ct = default)
+    {
+        if (!_execGate.Wait(wait, ct))
+            throw new RunspaceBusyException();
+        try { return op(); }
+        finally { _execGate.Release(); }
+    }
+
     public object? GetCompletions(string input, int cursorPosition, CancellationToken cancellationToken)
-        => _host.GetCompletions(input, cursorPosition, cancellationToken);
+        => WithRunspace(() => _host.GetCompletions(input, cursorPosition, cancellationToken), ReadWait, cancellationToken);
 
-    public object GetChildren(string path) => _host.GetChildren(path);
+    public object GetChildren(string path) => WithRunspace(() => _host.GetChildren(path), ReadWait);
 
+    /// <summary>
+    /// Whether a command should run under a PTY, and what it expands to. Waits for a running
+    /// command rather than reporting busy: the caller is about to queue the next command anyway,
+    /// and answering "busy" would leave it unroutable.
+    /// </summary>
+    public CommandAliasResolver.PtyRoutingDecision ResolveCommandForPty(string command, CancellationToken ct = default)
+        => WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace()),
+            TimeSpan.FromSeconds(30), ct);
+
+    /// <summary>
+    /// The raw runspace. Callers must hold no expectation that it is idle; prefer a method on
+    /// this class that takes the gate.
+    /// </summary>
     public System.Management.Automation.Runspaces.Runspace GetRunspace() => _host.GetRunspace();
 
     /// <summary>
@@ -265,7 +327,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public Dictionary<string, string> GetEnvironmentVariables()
     {
-        var result = _host.GetEnvironmentVariables();
+        var result = WithRunspace(() => _host.GetEnvironmentVariables(), ReadWait);
 
         lock (_envLock)
         {
@@ -332,17 +394,11 @@ internal sealed class SessionManagerInstance : IDisposable
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var platform = Environment.OSVersion.Platform.ToString();
 
-        string psVersion = "7.4";
-        try
-        {
-            var runspace = _host.GetRunspace();
-            var versionObj = runspace.SessionStateProxy.GetVariable("PSVersionTable");
-            if (versionObj is System.Collections.Hashtable ht && ht["PSVersion"] is { } ver)
-            {
-                psVersion = ver.ToString() ?? "7.4";
-            }
-        }
-        catch { /* fall back to hardcoded */ }
+        // Read once, under the gate, and kept: the version does not change for the runspace's
+        // life, and reading SessionStateProxy while a command runs is itself a concurrent
+        // pipeline. sm.connect's reattach reply asked for this against a busy runspace on every
+        // reload that landed mid-command.
+        var psVersion = _psVersion ??= ReadPsVersion();
 
         return new SessionEnvironmentInfo
         {
@@ -355,6 +411,27 @@ internal sealed class SessionManagerInstance : IDisposable
             LoginShell = ShellConfig.LoginShell,
             ShellVersion = ShellConfig.ShellVersion
         };
+    }
+
+    private string? _psVersion;
+
+    private string ReadPsVersion()
+    {
+        try
+        {
+            return WithRunspace(() =>
+            {
+                var versionObj = _host.GetRunspace().SessionStateProxy.GetVariable("PSVersionTable");
+                return versionObj is System.Collections.Hashtable ht && ht["PSVersion"] is { } ver
+                    ? ver.ToString() ?? "7.4"
+                    : "7.4";
+            }, ReadWait);
+        }
+        catch
+        {
+            // Busy or unreadable: answer the fallback now, and read it for real next time.
+            return "7.4";
+        }
     }
 
     // --- Connection Lifecycle ---
@@ -1061,6 +1138,17 @@ internal sealed class ConsoleProcess
             _history.Dequeue();
         return entry;
     }
+}
+
+/// <summary>
+/// A runspace read could not get the runspace: a command has held it for longer than the read
+/// was willing to wait. Callers answer "busy" — never the runspace's own concurrency error,
+/// which reads as a broken session rather than a busy one.
+/// </summary>
+internal sealed class RunspaceBusyException : InvalidOperationException
+{
+    public const string UserMessage = "The session is busy running a command; try again when it finishes";
+    public RunspaceBusyException() : base(UserMessage) { }
 }
 
 /// <summary>

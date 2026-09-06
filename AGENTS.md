@@ -491,6 +491,24 @@ concurrently costs ~4.8s and captures almost none of the benefit. Cold `sm.conne
 `PowerShellHost.StageLogger` prints the per-stage breakdown to the daemon log — use it rather than
 guessing, since an in-test measurement of the same code reports a fraction of the real cost.
 
+**The runspace runs one pipeline, and every read is a pipeline.** Completions, `Get-ChildItem` for
+the file tree, `Env:`, `Set-Location`, the `Get-Command` behind PTY routing — each is a pipeline
+on the session's one runspace, and only `ExecuteAsync` took the exec gate. The dispatcher's
+per-session ordering does not cover this: `sm.exec` is answered before its pipeline finishes, so
+anything keyed to that session runs concurrently with it. Whenever a command was running, a read
+threw *"Pipelines cannot be executed concurrently on the same runspace"* — into the running
+command, into the file tree, into the next command's routing, and at startup into whatever restore
+asked for first while a restored command was still running. `SessionManagerInstance.WithRunspace`
+now takes the gate for every read: a short wait (2s), then `RunspaceBusyException`, which handlers
+answer as *"The session is busy running a command"* rather than the runspace's own error. Two
+cases are different on purpose: a client-supplied `cwd` is applied INSIDE the command's own turn
+(`ExecuteAsync(syncCwd:)`), never by the caller before queueing; and `ResolveCommandForPty` WAITS
+for the running command (30s) rather than reporting busy, because the caller is about to queue the
+next command anyway and "busy" would leave it unroutable. The PS version is read once at
+construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
+asked for it against a busy runspace on every reload that landed mid-command). Pinned by
+`RunspaceBusyTests` (Integration category, `tman test`).
+
 **WebSocket sends.** `WebSocketTransport` serializes per-client through a **bounded outbound
 `Channel<string>` drained by one writer task** — the only caller of `SendAsync`. `Send()`
 enqueues without blocking. This supersedes an earlier `SemaphoreSlim` approach; do not

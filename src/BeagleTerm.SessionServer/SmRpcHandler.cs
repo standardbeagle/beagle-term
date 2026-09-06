@@ -411,10 +411,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!string.IsNullOrEmpty(cwd))
-        {
-            sm.SyncCwdFromClient(cwd);
-        }
+        // cwd is applied INSIDE the command's turn on the runspace (ExecuteAsync syncCwd), not
+        // here: here is before the exec gate, and a second command typed while the first runs
+        // would put its Set-Location on a busy runspace.
 
         var executionId = Guid.NewGuid().ToString("N");
         var execCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -488,7 +487,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                         });
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },
-                    execCts.Token);
+                    execCts.Token,
+                    syncCwd: cwd);
 
                 console.AppendComplete(sm.LastExitCode, executionId);
                 }
@@ -825,7 +825,18 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        var children = sm.GetChildren(path);
+        object children;
+        try
+        {
+            children = await Task.Run(() => sm.GetChildren(path), cancellationToken);
+        }
+        catch (RunspaceBusyException ex)
+        {
+            // "Busy", not the runspace's own concurrency error: the file tree shows this as a
+            // retryable state rather than a broken session.
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, cancellationToken);
+            return;
+        }
 
         await client.WriteResponseAsync(request.Id, new { children }, cancellationToken);
     }

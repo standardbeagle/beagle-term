@@ -140,11 +140,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Sync CWD if the client sent one that differs from the session manager's tracked CWD
-        if (!string.IsNullOrEmpty(cwd))
-        {
-            sm.SyncCwdFromClient(cwd);
-        }
+        // cwd is applied inside the command's own turn on the runspace (ExecuteAsync syncCwd);
+        // doing it here put a Set-Location on a runspace still running the previous command.
 
         // Acknowledge the request immediately with the sessionId
         if (!request.IsNotification)
@@ -191,7 +188,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                         });
                         _ = client.WriteLineAsync(notification, CancellationToken.None);
                     },
-                    cancellationToken);
+                    cancellationToken,
+                    syncCwd: cwd);
 
                 var complete = JsonRpcProtocol.SerializeNotification("ps.complete", new
                 {
@@ -342,7 +340,19 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             {
                 var sessionId = request.GetStringParam("sessionId") ?? client.Id;
                 var sm = GetSessionManagerForResolve(sessionId, client.Id);
-                var decision = CommandAliasResolver.ResolveForPty(command, sm.GetRunspace());
+                // Under the runspace gate: a Get-Command against a runspace mid-command is the
+                // concurrency error, surfaced as the NEXT command failing to start.
+                CommandAliasResolver.PtyRoutingDecision decision;
+                try
+                {
+                    decision = await Task.Run(() => sm.ResolveCommandForPty(command, cancellationToken), cancellationToken);
+                }
+                catch (RunspaceBusyException ex)
+                {
+                    if (!request.IsNotification)
+                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, cancellationToken);
+                    return;
+                }
                 recommendPty = decision.UsePty;
                 resolvedCommand = decision.ExpandedCommand;
             }
