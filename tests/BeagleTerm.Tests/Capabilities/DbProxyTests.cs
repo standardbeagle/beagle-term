@@ -46,6 +46,29 @@ public sealed class DbProxyTests
         Assert.Equal("select n from t", Assert.IsType<DbQueryRequest>(bridge.SentRequests[0].Params).Sql);
     }
 
+    /// <summary>
+    /// The GUI replies to the frontend with a camelCase enum converter in its options
+    /// (MessageDispatcher), and an options converter outranks the enum's type-level attribute.
+    /// Every live reply said "null"/"integer" while the renderer matches "Null"/"Integer"; only
+    /// the cross-channel E2E caught it.
+    /// </summary>
+    [Fact]
+    public void ScalarKind_StaysPascalCase_UnderTheGuiDispatchersCamelCaseEnumConverter()
+    {
+        var guiOptions = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        };
+
+        var json = JsonSerializer.Serialize(new[] { DbScalar.Null(), DbScalar.Integer("2") }, guiOptions);
+
+        Assert.Contains("\"kind\":\"Null\"", json);
+        Assert.Contains("\"kind\":\"Integer\"", json);
+        Assert.Equal(DbScalarKind.Integer,
+            JsonSerializer.Deserialize<DbScalar[]>(json, guiOptions)![1].Kind);
+    }
+
     [Fact]
     public async Task SchemaAsync_RejectsMalformedSuccessfulResponse()
     {

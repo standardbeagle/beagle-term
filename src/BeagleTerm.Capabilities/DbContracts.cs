@@ -168,7 +168,12 @@ public sealed record DbScalar
         BlobValue = blobValue;
     }
 
-    [JsonPropertyName("kind")] public DbScalarKind Kind { get; }
+    // Property-level on purpose: a converter in JsonSerializerOptions.Converters outranks the
+    // enum's type-level attribute, and the GUI dispatcher registers a camelCase enum converter,
+    // so every GUI reply sent "null"/"integer" to a frontend that matches "Null"/"Integer".
+    // Only a property attribute outranks the options list.
+    [JsonPropertyName("kind"), JsonConverter(typeof(JsonStringEnumConverter<DbScalarKind>))]
+    public DbScalarKind Kind { get; }
     [JsonPropertyName("textValue")] public string? TextValue { get; }
     [JsonPropertyName("realValue")] public double? RealValue { get; }
     [JsonPropertyName("integerValue")] public string? IntegerValue { get; }
