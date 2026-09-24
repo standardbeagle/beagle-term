@@ -25,6 +25,7 @@ import {
   chatMessages,
   chatCloseBtn,
   xtermContainer,
+  clickNewDesktop,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
 
@@ -37,7 +38,7 @@ test.beforeEach(async ({ localPage }) => {
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 async function createSecondDesktop(page: Page): Promise<void> {
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
   await tabs(page).nth(1).click();
   await expect(tabs(page).nth(1)).toHaveClass(/active/);

@@ -181,6 +181,8 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
     await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('echo ed25519-pty-marker\n');
     await expectXtermText(p, 'ed25519-pty-marker', 10_000);
 
@@ -200,6 +202,8 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
     await expect(xtermContainer(p)).toBeVisible({ timeout: 20_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('uname -s\n');
     await expectXtermText(p, 'Linux', 10_000);
 
@@ -270,6 +274,8 @@ test.describe('PTY via ECDSA key (beagle-test-ssh-ecdsa)', () => {
     await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('echo ecdsa-pty-marker\n');
     await expectXtermText(p, 'ecdsa-pty-marker', 10_000);
 
@@ -354,6 +360,8 @@ test.describe('PTY via password auth (beagle-test-ssh-password)', () => {
     await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('echo password-auth-pty-marker\n');
     await expectXtermText(p, 'password-auth-pty-marker', 10_000);
 
@@ -438,6 +446,8 @@ test.describe('PTY via passphrase-protected key (beagle-test-ssh-passphrase)', (
     await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('echo passphrase-auth-pty-marker\n');
     await expectXtermText(p, 'passphrase-auth-pty-marker', 10_000);
 
@@ -521,6 +531,8 @@ test.describe('SC binary deployment (beagle-test-ssh-nodotnet)', () => {
     await expect(ptyHeader(p)).toBeVisible({ timeout: 10_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('echo sc-binary-pty-marker\n');
     await expectXtermText(p, 'sc-binary-pty-marker', 10_000);
 
@@ -540,6 +552,8 @@ test.describe('SC binary deployment (beagle-test-ssh-nodotnet)', () => {
     await expect(xtermContainer(p)).toBeVisible({ timeout: 20_000 });
 
     await focusXterm(p);
+    // Keystrokes sent before the remote shell has started are lost; wait for its prompt.
+    await expectXtermText(p, '$', 15_000);
     await p.keyboard.type('uname -s\n');
     await expectXtermText(p, 'Linux', 10_000);
 

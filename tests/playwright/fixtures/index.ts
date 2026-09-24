@@ -85,6 +85,21 @@ export const newTabButton = (page: Page): Locator =>
   page.locator(".tab-new");
 
 /**
+ * Clicks "+ New" and, when saved profiles turn that into the connection picker, chooses
+ * "Local Terminal" — the one desktop-creating click that behaves the same with or without
+ * profiles in the E2E database. Use this, not `newTabButton(page).click()`, unless the test is
+ * about the picker itself.
+ */
+export async function clickNewDesktop(page: Page): Promise<void> {
+  await newTabButton(page).click();
+  const popover = page.locator(".picker-popover");
+  if (await popover.isVisible({ timeout: 1_500 }).catch(() => false)) {
+    await popover.locator(".picker-item", { hasText: "Local Terminal" }).first().click();
+    await expect(popover).toHaveCount(0, { timeout: 5_000 });
+  }
+}
+
+/**
  * Opens a new desktop and connects it, for a local session (no uri) or a connection uri.
  *
  * The "+" button has two behaviours: with no profiles it creates a desktop outright; with any
@@ -99,13 +114,7 @@ export async function addDesktop(page: Page, connectionUri?: string, readyTimeou
   const remoteUri = connectionUri ? remoteUriIn(connectionUri) : null;
   if (remoteUri) widenForRemoteConnect(readyTimeoutMs);
   const before = await tabs(page).count();
-  await newTabButton(page).click();
-
-  const popover = page.locator(".picker-popover");
-  if (await popover.isVisible({ timeout: 1_500 }).catch(() => false)) {
-    await popover.locator(".picker-item", { hasText: "Local Terminal" }).first().click();
-    await expect(popover).toHaveCount(0, { timeout: 5_000 });
-  }
+  await clickNewDesktop(page);
 
   await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
   await tabs(page).nth(before).click();

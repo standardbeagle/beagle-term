@@ -11,6 +11,7 @@ import {
   claudeChat,
   focusXterm,
   readXtermContent,
+  clickNewDesktop,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -30,7 +31,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(ptyHeader(page)).toBeVisible({ timeout: 20_000 });
 
     // Create Desktop 2
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2);
 
     // Verify Desktop 2 is now active
@@ -61,7 +62,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(xtermContainer(page)).toContainText('PS', { timeout: 15_000 });
 
     // Create Desktop 2 and switch to it
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await tabs(page).nth(1).click();
 
     // Switch back to Desktop 1
@@ -102,7 +103,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     // Switch to a fresh desktop and back. Use xtermContainer (.inline-pty .xterm)
     // scoped to the active desktop — the live PTY element. On Desktop 2 the
     // active-desktop scope contains no terminal; back on Desktop 1 it must.
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2);
     await tabs(page).nth(1).click();
     await expect(activePty(page)).toBeHidden({ timeout: 5_000 });
@@ -138,7 +139,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(claudeChat(page)).toBeVisible({ timeout: 15_000 });
 
     // Create Desktop 2
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2);
 
     // Switch to Desktop 2
@@ -166,7 +167,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Create and switch to Desktop 2
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await tabs(page).nth(1).click();
 
     // Close Desktop 2 (hover and click close button)
@@ -193,7 +194,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     const initialCount = await taskbar.count();
 
     // Create Desktop 2
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await tabs(page).nth(1).click();
 
     // Switch back and forth several times
@@ -218,7 +219,7 @@ test.describe('PTY sessions survive desktop tab switches', () => {
     await expect(xtermContainer(page)).toBeVisible({ timeout: 20_000 });
 
     // Create Desktop 2
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await tabs(page).nth(1).click();
 
     // Desktop 2 should show the empty desktop / connection picker

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { closeAllSessions, tabs, activeTab, newTabButton } from '../fixtures';
+import { closeAllSessions, tabs, activeTab, newTabButton, clickNewDesktop } from '../fixtures';
 
 /**
  * Desktop Layout Persistence tests.
@@ -30,7 +30,7 @@ test.describe('Desktop Layout Persistence', () => {
       await expect(tabs(page)).toHaveCount(1, { timeout: 15_000 });
 
       // Create a second desktop
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
       // Wait for debounced save to fire
@@ -56,9 +56,9 @@ test.describe('Desktop Layout Persistence', () => {
       await expect(tabs(page)).toHaveCount(1, { timeout: 15_000 });
 
       // Create two more desktops (3 total)
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(3, { timeout: 5_000 });
 
       // Rename each desktop
@@ -101,7 +101,7 @@ test.describe('Desktop Layout Persistence', () => {
       await expect(tabs(page)).toHaveCount(1, { timeout: 15_000 });
 
       // Create a second desktop and rename both for identification
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
       // Rename tab 1
@@ -147,8 +147,8 @@ test.describe('Desktop Layout Persistence', () => {
       await expect(tabs(page)).toHaveCount(1, { timeout: 15_000 });
 
       // Create 3 desktops total and name them with order indicators
-      await newTabButton(page).click();
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(3, { timeout: 5_000 });
 
       const orderedNames = ['One', 'Two', 'Three'];
@@ -220,7 +220,7 @@ test.describe('Desktop Layout Persistence', () => {
       await expect(tabs(page)).toHaveCount(1, { timeout: 15_000 });
 
       // Create a second desktop, rename it, then close it so only one remains
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
       // Close the second tab (close button on last tab)
@@ -252,7 +252,7 @@ test.describe('Desktop Layout Persistence', () => {
 
       // Rapidly create 4 more desktops
       for (let i = 0; i < 4; i++) {
-        await newTabButton(page).click();
+        await clickNewDesktop(page);
       }
       await expect(tabs(page)).toHaveCount(5, { timeout: 5_000 });
 

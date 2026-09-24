@@ -8,6 +8,7 @@ import {
   newTabButton,
   desktopSidebar,
   runCommand,
+  clickNewDesktop,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -25,7 +26,7 @@ test.describe.configure({ mode: 'serial' });
  */
 async function addConnectedDesktop(page: Page): Promise<void> {
   const before = await tabs(page).count();
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(before + 1, { timeout: 5_000 });
 
   const picker = page.locator('.desktop-content:not(.hidden) .autocomplete-input');
@@ -115,7 +116,7 @@ test.describe('Sidebar Context Menu', () => {
 
   test('context menu close removes desktop', async ({ localPage: page }) => {
     // Create a second desktop so close is enabled
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     // Switch to first tab and right-click the second
@@ -138,7 +139,7 @@ test.describe('Sidebar Context Menu', () => {
   test('context menu close confirms when processes running', async ({ localPage: page }) => {
     // The first desktop already has a running PS session, so Close should trigger confirm
     // Create a second desktop so Close is enabled on the first
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     // Right-click the first tab (which has a running process)
@@ -165,7 +166,7 @@ test.describe('Sidebar Context Menu', () => {
 
   test('context menu move to top reorders card', async ({ localPage: page }) => {
     // Create a second desktop
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     // Get name of the second tab
@@ -310,7 +311,7 @@ test.describe('Sidebar Collapse/Expand', () => {
 test.describe('Sidebar Drag Reorder', () => {
   test('drag desktop card to new position reorders', async ({ localPage: page }) => {
     // Create a second desktop
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     const firstName = await tabs(page).nth(0).locator('.tab-name').textContent();
@@ -339,7 +340,7 @@ test.describe('Sidebar Drag Reorder', () => {
 
   test('drop indicator shows during drag', async ({ localPage: page }) => {
     // Create a second desktop
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     const firstCard = page.locator('.sidebar .tab').nth(0);
@@ -367,7 +368,7 @@ test.describe('Sidebar Drag Reorder', () => {
 
   test('reorder persists after page reload', async ({ localPage: page }) => {
     // Create second desktop with a known name
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     // Rename second tab so we can identify it
@@ -471,7 +472,7 @@ test.describe('Sidebar Notification Badges', () => {
 test.describe('Sidebar Keyboard Navigation', () => {
   test('Ctrl+Up switches to previous desktop', async ({ localPage: page }) => {
     // Create a second desktop (becomes active)
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
     await expect(tabs(page).nth(1)).toHaveClass(/active/);
 
@@ -482,7 +483,7 @@ test.describe('Sidebar Keyboard Navigation', () => {
 
   test('Ctrl+Down switches to next desktop', async ({ localPage: page }) => {
     // Create a second desktop
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     // Switch to first desktop
@@ -504,7 +505,7 @@ test.describe('Sidebar Keyboard Navigation', () => {
 
   test('Ctrl+W closes current desktop', async ({ localPage: page }) => {
     // Create a second desktop so we can close it
-    await newTabButton(page).click();
+    await clickNewDesktop(page);
     await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
     // Switch to second desktop

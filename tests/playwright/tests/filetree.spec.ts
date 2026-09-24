@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { gotoApp, runCommand, tabs, newTabButton } from '../fixtures';
+import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop } from '../fixtures';
 
 /**
  * E2E coverage for the FileTree capability (`filetree.*` bridge RPC).
@@ -159,7 +159,7 @@ test('collapse then re-expand shows the children again', async ({ page }) => {
 
 /** Create a second local desktop and make it active (same pattern as desktop-lifecycle.spec.ts). */
 async function createSecondDesktop(page: Page): Promise<void> {
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
   await tabs(page).nth(1).click();
   await expect(tabs(page).nth(1)).toHaveClass(/active/);

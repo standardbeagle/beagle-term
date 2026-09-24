@@ -16,6 +16,7 @@ import {
   assertRichObjectOutput,
   checkSshFixture,
   checkWorkspaceServer,
+  clickNewDesktop,
 } from '../fixtures';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -220,7 +221,7 @@ test.describe('persistence across reload', () => {
       await runCommand(page, `Write-Output "desktop-one-${stamp}"`);
 
       // Second local desktop with its own session and transcript.
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
       await tabs(page).nth(1).click();
       const picker = page.locator('.autocomplete-input');
@@ -478,7 +479,7 @@ test.describe('persistence across reload', () => {
         await setupSession(page);
 
         // Open the editor on desktop TWO only.
-        await newTabButton(page).click();
+        await clickNewDesktop(page);
         await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
         await tabs(page).nth(1).click();
         const picker = page.locator('.autocomplete-input');
@@ -636,7 +637,7 @@ test.describe('user-started port forward survives a reload', () => {
 
       // Open an SSH desktop and start a listener on the host.
       const before = await tabs(page).count();
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
       await tabs(page).nth(before).click();
       const picker = page.locator('.autocomplete-input');

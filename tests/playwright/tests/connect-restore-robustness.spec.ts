@@ -41,6 +41,7 @@ import {
   acpChatInput,
   focusXterm,
   readXtermContent,
+  clickNewDesktop,
 } from '../fixtures';
 
 const active = '.desktop-content:not(.hidden) ';
@@ -470,7 +471,7 @@ test.describe('restore robustness', () => {
       const chatTab = tabs(page).nth(0);
       const chatDesktopName = (await chatTab.locator('.tab-name').textContent())?.trim() ?? '';
       expect(chatDesktopName).not.toBe('');
-      await newTabButton(page).click();
+      await clickNewDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
 
       const detachedItems = desktopSidebar(page).locator('.detached-list .detached-item');

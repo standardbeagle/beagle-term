@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, tabs, newTabButton } from '../fixtures';
+import { resetAppState, tabs, newTabButton, clickNewDesktop } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -16,7 +16,7 @@ test('store debug: count updates on new tab', async ({ localPage: page }) => {
   const debug = page.locator('#store-debug');
   await expect(debug).toHaveAttribute('data-count', '1', { timeout: 10_000 });
 
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(debug).toHaveAttribute('data-count', '2', { timeout: 5_000 });
 });
 
@@ -24,7 +24,7 @@ test('store debug: activeId changes on tab click', async ({ localPage: page }) =
   const debug = page.locator('#store-debug');
   await expect(debug).toHaveAttribute('data-count', '1', { timeout: 10_000 });
 
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(debug).toHaveAttribute('data-count', '2', { timeout: 5_000 });
 
   const activeIdAfterCreate = await debug.getAttribute('data-active-id');
@@ -39,7 +39,7 @@ test('store debug: class toggles on tab switch', async ({ localPage: page }) => 
   const debug = page.locator('#store-debug');
   await expect(debug).toHaveAttribute('data-count', '1', { timeout: 10_000 });
 
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2, { timeout: 5_000 });
 
   // Second tab should be active

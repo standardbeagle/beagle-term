@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, executionOutput, runCommand, newTabButton, tabs, activeTab } from '../fixtures';
+import { resetAppState, textarea, executionOutput, runCommand, newTabButton, tabs, activeTab, clickNewDesktop } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -44,7 +44,7 @@ test('variables set in Desktop 1 are NOT visible in Desktop 2', async ({ localPa
 
   // Create Desktop 2 — new tabs show connection picker, so we need to
   // select "Local" to create a session. Use the autocomplete input.
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
   // Click Desktop 2 tab
   await tabs(page).nth(1).click();

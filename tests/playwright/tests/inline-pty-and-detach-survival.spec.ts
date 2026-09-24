@@ -21,6 +21,7 @@ import {
   chatMessages,
   focusXterm,
   readXtermContent,
+  clickNewDesktop,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -110,7 +111,7 @@ test('detaching a desktop keeps its /claude chat, and reattach shows it', async 
   const chatTab = tabs(page).nth(0);
   const chatDesktopName = (await chatTab.locator('.tab-name').textContent())?.trim() ?? '';
   expect(chatDesktopName).not.toBe('');
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
 
   // The Detached list is persisted per instance, so count relative to what is already there

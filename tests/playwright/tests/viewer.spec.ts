@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { gotoApp, textarea, tabs, newTabButton } from '../fixtures';
+import { gotoApp, textarea, tabs, newTabButton, clickNewDesktop } from '../fixtures';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -146,7 +146,7 @@ test('the viewer is scoped to its own desktop', async ({ page }) => {
 
   // Second local desktop.
   const tabsBefore = await tabs(page).count();
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
   await tabs(page).nth(tabsBefore).click();
 

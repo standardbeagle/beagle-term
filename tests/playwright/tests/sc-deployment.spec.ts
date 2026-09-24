@@ -209,10 +209,19 @@ test.describe('SC deployment: stale SC binary triggers auto-redeploy', () => {
 
     // After the previous test triggered a redeploy, .version should contain a
     // non-empty, non-stale hash written by the backend.
-    const versionContent = dockerExec(
+    //
+    // Polled, not read once (the same rule wsl-bootstrap.spec.ts follows): the previous test's
+    // session can be answered through the shared connection's reconnect while the redeploy still
+    // runs beside it, and the marker is the LAST thing the deploy chain writes. Read once, this
+    // passed or failed on how quickly the previous test happened to finish.
+    const readVersion = () => dockerExec(
       NODOTNET_CONTAINER,
       `cat ${NODOTNET_VERSION_FILE} 2>/dev/null || echo MISSING`
-    );
+    ).trim();
+    await expect
+      .poll(readVersion, { message: '.version still stale after the SC redeploy', timeout: 45_000 })
+      .not.toMatch(/stale-hash|^MISSING$|^$/);
+    const versionContent = readVersion();
     expect(versionContent, '.version file must exist after SC redeploy').not.toBe('MISSING');
     expect(versionContent.trim(), '.version file must not be empty').not.toBe('');
     expect(versionContent.trim(), '.version file must not contain stale hash').not.toMatch(

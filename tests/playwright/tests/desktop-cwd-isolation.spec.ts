@@ -22,6 +22,7 @@ import {
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
+  clickNewDesktop,
 } from '../fixtures';
 import type { Page } from '@playwright/test';
 
@@ -72,7 +73,7 @@ test.beforeEach(async ({ localPage }) => {
 
 async function addLocalDesktop(page: Page): Promise<void> {
   const tabsBefore = await tabs(page).count();
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
   await tabs(page).nth(tabsBefore).click();
   await expect(tabs(page).nth(tabsBefore)).toHaveClass(/active/);
@@ -91,7 +92,7 @@ async function addLocalDesktop(page: Page): Promise<void> {
 
 async function addWslDesktop(page: Page, distro: string): Promise<void> {
   const tabsBefore = await tabs(page).count();
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(tabsBefore + 1, { timeout: 10_000 });
   await tabs(page).nth(tabsBefore).click();
   await expect(tabs(page).nth(tabsBefore)).toHaveClass(/active/);

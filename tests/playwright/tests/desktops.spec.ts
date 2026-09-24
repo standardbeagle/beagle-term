@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, tabs, activeTab, newTabButton, executionOutput } from '../fixtures';
+import { resetAppState, textarea, tabs, activeTab, newTabButton, executionOutput, clickNewDesktop } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -13,13 +13,13 @@ test('one tab exists on load', async ({ localPage: page }) => {
 });
 
 test('new desktop creation adds a second tab', async ({ localPage: page }) => {
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2);
 });
 
 test('clicking a tab switches the active desktop', async ({ localPage: page }) => {
   // Create a second desktop
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2);
 
   // The newly created tab should be active
@@ -43,7 +43,7 @@ test('state isolation: output in tab 2 not visible in tab 1', async ({ localPage
   await expect(textarea(page)).toBeEnabled({ timeout: 10_000 });
 
   // Create a second desktop and switch to it
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page).nth(1)).toHaveClass(/active/);
 
   // The output from tab 1 should not be visible in the new desktop's view
@@ -90,7 +90,7 @@ test('rename tab via double-click and Escape cancels without changing name', asy
 
 test('close tab button decreases tab count', async ({ localPage: page }) => {
   // Need at least two tabs for the close button to appear
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   await expect(tabs(page)).toHaveCount(2);
 
   // Verify debug shows count=2

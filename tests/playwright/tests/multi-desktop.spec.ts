@@ -6,6 +6,7 @@ import {
   runCommand,
   newTabButton,
   tabs,
+  clickNewDesktop,
 } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
@@ -20,7 +21,7 @@ test.beforeEach(async ({ localPage }) => {
  * Waits for the textarea to become ready with the idle placeholder.
  */
 async function startSessionOnNewDesktop(page: import('@playwright/test').Page): Promise<void> {
-  await newTabButton(page).click();
+  await clickNewDesktop(page);
   const tabCount = await tabs(page).count();
   await tabs(page).nth(tabCount - 1).click();
 
