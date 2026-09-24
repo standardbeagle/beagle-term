@@ -82,6 +82,8 @@ internal static class LayoutWire
             daemonProcessId = p.DaemonProcessId,
             daemonInstanceId = p.DaemonInstanceId,
             sessionKey = p.SessionKey,
+            // The argv a desktop-level PTY was started with; a restart relaunches exactly this.
+            args = p.Args,
         }).ToArray(),
         // One array for every attachment kind. It replaced `ptySessions` + `agentSessions`, which
         // were the same rows split by kind here and re-joined by the frontend — a split that cost

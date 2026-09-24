@@ -354,7 +354,25 @@ internal sealed class LayoutHandler : IMessageHandler
         DaemonProcessId = Str(el, "daemonProcessId"),
         DaemonInstanceId = Str(el, "daemonInstanceId"),
         SessionKey = Str(el, "sessionKey"),
+        Args = StrArray(el, "args"),
     };
+
+    /// <summary>
+    /// A string array property, or null when it is absent or not an array. Non-string elements
+    /// are rejected as a whole rather than coerced: an argv with a hole in it would restart a
+    /// different command than the one the user ran.
+    /// </summary>
+    private static IReadOnlyList<string>? StrArray(JsonElement el, string name)
+    {
+        if (!el.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array) return null;
+        var list = new List<string>(v.GetArrayLength());
+        foreach (var item in v.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) return null;
+            list.Add(item.GetString()!);
+        }
+        return list;
+    }
 
     private static string? Str(JsonElement el, string name)
         => el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

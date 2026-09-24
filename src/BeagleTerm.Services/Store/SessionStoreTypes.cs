@@ -93,6 +93,15 @@ public sealed record DesktopProcess
     /// the process id itself, which is what a desktop-level PTY keys its session on.
     /// </summary>
     public string? SessionKey { get; init; }
+
+    /// <summary>
+    /// For a desktop-level PTY: the arguments the command was started with, as the argv list it
+    /// was spawned with. Kept apart from <see cref="Command"/> because a restart must relaunch the
+    /// same argv, and re-splitting a joined string on whitespace is exactly what loses a quoted
+    /// argument. Null means "no args recorded" (PowerShell processes, and rows written before this
+    /// existed); restore then falls back to the command alone.
+    /// </summary>
+    public IReadOnlyList<string>? Args { get; init; }
 }
 
 /// <summary>

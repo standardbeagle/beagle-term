@@ -120,7 +120,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
 
         using var store = new SessionStore(_dbPath);
 
-        Assert.Equal(10, store.GetSchemaVersion());
+        Assert.Equal(SessionStore.LatestSchemaVersion, store.GetSchemaVersion());
 
         var d1 = store.GetDesktopAttachments("d1");
         Assert.Equal(2, d1.Count);
@@ -192,7 +192,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
             Assert.Single(first.GetDesktopAttachments("d1"));
 
         using var second = new SessionStore(_dbPath);
-        Assert.Equal(10, second.GetSchemaVersion());
+        Assert.Equal(SessionStore.LatestSchemaVersion, second.GetSchemaVersion());
         Assert.Single(second.GetDesktopAttachments("d1"));
     }
 
@@ -200,7 +200,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
     public void FreshInstall_HasTheNewTableAndNotTheOld()
     {
         using var store = new SessionStore(_dbPath);
-        Assert.Equal(10, store.GetSchemaVersion());
+        Assert.Equal(SessionStore.LatestSchemaVersion, store.GetSchemaVersion());
 
         using var connection = new SqliteConnection($"Data Source={_dbPath}");
         connection.Open();

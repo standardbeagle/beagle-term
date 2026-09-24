@@ -86,4 +86,7 @@ public sealed record ProcessSnapshot(
     // processes and for rows recorded before these existed (restore keeps those as inert tiles).
     string? DaemonProcessId = null,
     string? DaemonInstanceId = null,
-    string? SessionKey = null);
+    string? SessionKey = null,
+    // The argv a desktop-level PTY was started with, so a restart relaunches the same thing.
+    // Null when none was recorded.
+    IReadOnlyList<string>? Args = null);

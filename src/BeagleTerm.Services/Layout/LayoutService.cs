@@ -393,6 +393,7 @@ public sealed class LayoutService
                 DaemonProcessId = process.DaemonProcessId ?? prior?.DaemonProcessId,
                 DaemonInstanceId = process.DaemonInstanceId ?? prior?.DaemonInstanceId,
                 SessionKey = process.SessionKey ?? prior?.SessionKey,
+                Args = process.Args ?? prior?.Args,
             };
             target.Processes.Add(stored);
 
@@ -734,7 +735,7 @@ public sealed class LayoutService
                     p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
                     p.Id == d.ForegroundProcessId, j,
-                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey));
+                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey, p.Args));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an

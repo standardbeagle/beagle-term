@@ -44,7 +44,7 @@ public sealed class DesktopProcessDaemonLinkageTests
 
         var store = fixture.OpenStore();
 
-        Assert.Equal(10, store.GetSchemaVersion());
+        Assert.Equal(SessionStore.LatestSchemaVersion, store.GetSchemaVersion());
         var row = fixture.GetRawRow("desktop_processes", "id", "old-pty");
         Assert.NotNull(row);
         Assert.True(row!.ContainsKey("daemon_process_id"));

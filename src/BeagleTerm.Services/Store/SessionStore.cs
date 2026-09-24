@@ -289,11 +289,13 @@ public sealed class SessionStore : IDisposable
             INSERT INTO desktop_processes
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
-                 sort_order, created_at, daemon_process_id, daemon_instance_id, session_key)
+                 sort_order, created_at, daemon_process_id, daemon_instance_id, session_key,
+                 args_json)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
-                 @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey)
+                 @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey,
+                 @argsJson)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -309,7 +311,8 @@ public sealed class SessionStore : IDisposable
                 sort_order = excluded.sort_order,
                 daemon_process_id = excluded.daemon_process_id,
                 daemon_instance_id = excluded.daemon_instance_id,
-                session_key = excluded.session_key
+                session_key = excluded.session_key,
+                args_json = excluded.args_json
             """;
 
         lock (_connectionLock)
@@ -333,6 +336,7 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@daemonProcessId", (object?)process.DaemonProcessId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@daemonInstanceId", (object?)process.DaemonInstanceId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@sessionKey", (object?)process.SessionKey ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@argsJson", (object?)SerializeArgs(process.Args) ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -873,7 +877,28 @@ public sealed class SessionStore : IDisposable
             DaemonProcessId = GetNullableString(reader, "daemon_process_id"),
             DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
             SessionKey = GetNullableString(reader, "session_key"),
+            Args = DeserializeArgs(GetNullableString(reader, "args_json")),
         };
+    }
+
+    // A JSON string array, never a joined string: splitting on whitespace is what loses a quoted
+    // argument. Null in, null out, so "no args recorded" stays distinguishable from "no args".
+    private static string? SerializeArgs(IReadOnlyList<string>? args)
+        => args is null ? null : System.Text.Json.JsonSerializer.Serialize(args);
+
+    private static IReadOnlyList<string>? DeserializeArgs(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return null;
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<string[]>(json);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // A malformed value (hand-edited, or written by something else) must not stop the
+            // whole layout from loading; the tile restarts with its command alone.
+            return null;
+        }
     }
 
     private static ConnectionHistoryEntry ReadHistoryEntry(SqliteDataReader reader)
@@ -1100,6 +1125,15 @@ public sealed class SessionStore : IDisposable
             ALTER TABLE desktop_processes ADD COLUMN daemon_process_id TEXT;
             ALTER TABLE desktop_processes ADD COLUMN daemon_instance_id TEXT;
             ALTER TABLE desktop_processes ADD COLUMN session_key TEXT;
+            """),
+
+        // A desktop-level PTY's arguments. `command` alone could not restart a tile faithfully:
+        // the args were dropped at creation and restore re-split the command on whitespace. A
+        // JSON string array, so a quoted argument survives. Additive and nullable — an older row
+        // reads as "no args recorded" — because a table-rebuilding migration is what once left the
+        // installed build unable to read the database.
+        (11, """
+            ALTER TABLE desktop_processes ADD COLUMN args_json TEXT;
             """),
     ];
 }

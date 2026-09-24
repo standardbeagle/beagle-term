@@ -502,6 +502,44 @@ public class LayoutHandlerTests : IDisposable
         Assert.Equal("p1", desktop.ForegroundProcessId);
     }
 
+    /// <summary>
+    /// A desktop-level PTY's argv crosses the wire both ways as a string array — in on
+    /// <c>desktop:addProcess</c>, out on <c>desktop:restore</c> — so a restart relaunches it with
+    /// the arguments it was started with rather than a whitespace-split command.
+    /// </summary>
+    [Fact]
+    public async Task AddProcess_Args_RoundTripThroughRestore()
+    {
+        var d = _layout.GetLayout().Desktops[0].Id;
+        await Invoke("desktop:addProcess", $$"""
+        { "desktopId": "{{d}}", "process": { "id": "tile", "name": "pwsh", "type": "pty",
+          "command": "pwsh", "args": ["-NoLogo", "-Command", "Write-Output 'a b'"] } }
+        """);
+
+        Assert.Equal(
+            ["-NoLogo", "-Command", "Write-Output 'a b'"],
+            _layout.GetLayout().Desktops[0].Processes.Single(p => p.Id == "tile").Args);
+
+        await Invoke("desktop:restore", "{}");
+        var proc = Last().Payload.GetProperty("desktops")[0].GetProperty("processes").EnumerateArray()
+            .Single(p => p.GetProperty("id").GetString() == "tile");
+        Assert.Equal(
+            ["-NoLogo", "-Command", "Write-Output 'a b'"],
+            proc.GetProperty("args").EnumerateArray().Select(a => a.GetString()!).ToArray());
+    }
+
+    [Fact]
+    public async Task AddProcess_ArgsWithANonString_IsNotRecorded()
+    {
+        var d = _layout.GetLayout().Desktops[0].Id;
+        await Invoke("desktop:addProcess", $$"""
+        { "desktopId": "{{d}}", "process": { "id": "tile", "name": "x", "type": "pty",
+          "command": "x", "args": ["-a", 3] } }
+        """);
+
+        Assert.Null(_layout.GetLayout().Desktops[0].Processes.Single(p => p.Id == "tile").Args);
+    }
+
     [Fact]
     public async Task UpdateProcess_ChangesState()
     {
