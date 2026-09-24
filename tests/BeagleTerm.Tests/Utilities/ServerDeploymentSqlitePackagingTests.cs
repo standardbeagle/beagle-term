@@ -34,20 +34,45 @@ public sealed class ServerDeploymentSqlitePackagingTests
     public void ServerDeployment_SelectsFdVsSc_FromRuntimeVersionOnly(string versionOutput, bool expectFd)
         => Assert.Equal(expectFd, ServerDeployment.IsDotNetCompatible(versionOutput));
 
-    [Fact]
+    [SkippableFact]
     public void ServerDeployment_SqliteDependencyChange_FlipsHash_ButNotSelectionRules()
     {
-        // Same payload except one asset byte differs (a bumped native/managed SQLite dependency).
-        var before = Sha256(new byte[] { 0x53, 0x51, 0x4C, 0x69, 0x74, 0x65 });
-        var after = Sha256(new byte[] { 0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x33 });
+        // Hash the REAL built SC payload, then the same payload with only its native SQLite asset
+        // changed (a bumped dependency). Hashing two hand-made byte arrays proved nothing about
+        // whether the payload hash actually covers libe_sqlite3.so.
+        var layout = FindEmbeddedLinuxLayout(frameworkDependent: false);
+        Skip.If(layout is null,
+            "No built session-server layout found (run scripts/build.sh or build the BeagleTerm app first).");
 
-        // Distinct hash → stale-binary detection triggers a redeploy.
-        Assert.NotEqual(before, after);
+        var copy = Path.Combine(Path.GetTempPath(), $"beagle-sqlite-hash-{Guid.NewGuid():N}");
+        try
+        {
+            CopyDirectory(layout!, copy);
+            var before = ServerVersionHash.ComputeDirectory(copy);
 
-        // Selection is orthogonal: the same runtime string yields the same FD/SC choice for
-        // either package hash. There is no coupling to widen.
-        Assert.True(ServerDeployment.IsDotNetCompatible("10.0.0"));
-        Assert.False(ServerDeployment.IsDotNetCompatible("MISSING"));
+            var native = Path.Combine(copy, LinuxNativeAsset);
+            var bytes = File.ReadAllBytes(native);
+            bytes[^1] ^= 0xFF;
+            File.WriteAllBytes(native, bytes);
+            var after = ServerVersionHash.ComputeDirectory(copy);
+
+            Assert.NotNull(before);
+            Assert.NotEqual(before, after);
+
+            // The flipped hash is what the connect compares against the host's recorded one:
+            // a host still on the old SQLite asset must be redeployed, even with its daemon live.
+            var decision = ServerDeployment.Evaluate(copy, after, before,
+                socketRunning: true, daemonProcessAlive: true);
+            Assert.True(decision.NeedsDeploy);
+
+            // Selection is orthogonal: it reads the remote runtime, never the payload bytes.
+            Assert.True(ServerDeployment.IsDotNetCompatible("10.0.0"));
+            Assert.False(ServerDeployment.IsDotNetCompatible("MISSING"));
+        }
+        finally
+        {
+            try { Directory.Delete(copy, recursive: true); } catch { }
+        }
     }
 
     // ── Real embedded layouts carry the managed provider + native linux-x64 asset ──
@@ -205,7 +230,14 @@ public sealed class ServerDeploymentSqlitePackagingTests
 
     // ── helpers ──
 
-    private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+    private static void CopyDirectory(string source, string destination)
+    {
+        foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, dir)));
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+            File.Copy(file, Path.Combine(destination, Path.GetRelativePath(source, file)));
+    }
 
     private static string NewRid() => $"testrid-{Guid.NewGuid():N}";
 
