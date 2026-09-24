@@ -333,8 +333,10 @@ when the store's retention (`BEAGLE_TRANSCRIPT_RETENTION_DAYS`, 7) does. The use
 session is the only other delete: `sm.disconnect` (close process / shut down desktop) and
 `process.kill`. The abandonment sweep never deletes a transcript.
 
-Writes go through one bounded channel and one writer task — every hot path enqueues and returns;
-a full queue drops the write and counts it, never blocks a PTY read loop. Files are capped
+Writes go through one bounded channel and one writer task. A full queue drops append operations
+and counts them without blocking a PTY read loop. Flush, reset, header, and delete operations
+fail explicitly if the queue cannot accept them. Callers must preserve retryable state on rejection;
+a failed transcript read is not evidence that no transcript exists. Files are capped
 (`BEAGLE_TRANSCRIPT_FILE_BYTES`, 8 MB) and compacted to their newer half; file names are hashes of
 the key, never the key (an index key or a client-supplied id is not a path component). Switch it
 off with `BEAGLE_TRANSCRIPT_DIR=off`, or point it elsewhere with a path. An in-process test daemon
@@ -404,10 +406,13 @@ uses, scoped to that desktop (`renderRestoredLayout(..., { only })`). **Nothing 
 consumes the `desktop:layout` broadcast**; every layout mutation is optimistic-local plus a
 granular command, so a mutation that needs the backend's contents (reattach does: processes,
 attachments, transcript) must get an explicit reply. Reattach was silently broken for as long as
-it relied on the broadcast — the Detached entry vanished and no tab appeared. `desktop:shutdown` is the deliberate, confirmed one: the client stops each session
-(`closeSession` + `sm:disconnect` — closing the session alone leaves the manager holding the
-runspace) and only then tells the layout to forget the desktop. Order matters: stop the work before
-forgetting what it was.
+it relied on the broadcast — the Detached entry vanished and no tab appeared. `desktop:shutdown`
+now waits for backend `DesktopShutdown` to stop recorded work before deleting layout rows.
+PowerShell managers are addressed by the persisted process key through `sm.stop`, not created
+through `sm.connect`. Live bindings cover GUI-owned PTYs; legacy agent records require a verified
+host. Failed or unverified stops retain the desktop. A stopped manager remains indexed if transcript
+deletion is rejected, so the caller can retry. Bridge acquisition can still start a missing daemon
+under the transport's existing bootstrap policy.
 
 `EnsureAtLeastOneAttachedDesktop` tests **attached** desktops, not rows. Detaching the last tab
 leaves rows behind by design, so a row-count test would hand the user an empty window with their
