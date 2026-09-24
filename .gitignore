@@ -79,4 +79,5 @@ artifacts/
 # every clone reconciles the same workflow templates from it (workflow_template_export).
 .worktrack/*
 !.worktrack/templates.json
+# Binds this repo to its worktrack workspace; `worktrack-mcp tui` refuses to guess one.
 !.worktrack/mcp.json
