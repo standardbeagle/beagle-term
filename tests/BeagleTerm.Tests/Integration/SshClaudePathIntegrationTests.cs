@@ -46,16 +46,20 @@ public class SshClaudePathIntegrationTests : IAsyncLifetime
 
             _manager = WorkspaceConnectionManager.Default;
             _bridge = await _manager.GetOrCreateAsync(config, default, progress: null);
-
-            // Smoke test: wait for ps.complete so readiness is event-driven rather than guessed.
-            await ExecuteAsync("'beagle-ssh-path-probe'", TimeSpan.FromSeconds(10));
-            _available = true;
-            _output.WriteLine("SSH connection to basebox established");
         }
         catch (Exception ex)
         {
+            // Only an unreachable host skips. Everything after this point is a real failure.
             _output.WriteLine($"Skipping: {ex.GetType().Name}: {ex.Message}");
+            return;
         }
+
+        // Smoke test: wait for ps.complete so readiness is event-driven rather than guessed.
+        // Outside the catch on purpose: a connected daemon that errors or never completes a
+        // command must fail every test with the probe's diagnostic, not report Skipped.
+        await ExecuteAsync("'beagle-ssh-path-probe'", TimeSpan.FromSeconds(10));
+        _available = true;
+        _output.WriteLine("SSH connection to basebox established");
     }
 
     public Task DisposeAsync()
