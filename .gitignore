@@ -79,3 +79,4 @@ artifacts/
 # every clone reconciles the same workflow templates from it (workflow_template_export).
 .worktrack/*
 !.worktrack/templates.json
+!.worktrack/mcp.json
