@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y \
     sudo \
     htop \
     python3 \
+    sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install PowerShell Core

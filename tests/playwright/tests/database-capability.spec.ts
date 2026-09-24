@@ -38,12 +38,11 @@ interface DbResponse {
  * which transport carries the SQLite capability — only the seed host + session routing differ.
  */
 async function runDbParity(page: Page, channel: DbChannel, path: string): Promise<void> {
-  const sessionId = channel === 'local' ? undefined : await page.evaluate(async () => {
-    const { desktopStore } = await (0, eval)("import('/src/lib/stores/desktop.svelte.ts')") as {
-      desktopStore: { activeForegroundProcess?: { sessionManagerId?: string } };
-    };
-    return desktopStore.activeForegroundProcess?.sessionManagerId;
-  });
+  // Read through the app's own debug hook. A dynamic import() of desktop.svelte.ts loads a
+  // SECOND module instance with no state, so every remote channel read undefined.
+  const sessionId = channel === 'local' ? undefined : await page.evaluate(() =>
+    (window as unknown as { __beagleDesktop?: { activeSessionManagerId?: string } })
+      .__beagleDesktop?.activeSessionManagerId);
   if (channel !== 'local') {
     expect(sessionId, `${channel} session manager was not available`).toBeTruthy();
   }
