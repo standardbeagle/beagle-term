@@ -114,7 +114,11 @@ describe('pty:unverified', () => {
     // The tile is still there — this is the whole point.
     const proc = ptyProcess();
     expect(proc).toBeDefined();
-    expect(desktopStore.desktops[0].processes).toHaveLength(1);
+    // (Counted by binding: restore now KEEPS the recorded `proc-pty` tile as a detached,
+    // unverifiable record instead of deleting it, so the desktop holds it beside the tile the
+    // pty:created bound. Neither is removed by the unverified report.)
+    expect(desktopStore.desktops[0].processes.filter((p) => p.sessionId === 'p-top')).toHaveLength(1);
+    expect(desktopStore.desktops[0].processes.some((p) => p.id === 'proc-pty')).toBe(true);
 
     // ...but no longer reads as live.
     expect(proc!.state).toBe('detached');

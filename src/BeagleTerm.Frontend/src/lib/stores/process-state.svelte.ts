@@ -118,7 +118,9 @@ export function createProcessState(ctx: DesktopContext) {
     args?: string[],
     sessionManagerId?: string,
     options?: { name?: string; cols?: number; rows?: number; cwd?: string; environment?: Record<string, string> },
-    processId?: string
+    processId?: string,
+    /** The key `sessionManagerId` was connected under, when this module chose it. */
+    sessionKey?: string
   ): string {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return '';
@@ -130,7 +132,7 @@ export function createProcessState(ctx: DesktopContext) {
       // AND never disconnected on kill — one orphaned runspace leaks per PTY.
       const pid = processId ?? crypto.randomUUID();
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
-        createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid);
+        createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed (PTY):', err.message);
         notificationStore.showToast('Connection failed', err.message, 'error',
@@ -152,6 +154,7 @@ export function createProcessState(ctx: DesktopContext) {
       args
     );
 
+    const sm = sessionManagerStore.getSessionManager(sessionManagerId);
     const process: DesktopProcess = {
       id: resolvedProcessId,
       sessionManagerId,
@@ -159,7 +162,17 @@ export function createProcessState(ctx: DesktopContext) {
       name: options?.name ?? command ?? 'shell',
       command: command ?? 'shell',
       state: 'running',
-      startedAt: new Date().toISOString()
+      startedAt: new Date().toISOString(),
+      // Held until `process:spawned` names the daemon process, which is then recorded on this
+      // tile (desktopStore's bindDesktopPtyDaemon) so a reload can verify it.
+      correlationId,
+      // Only when this call chose the key. A caller-supplied session manager's key is unknown
+      // here, and restore asking the wrong session for the PTY would read it as exited.
+      ...(sessionKey ? { sessionKey } : {}),
+      // The host, so restore reconnects the session on the same one (as for PowerShell tabs).
+      ...(isRemoteSessionManager(sessionManagerId) && sm?.connectionUri
+        ? { source: { kind: sm.connectionKind, uri: sm.connectionUri } }
+        : {})
     };
 
     ctx.addProcess(desktopId, process);

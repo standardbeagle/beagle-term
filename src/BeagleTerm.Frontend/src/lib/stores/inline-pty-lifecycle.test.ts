@@ -252,7 +252,9 @@ describe('one-shot restore subscriptions', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(sent('sm:list-processes').map((p) => p.sessionManagerId)).toEqual(['sm-1']);
-    expect(sent('sm:get-history')).toEqual([{ sessionManagerId: 'sm-1' }]);
+    // Correlated now (rpc.ts mints the id), so match the routing field rather than the whole body.
+    expect(sent('sm:get-history')).toEqual([expect.objectContaining({ sessionManagerId: 'sm-1' })]);
+    expect(typeof sent('sm:get-history')[0].correlationId).toBe('string');
     expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
 
     emit('sm:processes', { sessionManagerId: 'sm-1', processes: [{ id: 'process:old', kind: 'pty', state: 'running', name: 'htop' }] });

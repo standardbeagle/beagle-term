@@ -22,7 +22,8 @@
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
-  import { daemonInstanceIdFor, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { recordAgentAttachment } from '$lib/stores/agent-attachment';
 
   interface Props {
     session: AiChatSession;
@@ -363,16 +364,7 @@
       // verifies it against the session manager's process list.
       // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
-        send('desktop:recordAttachment', {
-          desktopId,
-          id: pid,
-          kind: 'claude',
-          command: 'claude',
-          ownerProcessId: undefined,
-          sourceKind: undefined,
-          sourceUri: undefined,
-          daemonInstanceId: daemonInstanceIdFor(sessionManagerId)
-        });
+        recordAgentAttachment(desktopId, pid, 'claude', 'claude', sessionManagerId);
       }
 
       unsubProcessOutput = processStore.onOutput(pid, (data) => {
@@ -498,7 +490,9 @@
         });
         return;
       }
-      send('desktop:forgetAttachment', { id: attachProcessId });
+      // Only a daemon that answered "not found" proves the process is gone. A busy daemon or a
+      // transient bridge fault is "could not verify", and a failed reattach never deletes state.
+      if (payload.code === 'not-found') send('desktop:forgetAttachment', { id: attachProcessId });
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;

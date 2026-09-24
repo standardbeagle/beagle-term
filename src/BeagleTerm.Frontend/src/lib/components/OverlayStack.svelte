@@ -9,23 +9,15 @@
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
   import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
-  import { untrack, tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { onMount } from 'svelte';
-
-  /**
-   * Restarts a chat: close the recovered one (its teardown forgets the transcript and the
-   * record), let the component unmount, then open a fresh one carrying the restart's init. The
-   * tick between is load-bearing — close and open in one turn would leave the same component
-   * mounted with a session it never set up.
-   */
-  async function restartChat(
-    chat: { close: () => void; open: (init: Record<string, unknown>) => void },
-    init: Record<string, unknown>
-  ) {
-    chat.close();
-    await tick();
-    chat.open(init);
-  }
+  import StateRing from '$lib/components/StateRing.svelte';
+  import { chatActivityState, chatNeedsClock } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import {
+    AGENT_CHAT_KINDS, AGENT_CHAT_KIND_NAME, agentChatLabel,
+    type AgentChatKind, type AgentChatSlot
+  } from '$lib/stores/desktop-overlay.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -64,7 +56,8 @@
     desktopId?: string;
     onSelectConnection: (connection: ConnectionSelection) => void;
     onRunCommand: (command: string) => void;
-    onCopilotInsertCommand: (command: string) => void;
+    /** Put a command from a chat into the terminal input; the chat itself steps aside. */
+    onInsertCommand: (command: string) => void;
   }
 
   let {
@@ -74,13 +67,15 @@
     desktopId,
     onSelectConnection,
     onRunCommand,
-    onCopilotInsertCommand
+    onInsertCommand
   }: Props = $props();
 
   const overlayManager = getOverlayManager();
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
+  const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
+    ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
 
   // Doctor results by connectionKey — populated by workspace:doctor-result events
@@ -138,9 +133,7 @@
   const hasOverlay = $derived(
     overlay.editingFilePath != null ||
     overlay.viewerFilePath != null ||
-    overlay.claude.isForeground ||
-    overlay.copilot.isForeground ||
-    overlay.acp.isForeground ||
+    overlay.anyChatShown ||
     overlay.iframeState != null
   );
 
@@ -167,7 +160,71 @@
     uploadPercent(activeConnectionState?.stage, activeStageMessage)
   );
   const isUploadStage = $derived(uploadPct !== null);
+
+  // --- Agent chat switcher -----------------------------------------------------------------
+  // A desktop can hold several chats of one kind; each is a slot in the overlay store with its
+  // own session. The overlay shows the active one, and a switcher (only when there is more than
+  // one) picks between them. Everything it reads is store state — no DOM state.
+
+  const CHAT_KIND_NAME = AGENT_CHAT_KIND_NAME;
+  const chatLabel = agentChatLabel;
+
+  // Tab rings read the same clock and the same state function as the chat's own ring (AiChat),
+  // so a tab turns stalled on the same tick the chat does. The clock is held only while some
+  // switcher tab could move with time — a switcher exists (>1 chat of a kind) and one of its
+  // chats is mid-turn and not waiting on the user.
+  $effect(() => {
+    const ticking = AGENT_CHAT_KINDS.some((kind) => {
+      const chats = overlay.chatsOf(kind);
+      return chats.length > 1 && chats.some((slot) => chatNeedsClock(slot.session));
+    });
+    if (!ticking) return;
+    return activityClock.acquire();
+  });
+
+  function chatState(slot: AgentChatSlot) {
+    return chatActivityState(slot.session, activityClock.now);
+  }
+
+  function backgroundChat(slot: AgentChatSlot) {
+    slot.session.background(() => overlay.terminalRef?.focusInput());
+  }
+
+  /**
+   * "Insert" from a chat: the command goes to the terminal input and THIS chat steps aside so
+   * the user can see and edit it. Per slot � the handler used to background whichever Copilot
+   * chat was active, whatever chat the command came from.
+   */
+  function insertCommand(slot: AgentChatSlot, command: string) {
+    onInsertCommand(command);
+    if (!slot.session.backgrounded) backgroundChat(slot);
+    else void tick().then(() => overlay.terminalRef?.focusInput());
+  }
 </script>
+
+{#snippet chatSwitcher(kind: AgentChatKind)}
+  {@const chats = overlay.chatsOf(kind)}
+  {#if chats.length > 1}
+    <div class="chat-switcher" role="tablist" aria-label="{CHAT_KIND_NAME[kind]} chats">
+      {#each chats as slot, i (slot.id)}
+        {@const selected = slot.id === overlay.activeChatId(kind)}
+        <button
+          type="button"
+          role="tab"
+          class="chat-tab"
+          class:selected
+          aria-selected={selected}
+          title={typeof slot.session.init?.initialPrompt === 'string' ? slot.session.init.initialPrompt : chatLabel(slot, i)}
+          onclick={() => overlay.selectChat(kind, slot.id)}
+        >
+          <StateRing state={chatState(slot)} announce={false} />
+          <span class="chat-tab-label">{chatLabel(slot, i)}</span>
+          {#if slot.session.init?.recovered}<span class="chat-tab-note">recovered</span>{/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+{/snippet}
 
 <!-- View switching: CSS-based hiding preserves state and avoids jarring transitions -->
 {#if isEmptyDesktop && !hasOverlay}
@@ -306,14 +363,16 @@
 <!-- File Editor overlay (for /edit command) -->
 {#if overlay.editingFilePath}
   <div class="overlay-layer editor-layer">
+    {#key `${overlay.editorOwnerProcessId}:${overlay.editingFilePath}`}
     <FileEditor
       filePath={overlay.editingFilePath}
-      sessionId={desktopStore.activeSessionId}
+      sessionId={editorSessionId}
       savedContent={overlay.editorContent}
       savedDirty={overlay.editorDirty}
       onClose={() => overlayManager.closeEditor(overlay)}
       onBufferChange={(content, dirty) => overlayManager.updateEditorBuffer(overlay, content, dirty)}
     />
+    {/key}
   </div>
 {/if}
 
@@ -329,75 +388,101 @@
   </div>
 {/if}
 
-<!-- Claude Chat overlay (for /claude command) - kept alive when backgrounded -->
-{#if overlay.claude.active}
-  <div class="overlay-layer claude-layer" class:hidden={overlay.claude.backgrounded}>
-    <ClaudeChat
-      session={overlay.claude}
-      args={overlay.claude.init?.args as string[] ?? []}
-      initialPrompt={overlay.claude.init?.initialPrompt}
-      cwd={activeCwd}
-      terminalSessionId={desktopStore.activeSessionId}
-      sessionManagerId={overlay.claude.init?.sessionManagerId as string | undefined}
-      {desktopId}
-      attachProcessId={overlay.claude.init?.attachProcessId as string | undefined}
-      recovered={overlay.claude.init?.recovered as boolean | undefined}
-      resumeSessionId={overlay.claude.init?.resumeSessionId as string | undefined}
-      onRestart={(init) => void restartChat(overlay.claude, {
-        args: init.args,
-        resumeSessionId: init.resumeSessionId,
-        sessionManagerId: overlay.claude.init?.sessionManagerId
-      })}
-      onClose={() => overlay.claude.close()}
-      onBackground={() => overlay.claude.background(() => overlay.terminalRef?.focusInput())}
-    />
+<!--
+  Agent chat overlays (/claude, /pilot, /acp). One layer per kind, holding every open chat of
+  that kind; only the active one is visible, the rest stay mounted (hidden) so their streams keep
+  flowing, exactly as a backgrounded chat does. Keyed by the slot id, which never changes, so a
+  chat binding its session does not remount it. Each chat mounts only while its session is
+  active: a restart closes, ticks, and reopens, and the unmount between is what re-runs setup.
+-->
+{#if overlay.chatsOf('claude').length > 0}
+  <div class="overlay-layer claude-layer" class:hidden={!overlay.claude.isForeground}>
+    {@render chatSwitcher('claude')}
+    {#each overlay.chatsOf('claude') as slot (slot.id)}
+      <div class="chat-slot" class:inactive={slot.id !== overlay.activeChatId('claude')}>
+        {#if slot.session.active}
+          <ClaudeChat
+            session={slot.session}
+            args={slot.session.init?.args as string[] ?? []}
+            initialPrompt={slot.session.init?.initialPrompt}
+            cwd={activeCwd}
+            terminalSessionId={desktopStore.activeSessionId}
+            sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
+            {desktopId}
+            attachProcessId={slot.session.init?.attachProcessId as string | undefined}
+            recovered={slot.session.init?.recovered as boolean | undefined}
+            resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
+            onRestart={(init) => void overlay.restartChat('claude', slot.id, {
+              args: init.args,
+              resumeSessionId: init.resumeSessionId,
+              sessionManagerId: slot.session.init?.sessionManagerId
+            })}
+            onClose={() => overlay.closeChat('claude', slot.id)}
+            onBackground={() => backgroundChat(slot)}
+            onInsertCommand={(command) => insertCommand(slot, command)}
+          />
+        {/if}
+      </div>
+    {/each}
   </div>
 {/if}
 
-<!-- Copilot Chat overlay (for /pilot command) - kept alive when backgrounded -->
-{#if overlay.copilot.active}
-  <div class="overlay-layer copilot-layer" class:hidden={overlay.copilot.backgrounded}>
-    <CopilotChat
-      session={overlay.copilot}
-      initialPrompt={overlay.copilot.init?.initialPrompt}
-      model={overlay.copilot.init?.model as string | undefined}
-      sessionManagerId={overlay.copilot.init?.sessionManagerId as string | undefined}
-      {desktopId}
-      attachSessionId={overlay.copilot.init?.attachSessionId as string | undefined}
-      resumeSessionId={overlay.copilot.init?.resumeSessionId as string | undefined}
-      onRestart={(init) => void restartChat(overlay.copilot, {
-        model: init.model,
-        resumeSessionId: init.resumeSessionId,
-        sessionManagerId: overlay.copilot.init?.sessionManagerId
-      })}
-      onClose={() => overlay.copilot.close()}
-      onBackground={() => overlay.copilot.background(() => overlay.terminalRef?.focusInput())}
-      onInsertCommand={onCopilotInsertCommand}
-    />
+{#if overlay.chatsOf('copilot').length > 0}
+  <div class="overlay-layer copilot-layer" class:hidden={!overlay.copilot.isForeground}>
+    {@render chatSwitcher('copilot')}
+    {#each overlay.chatsOf('copilot') as slot (slot.id)}
+      <div class="chat-slot" class:inactive={slot.id !== overlay.activeChatId('copilot')}>
+        {#if slot.session.active}
+          <CopilotChat
+            session={slot.session}
+            initialPrompt={slot.session.init?.initialPrompt}
+            model={slot.session.init?.model as string | undefined}
+            sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
+            {desktopId}
+            attachSessionId={slot.session.init?.attachSessionId as string | undefined}
+            resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
+            onRestart={(init) => void overlay.restartChat('copilot', slot.id, {
+              model: init.model,
+              resumeSessionId: init.resumeSessionId,
+              sessionManagerId: slot.session.init?.sessionManagerId
+            })}
+            onClose={() => overlay.closeChat('copilot', slot.id)}
+            onBackground={() => backgroundChat(slot)}
+            onInsertCommand={(command) => insertCommand(slot, command)}
+          />
+        {/if}
+      </div>
+    {/each}
   </div>
 {/if}
 
-<!-- ACP Chat overlay (for /acp command) - kept alive when backgrounded -->
-{#if overlay.acp.active}
-  <div class="overlay-layer acp-layer" class:hidden={overlay.acp.backgrounded}>
-    <AcpChat
-      session={overlay.acp}
-      command={overlay.acp.init?.command as string | undefined}
-      initialPrompt={overlay.acp.init?.initialPrompt}
-      sessionManagerId={overlay.acp.init?.sessionManagerId as string | undefined}
-      {desktopId}
-      attachSessionId={overlay.acp.init?.attachSessionId as string | undefined}
-      resumeAgentSessionId={overlay.acp.init?.resumeAgentSessionId as string | undefined}
-      onRestart={(init) => void restartChat(overlay.acp, {
-        command: init.command,
-        cwd: init.cwd,
-        resumeAgentSessionId: init.resumeAgentSessionId,
-        sessionManagerId: overlay.acp.init?.sessionManagerId
-      })}
-      onClose={() => overlay.acp.close()}
-      onBackground={() => overlay.acp.background(() => overlay.terminalRef?.focusInput())}
-      onInsertCommand={onCopilotInsertCommand}
-    />
+{#if overlay.chatsOf('acp').length > 0}
+  <div class="overlay-layer acp-layer" class:hidden={!overlay.acp.isForeground}>
+    {@render chatSwitcher('acp')}
+    {#each overlay.chatsOf('acp') as slot (slot.id)}
+      <div class="chat-slot" class:inactive={slot.id !== overlay.activeChatId('acp')}>
+        {#if slot.session.active}
+          <AcpChat
+            session={slot.session}
+            command={slot.session.init?.command as string | undefined}
+            initialPrompt={slot.session.init?.initialPrompt}
+            sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
+            {desktopId}
+            attachSessionId={slot.session.init?.attachSessionId as string | undefined}
+            resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
+            onRestart={(init) => void overlay.restartChat('acp', slot.id, {
+              command: init.command,
+              cwd: init.cwd,
+              resumeAgentSessionId: init.resumeAgentSessionId,
+              sessionManagerId: slot.session.init?.sessionManagerId
+            })}
+            onClose={() => overlay.closeChat('acp', slot.id)}
+            onBackground={() => backgroundChat(slot)}
+            onInsertCommand={(command) => insertCommand(slot, command)}
+          />
+        {/if}
+      </div>
+    {/each}
   </div>
 {/if}
 
@@ -453,6 +538,63 @@
     flex-direction: column;
     transition: none;
     opacity: 1;
+  }
+
+  /* One chat of a kind: fills the layer below the switcher. Inactive siblings stay mounted but
+     out of sight and out of the hit-test, the same way a backgrounded chat is kept alive. */
+  .chat-slot {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .chat-slot.inactive {
+    position: absolute;
+    inset: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .chat-switcher {
+    display: flex;
+    gap: 4px;
+    padding: 4px 8px;
+    flex-shrink: 0;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--border-color);
+    background-color: var(--bg-secondary);
+  }
+
+  .chat-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border: none;
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+    color: var(--fg-secondary);
+    font-size: 0.8em;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .chat-tab:hover {
+    color: var(--fg-primary);
+  }
+
+  .chat-tab.selected {
+    background: var(--bg-primary);
+    color: var(--fg-primary);
+    font-weight: 600;
+  }
+
+  .chat-tab-note {
+    font-style: italic;
+    opacity: 0.7;
   }
 
   .iframe-layer {

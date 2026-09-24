@@ -1,177 +1,137 @@
 <script lang="ts">
+  /**
+   * One card per agent chat the overlay cannot currently reach, of every kind.
+   *
+   * This used to read `overlay.claude` and `overlay.copilot` — the ACTIVE chat of two kinds — so
+   * a desktop's second chat of a kind had no card, /acp had none at all, and when the active
+   * chat was backgrounded its siblings vanished with the layer (the switcher lives inside it).
+   * The list now comes from the store (`hiddenChats`), and every kind renders through the one
+   * card below; a kind differs only by its name and accent.
+   */
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import StateRing from '$lib/components/StateRing.svelte';
+  import { chatActivityState, chatNeedsClock } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import {
+    AGENT_CHAT_KINDS, AGENT_CHAT_KIND_NAME, agentChatLabel,
+    type AgentChatKind, type AgentChatSlot
+  } from '$lib/stores/desktop-overlay.svelte';
 
   interface Props {
-    onCountChange: (claude: number, copilot: number) => void;
+    onCountChange: (count: number) => void;
   }
 
   let { onCountChange }: Props = $props();
 
   const overlayManager = getOverlayManager();
 
-  let claudeBackgrounded = $derived(
-    !!(overlayManager.activeOverlay?.claude.active && overlayManager.activeOverlay.claude.backgrounded)
-  );
-  let claudeLabel = $derived(
-    (overlayManager.activeOverlay?.claude.init?.initialPrompt as string) || 'Claude Chat'
-  );
-  let claudeStatusText = $derived(overlayManager.activeOverlay?.claude.status ?? '');
-  let claudeLastResponseText = $derived(overlayManager.activeOverlay?.claude.lastResponse ?? '');
+  const KIND_ACCENT: Record<AgentChatKind, string> = {
+    claude: 'var(--accent-purple)',
+    copilot: 'var(--accent-cyan)',
+    acp: 'var(--accent-green)'
+  };
 
-  let copilotBackgrounded = $derived(
-    !!(overlayManager.activeOverlay?.copilot.active && overlayManager.activeOverlay.copilot.backgrounded)
+  const hidden = $derived(overlayManager.activeOverlay?.hiddenChats() ?? []);
+  const groups = $derived(
+    AGENT_CHAT_KINDS
+      .map((kind) => ({ kind, chats: hidden.filter((s) => s.kind === kind) }))
+      .filter((g) => g.chats.length > 0)
   );
-  let copilotLabel = $derived(
-    (overlayManager.activeOverlay?.copilot.init?.initialPrompt as string) || 'Copilot'
-  );
-  let copilotStatusText = $derived(overlayManager.activeOverlay?.copilot.status ?? '');
-  let copilotLastResponseText = $derived(overlayManager.activeOverlay?.copilot.lastResponse ?? '');
 
   $effect(() => {
-    onCountChange(claudeBackgrounded ? 1 : 0, copilotBackgrounded ? 1 : 0);
+    onCountChange(hidden.length);
   });
 
+  // Same clock and state function as the chat's own ring and the switcher tabs.
+  $effect(() => {
+    if (!hidden.some((s) => chatNeedsClock(s.session))) return;
+    return activityClock.acquire();
+  });
+
+  function label(slot: AgentChatSlot): string {
+    const overlay = overlayManager.activeOverlay;
+    const index = overlay ? overlay.chatsOf(slot.kind).findIndex((s) => s.id === slot.id) : 0;
+    return agentChatLabel(slot, Math.max(index, 0));
+  }
+
+  function restore(slot: AgentChatSlot) {
+    overlayManager.activeOverlay?.selectChat(slot.kind, slot.id);
+  }
+
+  function close(slot: AgentChatSlot) {
+    overlayManager.activeOverlay?.closeChat(slot.kind, slot.id);
+  }
+
   export function closeAll(): void {
-    if (claudeBackgrounded) {
-      overlayManager.activeOverlay?.claude.close();
-    }
-    if (copilotBackgrounded) {
-      overlayManager.activeOverlay?.copilot.close();
-    }
+    for (const slot of hidden) close(slot);
   }
 </script>
 
-{#if claudeBackgrounded}
+{#each groups as group (group.kind)}
   <div class="section-header">
-    <span class="section-title">Claude Sessions</span>
-    <span class="section-count">1</span>
+    <span class="section-title">{AGENT_CHAT_KIND_NAME[group.kind]} Sessions</span>
+    <span class="section-count">{group.chats.length}</span>
   </div>
 
-  {@const isActive = claudeStatusText === 'Thinking...' || claudeStatusText.startsWith('Using ') || claudeStatusText === 'Responding...'}
+  {#each group.chats as slot (slot.id)}
+    {@const state = chatActivityState(slot.session, activityClock.now)}
+    {@const text = label(slot)}
+    {@const preview = slot.session.lastResponse}
+    <article
+      class="process-card chat-card {group.kind}-card"
+      class:running={state === 'working' || state === 'stalled'}
+      data-chat-slot={slot.id}
+      style="--chat-accent: {KIND_ACCENT[group.kind]}"
+    >
+      <StateRing {state} announce={false} />
+      <div class="card-header">
+        <div class="card-info">
+          <code class="command">{text}</code>
+          <div class="meta">
+            <span class="chat-badge">{AGENT_CHAT_KIND_NAME[group.kind]}</span>
+            <span class="chat-status-text">{slot.session.status}</span>
+          </div>
+        </div>
 
-  <article class="process-card claude-card" class:running={isActive} class:backgrounded={!isActive}>
-    <div class="card-header">
-      <div class="status-indicator">
-        {#if isActive}
-          <span class="spinner claude-spinner"></span>
-        {:else}
-          <span class="icon backgrounded-icon">&#x23F8;</span>
+        <button
+          type="button"
+          class="close-btn"
+          onclick={() => close(slot)}
+          title="Close {AGENT_CHAT_KIND_NAME[group.kind]} session"
+        >
+          &times;
+        </button>
+      </div>
+
+      <div class="card-body">
+        <div class="output-toolbar">
+          <button
+            type="button"
+            class="toolbar-btn foreground-btn"
+            onclick={() => restore(slot)}
+            title="Bring to foreground"
+          >
+            &#x25B6; Foreground
+          </button>
+          <button
+            type="button"
+            class="toolbar-btn danger"
+            onclick={() => close(slot)}
+            title="Close {AGENT_CHAT_KIND_NAME[group.kind]} session"
+          >
+            &times; Close
+          </button>
+        </div>
+
+        {#if preview}
+          <div class="output-content chat-preview">
+            <div class="chat-last-response">{preview.length > 200 ? preview.slice(0, 200) + '...' : preview}</div>
+          </div>
         {/if}
       </div>
-
-      <div class="card-info">
-        <code class="command">{claudeLabel.length > 40 ? claudeLabel.slice(0, 40) + '...' : claudeLabel}</code>
-        <div class="meta">
-          <span class="claude-badge">Claude</span>
-          <span class="claude-status-text" class:active={isActive}>{claudeStatusText}</span>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        class="close-btn"
-        style="opacity: 1;"
-        onclick={() => overlayManager.activeOverlay?.claude.close()}
-        title="Close Claude session"
-      >
-        &times;
-      </button>
-    </div>
-
-    <div class="card-body">
-      <div class="output-toolbar">
-        <button
-          type="button"
-          class="toolbar-btn foreground-btn claude-foreground-btn"
-          onclick={() => overlayManager.activeOverlay?.claude.foreground()}
-          title="Bring to foreground"
-        >
-          &#x25B6; Foreground
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn danger"
-          onclick={() => overlayManager.activeOverlay?.claude.close()}
-          title="Close Claude session"
-        >
-          &times; Close
-        </button>
-      </div>
-
-      {#if claudeLastResponseText}
-        <div class="output-content claude-preview">
-          <div class="claude-last-response">{claudeLastResponseText.length > 200 ? claudeLastResponseText.slice(0, 200) + '...' : claudeLastResponseText}</div>
-        </div>
-      {/if}
-    </div>
-  </article>
-{/if}
-
-{#if copilotBackgrounded}
-  <div class="section-header">
-    <span class="section-title">Copilot Sessions</span>
-    <span class="section-count">1</span>
-  </div>
-
-  {@const isCopilotActive = copilotStatusText === 'Thinking...' || copilotStatusText === 'Responding...' || copilotStatusText.startsWith('Running ')}
-
-  <article class="process-card copilot-card" class:running={isCopilotActive} class:backgrounded={!isCopilotActive}>
-    <div class="card-header">
-      <div class="status-indicator">
-        {#if isCopilotActive}
-          <span class="spinner copilot-spinner"></span>
-        {:else}
-          <span class="icon backgrounded-icon">&#x23F8;</span>
-        {/if}
-      </div>
-
-      <div class="card-info">
-        <code class="command">{copilotLabel.length > 40 ? copilotLabel.slice(0, 40) + '...' : copilotLabel}</code>
-        <div class="meta">
-          <span class="copilot-badge">Copilot</span>
-          <span class="copilot-status-text" class:active={isCopilotActive}>{copilotStatusText}</span>
-        </div>
-      </div>
-
-      <button
-        type="button"
-        class="close-btn"
-        style="opacity: 1;"
-        onclick={() => overlayManager.activeOverlay?.copilot.close()}
-        title="Close Copilot session"
-      >
-        &times;
-      </button>
-    </div>
-
-    <div class="card-body">
-      <div class="output-toolbar">
-        <button
-          type="button"
-          class="toolbar-btn foreground-btn copilot-foreground-btn"
-          onclick={() => overlayManager.activeOverlay?.copilot.foreground()}
-          title="Bring to foreground"
-        >
-          &#x25B6; Foreground
-        </button>
-        <button
-          type="button"
-          class="toolbar-btn danger"
-          onclick={() => overlayManager.activeOverlay?.copilot.close()}
-          title="Close Copilot session"
-        >
-          &times; Close
-        </button>
-      </div>
-
-      {#if copilotLastResponseText}
-        <div class="output-content copilot-preview">
-          <div class="copilot-last-response">{copilotLastResponseText.length > 200 ? copilotLastResponseText.slice(0, 200) + '...' : copilotLastResponseText}</div>
-        </div>
-      {/if}
-    </div>
-  </article>
-{/if}
+    </article>
+  {/each}
+{/each}
 
 <style>
   .section-header {
@@ -201,8 +161,11 @@
   }
 
   .process-card {
+    /* StateRing is absolutely positioned over its host. */
+    position: relative;
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
+    border-left: 3px solid var(--chat-accent);
     border-radius: 6px;
     overflow: hidden;
     transition: border-color 0.15s;
@@ -210,110 +173,32 @@
 
   .process-card:hover {
     border-color: var(--fg-muted);
+    border-left-color: var(--chat-accent);
   }
 
-  .process-card.running {
-    border-left: 3px solid var(--accent-blue);
-  }
-
-  .claude-card {
-    border-left-color: var(--category-accent);
-  }
-
-  .claude-card.backgrounded {
-    border-left-color: var(--intent-warning);
-  }
-
-  .claude-badge {
-    background-color: var(--category-accent);
+  .chat-badge {
+    background-color: var(--chat-accent);
     color: white;
     padding: 0 4px;
     border-radius: 3px;
     font-size: 0.85em;
   }
 
-  .claude-foreground-btn {
-    background-color: var(--category-accent);
-    border-color: var(--category-accent);
-  }
-
-  .claude-foreground-btn:hover {
-    background-color: color-mix(in srgb, var(--category-accent) 85%, white);
-    border-color: color-mix(in srgb, var(--category-accent) 85%, white);
-    color: white;
-  }
-
-  .claude-spinner {
-    border-top-color: var(--category-accent);
-  }
-
-  .claude-status-text {
+  .chat-status-text {
     color: var(--fg-muted);
     font-size: 0.9em;
   }
 
-  .claude-status-text.active {
-    color: var(--category-accent);
+  .process-card.running .chat-status-text {
+    color: var(--chat-accent);
   }
 
-  .claude-preview {
+  .chat-preview {
     font-size: 0.85em;
     max-height: 120px;
   }
 
-  .claude-last-response {
-    color: var(--fg-secondary);
-    white-space: pre-wrap;
-    word-break: break-word;
-    line-height: 1.4;
-  }
-
-  .copilot-card {
-    border-left-color: var(--accent-cyan);
-  }
-
-  .copilot-card.backgrounded {
-    border-left-color: var(--intent-warning);
-  }
-
-  .copilot-badge {
-    background-color: var(--accent-cyan);
-    color: white;
-    padding: 0 4px;
-    border-radius: 3px;
-    font-size: 0.85em;
-  }
-
-  .copilot-foreground-btn {
-    background-color: var(--accent-cyan);
-    border-color: var(--accent-cyan);
-  }
-
-  .copilot-foreground-btn:hover {
-    background-color: color-mix(in srgb, var(--accent-cyan) 85%, white);
-    border-color: color-mix(in srgb, var(--accent-cyan) 85%, white);
-    color: white;
-  }
-
-  .copilot-spinner {
-    border-top-color: var(--accent-cyan);
-  }
-
-  .copilot-status-text {
-    color: var(--fg-muted);
-    font-size: 0.9em;
-  }
-
-  .copilot-status-text.active {
-    color: var(--accent-cyan);
-  }
-
-  .copilot-preview {
-    font-size: 0.85em;
-    max-height: 120px;
-  }
-
-  .copilot-last-response {
+  .chat-last-response {
     color: var(--fg-secondary);
     white-space: pre-wrap;
     word-break: break-word;
@@ -329,43 +214,12 @@
     background: transparent;
     border: none;
     text-align: left;
-    cursor: pointer;
     color: var(--fg-primary);
     transition: background-color 0.1s;
   }
 
   .card-header:hover {
     background-color: var(--bg-hover);
-  }
-
-  .status-indicator {
-    width: 20px;
-    display: flex;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .spinner {
-    width: 14px;
-    height: 14px;
-    border: 2px solid var(--fg-muted);
-    border-top-color: var(--accent-blue);
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  .icon {
-    font-size: 0.95em;
-  }
-
-  .backgrounded-icon {
-    color: var(--intent-warning);
   }
 
   .card-info {
@@ -398,13 +252,8 @@
     color: var(--fg-muted);
     font-size: 1.1em;
     cursor: pointer;
-    opacity: 0;
     transition: all 0.1s;
     line-height: 1;
-  }
-
-  .card-header:hover .close-btn {
-    opacity: 1;
   }
 
   .close-btn:hover {
@@ -447,10 +296,14 @@
 
   .foreground-btn {
     color: white;
+    background-color: var(--chat-accent);
+    border-color: var(--chat-accent);
   }
 
   .foreground-btn:hover {
     color: white;
+    background-color: color-mix(in srgb, var(--chat-accent) 85%, white);
+    border-color: color-mix(in srgb, var(--chat-accent) 85%, white);
   }
 
   .output-content {

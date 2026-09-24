@@ -1,6 +1,14 @@
 import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
+// Pinned to 3.4.7 (see package.json) — DOMPurify >=3.4.8 changed its detached-node handling in
+// a way that happy-dom (this repo's `@vitest-environment` for DOM tests) does not implement
+// correctly: sanitizing any HTML with a nested element (e.g. marked's own `<p><a href="...">`)
+// silently stops mid-walk and leaves everything after the nesting point, attributes included,
+// completely unsanitized in tests — while behaving correctly in a real browser. Bumping this
+// past 3.4.7 will not break production, but will make `markdown.test.ts`'s XSS assertions pass
+// spuriously against unsanitized output. Re-verify against happy-dom before upgrading.
+import DOMPurify from 'dompurify';
 
 // --- KaTeX extensions for marked ---
 
@@ -72,7 +80,7 @@ const marked = new Marked(
     renderer: {
       code({ text, lang }) {
         const encoded = btoa(unescape(encodeURIComponent(text)));
-        const langLabel = lang ? `<span class="code-lang">${lang}</span>` : '';
+        const langLabel = lang ? `<span class="code-lang">${escapeHtml(lang)}</span>` : '';
         return `<div class="code-block">
           <div class="code-toolbar">
             ${langLabel}
@@ -96,9 +104,31 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-/** Render markdown to HTML with KaTeX math and task lists. */
+/**
+ * Sanitizes rendered markdown HTML before it reaches `{@html}`.
+ *
+ * `marked` does not sanitize its output, and the raw HTML is untrusted: it can carry an
+ * assistant's own text back through `{@html}` verbatim (`AiChat.svelte`), including anything
+ * a prompt injection or a pasted-in document convinces the model to emit. DOMPurify strips
+ * `<script>`, inline event handlers, and `javascript:`/`data:` URLs by default.
+ *
+ * The KaTeX and MathML profiles must be enabled explicitly — DOMPurify's default profile is
+ * HTML only, so without them every `<math>`/`<semantics>`/`<annotation>` element KaTeX emits
+ * (`mathDisplayExtension`/`mathInlineExtension` above) would be stripped as unknown, silently
+ * breaking every rendered equation. `data-*` attributes (the code-block toolbar's
+ * `data-action`/`data-code`) and `class`/`style` (KaTeX's inline positioning) are part of
+ * DOMPurify's default HTML profile already, so they need no extra allowlisting.
+ */
+function sanitizeHtml(html: string): string {
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true, mathMl: true, svg: true, svgFilters: true },
+  });
+}
+
+/** Render markdown to HTML with KaTeX math and task lists, sanitized for `{@html}`. */
 export function renderMarkdown(content: string): string {
-  return marked.parse(content, { async: false }) as string;
+  const html = marked.parse(content, { async: false }) as string;
+  return sanitizeHtml(html);
 }
 
 /** Decode base64-encoded code from a data attribute. */

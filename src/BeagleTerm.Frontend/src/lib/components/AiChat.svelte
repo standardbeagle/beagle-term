@@ -3,10 +3,9 @@
   import { renderMarkdown, handleMarkdownClick } from '$lib/utils/markdown';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
-  import {
-    resolveActivityState, demandsAttention, ACTIVITY_STATE_LABEL
-  } from '$lib/utils/activity-state';
-  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { demandsAttention, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
   import type { Snippet } from 'svelte';
 
   /** Provider display configuration. */
@@ -44,12 +43,6 @@
      * is a desktop, so a chat that does not know its desktop cannot ask for attention.
      */
     desktopId?: string;
-    /**
-     * Provider-specific "blocked on the user" state that the shared session cannot express:
-     * an ACP permission prompt. Copilot's input requests are read from
-     * `session.pendingInputRequest` directly, so Copilot does not pass this.
-     */
-    needsInput?: boolean;
     /**
      * Renders a run of tool calls inline in the transcript, for messages with role `tools`.
      * Providers that do not report tool calls simply never create such messages.
@@ -105,7 +98,7 @@
   let {
     session, provider, onSetup, onSendMessage, onAbortRequest,
     inputEnabledDuringProcessing = false, processingPlaceholder,
-    desktopId, needsInput = false,
+    desktopId,
     onClose, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, overlays, toolBatch,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
@@ -154,26 +147,26 @@
    * Lives HERE rather than in each provider because /acp, /claude and /copilot are three
    * protocols behind one shell and one set of user-visible states. The shared session already
    * carries what the states are made of — connectedness, whether a turn is in flight, the
-   * activity clock, and Copilot's outstanding input request — so a provider only declares the
-   * one thing the session cannot express: its own blocking prompt.
+   * activity clock, and every provider's pending prompt (`session.blockedOnUser` — ACP sets
+   * `providerNeedsInput` for its permission prompt). The overlay's switcher tabs compute the same
+   * state from the same session through the same function, so the two rings cannot disagree.
    */
-  const blockedOnUser = $derived(needsInput || session.pendingInputRequest != null);
 
-  // Ticks only while a turn is in flight and producing, so an idle or blocked chat costs nothing.
-  let now = $state(Date.now());
+  // The shared clock, held only while a turn is in flight and producing, so an idle or blocked
+  // chat costs nothing. The switcher tabs read the same clock.
   $effect(() => {
-    if (!session.isProcessing || blockedOnUser) return;
-    const id = setInterval(() => (now = Date.now()), 1000);
-    return () => clearInterval(id);
+    if (!chatNeedsClock(session)) return;
+    return activityClock.acquire();
   });
 
-  const panelState = $derived(resolveActivityState({
-    connected: session.isConnected,
-    busy: session.isProcessing,
-    blockedOnUser,
-    lastActivityAt: session.lastActivityAt,
-    now
-  }));
+  const panelState = $derived(chatActivityState(session, activityClock.now));
+
+  // A tab switch (or a background card's Foreground) asks this chat to take the keyboard. The
+  // request lives on the session, so it also reaches a chat that is mounting right now.
+  $effect(() => {
+    if (session.focusRequest === 0) return;
+    tick().then(() => inputRef?.focus());
+  });
 
   /**
    * The user is demonstrably here: they focused the composer of this very chat. That is a
@@ -275,7 +268,11 @@
     if (event.key === 'Escape') {
       if (session.isProcessing && onAbortRequest) {
         onAbortRequest(session);
-      } else if (!session.isProcessing) {
+      } else {
+        // Either not processing, or processing with no way to abort (Claude has none — its
+        // turn rides a pipe with no interrupt RPC behind it). Falling through to the same
+        // close semantics as the × button beats doing nothing: Escape must always be able to
+        // get the user out of the panel.
         onClose?.();
       }
     }

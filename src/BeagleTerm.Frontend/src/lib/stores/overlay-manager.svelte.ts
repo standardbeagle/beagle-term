@@ -6,7 +6,11 @@
  */
 
 import { getContext, setContext, tick } from 'svelte';
-import { createDesktopOverlayState, type DesktopOverlayState } from './desktop-overlay.svelte';
+import {
+  AGENT_CHAT_KINDS, createDesktopOverlayState,
+  type AgentChatKind, type AgentChatSlot, type DesktopOverlayState
+} from './desktop-overlay.svelte';
+import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
 import type { AiChatSession } from './ai-chat.svelte';
@@ -44,6 +48,7 @@ const nullAiChatSession: AiChatSession = {
   isConnected: false, isProcessing: false, initialPromptSent: false,
   scrollTop: 0, totalCost: 0,
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
+  providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
   bridgeFailure: null,
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
   // Epoch 0, not "now": this stand-in exists only while no desktop is active, and dating it to
@@ -77,7 +82,7 @@ export interface OverlayManager {
   closeViewer(overlay: DesktopOverlayState): void;
 
   /** Open the file editor for a file path; a restored draft becomes the unsaved buffer. */
-  openEditor(overlay: DesktopOverlayState, filePath: string, opts?: { draft?: string }): void;
+  openEditor(overlay: DesktopOverlayState, filePath: string, opts?: { draft?: string; ownerProcessId?: string | null }): void;
 
   /** Open a viewer for a file path. */
   openViewer(overlay: DesktopOverlayState, filePath: string): void;
@@ -107,6 +112,63 @@ export function overlaysToClose(
   const gone: string[] = [];
   for (const id of overlayIds) if (!kept.has(id)) gone.push(id);
   return gone;
+}
+
+/**
+ * Reopen one surviving agent chat in its own slot. Returns the slot, or null when the restore
+ * was not applied.
+ *
+ * Restore publishes EVERY survivor of a kind, newest live first, and each gets a slot: a desktop
+ * holds as many chats of a kind as were running on it. The first one of a kind becomes the
+ * shown chat; the rest open behind it, reachable from the overlay's switcher. A chat the user
+ * opened while restore was still verifying stays the shown one — restore adds beside it and
+ * never calls `open()` on it (that reset the session, orphaning its in-flight create and leaving
+ * the agent running with nothing bound to it). A session already open in a slot (a reattach
+ * re-publishing it) is not opened twice.
+ *
+ * Opened in the FOREGROUND. Every chat the overlay does not show — any kind — now has a
+ * background card (BackgroundChatIndicators via `overlay.hiddenChats()`), so this is no longer
+ * the only way back to a restored chat; it stays because a restored chat on screen is what the
+ * user left.
+ */
+export function applyAgentRestore(
+  overlay: DesktopOverlayState, restore: PendingAgentRestore
+): AgentChatSlot | null {
+  const kind = restore.kind as AgentChatKind;
+  if (!AGENT_CHAT_KINDS.includes(kind)) return null;
+  if (overlay.findChat(kind, restore.sessionId)) return null;
+
+  const opts = {
+    ownerProcessId: restore.ownerProcessId ?? null,
+    activate: overlay.chatsOf(kind).length === 0
+  };
+  if (kind === 'acp') {
+    return overlay.openChat('acp', {
+      command: restore.command,
+      attachSessionId: restore.sessionId,
+      sessionManagerId: restore.sessionManagerId,
+      recovered: restore.recovered
+    }, opts);
+  }
+  if (kind === 'copilot') {
+    // `command` carries the model for a Copilot record — informational here, since a
+    // reattach resumes the session with whatever model it is already running.
+    return overlay.openChat('copilot', {
+      model: restore.command,
+      attachSessionId: restore.sessionId,
+      sessionManagerId: restore.sessionManagerId,
+      recovered: restore.recovered
+    }, opts);
+  }
+  // A /claude chat rides a pipes process, so the id is a process id and the daemon's ring
+  // replay — the JSONL stream itself — rebuilds the conversation. `recovered`: the process died
+  // with a previous daemon and only its persisted stream remains, so the chat reads it back via
+  // process:transcript instead of attaching.
+  return overlay.openChat('claude', {
+    attachProcessId: restore.sessionId,
+    sessionManagerId: restore.sessionManagerId,
+    recovered: restore.recovered
+  }, opts);
 }
 
 /**
@@ -160,7 +222,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       id: `${kind}:${desktopId}`,
       kind,
       command: null,
-      ownerProcessId: null,
+      ownerProcessId: kind === 'editor' ? overlayStates.get(desktopId)?.editorOwnerProcessId ?? null : null,
       sourceKind: null,
       sourceUri: null,
       payload: draft !== undefined ? { path, draft } : { path }
@@ -189,48 +251,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       // Reopen agent chats that outlived the GUI. The store publishes these during restore
       // (it cannot reach overlay state, which lives in this context) and `take` clears the
       // entries, so each chat is reopened once even though this effect reruns on every desktop
-      // change. One restore per kind at most — the overlay holds one chat of each kind.
-      //
-      // Opened in the FOREGROUND, deliberately. Backgrounding them would be the quieter choice,
-      // but nothing renders a backgrounded ACP or Copilot chat — BackgroundChatIndicators covers
-      // Claude only — so a backgrounded restore is a running agent with no way back to it.
-      // Visible and dismissible beats invisible.
+      // change. Every survivor gets its own slot — see applyAgentRestore.
       for (const restore of desktopStore.takePendingAgentRestores(desktop.id)) {
-        const overlay = overlayStates.get(desktop.id)!;
-        // A chat the user opened while restore was still verifying is not clobbered by it:
-        // `open()` resets the session, which orphaned the in-flight create (its created reply
-        // no longer matched) and left that agent running with nothing bound to it. The recorded
-        // session stays recorded and comes back on the next reload.
-        if (restore.kind === 'acp' && overlay.acp.active) continue;
-        if (restore.kind === 'copilot' && overlay.copilot.active) continue;
-        if (restore.kind === 'claude' && overlay.claude.active) continue;
-        if (restore.kind === 'acp') {
-          overlay.acp.open({
-            command: restore.command,
-            attachSessionId: restore.sessionId,
-            sessionManagerId: restore.sessionManagerId,
-            recovered: restore.recovered
-          });
-        } else if (restore.kind === 'copilot') {
-          // `command` carries the model for a Copilot record — informational here, since a
-          // reattach resumes the session with whatever model it is already running.
-          overlay.copilot.open({
-            model: restore.command,
-            attachSessionId: restore.sessionId,
-            sessionManagerId: restore.sessionManagerId,
-            recovered: restore.recovered
-          });
-        } else if (restore.kind === 'claude') {
-          // A /claude chat rides a pipes process, so the id is a process id and the daemon's
-          // ring replay — the JSONL stream itself — rebuilds the conversation.
-          // `recovered`: the process died with a previous daemon and only its persisted stream
-          // remains, so the chat reads it back via process:transcript instead of attaching.
-          overlay.claude.open({
-            attachProcessId: restore.sessionId,
-            sessionManagerId: restore.sessionManagerId,
-            recovered: restore.recovered
-          });
-        }
+        applyAgentRestore(overlayStates.get(desktop.id)!, restore);
       }
 
       // Reopen recorded editor/viewer overlays. Bindings, so there was nothing to verify —
@@ -238,7 +261,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       for (const restore of desktopStore.takePendingOverlayRestores(desktop.id)) {
         const overlay = overlayStates.get(desktop.id)!;
         if (restore.kind === 'editor') {
-          openEditor(overlay, restore.path, { draft: restore.draft });
+          openEditor(overlay, restore.path, { draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null });
         } else {
           openViewer(overlay, restore.path);
         }
@@ -260,35 +283,59 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       overlayStates.keys(), currentDesktops, desktopStore.detachedDesktops
     )) {
       const overlay = overlayStates.get(id)!;
-      overlay.claude.close();
-      overlay.copilot.close();
-      overlay.acp.close();
+      overlay.closeAllChats();
       overlayStates.delete(id);
+      // A pending draft debounce (updateEditorBuffer) outlives the overlay it was scheduled
+      // against: nothing else clears it, so it fires after the desktop is gone and sends
+      // desktop:recordAttachment for an id the layout no longer has.
+      const draftTimerId = `editor:${id}`;
+      const timer = draftTimers.get(draftTimerId);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        draftTimers.delete(draftTimerId);
+      }
     }
   });
 
   function handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent): void {
     if (event.type === 'edit') {
       if (event.args.length > 0) {
-        openEditor(overlay, event.args[0]);
+        const desktop = desktopStore.desktops.find((d) => d.id === desktopIdFor(overlay));
+        const owner = desktop?.processes.find((p) =>
+          event.sessionManagerId ? p.sessionManagerId === event.sessionManagerId
+            : event.psSessionId ? p.sessionId === event.psSessionId : p.id === desktop.foregroundProcessId);
+        openEditor(overlay, event.args[0], { ownerProcessId: owner?.id ?? null });
       }
-    } else if (event.type === 'claude') {
-      overlay.claude.open({ args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId });
-    } else if (event.type === 'pilot') {
-      overlay.copilot.open({ initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId });
-    } else if (event.type === 'acp') {
-      // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
-      // silently ran the default agent no matter which one the user named.
-      overlay.acp.open({
-        command: event.command,
-        initialPrompt: event.initialPrompt,
-        sessionManagerId: event.sessionManagerId
-      });
+    } else if (event.type === 'claude' || event.type === 'pilot' || event.type === 'acp') {
+      // Always a NEW chat beside any already open of the kind — never `open()` on the one on
+      // screen, which reset it and orphaned its running agent.
+      const desktop = desktopStore.desktops.find((d) => d.id === desktopIdFor(overlay));
+      const ownerProcessId = (event.sessionManagerId
+        ? desktop?.processes.find((p) => p.sessionManagerId === event.sessionManagerId)?.id
+        : desktop?.foregroundProcessId) ?? null;
+      if (event.type === 'claude') {
+        overlay.openChat('claude',
+          { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { ownerProcessId });
+      } else if (event.type === 'pilot') {
+        overlay.openChat('copilot',
+          { initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId },
+          { ownerProcessId });
+      } else {
+        // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
+        // silently ran the default agent no matter which one the user named.
+        overlay.openChat('acp', {
+          command: event.command,
+          initialPrompt: event.initialPrompt,
+          sessionManagerId: event.sessionManagerId
+        }, { ownerProcessId });
+      }
     }
   }
 
   function closeEditor(overlay: DesktopOverlayState): void {
     overlay.editingFilePath = null;
+    overlay.editorOwnerProcessId = null;
     overlay.editorContent = null;
     overlay.editorDirty = false;
     const desktopId = desktopIdFor(overlay);
@@ -312,12 +359,17 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * `file:edit` message that no handler has ever registered, so the action silently did nothing.
    */
   function openEditor(
-    overlay: DesktopOverlayState, filePath: string, opts: { draft?: string } = {}
+    overlay: DesktopOverlayState, filePath: string, opts: { draft?: string; ownerProcessId?: string | null } = {}
   ): void {
-    if (overlay.editingFilePath !== filePath) {
+    const desktopId = desktopIdFor(overlay);
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    const ownerProcessId = opts.ownerProcessId !== undefined
+      ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
+    if (overlay.editingFilePath !== filePath || overlay.editorOwnerProcessId !== ownerProcessId) {
       overlay.editorContent = null;
       overlay.editorDirty = false;
     }
+    overlay.editorOwnerProcessId = ownerProcessId;
     overlay.editingFilePath = filePath;
     // A restored draft becomes the buffer, not the file: FileEditor prefers savedContent when
     // savedDirty, so the user's unsaved edits reappear exactly where the reload cut them off.
@@ -325,7 +377,6 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       overlay.editorContent = opts.draft;
       overlay.editorDirty = true;
     }
-    const desktopId = desktopIdFor(overlay);
     if (desktopId) recordOverlay(desktopId, 'editor', filePath, opts.draft);
   }
 
@@ -368,7 +419,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       draftTimers.delete(id);
       // Re-check against live state: the editor may have closed or switched files while the
       // debounce was pending, and a stale write would resurrect a buffer the user abandoned.
-      if (overlay.editingFilePath === path && overlay.editorDirty) {
+      // The desktop may also have been shut down, leaving an attachment with no desktop row.
+      const desktopLive = desktopStore.desktops.some((d) => d.id === desktopId)
+        || desktopStore.detachedDesktops.some((d) => d.id === desktopId);
+      if (desktopLive && overlay.editingFilePath === path && overlay.editorDirty) {
         recordOverlay(desktopId, 'editor', path, overlay.editorContent ?? content);
       }
     }, DRAFT_PERSIST_DEBOUNCE_MS));

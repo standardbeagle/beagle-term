@@ -177,6 +177,31 @@ describe('sessionManagerStore', () => {
       await expect(first).resolves.toMatchObject({ sessionManagerId: 'sm-a' });
       expect(sessionManagerStore.getSessionManager('sm-a')!.connectionKind).toBe('ssh');
     });
+
+    /**
+     * A failed connect used to wipe the WHOLE `connectingByCorrelation` map — the only thing that
+     * can still be waiting on an id-less entry was believed to be a connect that has not failed,
+     * but a second, still-in-flight connect is exactly that, and it lost its progress text the
+     * instant the unrelated one failed.
+     */
+    it('a failed connect clears only its own progress entry, not every in-flight connect', async () => {
+      const failing = sessionManagerStore.createSessionManager('ssh', 'ssh://a', undefined, EPHEMERAL_SESSION);
+      const failingId = mockSend.mock.calls[0][1].correlationId;
+      const surviving = sessionManagerStore.createSessionManager('wsl', 'wsl://Ubuntu', undefined, EPHEMERAL_SESSION);
+      const survivingId = mockSend.mock.calls[1][1].correlationId;
+
+      emit('sm:connecting', { correlationId: survivingId, stage: 'handshake', message: 'connecting to Ubuntu' });
+      emit('sm:error', { correlationId: failingId, error: 'auth failed' });
+
+      await expect(failing).rejects.toThrow('auth failed');
+      // Only one connect is in flight now, so this is unambiguous — and it must still be there.
+      expect(sessionManagerStore.connectingMessage).toBe('connecting to Ubuntu');
+
+      emit('sm:connected', {
+        correlationId: survivingId, sessionManagerId: 'sm-ubuntu', cwd: '/', env: {}, shell: '/bin/bash'
+      });
+      await expect(surviving).resolves.toMatchObject({ sessionManagerId: 'sm-ubuntu' });
+    });
   });
 
   describe('sm:connected message', () => {

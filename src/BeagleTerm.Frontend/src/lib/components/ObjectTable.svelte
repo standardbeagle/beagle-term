@@ -244,6 +244,9 @@
 
   onMount(() => {
     const unsubs: (() => void)[] = [];
+    // transfer:complete schedules a delayed cleanup of the row-transfer map (see below); track
+    // the timer ids so unmount clears them instead of a stray write hitting a torn-down component.
+    const cleanupTimers = new Set<ReturnType<typeof setTimeout>>();
 
     // Track transfer:started to correlate file paths with transfer IDs
     unsubs.push(on<{ transferId: string; filename: string; direction: string }>('transfer:started', (payload) => {
@@ -258,13 +261,15 @@
 
     // Clean up completed/errored transfers from row tracking after a delay
     unsubs.push(on<{ transferId: string }>('transfer:complete', (payload) => {
-      setTimeout(() => {
+      const timerId = setTimeout(() => {
+        cleanupTimers.delete(timerId);
         const next = new Map(rowTransfers);
         for (const [path, tid] of next.entries()) {
           if (tid === payload.transferId) next.delete(path);
         }
         rowTransfers = next;
       }, 3000);
+      cleanupTimers.add(timerId);
     }));
 
     // `children:result` is awaited by toggleTreeExpand through the shared RPC layer — no
@@ -297,6 +302,8 @@
 
     return () => {
       unsubs.forEach(u => u());
+      cleanupTimers.forEach(id => clearTimeout(id));
+      cleanupTimers.clear();
       // Stop watching when component unmounts
       if (isWatching) {
         send('process:unwatchAll', {});

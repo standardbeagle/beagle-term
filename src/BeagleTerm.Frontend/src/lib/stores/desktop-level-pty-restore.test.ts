@@ -1,0 +1,280 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+/**
+ * Desktop-level PTY tiles across a reload.
+ *
+ * A PTY that is a desktop PROCESS (not a block inside a PowerShell tab) used to be recorded with
+ * no way to find it again — no daemon process id, no daemon instance, no session key — so restore
+ * either deleted it on every reload or kept it as an inert tile forever. The record now carries
+ * those three facts, and restore gives the tile the same verdict an inline PTY gets:
+ *
+ *   alive                       -> reattached as a live terminal in its own tile
+ *   missing, same daemon        -> exited while the GUI was away: the row is forgotten
+ *   missing, different daemon   -> a restart casualty: kept, tombstoned, reported with a restart
+ *   no linkage (legacy row)     -> inert detached tile, exactly as before
+ */
+
+const handlers = new Map<string, Set<(payload: unknown) => void>>();
+const mockSend = vi.fn();
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  }),
+  discardQueued: vi.fn(),
+  onConnectionChange: vi.fn(() => () => {}),
+  getConnectionStatus: vi.fn(() => 'connected')
+}));
+
+vi.mock('svelte', async () => {
+  const actual = await vi.importActual<typeof import('svelte')>('svelte');
+  return { ...actual, flushSync: (fn?: () => void) => fn?.() };
+});
+
+const mockGetSessionManager = vi.fn();
+const mockCreateSessionManager = vi.fn((..._args: any[]) =>
+  Promise.resolve({ sessionManagerId: 'sm-tile' })
+);
+const mockDisconnect = vi.fn();
+vi.mock('$lib/stores/session-manager.svelte', () => ({
+  sessionManagerStore: {
+    connectingMessageFor: () => null,
+    get sessionManagers() { return new Map(); },
+    getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+    createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
+    adoptSessionManager: vi.fn(),
+    reconnect: vi.fn(),
+    disconnect: (...args: unknown[]) => mockDisconnect(...args),
+  }
+}));
+
+const mockAdoptProcess = vi.fn();
+const mockSpawnProcess = vi.fn((..._args: unknown[]) => 'corr-spawn');
+vi.mock('$lib/stores/process.svelte', () => ({
+  processStore: {
+    adoptProcess: (...args: unknown[]) => mockAdoptProcess(...args),
+    spawnProcess: (...args: unknown[]) => mockSpawnProcess(...args),
+    foregroundProcess: vi.fn(),
+    onOutput: vi.fn(() => () => {}),
+    getProcessesForSessionManager: vi.fn(() => []),
+  }
+}));
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+function sent(type: string) {
+  return mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1]);
+}
+
+async function settle() {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+import { desktopStore } from './desktop.svelte';
+import { interruptions } from './interruptions.svelte';
+
+/** Restores one desktop whose only process is a desktop-level PTY tile. */
+function restoreDesktopWithPtyTile(linkage: {
+  daemonProcessId?: string;
+  daemonInstanceId?: string;
+  sessionKey?: string;
+} = {}) {
+  emit('desktop:restored', {
+    desktops: [{
+      id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+      foregroundProcessId: 'tile',
+      processes: [{
+        id: 'tile', name: 'htop', type: 'pty', command: 'htop',
+        state: 'running', isForeground: true,
+        ...linkage
+      }],
+      attachments: []
+    }]
+  });
+}
+
+function tile() {
+  return desktopStore.desktops.find((d) => d.id === 'd1')?.processes.find((p) => p.id === 'tile');
+}
+
+describe('desktop-level PTY restore', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockAdoptProcess.mockClear();
+    mockDisconnect.mockClear();
+    mockSpawnProcess.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockClear();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+  });
+
+  it('reattaches a live PTY as a terminal in its own tile, on the session it was spawned under', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'key-1' });
+    await settle();
+
+    // The recorded key, not a fresh one: `process.*` ids are per session manager.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, 'key-1');
+    expect(sent('sm:list-processes').map((p) => p.sessionManagerId)).toContain('sm-tile');
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A',
+      processes: [{ id: 'p-htop', kind: 'pty', state: 'running' }]
+    });
+
+    expect(mockAdoptProcess).toHaveBeenCalledWith('p-htop', 'sm-tile', 'htop');
+    expect(tile()).toMatchObject({ state: 'running', sessionManagerId: 'sm-tile' });
+    const pty = desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs)
+      .find((o: any) => o.type === 'pty') as any;
+    expect(pty).toMatchObject({ attachSessionId: 'p-htop', sessionManagerId: 'sm-tile' });
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+  });
+
+  it('forgets a PTY that exited on the SAME daemon, and releases its session', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [] });
+
+    expect(sent('desktop:removeProcess')).toContainEqual({ processId: 'tile' });
+    expect(tile()).toBeUndefined();
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile');
+    expect(mockAdoptProcess).not.toHaveBeenCalled();
+    expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('KEEPS a PTY lost to a daemon restart, tombstones it and reports it with a restart', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+    expect(tile()).toBeDefined();
+    expect(interruptions.reasonFor('p-htop')).toBe('daemon-restarted');
+    expect(interruptions.entryFor('p-htop')?.ownerProcessId).toBe('tile');
+    expect(interruptions.entryFor('p-htop')?.restart).toBeDefined();
+
+    const executions = desktopStore.executionsForDesktop('d1');
+    expect(executions.map((e) => e.lostSessionId)).toEqual(['p-htop']);
+    expect(executions.flatMap((e) => e.outputs).some((o: any) => o.type === 'pty')).toBe(false);
+  });
+
+  it('dismissing the casualty retires the tile, but not after a restart put a new PTY in it', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    // Restart, then the marker's own dismiss — the order PaneInterruptionMarker uses.
+    interruptions.entryFor('p-htop')?.restart?.('p-htop');
+    desktopStore.dismissLostSession('p-htop');
+
+    expect(tile()).toBeDefined();
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', sessionManagerId: 'sm-tile' });
+    expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+
+    // The restarted PTY's spawn rebinds the tile's record to the NEW process.
+    mockSend.mockClear();
+    desktopStore.recordInlinePtySession(spawned!.id, 'p-htop-2');
+    expect(sent('desktop:recordAttachment')).toHaveLength(0);
+    expect(sent('desktop:updateProcess')).toContainEqual({
+      processId: 'tile', daemonProcessId: 'p-htop-2', daemonInstanceId: 'daemon-B', sessionKey: 'tile'
+    });
+  });
+
+  it('dismissing a casualty without restarting forgets the tile', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    desktopStore.dismissLostSession('p-htop');
+
+    expect(sent('desktop:removeProcess')).toContainEqual({ processId: 'tile' });
+    expect(tile()).toBeUndefined();
+  });
+
+  it('keeps a legacy record with no daemon linkage as an inert detached tile', async () => {
+    restoreDesktopWithPtyTile();
+    await settle();
+
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+    expect(sent('sm:list-processes')).toHaveLength(0);
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+    expect(tile()).toMatchObject({ state: 'detached' });
+    expect(tile()?.sessionManagerId).toBeUndefined();
+  });
+
+  it('keeps the tile when the list cannot be answered (could not verify is not gone)', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+
+    const [req] = sent('sm:list-processes');
+    emit('sm:error', { correlationId: req.correlationId, error: 'bridge down' });
+    await settle();
+
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+    expect(tile()).toBeDefined();
+  });
+});
+
+describe('recording a desktop-level PTY', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockSpawnProcess.mockClear();
+    mockGetSessionManager.mockReset();
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: null, processes: [], attachments: []
+      }]
+    });
+  });
+
+  it('stamps the daemon process, daemon instance and session key once process:spawned names it', () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    expect(mockSpawnProcess).toHaveBeenCalled();
+
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
+
+    expect(sent('desktop:updateProcess')).toContainEqual({
+      processId: 'tile', daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile'
+    });
+    expect(tile()).toMatchObject({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A' });
+  });
+
+  it('records nothing when the session key is unknown (a wrong session would read it as exited)', () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile');
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
+
+    expect(sent('desktop:updateProcess')).toHaveLength(0);
+  });
+
+  it('ignores a spawn reply for someone else\'s correlation id', () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    emit('process:spawned', { correlationId: 'corr-other', processId: 'p-x', sessionManagerId: 'sm-tile' });
+
+    expect(sent('desktop:updateProcess')).toHaveLength(0);
+  });
+});

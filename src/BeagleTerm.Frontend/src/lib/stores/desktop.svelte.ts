@@ -13,7 +13,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import { send, on } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
-import { connectionKeyFromUri } from '$lib/stores/connection.svelte';
+import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
@@ -28,6 +28,7 @@ import { createDesktopRestore, insertBySortOrder } from './desktop-restore';
 import { createPtyUnverified } from './pty-unverified';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
+import { tryRequest } from './rpc';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -199,8 +200,40 @@ function createDesktopStore() {
       sourceUri: p.source?.uri,
       cwd: p.source?.cwd,
       state: p.state,
-      isForeground: true
+      isForeground: true,
+      // Desktop-level PTY daemon linkage, when known (see bindDesktopPtyDaemon). Omitted fields
+      // never erase what the backend already holds — LayoutService.AddProcess keeps the prior.
+      daemonProcessId: p.daemonProcessId,
+      daemonInstanceId: p.daemonInstanceId,
+      sessionKey: p.sessionKey
     };
+  }
+
+  /**
+   * Records which daemon process a desktop-level PTY tile runs under, so a reload can verify it
+   * against the daemon (desktop-restore.ts) instead of keeping it as an inert tile forever.
+   *
+   * The same three facts an inline PTY attachment carries — the `process.*` id, the daemon that
+   * owns it, and the session it lives in — stamped the same way (`recordInlinePtySession`).
+   * Nothing is recorded when the session key is unknown: a verdict asked of the wrong session
+   * manager would find the process "missing" on the same daemon and delete a live tile.
+   */
+  function bindDesktopPtyDaemon(
+    desktopId: string, processId: string, daemonProcessId: string, sessionManagerId?: string
+  ) {
+    const proc = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc || proc.type !== 'pty') return;
+    // A tile restore already verified by id was reconnected under `sessionKey ?? id`
+    // (desktop-restore.ts verifyDesktopPty), so that key is known too.
+    const sessionKey = proc.sessionKey ?? (proc.daemonProcessId ? proc.id : undefined);
+    if (!sessionKey) return;
+    const smId = sessionManagerId ?? proc.sessionManagerId;
+    const daemonInstanceId = smId
+      ? sessionManagerStore.getSessionManager(smId)?.daemonInstanceId
+      : undefined;
+    if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId) return;
+    updateProcess(desktopId, processId, (p) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey }));
+    send('desktop:updateProcess', { processId, daemonProcessId, daemonInstanceId, sessionKey });
   }
 
   /**
@@ -295,6 +328,8 @@ function createDesktopStore() {
 
   const ctx: DesktopContext = {
     persistDesktops: () => { /* late-bound below */ },
+    // `restore` is created below from this context; the arrow defers the lookup to call time.
+    rebindProcess: (processId) => restore.rebindProcess(processId),
     getDesktops: () => desktops,
     setDesktops: (v) => { desktops = v; },
     getActiveDesktopId: () => activeDesktopId,
@@ -423,30 +458,20 @@ function createDesktopStore() {
    * Ends everything a desktop is running, then forgets it. The irreversible counterpart to
    * detaching.
    *
-   * <p>Driven from here rather than the backend because halting needs live session ids, and the
-   * layout only persists process ids — it knows a desktop HAD a PowerShell process, not which
-   * session manager is currently behind it.</p>
-   *
-   * <p>A detached desktop can be shut down too, which is the point of the reconnect list: its
-   * processes are not loaded in this window, so there is nothing local to stop and the recorded
-   * rows go with the desktop. Its sessions are then reaped by the daemon as unowned.</p>
+   * The backend resolves persisted owners even after a reload. Keep both lists unchanged until
+   * it confirms the stops and the layout deletion; a timeout is not proof that work has ended.
    */
-  function shutdownDesktop(id: string) {
+  async function shutdownDesktop(id: string) {
     const desktop = desktops.find((d) => d.id === id);
-
-    if (desktop) {
-      // Order matters: stop the work before the layout forgets which work it was.
-      for (const process of desktop.processes) {
-        if (process.sessionId) send('closeSession', { sessionId: process.sessionId });
-        // Disconnecting the session manager is what actually ends the runspace and everything
-        // running under it; closing the session alone leaves the manager holding it.
-        if (process.sessionManagerId) {
-          send('sm:disconnect', { sessionManagerId: process.sessionManagerId });
-        }
-      }
-      widgetPanelStore.closeDesktop(id);
+    const bindings = desktop
+      ? desktop.processes.map((p) => ({ id: p.id, sessionId: p.sessionId, sessionManagerId: p.sessionManagerId }))
+      : restore.shutdownBindings(id);
+    const outcome = await tryRequest('desktop:shutdown', { id, bindings });
+    if (!outcome.ok) {
+      notificationStore.showToast('Could not shut down desktop', outcome.error.message, 'error');
+      return;
     }
-
+    widgetPanelStore.closeDesktop(id);
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
@@ -486,6 +511,15 @@ function createDesktopStore() {
     const owner = desktops
       .find((d) => d.id === desktopId)
       ?.processes.find((p) => p.id === processId);
+
+    // A terminal rendered inside a desktop-level PTY tile IS that tile's PTY (restore reattaches
+    // it there; a restart respawns it there). Its linkage belongs on the desktop process record,
+    // not in a second attachment row that nothing restores — an attachment owned by a PTY tile is
+    // never claimed, because only PowerShell processes run the inline-PTY verification.
+    if (owner?.type === 'pty') {
+      bindDesktopPtyDaemon(desktopId, processId, sessionId);
+      return;
+    }
 
     const execution = ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId);
 
@@ -532,12 +566,22 @@ function createDesktopStore() {
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
-      on<{ correlationId?: string; processId: string }>('process:spawned', (payload) => {
+      on<{ correlationId?: string; processId: string; sessionManagerId?: string }>('process:spawned', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of pendingInlineSpawns) {
           if (correlationId !== payload.correlationId) continue;
           pendingInlineSpawns.delete(executionId);
           recordInlinePtySession(executionId, payload.processId);
+          return;
+        }
+        // A desktop-level PTY spawned by createPtyProcess carries its spawn's correlation id
+        // until the daemon names the process. Matched exactly — never "the first pending PTY".
+        for (const desktop of desktops) {
+          const proc = desktop.processes.find((p) =>
+            p.type === 'pty' && p.correlationId === payload.correlationId);
+          if (!proc) continue;
+          bindDesktopPtyDaemon(desktop.id, proc.id, payload.processId, payload.sessionManagerId);
+          flushSync();
           return;
         }
       }),
@@ -682,11 +726,26 @@ function createDesktopStore() {
           for (const desktop of desktops) {
             const pending = desktop.processes.find((p) => p.id === payload.processId);
             if (pending) {
-              if (pending.sessionId) return;
+              // Already applied (a duplicate reply for the same create) — nothing to do.
+              if (pending.sessionId === payload.sessionId) return;
+              // A reconnect rebind resends createSession/workspace:openTab for a process that
+              // already has a sessionId from before the rebind. A daemon restart mints a new
+              // session id (remote: sessionId === sessionManagerId, WorkspaceMessageHandler.cs:407),
+              // so this reply is this process's own rebind reply, not a stale race — adopt the
+              // new id rather than dropping it on the floor.
+              const previousSessionId = pending.sessionId;
               // flushSync: sets sessionId (gates input readiness) from a WS handler — paint now.
               flushSync(() => {
                 updateProcess(desktop.id, pending.id, (p) => ({ ...p, sessionId: payload.sessionId }));
               });
+              // The superseded LOCAL GUI-side session is otherwise never closed and leaks — a
+              // remote id going stale means its daemon already restarted, so there is nothing
+              // live left to close there. A local process carries no `source` at all (see
+              // createPowerShellProcess in process-state.svelte.ts), so "local" is the absence
+              // of a remote source, not `source.kind === 'local'`.
+              if (previousSessionId && (!pending.source || pending.source.kind === 'local')) {
+                send('closeSession', { sessionId: previousSessionId });
+              }
               send('getEnvironment', { sessionId: payload.sessionId });
               send('getHistory', { sessionId: payload.sessionId });
               return;
@@ -843,8 +902,7 @@ function createDesktopStore() {
           flushSync(() => {
             for (const desktop of desktops) {
               for (const p of desktop.processes) {
-                const procSm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
-                if (p.state !== 'exited' && connectionKeyFromUri(procSm?.connectionUri ?? undefined) === payload.connectionKey) {
+                if (p.state !== 'exited' && processConnectionKey(p) === payload.connectionKey) {
                   updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'detached' }));
                 }
               }
@@ -922,6 +980,40 @@ function createDesktopStore() {
       on<PtyCreatedPayload>('pty:created', (payload) => {
         if (payload.correlationId && ctx.consumeInlinePtyCorrelation(payload.correlationId)) return;
 
+        if (payload.error) {
+          // PtyEventCoordinator.cs:143 sends this with neither correlationId nor desktopId when
+          // the PTY exited before its session finished creating. Previously this fell straight
+          // into the success path below and bound a dead session to whatever pending PTY it
+          // found first — including one on an unrelated desktop. Only bind the failure to a
+          // pending PTY when it is the SOLE candidate; otherwise there is nothing safe to guess.
+          const pendingCandidates: { desktopId: string; processId: string }[] = [];
+          for (const desktop of desktops) {
+            for (const p of desktop.processes) {
+              if (p.type === 'pty' && p.state === 'running' && !p.sessionId && !p.daemonProcessId) {
+                pendingCandidates.push({ desktopId: desktop.id, processId: p.id });
+              }
+            }
+          }
+          if (pendingCandidates.length === 1) {
+            const { desktopId, processId } = pendingCandidates[0];
+            flushSync(() => {
+              removeProcess(desktopId, processId);
+            });
+          } else if (pendingCandidates.length > 1) {
+            console.warn(
+              `[pty:created] error but ${pendingCandidates.length} pending PTYs exist and the ` +
+              `event carries no correlationId/desktopId — leaving them in place: ${payload.error}`);
+          }
+          console.error(`[pty:created] ${payload.error}`);
+          notificationStore.showToast(
+            'Terminal failed to start',
+            payload.error,
+            'error',
+            { demand: 'Outcome' }
+          );
+          return;
+        }
+
         const targetDesktopId = payload.desktopId || activeDesktopId;
 
         // Bind to a pending PTY (created but awaiting its sessionId) ONLY within the desktop this
@@ -939,11 +1031,11 @@ function createDesktopStore() {
         if (targetDesktop) {
           const pending = payload.correlationId
             ? targetDesktop.processes.find(
-                (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId
+                (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId && !p.daemonProcessId
                   && p.correlationId === payload.correlationId
               )
             : targetDesktop.processes.find(
-                (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId
+                (p) => p.type === 'pty' && p.state === 'running' && !p.sessionId && !p.daemonProcessId
               );
           if (pending) {
             // flushSync: binds sessionId/pid to a pending PTY from a WS handler — paint now.
@@ -992,9 +1084,17 @@ function createDesktopStore() {
               remaining[remaining.length - 1]
             )?.id ?? null;
             queueMicrotask(() => {
-              removeProcess(desktopId, processId);
+              // flushSync: this runs in a microtask outside the WS handler's own synchronous
+              // tick (and outside any Svelte-driven flush), so the $state writes inside
+              // removeProcess/setForeground need their own explicit flush — see
+              // .claude/rules/flush-sync.md.
+              flushSync(() => {
+                removeProcess(desktopId, processId);
+                if (fallbackId) {
+                  setForeground(desktopId, fallbackId);
+                }
+              });
               if (fallbackId) {
-                setForeground(desktopId, fallbackId);
                 const fallbackProc = desktop.processes.find((pp) => pp.id === fallbackId);
                 if (fallbackProc?.sessionId) environmentStore.refresh(fallbackProc.sessionId);
               }

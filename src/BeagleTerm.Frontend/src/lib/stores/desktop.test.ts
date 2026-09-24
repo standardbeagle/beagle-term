@@ -326,6 +326,141 @@ describe('session:created host matching', () => {
   });
 });
 
+describe('session:created rebind adoption (processId-correlated)', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+  });
+
+  it('adopts a new sessionId for a rebind reply on a LOCAL process and closes the superseded one', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-local', 'local', null);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local', 'proc-1');
+
+    emit('session:created', { sessionId: 'sess-first', name: 'PowerShell', processId: 'proc-1' });
+    expect(foregroundProcess()!.sessionId).toBe('sess-first');
+
+    mockSend.mockClear();
+    // A reconnect rebind resends createSession for the same process; the daemon restart minted
+    // a fresh session id.
+    emit('session:created', { sessionId: 'sess-second', name: 'PowerShell', processId: 'proc-1' });
+
+    expect(foregroundProcess()!.sessionId).toBe('sess-second');
+    expect(mockSend).toHaveBeenCalledWith('closeSession', { sessionId: 'sess-first' });
+  });
+
+  it('adopts a new sessionId for a rebind reply on a REMOTE process without closing anything', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-ssh', 'ssh', 'ssh://my-server');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh', 'proc-remote');
+
+    emit('session:created', { sessionId: 'sess-a', name: 'PowerShell', processId: 'proc-remote' });
+    expect(foregroundProcess()!.sessionId).toBe('sess-a');
+
+    mockSend.mockClear();
+    // Remote: sessionId === sessionManagerId (WorkspaceMessageHandler.cs:407); a daemon restart
+    // mints a new one, and there is nothing live on the old daemon left to close.
+    emit('session:created', { sessionId: 'sess-b', name: 'PowerShell', processId: 'proc-remote' });
+
+    expect(foregroundProcess()!.sessionId).toBe('sess-b');
+    expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
+  });
+
+  it('a duplicate reply with the SAME sessionId is a no-op', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-local', 'local', null);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local', 'proc-dup');
+
+    emit('session:created', { sessionId: 'sess-only', name: 'PowerShell', processId: 'proc-dup' });
+    mockSend.mockClear();
+    emit('session:created', { sessionId: 'sess-only', name: 'PowerShell', processId: 'proc-dup' });
+
+    expect(foregroundProcess()!.sessionId).toBe('sess-only');
+    expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
+  });
+});
+
+describe('pty:created error handling', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+  });
+
+  it('does not bind a dead session when pty:created carries an error', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-pty', 'local', null);
+    desktopStore.createPtyProcess(desktopId, 'bash', [], 'sm-pty');
+    const before = desktopStore.desktops[0].processes.find((p) => p.type === 'pty');
+    expect(before?.sessionId).toBeUndefined();
+
+    // PtyEventCoordinator.cs:143 — no correlationId, no desktopId.
+    emit('pty:created', { sessionId: 'sess-dead', error: 'PTY process exited before session was fully created', exitCode: 1 });
+
+    const after = desktopStore.desktops[0].processes.find((p) => p.type === 'pty');
+    // The sole pending PTY is removed rather than bound to the dead session.
+    expect(after).toBeUndefined();
+  });
+
+  it('leaves ambiguous pending PTYs alone when an error names none of them', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManagers([
+      { id: 'sm-pty-1', connectionKind: 'local', connectionUri: null },
+      { id: 'sm-pty-2', connectionKind: 'local', connectionUri: null },
+    ]);
+    desktopStore.createPtyProcess(desktopId, 'bash', [], 'sm-pty-1');
+    desktopStore.createPtyProcess(desktopId, 'zsh', [], 'sm-pty-2');
+    const pendingBefore = desktopStore.desktops[0].processes.filter((p) => p.type === 'pty');
+    expect(pendingBefore).toHaveLength(2);
+
+    emit('pty:created', { sessionId: 'sess-dead', error: 'boom' });
+
+    const pendingAfter = desktopStore.desktops[0].processes.filter((p) => p.type === 'pty');
+    expect(pendingAfter).toHaveLength(2);
+  });
+});
+
+describe('connection:stateChanged detaches processes on the failed connection key', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+  });
+
+  it('detaches a LOCAL process on connectionKey "local" (connectionKeyFromUri alone answers undefined for it)', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-local', 'local', null);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-local');
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'disconnected' });
+
+    expect(foregroundProcess()!.state).toBe('detached');
+  });
+
+  it('still detaches a remote process on its own connectionKey', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManager('sm-ssh', 'ssh', 'ssh://my-server');
+    desktopStore.createPowerShellProcess(desktopId, 'sm-ssh');
+
+    emit('connection:stateChanged', { connectionKey: 'my-server:22', state: 'failed' });
+    // Not the matching key: unaffected.
+    expect(foregroundProcess()!.state).toBe('running');
+
+    emit('connection:stateChanged', { connectionKey: 'my-server', state: 'failed' });
+    expect(foregroundProcess()!.state).toBe('detached');
+  });
+});
+
 describe('workspace:progress process matching', () => {
   beforeEach(() => {
     handlers.clear();

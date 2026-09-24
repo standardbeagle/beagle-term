@@ -234,7 +234,23 @@ describe('closing a desktop detaches it', () => {
  * "shutdown" that only forgets the desktop would strand exactly what detaching already strands.
  */
 describe('shutting a desktop down ends its work', () => {
-  it('stops every session on it, then forgets the desktop', () => {
+  it('forwards a raw PTY binding kept by a same-page detach', async () => {
+    restore([attachedDesktop()]);
+    const process = desktopStore.desktops[0].processes[0];
+    process.type = 'pty';
+    process.sessionId = 'raw-session';
+    process.sessionManagerId = undefined;
+    desktopStore.closeDesktop('d-live');
+    const shutdown = desktopStore.shutdownDesktop('d-live');
+    expect(sent('desktop:shutdown')[0]).toMatchObject({
+      id: 'd-live', bindings: [{ id: 'proc-1', sessionId: 'raw-session' }]
+    });
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
+    expect(desktopStore.detachedDesktops).toHaveLength(0);
+  });
+
+  it('keeps the desktop until the backend confirms shutdown', async () => {
     restore([attachedDesktop()]);
     // Give the restored process a live session, the way a connect would.
     emit('sm:connected', {
@@ -242,15 +258,17 @@ describe('shutting a desktop down ends its work', () => {
     });
     mockSend.mockClear();
 
-    desktopStore.shutdownDesktop('d-live');
+    const shutdown = desktopStore.shutdownDesktop('d-live');
 
     // The layout is told last: stop the work before forgetting what it was.
-    expect(sent('desktop:shutdown')).toEqual([{ id: 'd-live' }]);
-    const order = mockSend.mock.calls.map(([t]) => t as string);
-    expect(order.indexOf('desktop:shutdown')).toBe(order.length - 1);
+    expect(sent('desktop:shutdown')).toEqual([expect.objectContaining({ id: 'd-live' })]);
+    expect(desktopStore.desktops.some(d => d.id === 'd-live')).toBe(true);
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
+    expect(desktopStore.desktops.some(d => d.id === 'd-live')).toBe(false);
   });
 
-  it('disconnects the session manager, because closing the session alone leaves it running', () => {
+  it('retains the desktop on stop failure without issuing unacknowledged client stops', async () => {
     restore([attachedDesktop()]);
     // Simulate the process having acquired a session + manager.
     const desktop = desktopStore.desktops.find((d) => d.id === 'd-live')!;
@@ -258,24 +276,32 @@ describe('shutting a desktop down ends its work', () => {
     desktop.processes[0].sessionManagerId = 'sm-1';
     mockSend.mockClear();
 
-    desktopStore.shutdownDesktop('d-live');
+    const shutdown = desktopStore.shutdownDesktop('d-live');
 
-    expect(sent('closeSession')).toEqual([{ sessionId: 'sess-1' }]);
-    expect(sent('sm:disconnect')).toEqual([{ sessionManagerId: 'sm-1' }]);
+    expect(sent('closeSession')).toHaveLength(0);
+    expect(sent('sm:disconnect')).toHaveLength(0);
+    emit('desktop:shutdown:error', { ...sent('desktop:shutdown')[0], error: 'Host unavailable' });
+    await shutdown;
+    expect(desktopStore.desktops.some(d => d.id === 'd-live')).toBe(true);
   });
 
-  it('can shut down a desktop that is only in the reconnect list', () => {
+  it('can shut down a detached desktop after reload, but ignores another request reply', async () => {
     restore([
       attachedDesktop(),
       attachedDesktop({ id: 'd-old', name: 'Old', isActive: false, detachedAt: new Date().toISOString() })
     ]);
     mockSend.mockClear();
 
-    desktopStore.shutdownDesktop('d-old');
+    const shutdown = desktopStore.shutdownDesktop('d-old');
 
-    expect(sent('desktop:shutdown')).toEqual([{ id: 'd-old' }]);
+    expect(sent('desktop:shutdown')).toEqual([expect.objectContaining({ id: 'd-old' })]);
+    emit('desktop:shutdown:result', { id: 'd-old', correlationId: 'another-window' });
+    await Promise.resolve();
+    expect(desktopStore.detachedDesktops).toHaveLength(1);
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
     expect(desktopStore.detachedDesktops).toHaveLength(0);
-    // Its processes are not loaded in this window, so there is nothing local to stop.
+    // Backend resolves the persisted owners; the frontend has no live ids after reload.
     expect(sent('sm:disconnect')).toHaveLength(0);
   });
 });

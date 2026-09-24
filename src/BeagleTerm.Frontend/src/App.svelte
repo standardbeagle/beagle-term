@@ -75,8 +75,10 @@
   );
   let hasBackgroundItems = $derived(
     hasBackgroundProcesses || hasJobs || hasBackgroundPtySessions ||
-    (overlayManager.activeOverlay?.claude.active && overlayManager.activeOverlay.claude.backgrounded) ||
-    (overlayManager.activeOverlay?.copilot.active && overlayManager.activeOverlay.copilot.backgrounded)
+    // Every agent chat the overlay cannot reach, of any kind and any slot — not just the active
+    // /claude and /copilot chat, which left a backgrounded /acp or a second chat of a kind with
+    // no sidebar card at all.
+    (overlayManager.activeOverlay?.hiddenChats().length ?? 0) > 0
   );
 
   // Auto-show sidebar when background processes appear
@@ -185,16 +187,9 @@
     }
   }
 
-  // --- Copilot insert command ---
-  function handleCopilotInsertCommand(command: string) {
+  // --- Insert a command from an agent chat (OverlayStack backgrounds the originating chat) ---
+  function handleInsertCommand(command: string) {
     desktopStore.setInput(command);
-    const overlay = overlayManager.activeOverlay;
-    if (!overlay) return;
-    if (!overlay.copilot.backgrounded) {
-      overlay.copilot.background(() => terminalRef?.focusInput());
-    } else {
-      tick().then(() => terminalRef?.focusInput());
-    }
   }
 
   // --- Process foreground switching ---
@@ -352,8 +347,9 @@
       const overlayActive =
         o?.editingFilePath != null ||
         o?.viewerFilePath != null ||
-        o?.claude.isForeground ||
-        o?.copilot.isForeground ||
+        // Any kind's chat layer on screen (this missed /acp, so a click on an ACP chat's
+        // background handed the keyboard to the hidden terminal).
+        o?.anyChatShown ||
         o?.iframeState != null;
       if (overlayActive) return;
       const target = event.target as HTMLElement | null;
@@ -497,7 +493,7 @@
                 desktopId={desktop.id}
                 onSelectConnection={handleSelectConnection}
                 onRunCommand={handleRunCommand}
-                onCopilotInsertCommand={handleCopilotInsertCommand}
+                onInsertCommand={handleInsertCommand}
               />
               {#snippet failed(error: unknown, reset)}
                 <ErrorFallback error={error instanceof Error ? error : new Error(String(error))} {reset} />

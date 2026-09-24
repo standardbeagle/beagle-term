@@ -1,6 +1,6 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { EditorState, Compartment } from '@codemirror/state';
   import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor, rectangularSelection, crosshairCursor, highlightActiveLine } from '@codemirror/view';
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
@@ -10,6 +10,7 @@
   import { tryRequest } from '$lib/stores/rpc';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { editorThemeFor } from '$lib/theme/codemirror-theme';
+  import { EditorBuffer } from './editor-buffer.svelte';
 
   // Language imports
   import { javascript } from '@codemirror/lang-javascript';
@@ -43,9 +44,29 @@
   const lifetime = new AbortController();
   let isLoading = $state(true);
   let isSaving = $state(false);
-  let hasChanges = $state(false);
+  const buffer = untrack(() => new EditorBuffer(savedContent, savedDirty));
+  let hasChanges = $derived(buffer.dirty);
   let error = $state<string | null>(null);
-  let originalContent = $state('');
+  let mounted = $state(false);
+
+  // Restore can render the binding before its owner reconnects. Start the read when that
+  // owner becomes available, without replacing an existing unsaved buffer on reconnect.
+  $effect(() => {
+    const ownerSessionId = sessionId;
+    if (mounted) untrack(() => {
+      // A clean baseline seeded at construction (see EditorBuffer) means this mount is a
+      // remount of an already-loaded buffer — a desktop switch away and back destroys and
+      // recreates this component while the overlay's content survives in memory. Paint it
+      // straight from the buffer instead of refetching from disk, which used to flash the
+      // spinner on every switch back to an unmodified open editor.
+      if (!editorView && buffer.savedContent !== null && !buffer.dirty) {
+        isLoading = false;
+        createEditor(buffer.content!);
+        return;
+      }
+      if ((!editorView || buffer.savedContent === null) && (ownerSessionId || isLoading)) void loadFile();
+    });
+  });
 
   // Get file name from path
   const fileName = $derived(baseName(filePath));
@@ -161,9 +182,8 @@
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const currentDoc = update.state.doc.toString();
-            const dirty = currentDoc !== originalContent;
-            hasChanges = dirty;
-            onBufferChange?.(currentDoc, dirty);
+            buffer.content = currentDoc;
+            onBufferChange?.(currentDoc, buffer.dirty);
           }
         }),
       ],
@@ -184,8 +204,16 @@
   }
 
   async function loadFile() {
+    if (isSaving) return;
     isLoading = true;
     error = null;
+    // The draft is usable even when its owner or file cannot be read.
+    if (!editorView && buffer.content !== null) createEditor(buffer.content);
+    if (!sessionId) {
+      isLoading = false;
+      error = 'The editor owner is not connected. Reconnect it, then retry.';
+      return;
+    }
 
     // The session id is the whole address. Reading a file must not depend on WHICH kind of
     // session it is — FileMessageHandler resolves the context from sessionId and the channel
@@ -213,19 +241,17 @@
       return;
     }
 
-    originalContent = outcome.value.content || '';
-
-    // Restore unsaved buffer from store if available
-    if (savedContent != null && savedDirty) {
-      createEditor(savedContent);
-      hasChanges = true;
-    } else {
-      createEditor(originalContent);
-    }
+    buffer.read(outcome.value.content || '');
+    if (!editorView) createEditor(buffer.content!);
+    onBufferChange?.(buffer.content!, buffer.dirty);
   }
 
   async function saveFile() {
-    if (!editorView || isSaving) return;
+    if (!editorView || isSaving || isLoading) return;
+    if (!sessionId) {
+      error = 'The editor owner is not connected. Reconnect it before saving.';
+      return;
+    }
 
     isSaving = true;
     error = null;
@@ -248,9 +274,8 @@
     }
 
     if (outcome.value.success) {
-      originalContent = content;
-      hasChanges = false;
-      onBufferChange?.(content, false);
+      buffer.saved(content);
+      onBufferChange?.(buffer.content!, buffer.dirty);
       onSave?.(filePath);
     }
   }
@@ -265,7 +290,7 @@
   }
 
   onMount(() => {
-    loadFile();
+    mounted = true;
   });
 
   onDestroy(() => {
@@ -292,7 +317,7 @@
         type="button"
         class="editor-btn save-btn"
         onclick={saveFile}
-        disabled={!hasChanges || isSaving}
+        disabled={!hasChanges || isSaving || isLoading}
         title="Save (Ctrl+S)"
       >
         {#if isSaving}
@@ -316,7 +341,7 @@
     <div class="editor-error">
       <span class="error-icon">⚠️</span>
       <span class="error-message">{error}</span>
-      <button type="button" class="retry-btn" onclick={loadFile}>Retry</button>
+      <button type="button" class="retry-btn" onclick={loadFile} disabled={isLoading || isSaving}>Retry</button>
     </div>
   {/if}
 

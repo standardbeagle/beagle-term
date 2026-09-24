@@ -387,6 +387,32 @@ describe('restore', () => {
     expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(true);
   });
 
+  /**
+   * A restored panel whose owner never resolved is frozen at `sessionManagerId: ''` forever —
+   * nothing about a NEW spawn (a fresh `git status` run with its own live session) matches it by
+   * `sameGitTarget`, since that compares session ids too. Before this, that spawn created a
+   * second panel for the same repository instead of thawing the one already there.
+   */
+  it('adopts a frozen unowned panel from a later spawnOrRefresh instead of duplicating it', () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
+    const frozen = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(frozen.target.sessionManagerId).toBe('');
+    mockSend.mockClear();
+
+    const adopted = widgetPanelStore.spawnOrRefresh(
+      DESKTOP, 'gitStatus', { sessionManagerId: 'sm-fresh', repoPath: '/src/app' },
+      { Branch: 'main' }, 'proc-2'
+    );
+
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(adopted.id).toBe(frozen.id);
+    expect(adopted.ownerProcessId).toBe('proc-2');
+    expect(adopted.target.sessionManagerId).toBe('sm-fresh');
+    expect(adopted.connected).toBe(true);
+    expect(adopted.data.Branch).toBe('main');
+    expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(true);
+  });
+
   it('persists the user\'s decision, not the momentary resolvability', () => {
     widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
     mockSend.mockClear();

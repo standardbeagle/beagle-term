@@ -133,7 +133,7 @@ function getProcessConnectionUri(proc: { sessionManagerId?: string }): string | 
  */
 export const LOCAL_CONNECTION_KEY = 'local';
 
-function processConnectionKey(proc: { sessionManagerId?: string }): string {
+export function processConnectionKey(proc: { sessionManagerId?: string }): string {
   return connectionKeyFromUri(getProcessConnectionUri(proc)) ?? LOCAL_CONNECTION_KEY;
 }
 

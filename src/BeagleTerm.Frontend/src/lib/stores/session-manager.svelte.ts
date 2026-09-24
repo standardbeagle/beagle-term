@@ -1,5 +1,5 @@
 import { flushSync } from 'svelte';
-import { request } from '$lib/stores/rpc';
+import { request, RpcError } from '$lib/stores/rpc';
 import { send, on } from '$lib/stores/messages';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
@@ -171,11 +171,13 @@ function createSessionManagerStore() {
 
       return { sessionManagerId: payload.sessionManagerId, warning: payload.warning };
     } catch (error) {
-      // The correlation id is minted inside `request` and never surfaces here, so a failed
-      // connect cannot name its own progress entry. Sweeping every id-less one is right anyway:
-      // the only thing that can still be waiting on one is a connect that has not failed.
+      // `RpcError` carries the correlation id `request` minted for this call, so a failed connect
+      // can name its own progress entry and clear only that one. Wiping the whole map here used
+      // to blank the progress text for every OTHER in-flight connect the instant any one of them
+      // failed — two tabs connecting to different hosts, one fails, the other's "Connecting..."
+      // vanishes with nothing to replace it.
       flushSync(() => {
-        connectingByCorrelation = new Map();
+        clearConnecting(error instanceof RpcError ? error.correlationId : undefined);
       });
       throw error instanceof Error ? error : new Error(String(error));
     }

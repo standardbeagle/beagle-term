@@ -66,7 +66,9 @@ vi.mock('$lib/stores/process.svelte', () => ({
 import { desktopStore } from './desktop.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { interruptions } from './interruptions.svelte';
-import { RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS } from './desktop-restore';
+import {
+  RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS, createReconnectTracker
+} from './desktop-restore';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -391,6 +393,84 @@ describe('a link that comes back re-runs the connects', () => {
     expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
   });
 
+  /**
+   * The SSH/WSL reconnect loop reports every attempt: `reconnecting`, then `connecting` per
+   * attempt (MapReconnectAttemptState passes it through), then `connected`. Reading only the
+   * previous state saw `connecting -> connected`, took it for a first connect, and never rebound.
+   */
+  it('rebinds after the backend reconnect loop: connected -> reconnecting -> connecting -> connected', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'reconnecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+    expect(mockCreateSessionManager.mock.calls.at(-1)![3]).toBe('proc-1');
+
+    // A steady `connected` afterwards is not another reconnect.
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+  });
+
+  it('rebinds when a connected link goes straight back to connecting', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connecting' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+  });
+
+  /**
+   * A casualty is reported once. Reconnects re-verify the recorded terminals, and re-running the
+   * verdict on a record already reported lost raised the same banner again on every reconnect.
+   */
+  it('does not re-report a terminal already reported lost when the link comes back', async () => {
+    mockGetSessionManager.mockReturnValue({
+      id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-B'
+    });
+    answerActiveList();
+    emit('desktop:restored', {
+      desktops: [desktopWire({
+        attachments: [{ id: 'p-top', kind: 'pty', command: 'top', ownerProcessId: 'proc-1',
+          daemonInstanceId: 'daemon-A' }]
+      })]
+    });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-B' });
+    await settle();
+    expect(interruptions.interruptions).toHaveLength(1);
+    const listsBefore = sent('sm:list-processes').length;
+
+    connectionListeners.forEach((h) => h({ status: 'connected', reconnected: true }));
+    await settle();
+    // Nothing left to verify for this pane, so nothing is asked and nothing is reported.
+    expect(sent('sm:list-processes')).toHaveLength(listsBefore);
+    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: 'daemon-B' });
+    await settle();
+
+    expect(interruptions.interruptions).toHaveLength(1);
+    // Still kept: the record is retired only by the user's dismiss.
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+  });
+
   it('leaves another host\'s processes alone', async () => {
     answerActiveList();
     emit('desktop:restored', { desktops: [desktopWire()] });
@@ -431,6 +511,39 @@ describe('a link that comes back re-runs the connects', () => {
     await settle();
 
     expect(desktopStore.executionsForDesktop('d1').length).toBe(blocksBefore);
+  });
+});
+
+describe('createReconnectTracker', () => {
+  it('a first-ever connecting -> connected is not a reconnect', () => {
+    const t = createReconnectTracker();
+    expect(t.observe('host', 'connecting')).toBe(false);
+    expect(t.observe('host', 'connected')).toBe(false);
+  });
+
+  it('reconnecting -> connecting -> connected after a connect is a reconnect, once', () => {
+    const t = createReconnectTracker();
+    t.observe('host', 'connecting');
+    t.observe('host', 'connected');
+    expect(t.observe('host', 'reconnecting')).toBe(false);
+    expect(t.observe('host', 'connecting')).toBe(false);
+    expect(t.observe('host', 'connected')).toBe(true);
+    expect(t.observe('host', 'connected')).toBe(false);
+  });
+
+  it('keeps keys apart and ignores a missing key', () => {
+    const t = createReconnectTracker();
+    t.observe('a', 'connected');
+    t.observe('a', 'reconnecting');
+    expect(t.observe('b', 'connected')).toBe(false);
+    expect(t.observe('a', 'connected')).toBe(true);
+    expect(t.observe(null, 'connected')).toBe(false);
+  });
+
+  it('an explicit loss state counts even for a key never seen connected', () => {
+    const t = createReconnectTracker();
+    t.observe('host', 'disconnected');
+    expect(t.observe('host', 'connected')).toBe(true);
   });
 });
 

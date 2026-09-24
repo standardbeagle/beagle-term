@@ -32,6 +32,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { interruptions, describeInterruption } from './interruptions.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 
 beforeEach(() => {
   interruptions.reset();
@@ -72,6 +73,58 @@ describe('reporting', () => {
     expect(interruptions.interruptions.length).toBeLessThanOrEqual(50);
     // The newest survive: they describe the state the user is in now.
     expect(interruptions.interruptions.at(-1)!.sessionIds).toEqual(['p-119']);
+  });
+});
+
+describe('deduping repeat reports of the same casualty', () => {
+  it('replaces rather than stacks a second report for the same owner+reason', () => {
+    const firstRetry = vi.fn();
+    const secondRetry = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'unverified',
+      ownerProcessId: 'proc-a', retry: firstRetry
+    });
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'unverified',
+      ownerProcessId: 'proc-a', retry: secondRetry
+    });
+
+    expect(interruptions.interruptions).toHaveLength(1);
+    // Newest closures win: `entryFor` no longer answers with the stale first retry.
+    interruptions.entryFor('p-1')?.retry?.();
+    expect(firstRetry).not.toHaveBeenCalled();
+    expect(secondRetry).toHaveBeenCalled();
+  });
+
+  it('does not re-toast a deduped repeat', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'unverified', ownerProcessId: 'proc-a'
+    });
+    (notificationStore.showToast as ReturnType<typeof vi.fn>).mockClear();
+
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'unverified', ownerProcessId: 'proc-a'
+    });
+
+    expect(notificationStore.showToast).not.toHaveBeenCalled();
+  });
+
+  it('does not dedupe reports with the same owner but a different reason', () => {
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'unverified', ownerProcessId: 'proc-a'
+    });
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted', ownerProcessId: 'proc-a'
+    });
+
+    expect(interruptions.interruptions).toHaveLength(2);
+  });
+
+  it('falls back to the session id set when no owner is named', () => {
+    interruptions.report({ sessionManagerId: 'sm-1', sessionIds: ['p-1', 'p-2'], reason: 'daemon-restarted' });
+    interruptions.report({ sessionManagerId: 'sm-1', sessionIds: ['p-2', 'p-1'], reason: 'daemon-restarted' });
+
+    expect(interruptions.interruptions).toHaveLength(1);
   });
 });
 

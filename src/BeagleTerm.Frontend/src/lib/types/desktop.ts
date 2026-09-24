@@ -30,6 +30,16 @@ export interface DesktopProcess {
   pid?: number;
   connectionProfileId?: string;
   connectionStatus?: string;
+  /**
+   * Desktop-level PTY only: the daemon's `process.*` id the terminal runs under — the same
+   * id-space an inline PTY attachment is keyed by, NOT the legacy `pty:*` `sessionId`. Persisted
+   * (with the two fields below) so a reload can ask the daemon whether the PTY still lives.
+   */
+  daemonProcessId?: string;
+  /** The daemon instance that owned `daemonProcessId` when it was recorded (restart vs exit). */
+  daemonInstanceId?: string;
+  /** The session-manager key the PTY was spawned under; absent means the process id. */
+  sessionKey?: string;
 }
 
 export type OutputBlockType = 'rich' | 'xterm-snapshot' | 'system';

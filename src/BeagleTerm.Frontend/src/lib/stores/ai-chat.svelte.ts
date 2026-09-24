@@ -12,6 +12,7 @@
 import { tick } from 'svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
+import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
 
 /** Provider-specific initial state passed when opening a session. */
 export interface AiChatInit {
@@ -89,6 +90,25 @@ export interface AiChatSession {
   pendingQuestion: ClaudeQuestion | null;
   /** Pending Copilot input request (Copilot-specific). */
   pendingInputRequest: { question: string } | null;
+  /**
+   * A provider's own blocking prompt that has no typed field above — ACP's permission request.
+   * The provider sets it; nobody else reads it directly. Read {@link blockedOnUser}.
+   */
+  providerNeedsInput: boolean;
+  /**
+   * The ONE answer to "is this chat stopped until the user acts?" — every pending prompt of
+   * every provider. The chat's own ring (AiChat) and the overlay's tab rings both read this, so
+   * they cannot disagree about a prompt one of them was never told about (the tabs used to miss
+   * ACP's permission prompt; the main ring used to miss Claude's).
+   */
+  readonly blockedOnUser: boolean;
+  /**
+   * Bumped by {@link requestFocus}. AiChat moves keyboard focus into its composer whenever it
+   * changes — a request in the store, not a DOM query, so it reaches a chat that is only just
+   * mounting (a tab switch unhides it; a restart remounts it).
+   */
+  readonly focusRequest: number;
+  requestFocus(): void;
   /**
    * When the agent last produced ANYTHING, of any kind. Shared across /acp, /claude and
    * /copilot so "has this gone quiet?" is one question with one answer, rather than three
@@ -170,6 +190,33 @@ export function daemonInstanceIdFor(sessionManagerId: string | null | undefined)
 }
 
 /**
+ * The activity state of one chat, from the shared session alone. Used by the chat's own ring
+ * (AiChat) and by the overlay's tab rings, so a tab and the chat it opens always agree.
+ * `now` comes from the caller's clock (the shared `activityClock`, or a test's fixed time).
+ */
+export function chatActivityState(
+  session: Pick<AiChatSession, 'isConnected' | 'isProcessing' | 'blockedOnUser' | 'lastActivityAt'>,
+  now: number
+): ActivityState {
+  return resolveActivityState({
+    connected: session.isConnected,
+    busy: session.isProcessing,
+    blockedOnUser: session.blockedOnUser,
+    lastActivityAt: session.lastActivityAt,
+    now
+  });
+}
+
+/**
+ * Whether a chat's state could still change with nothing but the passage of time — a turn in
+ * flight and not waiting on the user may go from working to stalled. Only then does anything
+ * showing its state need a ticking clock.
+ */
+export function chatNeedsClock(session: Pick<AiChatSession, 'isProcessing' | 'blockedOnUser'>): boolean {
+  return session.isProcessing && !session.blockedOnUser;
+}
+
+/**
  * Create a reactive AI chat session manager.
  *
  * @param defaultStatus - Initial status text shown while the provider starts.
@@ -202,6 +249,8 @@ export function createAiChatSession(
   let _pendingPermission: ClaudePermissionRequest | null = $state(null);
   let _pendingQuestion: ClaudeQuestion | null = $state(null);
   let _pendingInputRequest: { question: string } | null = $state(null);
+  let _providerNeedsInput = $state(false);
+  let _focusRequest = $state(0);
   let _lastActivityAt = $state(Date.now());
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
 
@@ -221,6 +270,7 @@ export function createAiChatSession(
     _pendingPermission = null;
     _pendingQuestion = null;
     _pendingInputRequest = null;
+    _providerNeedsInput = false;
     _lastActivityAt = Date.now();
     _bridgeFailure = null;
   }
@@ -262,6 +312,14 @@ export function createAiChatSession(
     get pendingInputRequest() { return _pendingInputRequest; },
     get lastActivityAt() { return _lastActivityAt; },
     set pendingInputRequest(v) { _pendingInputRequest = v; },
+    get providerNeedsInput() { return _providerNeedsInput; },
+    set providerNeedsInput(v) { _providerNeedsInput = v; },
+    get blockedOnUser() {
+      return _providerNeedsInput || _pendingInputRequest != null ||
+        _pendingPermission != null || _pendingQuestion != null;
+    },
+    get focusRequest() { return _focusRequest; },
+    requestFocus() { _focusRequest++; },
 
     get bridgeFailure() { return _bridgeFailure; },
     set bridgeFailure(v) { _bridgeFailure = v; },
@@ -286,6 +344,7 @@ export function createAiChatSession(
       _pendingPermission = null;
       _pendingQuestion = null;
       _pendingInputRequest = null;
+      _providerNeedsInput = false;
       _bridgeFailure = null;
     },
 

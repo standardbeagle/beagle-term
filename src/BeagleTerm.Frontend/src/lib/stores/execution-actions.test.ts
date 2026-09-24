@@ -488,6 +488,54 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
     expect(state.executions[0].id).toBe(sentExecutionId);
     expect(state.pendingCommandQueue).toContain(sentExecutionId);
   });
+
+  // A daemon that restarted under a live page answers the page's first command "Session manager
+  // not found" (the GUI tags it `session-manager-gone`). The command never ran, so the process is
+  // rebound under its key and the same execution is resent once under the new manager id.
+  it('rebinds and resends once when the daemon no longer knows the session manager', async () => {
+    const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-old' });
+    const rebind = vi.fn(async () => 'sm-new');
+    ctx.rebindProcess = rebind;
+    actions.execute('Get-Location', false);
+    const executionId = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec')![1].executionId;
+    mockSend.mockClear();
+
+    emit('sm:exec:error', { sessionId: 'sm-old', executionId, error: 'Session manager not found', code: 'session-manager-gone' });
+    await Promise.resolve(); await Promise.resolve();
+
+    expect(rebind).toHaveBeenCalledWith(processId);
+    expect(mockSend).toHaveBeenCalledWith('sm:exec', {
+      sessionManagerId: 'sm-new', command: 'Get-Location', bashMode: false, executionId
+    });
+    const exec = ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId)!;
+    expect(exec.sessionManagerId).toBe('sm-new');
+    pumpAnimationFrame();
+    expect(exec.outputs).toHaveLength(0);
+
+    // A second refusal is reported, not retried forever.
+    mockSend.mockClear();
+    emit('sm:exec:error', { sessionId: 'sm-new', executionId, error: 'Session manager not found', code: 'session-manager-gone' });
+    await Promise.resolve();
+    expect(rebind).toHaveBeenCalledTimes(1);
+    expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+    pumpAnimationFrame();
+    expect(ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId)!.outputs)
+      .toEqual([expect.objectContaining({ type: 'error', message: 'Session manager not found' })]);
+  });
+
+  it('reports the refusal when the rebind fails', async () => {
+    const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-old' });
+    ctx.rebindProcess = vi.fn(async () => null);
+    actions.execute('Get-Location');
+    const executionId = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec')![1].executionId;
+
+    emit('sm:exec:error', { sessionId: 'sm-old', executionId, error: 'Session manager not found', code: 'session-manager-gone' });
+    await Promise.resolve(); await Promise.resolve();
+    pumpAnimationFrame();
+
+    expect(ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId)!.outputs)
+      .toEqual([expect.objectContaining({ type: 'error', message: 'Session manager not found' })]);
+  });
 });
 
 describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () => {

@@ -5,7 +5,8 @@
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
-  import { daemonInstanceIdFor, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import type {
     CopilotDeltaPayload,
@@ -143,21 +144,10 @@
       boundSessionId = payload.sessionId;
       // Tell the backend which desktop owns this chat, so a reload can reattach rather than
       // stranding a running session nobody can reach — the same linkage AcpChat records.
-      // owner/source are null for the same reason as there: a chat is a per-DESKTOP overlay
-      // with no owning process, and its host is recovered at restore from the desktop's
-      // session manager rather than from a value frozen here.
+      // Preserve the actual owner and host for restore and shutdown.
       // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
-        send('desktop:recordAttachment', {
-          desktopId,
-          id: payload.sessionId,
-          kind: 'copilot',
-          command: selectedModel || model || '',
-          ownerProcessId: undefined,
-          sourceKind: undefined,
-          sourceUri: undefined,
-          daemonInstanceId: daemonInstanceIdFor(sessionManagerId)
-        });
+        recordAgentAttachment(desktopId, payload.sessionId, 'copilot', selectedModel || model || '', sessionManagerId);
       }
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.

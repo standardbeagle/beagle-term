@@ -36,6 +36,7 @@ vi.mock('svelte', async () => {
 });
 
 const mockGetSessionManager = vi.fn();
+const mockCreateSessionManager = vi.fn((..._args: unknown[]) => Promise.resolve({ sessionManagerId: 'sm-local' }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
     // Scoped connect-progress text (see session-manager.svelte.ts): the desktop facade reads it
@@ -43,7 +44,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     connectingMessageFor: () => null,
     get sessionManagers() { return new Map(); },
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
-    createSessionManager: vi.fn(() => Promise.resolve({ sessionManagerId: 'sm-local' })),
+    createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     adoptSessionManager: vi.fn(),
     reconnect: vi.fn(),
   }
@@ -112,6 +113,7 @@ describe('agent chat reattach on restore', () => {
     handlers.clear();
     mockSend.mockClear();
     mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset().mockResolvedValue({ sessionManagerId: 'sm-local' });
     interruptions.reset();
     desktopStore.cleanup();
     desktopStore.initialize();
@@ -122,6 +124,23 @@ describe('agent chat reattach on restore', () => {
     await settle();
 
     expect(sent('acp:list').map((p) => p.sessionManagerId)).toContain('sm-local');
+  });
+
+  it('verifies an owner-bound chat on its original process even when another host is foreground', async () => {
+    mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-owner' })
+      .mockResolvedValueOnce({ sessionManagerId: 'sm-focused' });
+    emit('desktop:restored', { desktops: [{
+      id: 'd1', name: 'Two hosts', isActive: true,
+      processes: [
+        { id: 'owner', name: 'Remote', type: 'powershell', sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', isForeground: false },
+        { id: 'focused', name: 'Local', type: 'powershell', sourceKind: 'local', isForeground: true }
+      ],
+      attachments: [{ id: 'chat', kind: 'acp', ownerProcessId: 'owner', command: 'opencode' }]
+    }] });
+    await settle();
+    expect(sent('acp:list').map(p => p.sessionManagerId)).toEqual(['sm-owner']);
+    emit('acp:sessions', { sessionManagerId: 'sm-owner', sessions: [{ sessionId: 'chat', exited: false }] });
+    expect(desktopStore.takePendingAgentRestores('d1')[0]).toMatchObject({ sessionId: 'chat', sessionManagerId: 'sm-owner' });
   });
 
   it('queues a surviving agent for its desktop, bound to the session manager it runs on', async () => {
@@ -137,7 +156,8 @@ describe('agent chat reattach on restore', () => {
       sessionId: 'a-1',
       kind: 'acp',
       command: 'opencode',
-      sessionManagerId: 'sm-local'
+      sessionManagerId: 'sm-local',
+      ownerProcessId: 'proc-ps'
     }]);
   });
 
@@ -215,7 +235,8 @@ describe('agent chat reattach on restore', () => {
       sessionId: 'c-1',
       kind: 'copilot',
       command: 'gpt-4.1',
-      sessionManagerId: 'sm-local'
+      sessionManagerId: 'sm-local',
+      ownerProcessId: 'proc-ps'
     }]);
   });
 
@@ -255,7 +276,8 @@ describe('agent chat reattach on restore', () => {
       sessionId: 'p-1',
       kind: 'claude',
       command: 'claude',
-      sessionManagerId: 'sm-local'
+      sessionManagerId: 'sm-local',
+      ownerProcessId: 'proc-ps'
     }]);
   });
 
@@ -282,7 +304,7 @@ describe('agent chat reattach on restore', () => {
           isForeground: true, sourceKind: 'local'
         }],
         attachments: [
-          { id: 'editor:d1', kind: 'editor', payload: { path: '/src/a.ts', draft: 'unsaved!' } },
+          { id: 'editor:d1', kind: 'editor', ownerProcessId: 'proc-ps', payload: { path: '/src/a.ts', draft: 'unsaved!' } },
           { id: 'viewer:d1', kind: 'viewer', payload: { path: '/docs/readme.md' } },
           { id: 'editor:broken', kind: 'editor', payload: {} }
         ]
@@ -290,7 +312,7 @@ describe('agent chat reattach on restore', () => {
     });
 
     expect(desktopStore.takePendingOverlayRestores('d1')).toEqual([
-      { kind: 'editor', path: '/src/a.ts', draft: 'unsaved!' },
+      { kind: 'editor', path: '/src/a.ts', draft: 'unsaved!', ownerProcessId: 'proc-ps' },
       { kind: 'viewer', path: '/docs/readme.md', draft: undefined }
     ]);
     // Taken once: the consuming effect reruns on every desktop change.
@@ -374,7 +396,7 @@ describe('agent chat reattach on restore', () => {
       // record stays until the user closes that chat.
       expect(interruptions.reasonFor('p-lost')).toBeUndefined();
       expect(desktopStore.takePendingAgentRestores('d1')).toEqual([
-        { sessionId: 'p-lost', kind: 'claude', command: 'claude', sessionManagerId: 'sm-local', recovered: true }
+        { sessionId: 'p-lost', kind: 'claude', command: 'claude', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
       ]);
     });
 
@@ -401,12 +423,49 @@ describe('agent chat reattach on restore', () => {
       expect(sent('desktop:forgetAttachment')).toHaveLength(0);
       expect(interruptions.interruptions).toHaveLength(0);
       expect(desktopStore.takePendingAgentRestores('d1')).toEqual([
-        { sessionId: 'a-rec', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', recovered: true },
-        { sessionId: 'c-rec', kind: 'copilot', command: 'gpt-4.1', sessionManagerId: 'sm-local', recovered: true }
+        { sessionId: 'a-rec', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true },
+        { sessionId: 'c-rec', kind: 'copilot', command: 'gpt-4.1', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true }
       ]);
     });
 
-    it('a live chat outranks a recovered one for the single overlay slot', async () => {
+    it.each(['acp', 'copilot'])('keeps a verified recovered %s chat across two reloads on daemon B', async (kind) => {
+      mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
+      for (const recordedDaemon of ['daemon-A', 'daemon-B']) {
+        restoreDesktopWithAgents([
+          { sessionId: 'recovered-chat', kind, daemonInstanceId: recordedDaemon }
+        ]);
+        await settle();
+        emit(`${kind}:sessions`, {
+          sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
+          sessions: [{ sessionId: 'recovered-chat', exited: true, recovered: true }]
+        });
+        expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
+          sessionId: 'recovered-chat', kind, command: undefined,
+          sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps', recovered: true
+        }]);
+        expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+        expect(interruptions.interruptions).toHaveLength(0);
+        // The first attach re-records the chat under B; the next page boots from that record.
+        desktopStore.cleanup();
+        desktopStore.initialize();
+      }
+    });
+
+    it.each(['acp', 'copilot'])('keeps verified recovered %s records with no recorded daemon identity', async (kind) => {
+      restoreDesktopWithAgents([{ sessionId: 'recovered-chat', kind }]);
+      await settle();
+      emit(`${kind}:sessions`, {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B',
+        sessions: [{ sessionId: 'recovered-chat', exited: true, recovered: true }]
+      });
+      expect(desktopStore.takePendingAgentRestores('d1')[0]).toMatchObject({
+        sessionId: 'recovered-chat', kind, recovered: true
+      });
+      expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+      expect(interruptions.interruptions).toHaveLength(0);
+    });
+
+    it('a live chat is published ahead of a recovered one — the single overlay slot opens it', async () => {
       mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
       restoreDesktopWithAgents([
         { sessionId: 'a-rec', kind: 'acp', daemonInstanceId: 'daemon-A' },
@@ -419,8 +478,13 @@ describe('agent chat reattach on restore', () => {
         sessions: [{ sessionId: 'a-rec', exited: true, recovered: true }, { sessionId: 'a-live' }]
       });
 
+      // Both come back — restore no longer decides for the user which chat is reachable — but
+      // live first, so an overlay that holds one chat per kind opens the live one.
       const restores = desktopStore.takePendingAgentRestores('d1');
-      expect(restores.map((r) => r.sessionId)).toEqual(['a-live']);
+      expect(restores.map((r) => [r.sessionId, r.recovered ?? false])).toEqual([
+        ['a-live', false],
+        ['a-rec', true]
+      ]);
       // The recovered record is neither forgotten nor reported: it is still there next reload.
       expect(sent('desktop:forgetAttachment')).toHaveLength(0);
       expect(interruptions.interruptions).toHaveLength(0);
@@ -440,5 +504,76 @@ describe('agent chat reattach on restore', () => {
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'c-dead' });
     const restores = desktopStore.takePendingAgentRestores('d1');
     expect(restores.map((r) => r.kind)).toEqual(['acp']);
+  });
+
+  /**
+   * Every surviving chat comes back, not just the newest of its kind. The others used to stay
+   * recorded and running with no way back to them — the restore side decided, by omission, that
+   * the user could not reach them.
+   */
+  describe('several chats of one kind on one desktop', () => {
+    it('publishes both ACP chats, newest first, each naming its owning process', async () => {
+      restoreDesktopWithAgents([
+        { sessionId: 'a-old', kind: 'acp', command: 'opencode' },
+        { sessionId: 'a-new', kind: 'acp', command: 'gemini' }
+      ]);
+      await settle();
+
+      // One list for the kind, not one per chat.
+      expect(sent('acp:list')).toHaveLength(1);
+      emit('acp:sessions', {
+        sessionManagerId: 'sm-local',
+        sessions: [{ sessionId: 'a-old' }, { sessionId: 'a-new' }]
+      });
+
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([
+        { sessionId: 'a-new', kind: 'acp', command: 'gemini', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps' },
+        { sessionId: 'a-old', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps' }
+      ]);
+      expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    });
+
+    it('binds each ACP chat to its own pane and host when two processes own one each', async () => {
+      mockCreateSessionManager.mockReset()
+        .mockResolvedValueOnce({ sessionManagerId: 'sm-left' })
+        .mockResolvedValueOnce({ sessionManagerId: 'sm-right' });
+      emit('desktop:restored', { desktops: [{
+        id: 'd1', name: 'Two panes', isActive: true,
+        processes: [
+          { id: 'left', name: 'Remote', type: 'powershell', sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu', isForeground: true },
+          { id: 'right', name: 'Local', type: 'powershell', sourceKind: 'local', isForeground: false }
+        ],
+        attachments: [
+          { id: 'chat-left', kind: 'acp', ownerProcessId: 'left', command: 'opencode' },
+          { id: 'chat-right', kind: 'acp', ownerProcessId: 'right', command: 'gemini' }
+        ]
+      }] });
+      await settle();
+
+      expect(sent('acp:list').map((p) => p.sessionManagerId).sort()).toEqual(['sm-left', 'sm-right']);
+      emit('acp:sessions', { sessionManagerId: 'sm-left', sessions: [{ sessionId: 'chat-left' }] });
+      emit('acp:sessions', { sessionManagerId: 'sm-right', sessions: [{ sessionId: 'chat-right' }] });
+
+      const restores = desktopStore.takePendingAgentRestores('d1') as Array<{
+        sessionId: string; sessionManagerId: string; ownerProcessId?: string;
+      }>;
+      expect(restores.map((r) => [r.sessionId, r.ownerProcessId, r.sessionManagerId]).sort()).toEqual([
+        ['chat-left', 'left', 'sm-left'],
+        ['chat-right', 'right', 'sm-right']
+      ]);
+    });
+
+    it('still forgets the dead one of two and publishes the survivor', async () => {
+      restoreDesktopWithAgents([
+        { sessionId: 'a-dead', kind: 'acp' },
+        { sessionId: 'a-live', kind: 'acp' }
+      ]);
+      await settle();
+
+      emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'a-live' }] });
+
+      expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'a-dead' }]);
+      expect(desktopStore.takePendingAgentRestores('d1').map((r) => r.sessionId)).toEqual(['a-live']);
+    });
   });
 });

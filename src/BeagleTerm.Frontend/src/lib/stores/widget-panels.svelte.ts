@@ -86,8 +86,12 @@ export interface WidgetPanel {
   target: GitTarget;
   /**
    * The desktop process whose session spawned this panel. The durable half of the binding.
+   *
+   * Mutable, not fixed at construction: a panel restored with a dropped/unresolved owner (see
+   * `restore`) is adopted by a later `spawnOrRefresh` for the same (repoPath, kind) rather than
+   * left frozen forever beside a duplicate — see the `frozenUnowned` branch below.
    */
-  readonly ownerProcessId: string | null;
+  ownerProcessId: string | null;
   /** The most recent payload for this panel. Retained while frozen so the view survives. */
   data: Record<string, unknown>;
   /**
@@ -196,6 +200,30 @@ function createWidgetPanelStore() {
         }
       });
       return existing;
+    }
+
+    // A panel restored with a dropped or never-resolved owner comes back frozen at
+    // `sessionManagerId: ''` (see `restore`) — it can never again match `sameGitTarget` against a
+    // live session, so every later spawn for the same repository stacked a duplicate panel beside
+    // it instead of thawing the one already there. Adopt it: rebind to the new owner/session
+    // rather than duplicating.
+    const frozenUnowned = panelsFor(desktopId).find(
+      (p) => p.kind === kind && p.target.repoPath === target.repoPath && !p.target.sessionManagerId
+    );
+    if (frozenUnowned) {
+      frozenUnowned.client.dispose();
+      const client = createGitClient(target);
+      flushSync(() => {
+        frozenUnowned.ownerProcessId = ownerProcessId;
+        frozenUnowned.target = target;
+        frozenUnowned.client = client;
+        frozenUnowned.data = data;
+        frozenUnowned.connected = true;
+        frozenUnowned.wantsConnection = true;
+        frozenUnowned.stale = false;
+      });
+      persist(desktopId, frozenUnowned);
+      return frozenUnowned;
     }
 
     const panel: WidgetPanel = $state({

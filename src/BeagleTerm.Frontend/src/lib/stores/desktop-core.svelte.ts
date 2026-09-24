@@ -179,8 +179,8 @@ export function createDesktopCore(ctx: DesktopContext) {
   }
 
   /**
-   * Forgets a desktop for good. The CALLER halts its work first — this only removes it, because
-   * the store does not own the session ids that stopping requires. See `desktopStore.shutdownDesktop`.
+   * Removes a desktop locally after the backend confirms shutdown. This sends no shutdown
+   * command: the caller already awaited that request. See `desktopStore.shutdownDesktop`.
    */
   function forgetDesktop(id: string) {
     const desktops = ctx.getDesktops();
@@ -199,7 +199,6 @@ export function createDesktopCore(ctx: DesktopContext) {
       ctx.setDetachedDesktops(ctx.getDetachedDesktops().filter((d) => d.id !== id));
     });
 
-    send('desktop:shutdown', { id });
   }
 
   function setActiveDesktop(id: string) {

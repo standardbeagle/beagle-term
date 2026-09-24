@@ -48,6 +48,8 @@ interface SmExecErrorPayload {
   sessionId: string;
   executionId: string;
   error: string;
+  /** `session-manager-gone`: the daemon no longer knows this manager — it restarted. */
+  code?: string;
 }
 
 export function createExecutionActions(ctx: DesktopContext) {
@@ -117,6 +119,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     }
 
     perfCommandSubmitted();
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false });
     send('sm:exec', {
       sessionManagerId: proc.sessionManagerId,
       command: trimmed,
@@ -124,6 +127,43 @@ export function createExecutionActions(ctx: DesktopContext) {
       executionId: pendingId
     });
     setInput('');
+  }
+
+  /**
+   * What each in-flight `sm:exec` asked for, so a request the daemon refused because it no
+   * longer knows the session manager can be sent again after the rebind. Removed once the
+   * execution starts or fails for good.
+   */
+  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean }>();
+
+  /**
+   * The daemon answered "Session manager not found": it restarted while this page stayed up, so
+   * the manager id this process holds names nothing. The command never ran, which makes resending
+   * it safe — once. Reconnect the process under its own key (the same runspace-key a reload would
+   * use), then resend under the new id. A second refusal, or a failed reconnect, is reported.
+   */
+  function retryAfterSessionManagerGone(processId: string, executionId: string, giveUp: () => void): boolean {
+    const request = pendingExecRequests.get(executionId);
+    if (!request || request.retried || !ctx.rebindProcess) return false;
+    request.retried = true;
+    void ctx.rebindProcess(processId).then((sessionManagerId) => {
+      if (!sessionManagerId) {
+        pendingExecRequests.delete(executionId);
+        giveUp();
+        return;
+      }
+      ctx.updateProcessState(processId, (s) => {
+        const exec = s.executions.find((e) => e.id === executionId);
+        if (exec) exec.sessionManagerId = sessionManagerId;
+      });
+      send('sm:exec', {
+        sessionManagerId,
+        command: request.command,
+        bashMode: request.bashMode,
+        executionId
+      });
+    });
+    return true;
   }
 
   function cancel() {
@@ -494,10 +534,32 @@ export function createExecutionActions(ctx: DesktopContext) {
     const outputBuffers = new Map<string, { processId: string; items: TerminalOutput[] }>();
     let flushScheduled = false;
     let flushHandle: ReturnType<typeof requestAnimationFrame> | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    // A hidden/minimized window never runs requestAnimationFrame, so rAF-only batching let
+    // outputBuffers grow unbounded until terminal:complete finally flushed it — a long streaming
+    // command left running in a backgrounded window accumulated its entire output in memory.
+    const HIDDEN_FLUSH_INTERVAL_MS = 250;
+    // Independent of visibility: a single burst this large forces an immediate flush rather than
+    // waiting for the next frame/timer tick, so a hot loop cannot outrun the batching window.
+    const FORCE_FLUSH_ITEM_THRESHOLD = 500;
+
+    function totalBufferedItems(): number {
+      let n = 0;
+      for (const buf of outputBuffers.values()) n += buf.items.length;
+      return n;
+    }
+
+    function clearPendingFlush() {
+      if (flushHandle !== null) { cancelAnimationFrame(flushHandle); flushHandle = null; }
+      if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+      flushScheduled = false;
+    }
 
     function flushOutputBuffers() {
       flushScheduled = false;
       flushHandle = null;
+      flushTimer = null;
       if (outputBuffers.size === 0) return;
       const buffers = [...outputBuffers.entries()];
       outputBuffers.clear();
@@ -506,14 +568,26 @@ export function createExecutionActions(ctx: DesktopContext) {
       }
     }
 
+    function scheduleFlush() {
+      if (flushScheduled) return;
+      flushScheduled = true;
+      if (typeof document !== 'undefined' && document.hidden) {
+        flushTimer = setTimeout(flushOutputBuffers, HIDDEN_FLUSH_INTERVAL_MS);
+      } else {
+        flushHandle = requestAnimationFrame(flushOutputBuffers);
+      }
+    }
+
     function bufferOutput(processId: string, executionId: string, items: TerminalOutput[]) {
       const buf = outputBuffers.get(executionId);
       if (buf) { for (const it of items) buf.items.push(it); }
       else outputBuffers.set(executionId, { processId, items: [...items] });
-      if (!flushScheduled) {
-        flushScheduled = true;
-        flushHandle = requestAnimationFrame(flushOutputBuffers);
+      if (totalBufferedItems() >= FORCE_FLUSH_ITEM_THRESHOLD) {
+        clearPendingFlush();
+        flushOutputBuffers();
+        return;
       }
+      scheduleFlush();
     }
 
     // Flush one execution's buffered output immediately, preserving order before
@@ -526,8 +600,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     }
 
     unsubs.push(() => {
-      if (flushHandle !== null) { cancelAnimationFrame(flushHandle); flushHandle = null; }
-      flushScheduled = false;
+      clearPendingFlush();
       outputBuffers.clear();
     });
 
@@ -669,6 +742,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       on<SmExecStartedPayload>('sm:exec:started', (payload) => {
         const { sessionId, executionId, clientExecutionId } = payload;
         perfCommandStarted(executionId);
+        if (clientExecutionId) pendingExecRequests.delete(clientExecutionId);
 
         // Prefer direct lookup via the client-assigned pending id for precise routing.
         // Fall back to sessionManagerId lookup for older backends that don't echo clientExecutionId.
@@ -753,6 +827,10 @@ export function createExecutionActions(ctx: DesktopContext) {
       on<SmExecErrorPayload>('sm:exec:error', (payload) => {
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
+        if (payload.code === 'session-manager-gone'
+            && retryAfterSessionManagerGone(processId, payload.executionId, () =>
+              bufferOutput(processId, payload.executionId, [{ type: 'error', message: payload.error }]))) return;
+        pendingExecRequests.delete(payload.executionId);
         bufferOutput(processId, payload.executionId, [
           { type: 'error', message: payload.error }
         ]);

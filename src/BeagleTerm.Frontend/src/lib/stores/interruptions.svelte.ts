@@ -238,9 +238,28 @@ function createInterruptionStore() {
 
       const nextLost = new Map(lostSessions);
       for (const id of entry.sessionIds) nextLost.set(id, entry.reason);
+      lostSessions = nextLost;
+
+      // Dedupe on (owner/sessions + reason): a reconnect re-reports the SAME casualty every time
+      // it retries, and without this every retry stacked a fresh entry — up to the 50-entry cap —
+      // each with its own toast, and `entryFor` kept answering with the OLDEST one's closures
+      // (retry/retire/restart), which a later reporter may have already superseded or replaced
+      // with a fresh function bound to a fresh attempt.
+      const dedupeKey = (i: { ownerProcessId?: string; sessionIds: string[] }) =>
+        i.ownerProcessId ?? [...i.sessionIds].sort().join(',');
+      const key = dedupeKey(entry);
+      const existingIndex = interruptions.findIndex(
+        (i) => i.reason === entry.reason && dedupeKey(i) === key
+      );
+      if (existingIndex !== -1) {
+        // Replace in place — newest closures win — and do not re-toast: the user already saw
+        // this interruption reported once, and repeating the toast on every retry is noise, not
+        // news.
+        interruptions = interruptions.map((i, idx) => (idx === existingIndex ? entry : i));
+        return;
+      }
 
       append(entry);
-      lostSessions = nextLost;
 
       // The banner rides the app's existing notification surface rather than a parallel one, so
       // it lands where the user already looks for things that went wrong. `warning`, not `error`:

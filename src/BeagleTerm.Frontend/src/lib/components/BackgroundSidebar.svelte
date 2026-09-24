@@ -20,11 +20,10 @@
   let jobTotal = $state(0);
   let ptyRunning = $state(0);
   let ptyTotal = $state(0);
-  let claudeCount = $state(0);
-  let copilotCount = $state(0);
+  let chatCount = $state(0);
 
-  let totalRunning = $derived(processRunning + jobRunning + ptyRunning + claudeCount + copilotCount);
-  let hasAnyItems = $derived(processTotal > 0 || jobTotal > 0 || ptyTotal > 0 || claudeCount > 0 || copilotCount > 0);
+  let totalRunning = $derived(processRunning + jobRunning + ptyRunning + chatCount);
+  let hasAnyItems = $derived(processTotal > 0 || jobTotal > 0 || ptyTotal > 0 || chatCount > 0);
 
   function handleExpandSection(section: string | null) {
     expandedSection = section;
@@ -90,7 +89,7 @@
 
     <BackgroundChatIndicators
       bind:this={chatRef}
-      onCountChange={(c, p) => { claudeCount = c; copilotCount = p; }}
+      onCountChange={(n) => { chatCount = n; }}
     />
 
     {#if !hasAnyItems}

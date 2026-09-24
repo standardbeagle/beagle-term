@@ -41,7 +41,9 @@ vi.mock('svelte', async () => {
   const actual = await vi.importActual<typeof import('svelte')>('svelte');
   return {
     ...actual,
-    flushSync: (fn?: () => void) => { flushProbe.fn?.(); return fn?.(); }
+    flushSync: (fn?: () => void) => { flushProbe.fn?.(); return fn?.(); },
+    // createOverlayManager publishes itself through context; the tests drive it directly.
+    setContext: vi.fn()
   };
 });
 
@@ -70,7 +72,11 @@ function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
-import { overlaysToClose } from './overlay-manager.svelte';
+import { tick } from 'svelte';
+import { overlaysToClose, createOverlayManager, applyAgentRestore } from './overlay-manager.svelte';
+import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
+import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
+import { STALL_AFTER_MS } from '$lib/utils/activity-state';
 import { desktopStore } from './desktop.svelte';
 
 function restoreTwoDesktops() {
@@ -116,8 +122,11 @@ describe('overlay lifetime across detach and shutdown', () => {
       .toEqual([]);
   });
 
-  it('closes a shut-down desktop\'s overlays — nothing can reach them again', () => {
-    desktopStore.shutdownDesktop('d2');
+  it('closes a shut-down desktop\'s overlays — nothing can reach them again', async () => {
+    const shutdown = desktopStore.shutdownDesktop('d2');
+    const payload = mockSend.mock.calls.find(([type]) => type === 'desktop:shutdown')![1];
+    emit('desktop:shutdown:result', payload);
+    await shutdown;
 
     expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d1']);
     expect(desktopStore.detachedDesktops).toHaveLength(0);
@@ -177,13 +186,384 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(gaps.flat()).toEqual([]);
   });
 
-  it('closes the overlays of a detached desktop only once it is shut down from the list', () => {
+  /**
+   * `updateEditorBuffer` debounces the draft persist (DRAFT_PERSIST_DEBOUNCE_MS = 1000ms). A
+   * desktop that is shut down while that timer is still pending must not fire it later — it would
+   * send `desktop:recordAttachment` for an attachment id whose desktop the layout no longer has.
+   */
+  it('clears a pending draft debounce for a desktop swept as gone', async () => {
+    vi.useFakeTimers();
+    try {
+      const manager = createOverlayManager(() => {});
+      const overlay = manager.getOrCreateOverlay('d2');
+      manager.openEditor(overlay, '/tmp/file.txt');
+      manager.updateEditorBuffer(overlay, 'unsaved edits', true);
+
+      const shutdown = desktopStore.shutdownDesktop('d2');
+      const payload = mockSend.mock.calls.find(([type]) => type === 'desktop:shutdown')![1];
+      emit('desktop:shutdown:result', payload);
+      await shutdown;
+      await tick();
+
+      mockSend.mockClear();
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the overlays of a detached desktop only once it is shut down from the list', async () => {
     desktopStore.closeDesktop('d2');
     expect(overlaysToClose(['d2'], desktopStore.desktops, desktopStore.detachedDesktops))
       .toEqual([]);
 
-    desktopStore.shutdownDesktop('d2');
+    const shutdown = desktopStore.shutdownDesktop('d2');
+    expect(overlaysToClose(['d2'], desktopStore.desktops, desktopStore.detachedDesktops)).toEqual([]);
+    const payload = mockSend.mock.calls.find(([type]) => type === 'desktop:shutdown')![1];
+    emit('desktop:shutdown:result', payload);
+    await shutdown;
     expect(overlaysToClose(['d2'], desktopStore.desktops, desktopStore.detachedDesktops))
       .toEqual(['d2']);
+  });
+});
+
+/**
+ * A desktop holds any number of agent chats of one kind, each in its own slot bound to its own
+ * session. The overlay used to hold one per kind, so a second /acp reset the first (orphaning
+ * its running agent) and restore dropped every survivor after the first.
+ */
+describe('multiple agent chats of one kind per desktop', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+  });
+
+  it('opens a second chat beside the first rather than replacing it', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', { command: 'opencode' });
+    a.session.sessionId = 'acp-a';
+    const b = overlay.openChat('acp', { command: 'gemini' });
+
+    expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([a.id, b.id]);
+    expect(a.session.active).toBe(true);
+    expect(a.session.sessionId).toBe('acp-a');
+    expect(overlay.activeChatId('acp')).toBe(b.id);
+    expect(overlay.acp).toBe(b.session);
+    expect(a.id).not.toBe(b.id);
+  });
+
+  it('switches the shown chat without touching the others', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('copilot', {});
+    const b = overlay.openChat('copilot', {});
+
+    overlay.selectChat('copilot', a.id);
+    expect(overlay.activeChatId('copilot')).toBe(a.id);
+    expect(overlay.copilot).toBe(a.session);
+    expect(b.session.active).toBe(true);
+  });
+
+  it('brings a backgrounded chat back to the foreground when it is selected', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', {});
+    overlay.openChat('claude', {});
+    a.session.background();
+
+    overlay.selectChat('claude', a.id);
+    expect(a.session.isForeground).toBe(true);
+  });
+
+  it('closing one chat leaves its siblings open and shows the newest remaining', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', {});
+    const b = overlay.openChat('acp', {});
+    const c = overlay.openChat('acp', {});
+    overlay.selectChat('acp', b.id);
+
+    overlay.closeChat('acp', b.id);
+
+    expect(b.session.active).toBe(false);
+    // `closing` is what a chat's teardown reads to send acp:close — only the closed one has it.
+    expect(b.session.closing).toBe(true);
+    expect(a.session.closing).toBe(false);
+    expect(c.session.closing).toBe(false);
+    expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([a.id, c.id]);
+    expect(overlay.activeChatId('acp')).toBe(c.id);
+  });
+
+  it('drops a chat whose session was closed directly from the list', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', {});
+    const b = overlay.openChat('claude', {});
+
+    b.session.close();
+
+    expect(overlay.chatsOf('claude').map((s) => s.id)).toEqual([a.id]);
+    expect(overlay.claude).toBe(a.session);
+  });
+
+  it('keeps kinds independent', () => {
+    const overlay = createDesktopOverlayState();
+    const acp = overlay.openChat('acp', {});
+    overlay.openChat('copilot', {});
+
+    expect(overlay.chatsOf('acp')).toHaveLength(1);
+    expect(overlay.chatsOf('copilot')).toHaveLength(1);
+    expect(overlay.chatsOf('claude')).toHaveLength(0);
+    expect(overlay.claude.active).toBe(false);
+    expect(overlay.acp).toBe(acp.session);
+  });
+
+  it('restarts a chat in the same slot and leaves its sibling alone', async () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', { command: 'opencode', recovered: true });
+    const b = overlay.openChat('acp', {});
+
+    const restarting = overlay.restartChat('acp', a.id, { command: 'opencode', resumeAgentSessionId: 'agent-1' });
+    // Between close and reopen the slot is still listed — it is not a chat that went away.
+    expect(a.session.active).toBe(false);
+    expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([a.id, b.id]);
+    await restarting;
+
+    expect(a.session.active).toBe(true);
+    expect(a.session.init).toEqual({ command: 'opencode', resumeAgentSessionId: 'agent-1' });
+    expect(a.restarting).toBe(false);
+    expect(b.session.active).toBe(true);
+    expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([a.id, b.id]);
+  });
+
+  it('closeAllChats ends every chat of every kind', () => {
+    const overlay = createDesktopOverlayState();
+    const slots = [
+      overlay.openChat('acp', {}), overlay.openChat('acp', {}),
+      overlay.openChat('copilot', {}), overlay.openChat('claude', {})
+    ];
+
+    overlay.closeAllChats();
+
+    for (const s of slots) expect(s.session.closing).toBe(true);
+    expect(overlay.chatsOf('acp')).toHaveLength(0);
+    expect(overlay.chatsOf('copilot')).toHaveLength(0);
+    expect(overlay.chatsOf('claude')).toHaveLength(0);
+  });
+
+  describe('applyAgentRestore', () => {
+    it('gives every restored chat of a kind its own slot, the first one shown', () => {
+      const overlay = createDesktopOverlayState();
+      // Published newest-live first, then recovered — see desktop-restore publishAgentRestores.
+      const s1 = applyAgentRestore(overlay, {
+        sessionId: 'acp-new', kind: 'acp', command: 'opencode', sessionManagerId: 'sm-1', ownerProcessId: 'p1'
+      })!;
+      const s2 = applyAgentRestore(overlay, {
+        sessionId: 'acp-old', kind: 'acp', command: 'gemini', sessionManagerId: 'sm-2', ownerProcessId: 'p2'
+      })!;
+      const s3 = applyAgentRestore(overlay, {
+        sessionId: 'acp-dead', kind: 'acp', sessionManagerId: 'sm-1', ownerProcessId: 'p1', recovered: true
+      })!;
+
+      expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([s1.id, s2.id, s3.id]);
+      expect(overlay.activeChatId('acp')).toBe(s1.id);
+      expect(s1.session.init).toMatchObject({ command: 'opencode', attachSessionId: 'acp-new', sessionManagerId: 'sm-1' });
+      expect(s2.session.init).toMatchObject({ command: 'gemini', attachSessionId: 'acp-old', sessionManagerId: 'sm-2' });
+      expect(s3.session.init).toMatchObject({ attachSessionId: 'acp-dead', recovered: true });
+      expect([s1.ownerProcessId, s2.ownerProcessId, s3.ownerProcessId]).toEqual(['p1', 'p2', 'p1']);
+    });
+
+    it('restores copilot and claude chats with their own attach fields', () => {
+      const overlay = createDesktopOverlayState();
+      const cp = applyAgentRestore(overlay, {
+        sessionId: 'cp-1', kind: 'copilot', command: 'gpt-5', sessionManagerId: 'sm-1'
+      })!;
+      const c1 = applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-1' })!;
+      const c2 = applyAgentRestore(overlay, { sessionId: 'proc-2', kind: 'claude', sessionManagerId: 'sm-1' })!;
+
+      expect(cp.session.init).toMatchObject({ model: 'gpt-5', attachSessionId: 'cp-1' });
+      expect(c1.session.init).toMatchObject({ attachProcessId: 'proc-1' });
+      expect(c2.session.init).toMatchObject({ attachProcessId: 'proc-2' });
+      expect(overlay.chatsOf('claude')).toHaveLength(2);
+      expect(overlay.claude).toBe(c1.session);
+      expect(cp.ownerProcessId).toBeNull();
+    });
+
+    it('does not open a session that already has a slot', () => {
+      const overlay = createDesktopOverlayState();
+      applyAgentRestore(overlay, { sessionId: 'acp-1', kind: 'acp', sessionManagerId: 'sm-1' });
+      applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-1' });
+
+      // Matched by the attach id before binding...
+      expect(applyAgentRestore(overlay, { sessionId: 'acp-1', kind: 'acp', sessionManagerId: 'sm-1' })).toBeNull();
+      expect(applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-1' })).toBeNull();
+      // ...and by the live session id after it.
+      const opened = overlay.openChat('acp', {});
+      opened.session.sessionId = 'acp-2';
+      expect(applyAgentRestore(overlay, { sessionId: 'acp-2', kind: 'acp', sessionManagerId: 'sm-1' })).toBeNull();
+
+      expect(overlay.chatsOf('acp')).toHaveLength(2);
+      expect(overlay.chatsOf('claude')).toHaveLength(1);
+    });
+
+    it('adds behind a chat the user opened during restore instead of clobbering it', () => {
+      const overlay = createDesktopOverlayState();
+      const mine = overlay.openChat('acp', { command: 'opencode', initialPrompt: 'hi' });
+
+      const restored = applyAgentRestore(overlay, { sessionId: 'acp-1', kind: 'acp', sessionManagerId: 'sm-1' })!;
+
+      expect(mine.session.init).toMatchObject({ initialPrompt: 'hi' });
+      expect(overlay.activeChatId('acp')).toBe(mine.id);
+      expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([mine.id, restored.id]);
+    });
+
+    it('ignores an unknown kind', () => {
+      const overlay = createDesktopOverlayState();
+      expect(applyAgentRestore(overlay, { sessionId: 'x', kind: 'ai', sessionManagerId: 'sm-1' })).toBeNull();
+    });
+  });
+
+  it('a second /acp from the terminal opens a second chat', () => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    restoreTwoDesktops();
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+
+    manager.handlePtyRequest(overlay, { type: 'acp', command: 'opencode', args: [] });
+    manager.handlePtyRequest(overlay, { type: 'acp', command: 'gemini', args: [] });
+    manager.handlePtyRequest(overlay, { type: 'claude', args: [] });
+
+    const acps = overlay.chatsOf('acp');
+    expect(acps).toHaveLength(2);
+    expect(acps.map((s) => s.session.init?.command)).toEqual(['opencode', 'gemini']);
+    expect(acps.every((s) => s.session.active)).toBe(true);
+    expect(overlay.chatsOf('claude')).toHaveLength(1);
+  });
+});
+
+/**
+ * The gaps multi-chat left behind: every chat the overlay cannot reach needs a card (of every
+ * kind, not just the active /claude and /copilot), the tab rings must agree with the chat's own
+ * ring about a prompt, and switching tabs hands the chat the keyboard.
+ */
+describe('reaching and reading every chat of a desktop', () => {
+  it('lists every chat of a kind whose active chat was backgrounded, siblings included', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', { command: 'opencode' });
+    const b = overlay.openChat('acp', { command: 'gemini' });
+    const cp = overlay.openChat('copilot', {});
+
+    expect(overlay.hiddenChats()).toEqual([]);
+    expect(overlay.anyChatShown).toBe(true);
+
+    // b is the active acp chat; backgrounding it hides the layer and its switcher, so a — never
+    // backgrounded itself — is unreachable too unless it gets a card.
+    b.session.background();
+
+    expect(overlay.isKindShown('acp')).toBe(false);
+    expect(overlay.isKindShown('copilot')).toBe(true);
+    expect(overlay.hiddenChats().map((s) => s.id)).toEqual([a.id, b.id]);
+    expect(overlay.hiddenChats()).not.toContain(cp);
+  });
+
+  it('covers every kind, not just claude and copilot', () => {
+    const overlay = createDesktopOverlayState();
+    const acp = overlay.openChat('acp', {});
+    const cl = overlay.openChat('claude', {});
+    const cp = overlay.openChat('copilot', {});
+    for (const s of [acp, cl, cp]) s.session.background();
+
+    expect(overlay.hiddenChats().map((s) => s.kind).sort()).toEqual(['acp', 'claude', 'copilot']);
+    expect(overlay.anyChatShown).toBe(false);
+    expect(overlay.allChats()).toHaveLength(3);
+  });
+
+  it('does not card a backgrounded sibling while its kind is still on screen — its tab reaches it', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', {});
+    const b = overlay.openChat('claude', {});
+    b.session.background();
+    overlay.selectChat('claude', a.id);
+
+    expect(a.session.isForeground).toBe(true);
+    expect(b.session.backgrounded).toBe(true);
+    expect(overlay.hiddenChats()).toEqual([]);
+  });
+
+  it('restoring a hidden sibling from its card brings the whole kind back with its switcher', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', {});
+    const b = overlay.openChat('acp', {});
+    b.session.background();
+
+    overlay.selectChat('acp', a.id);
+
+    expect(overlay.activeChatId('acp')).toBe(a.id);
+    expect(overlay.isKindShown('acp')).toBe(true);
+    expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([a.id, b.id]);
+    expect(overlay.hiddenChats()).toEqual([]);
+  });
+
+  it('selecting a chat asks it (and only it) to take keyboard focus', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('copilot', {});
+    const b = overlay.openChat('copilot', {});
+    const before = { a: a.session.focusRequest, b: b.session.focusRequest };
+
+    overlay.selectChat('copilot', a.id);
+
+    expect(a.session.focusRequest).toBe(before.a + 1);
+    expect(b.session.focusRequest).toBe(before.b);
+  });
+
+  it('carries ACP\'s permission prompt on the shared session, where the tab reads it', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', {});
+    a.session.isConnected = true;
+    a.session.isProcessing = true;
+    const now = Date.now();
+
+    expect(chatActivityState(a.session, now)).toBe('working');
+    a.session.providerNeedsInput = true;
+    expect(a.session.blockedOnUser).toBe(true);
+    expect(chatActivityState(a.session, now)).toBe('needs-input');
+    expect(chatNeedsClock(a.session)).toBe(false);
+
+    // A fresh session starts unblocked; closing clears it too.
+    a.session.close();
+    expect(a.session.blockedOnUser).toBe(false);
+  });
+
+  it('counts every provider\'s prompt as blocked on the user', () => {
+    const overlay = createDesktopOverlayState();
+    const cl = overlay.openChat('claude', {});
+    const cp = overlay.openChat('copilot', {});
+    cl.session.pendingQuestion = { question: 'which?' } as never;
+    cp.session.pendingInputRequest = { question: 'name?' };
+
+    expect(cl.session.blockedOnUser).toBe(true);
+    expect(cp.session.blockedOnUser).toBe(true);
+  });
+
+  it('turns a silent turn stalled by the clock alone', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', {});
+    a.session.isConnected = true;
+    a.session.isProcessing = true;
+    const t = a.session.lastActivityAt;
+
+    expect(chatNeedsClock(a.session)).toBe(true);
+    expect(chatActivityState(a.session, t + 1_000)).toBe('working');
+    expect(chatActivityState(a.session, t + STALL_AFTER_MS + 1)).toBe('stalled');
+  });
+
+  it('labels a chat the same way for its tab and its card', () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('acp', { command: 'opencode' });
+    const b = overlay.openChat('acp', { initialPrompt: 'refactor the parser module please' });
+    const c = overlay.openChat('claude', {});
+
+    expect(agentChatLabel(a, 0)).toBe('1 · opencode');
+    expect(agentChatLabel(b, 1)).toBe('2 · refactor the parser modu…');
+    expect(agentChatLabel(c, 0)).toBe('1 · Claude');
   });
 });

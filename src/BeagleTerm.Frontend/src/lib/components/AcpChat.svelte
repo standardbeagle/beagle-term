@@ -9,7 +9,8 @@
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
-  import { daemonInstanceIdFor, type AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { recordAgentAttachment } from '$lib/stores/agent-attachment';
 
   interface Props {
     session: AiChatSession;
@@ -127,6 +128,14 @@
 
   interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
   let pendingPermission = $state<{ requestId: string; title: string; options: AcpPermissionOption[] } | null>(null);
+
+  // The prompt's details are this component's; the FACT that the agent is blocked on the user
+  // belongs on the shared session, where the chat's own ring and the overlay's switcher tab
+  // both read it (`session.blockedOnUser`). One write, here, so every path that sets or clears
+  // the prompt is covered.
+  $effect(() => {
+    session.providerNeedsInput = pendingPermission !== null;
+  });
 
   function abortResponse() {
     if (!session.sessionId) return;
@@ -280,28 +289,15 @@
       // Tell the backend which desktop owns this agent, so a reload can reattach rather than
       // stranding a running agent nobody can reach. Same linkage inline PTYs record.
       //
-      // owner/source are deliberately null, unlike an inline PTY's record. A PTY lives inside one
-      // process's execution stream, so it must name that process or two PowerShell tabs on one
-      // desktop would fight over resurrecting it. A chat is a per-DESKTOP overlay with no owning
-      // process, and its host is recovered at restore from the desktop's session manager (see
-      // queueAgentRestores) rather than from a value frozen here — which would go stale the
-      // moment the desktop reconnects to a different host.
+      // Preserve the session's actual owner and host. A foreground change must not reroute
+      // restore or shutdown to a different host.
       //
       // daemonInstanceId is the daemon that owns the agent, read the same way the PTY recorder
       // reads it (sessionManagerStore, populated from sm.connect). Restore compares it against the
       // daemon it then reaches: without it a daemon restart is indistinguishable from the agent
       // having exited, and the record is deleted instead of reported.
       if (desktopId) {
-        send('desktop:recordAttachment', {
-          desktopId,
-          id: payload.sessionId,
-          kind: 'acp',
-          command: command ?? '',
-          ownerProcessId: undefined,
-          sourceKind: undefined,
-          sourceUri: undefined,
-          daemonInstanceId: daemonInstanceIdFor(sessionManagerId)
-        });
+        recordAgentAttachment(desktopId, payload.sessionId, 'acp', command ?? '', sessionManagerId);
       }
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
@@ -665,7 +661,6 @@
   {recoveredNotice}
   {session}
   {desktopId}
-  needsInput={pendingPermission !== null}
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}

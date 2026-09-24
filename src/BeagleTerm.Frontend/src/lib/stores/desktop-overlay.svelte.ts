@@ -15,7 +15,8 @@
  * Map<desktopId, DesktopOverlayState> and provides it via Svelte context.
  */
 
-import { createAiChatSession, type AiChatSession } from './ai-chat.svelte';
+import { tick } from 'svelte';
+import { createAiChatSession, type AiChatInit, type AiChatSession } from './ai-chat.svelte';
 import type { IframeRequestPayload } from '$lib/types';
 
 export type PtyCommandType = 'shell' | 'claude' | 'pilot' | 'acp' | 'edit';
@@ -41,6 +42,7 @@ export interface DesktopOverlayState {
   bashMode: boolean;
   // File editor overlay
   editingFilePath: string | null;
+  editorOwnerProcessId: string | null;
   // File editor unsaved buffer (survives desktop switches)
   editorContent: string | null;
   editorDirty: boolean;
@@ -52,10 +54,115 @@ export interface DesktopOverlayState {
   iframeState: IframeRequestPayload | null;
   // Terminal ref for focus management
   terminalRef: { focusInput: () => void } | undefined;
-  // AI chat overlays (read-only: mutated via their own methods)
+  /**
+   * The ACTIVE chat of each kind — the one the overlay shows — or an idle placeholder session
+   * when the desktop has none. Kept so the callers that only ever meant "the chat on screen"
+   * (the background indicators, focus handling) did not have to learn about slots. Never
+   * `open()` one of these: a chat is opened through {@link openChat}, which gives it a slot.
+   */
   readonly claude: AiChatSession;
   readonly copilot: AiChatSession;
   readonly acp: AiChatSession;
+
+  /** Every open chat of a kind, in the order they were opened. */
+  chatsOf(kind: AgentChatKind): readonly AgentChatSlot[];
+  /** The slot the overlay shows for a kind (the selected one, else the newest still open). */
+  activeChat(kind: AgentChatKind): AgentChatSlot | null;
+  activeChatId(kind: AgentChatKind): string | null;
+  /**
+   * The open chat of a kind bound to — or being reattached to — `sessionId` (the session id for
+   * /acp and /copilot, the process id for /claude).
+   */
+  findChat(kind: AgentChatKind, sessionId: string): AgentChatSlot | undefined;
+  /**
+   * Open a chat in a NEW slot. An existing chat of the same kind is never replaced: `open()` on
+   * a live session resets it, which orphaned its agent — still running, nothing bound to it.
+   * `activate: false` adds it behind the current one (restore does this for every survivor but
+   * the first).
+   */
+  openChat(
+    kind: AgentChatKind, init: AiChatInit,
+    opts?: { ownerProcessId?: string | null; activate?: boolean }
+  ): AgentChatSlot;
+  /** Every open chat of every kind, kind by kind in {@link AGENT_CHAT_KINDS} order. */
+  allChats(): readonly AgentChatSlot[];
+  /**
+   * Whether a kind's layer is on screen: it has an active chat and that chat is in the
+   * foreground. The switcher lives inside the layer, so when this is false none of that kind's
+   * chats is reachable from the overlay — {@link hiddenChats} lists them instead.
+   */
+  isKindShown(kind: AgentChatKind): boolean;
+  /**
+   * Every open chat the overlay cannot currently reach: all chats of a kind whose layer is hidden
+   * (the active one was backgrounded, and its siblings went with the layer). Each needs a way
+   * back — the background sidebar renders one card per entry. A backgrounded chat whose kind is
+   * still shown is NOT listed: its tab in the switcher is the way back.
+   */
+  hiddenChats(): readonly AgentChatSlot[];
+  /** True when any agent chat's layer is on screen (it owns the keyboard, not the terminal). */
+  readonly anyChatShown: boolean;
+  /**
+   * Show this chat of its kind (brought to the foreground if it was backgrounded) and ask it to
+   * take keyboard focus.
+   */
+  selectChat(kind: AgentChatKind, slotId: string): void;
+  /**
+   * End one chat — its session's `close()` is what makes its component send `*:close` on
+   * teardown — and drop its slot. Siblings are untouched.
+   */
+  closeChat(kind: AgentChatKind, slotId: string): void;
+  /**
+   * Restart a chat in place: close it (its teardown forgets the transcript and the record), let
+   * the component unmount, then open the same slot with `init`. The tick between is
+   * load-bearing — close and open in one turn would leave the same component mounted with a
+   * session it never set up.
+   */
+  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
+  /** Close every chat of every kind (the desktop is gone). */
+  closeAllChats(): void;
+}
+
+export type AgentChatKind = 'acp' | 'copilot' | 'claude';
+export const AGENT_CHAT_KINDS: readonly AgentChatKind[] = ['acp', 'copilot', 'claude'];
+
+/**
+ * One agent chat on a desktop. `id` is minted when the slot is created and never changes — it is
+ * what the view keys on, so binding the session (`*:created`) does not remount the chat. The
+ * session id lives on `session.sessionId` once bound; {@link DesktopOverlayState.findChat} looks
+ * a chat up by it.
+ */
+export interface AgentChatSlot {
+  readonly id: string;
+  readonly kind: AgentChatKind;
+  readonly session: AiChatSession;
+  /** The desktop process the chat was opened from or restored against; null when unknown. */
+  readonly ownerProcessId: string | null;
+  /** True for the tick between a restart's close and its reopen. */
+  readonly restarting: boolean;
+}
+
+export const AGENT_CHAT_KIND_NAME: Record<AgentChatKind, string> = {
+  acp: 'ACP', copilot: 'Copilot', claude: 'Claude'
+};
+
+/**
+ * A chat's short label: its position among its kind's chats plus its prompt, or failing that the
+ * agent command (/acp) or model (/copilot), or the kind. Shared by the overlay's switcher tabs and
+ * the background cards so a chat is called the same thing in both places.
+ */
+export function agentChatLabel(slot: AgentChatSlot, index: number): string {
+  const init: Record<string, unknown> = slot.session.init ?? {};
+  const prompt = typeof init.initialPrompt === 'string' ? init.initialPrompt.trim() : '';
+  const named = slot.kind === 'acp' ? init.command : slot.kind === 'copilot' ? init.model : undefined;
+  const base = prompt
+    ? (prompt.length > 24 ? prompt.slice(0, 24) + '…' : prompt)
+    : typeof named === 'string' && named ? named : AGENT_CHAT_KIND_NAME[slot.kind];
+  return `${index + 1} · ${base}`;
+}
+
+/** The store's own view of a slot: `restarting` is writable here only. */
+interface InternalSlot extends AgentChatSlot {
+  restarting: boolean;
 }
 
 /**
@@ -69,6 +176,7 @@ export interface DesktopOverlayState {
 export function createDesktopOverlayState(onBackground?: () => void): DesktopOverlayState {
   let _bashMode = $state(true);
   let _editingFilePath = $state<string | null>(null);
+  let _editorOwnerProcessId = $state<string | null>(null);
   let _editorContent = $state<string | null>(null);
   let _editorDirty = $state(false);
   let _viewerFilePath = $state<string | null>(null);
@@ -76,15 +184,136 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _iframeState = $state<IframeRequestPayload | null>(null);
   let _terminalRef = $state<{ focusInput: () => void } | undefined>(undefined);
 
-  const claude = createAiChatSession('Starting...', onBackground);
-  const copilot = createAiChatSession('Starting...', onBackground);
-  const acp = createAiChatSession('Starting...', onBackground);
+  // Idle stand-ins for "the active chat of this kind" when there is none. Never opened.
+  const placeholders: Record<AgentChatKind, AiChatSession> = {
+    acp: createAiChatSession('Starting...', onBackground),
+    copilot: createAiChatSession('Starting...', onBackground),
+    claude: createAiChatSession('Starting...', onBackground)
+  };
+
+  // `$state.raw`, replaced rather than mutated: a deep `$state` proxy would wrap each session
+  // object, whose fields are accessors over their own signals.
+  let _slots = $state.raw<Record<AgentChatKind, InternalSlot[]>>({ acp: [], copilot: [], claude: [] });
+  let _activeIds = $state.raw<Record<AgentChatKind, string | null>>({ acp: null, copilot: null, claude: null });
+
+  function createSlot(kind: AgentChatKind, ownerProcessId: string | null): InternalSlot {
+    const session = createAiChatSession('Starting...', onBackground);
+    let restarting = $state(false);
+    return {
+      id: crypto.randomUUID(),
+      kind,
+      session,
+      ownerProcessId,
+      get restarting() { return restarting; },
+      set restarting(v) { restarting = v; }
+    };
+  }
+
+  /** A slot is open while its session is, or while it is between a restart's close and open. */
+  function isOpen(slot: InternalSlot): boolean {
+    return slot.session.active || slot.restarting;
+  }
+
+  function setSlots(kind: AgentChatKind, next: InternalSlot[]) {
+    _slots = { ..._slots, [kind]: next };
+  }
+
+  function setActiveId(kind: AgentChatKind, id: string | null) {
+    _activeIds = { ..._activeIds, [kind]: id };
+  }
+
+  function chatsOf(kind: AgentChatKind): readonly AgentChatSlot[] {
+    // A session closed directly (the background indicators' ×) leaves its slot behind until the
+    // next open prunes it; it is not a chat any more, so it is not listed.
+    return _slots[kind].filter(isOpen);
+  }
+
+  function activeChat(kind: AgentChatKind): AgentChatSlot | null {
+    const open = _slots[kind].filter(isOpen);
+    return open.find((s) => s.id === _activeIds[kind]) ?? open.at(-1) ?? null;
+  }
+
+  function findSlot(kind: AgentChatKind, slotId: string): InternalSlot | undefined {
+    return _slots[kind].find((s) => s.id === slotId);
+  }
+
+  function findChat(kind: AgentChatKind, sessionId: string): AgentChatSlot | undefined {
+    return _slots[kind].filter(isOpen).find((s) =>
+      s.session.sessionId === sessionId ||
+      s.session.init?.attachSessionId === sessionId ||
+      s.session.init?.attachProcessId === sessionId);
+  }
+
+  function openChat(
+    kind: AgentChatKind, init: AiChatInit,
+    opts: { ownerProcessId?: string | null; activate?: boolean } = {}
+  ): AgentChatSlot {
+    const slot = createSlot(kind, opts.ownerProcessId ?? null);
+    slot.session.open(init);
+    setSlots(kind, [..._slots[kind].filter(isOpen), slot]);
+    if (opts.activate !== false || activeChat(kind) === slot) setActiveId(kind, slot.id);
+    return slot;
+  }
+
+  function allChats(): readonly AgentChatSlot[] {
+    return AGENT_CHAT_KINDS.flatMap((kind) => chatsOf(kind));
+  }
+
+  function isKindShown(kind: AgentChatKind): boolean {
+    return activeChat(kind)?.session.isForeground ?? false;
+  }
+
+  function hiddenChats(): readonly AgentChatSlot[] {
+    return AGENT_CHAT_KINDS.flatMap((kind) => (isKindShown(kind) ? [] : chatsOf(kind)));
+  }
+
+  function selectChat(kind: AgentChatKind, slotId: string): void {
+    const slot = findSlot(kind, slotId);
+    if (!slot || !isOpen(slot)) return;
+    setActiveId(kind, slotId);
+    if (slot.session.backgrounded) slot.session.foreground();
+    slot.session.requestFocus();
+  }
+
+  function closeChat(kind: AgentChatKind, slotId: string): void {
+    const slot = findSlot(kind, slotId);
+    if (!slot) return;
+    slot.restarting = false;
+    slot.session.close();
+    setSlots(kind, _slots[kind].filter((s) => s !== slot && isOpen(s)));
+    if (_activeIds[kind] === slotId) setActiveId(kind, _slots[kind].at(-1)?.id ?? null);
+  }
+
+  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void> {
+    const slot = findSlot(kind, slotId);
+    if (!slot) return;
+    slot.restarting = true;
+    slot.session.close();
+    await tick();
+    // Closed for good while the restart waited: leave it closed.
+    if (!slot.restarting || !_slots[kind].includes(slot)) return;
+    slot.session.open(init);
+    slot.restarting = false;
+  }
+
+  function closeAllChats(): void {
+    for (const kind of AGENT_CHAT_KINDS) {
+      for (const slot of _slots[kind]) {
+        slot.restarting = false;
+        if (slot.session.active) slot.session.close();
+      }
+      setSlots(kind, []);
+      setActiveId(kind, null);
+    }
+  }
 
   return {
     get bashMode() { return _bashMode; },
     set bashMode(v) { _bashMode = v; },
     get editingFilePath() { return _editingFilePath; },
     set editingFilePath(v) { _editingFilePath = v; },
+    get editorOwnerProcessId() { return _editorOwnerProcessId; },
+    set editorOwnerProcessId(v) { _editorOwnerProcessId = v; },
     get editorContent() { return _editorContent; },
     set editorContent(v) { _editorContent = v; },
     get editorDirty() { return _editorDirty; },
@@ -97,8 +326,21 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set iframeState(v) { _iframeState = v; },
     get terminalRef() { return _terminalRef; },
     set terminalRef(v) { _terminalRef = v; },
-    get claude() { return claude; },
-    get copilot() { return copilot; },
-    get acp() { return acp; },
+    get claude() { return activeChat('claude')?.session ?? placeholders.claude; },
+    get copilot() { return activeChat('copilot')?.session ?? placeholders.copilot; },
+    get acp() { return activeChat('acp')?.session ?? placeholders.acp; },
+    chatsOf,
+    allChats,
+    isKindShown,
+    hiddenChats,
+    get anyChatShown() { return AGENT_CHAT_KINDS.some(isKindShown); },
+    activeChat,
+    activeChatId: (kind) => activeChat(kind)?.id ?? null,
+    findChat,
+    openChat,
+    selectChat,
+    closeChat,
+    restartChat,
+    closeAllChats
   };
 }

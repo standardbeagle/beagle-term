@@ -349,7 +349,13 @@ describe('inline PTY reattach on restore', () => {
     expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
   });
 
-  it('still refuses to overwrite a transcript the user has already typed into', async () => {
+  /**
+   * A desktop still running a terminal is the common case, not an edge: the list answers first,
+   * the reattached PTY block lands, and then the history reply arrives. That block is restore's
+   * own doing — like a tombstone — so it must not read as "the user has typed here". Counting it
+   * refused history to every desktop that had a live terminal.
+   */
+  it('fills the history ahead of a terminal restore reattached', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
     restoreWslDesktopWithPtys([{ sessionId: 'p-top', command: 'top', ownerProcessId: 'proc-ps' }]);
     await Promise.resolve();
@@ -358,8 +364,36 @@ describe('inline PTY reattach on restore', () => {
       sessionManagerId: 'sm-wsl',
       processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }]
     });
+    const [ptyBlock] = desktopStore.executionsForDesktop('d1').map((e) => e.id);
+    expect(ptyBlock).toBeDefined();
+
+    emit('sm:history', {
+      sessionManagerId: 'sm-wsl',
+      entries: [
+        { id: 'h1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: 'Get-Date', executionId: 'x1' },
+        { id: 'h2', seq: 2, timestamp: '2026-09-05T00:00:01Z', kind: 'complete', data: 0, executionId: 'x1' }
+      ]
+    });
+
+    const executions = desktopStore.executionsForDesktop('d1');
+    expect(executions.map((e) => e.command)).toEqual(['Get-Date', 'top']);
+    // The live terminal is the same block, still last — history went in front of it.
+    expect(executions.at(-1)!.id).toBe(ptyBlock);
+  });
+
+  it('still refuses to overwrite a transcript the user has already written to', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    restoreWslDesktopWithPtys([{ sessionId: 'p-top', command: 'top', ownerProcessId: 'proc-ps' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl',
+      processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }]
+    });
+    // Something that is NOT restore's own: a block the page added for the user.
+    desktopStore.addSystemInfo('/help', 'typed by the user before history arrived');
     const before = desktopStore.executionsForDesktop('d1').map((e) => e.id);
-    expect(before).toHaveLength(1);
+    expect(before).toHaveLength(2);
 
     emit('sm:history', {
       sessionManagerId: 'sm-wsl',

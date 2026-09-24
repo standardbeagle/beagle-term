@@ -126,6 +126,12 @@ export interface PendingAgentRestore {
    * transcript store. The chat opens read-only over that transcript instead of a live agent.
    */
   recovered?: boolean;
+  /**
+   * The desktop process whose pane the chat belongs to. A desktop can hold several chats of one
+   * kind, each bound to its own session; the overlay keeps this on the chat's slot so the chat
+   * stays attributed to the process it was opened from.
+   */
+  ownerProcessId?: string;
 }
 
 /**
@@ -136,6 +142,7 @@ export interface PendingAgentRestore {
 export interface PendingOverlayRestore {
   kind: 'editor' | 'viewer';
   path: string;
+  ownerProcessId?: string | null;
   /** Unsaved editor buffer persisted while dirty. Restored as the buffer, not the file. */
   draft?: string;
 }
@@ -203,6 +210,13 @@ export interface DesktopContext {
   getExecutionProcess(executionId: string): string | undefined;
   setExecutionProcess(executionId: string, processId: string): void;
   deleteExecutionProcess(executionId: string): void;
+
+  /**
+   * Reconnects one process under its own session key after its daemon forgot its session
+   * manager (a restart this page outlived). Resolves to the new manager id, or null on failure.
+   * Optional so test contexts that never exercise it need not stub it.
+   */
+  rebindProcess?(processId: string): Promise<string | null>;
 
   // Inline PTY correlations
   registerInlinePtyCorrelation(correlationId: string): void;
