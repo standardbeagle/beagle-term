@@ -230,16 +230,39 @@ public sealed class LayoutService
     /// <summary>
     /// Removes a desktop and everything recorded against it. The caller is responsible for having
     /// ended the work first — the layout knows which processes and attachments a desktop had, but
-    /// not the live session ids needed to stop them, so halting is driven from the client and this
-    /// is the final step that forgets the desktop.
+    /// not the live session ids needed to stop them. The GUI's shutdown service resolves those
+    /// through the host. An expected snapshot prevents forgetting work added during the stop.
     /// </summary>
-    public void ShutdownDesktop(string id)
+    public void ShutdownDesktop(string id, DesktopSnapshot? expected = null)
     {
         lock (_lock)
         {
             Load();
             var idx = _desktops.FindIndex(d => d.Id == id);
             if (idx < 0) return;
+
+            if (expected is not null)
+            {
+                var current = SnapshotLocked().Desktops.First(d => d.Id == id);
+                var expectedAttachments = expected.Attachments ?? [];
+                // Only a NEW session-kind attachment (no counterpart in `expected` at all) counts
+                // as work added during shutdown. A payload change on a non-session attachment —
+                // an editor's draft ticking over while the user keeps typing during the stop, a
+                // viewer's scroll position, a widget re-binding — is not new work and must not
+                // fail the shutdown. DesktopAttachmentKinds.IsSession is exactly the split
+                // AGENTS.md draws between "a live thing that must be verified" and "a binding
+                // with nothing to lose"; comparing full record equality here (as before) treated
+                // any payload edit on either kind as equivalent to a brand-new session.
+                var newSessionWork = (current.Attachments ?? []).Any(a =>
+                    DesktopAttachmentKinds.IsSession(a.Kind)
+                    && !expectedAttachments.Any(e => e.Id == a.Id));
+
+                if (current.Processes.Any(p => !expected.Processes.Any(e => e.Id == p.Id
+                        && e.Type == p.Type && e.Command == p.Command
+                        && e.SourceKind == p.SourceKind && e.SourceUri == p.SourceUri))
+                    || newSessionWork)
+                    throw new InvalidOperationException("Desktop work changed during shutdown");
+            }
 
             _desktops.RemoveAt(idx);
             _removedDesktopIds.Add(id);
@@ -349,17 +372,37 @@ public sealed class LayoutService
             var target = _desktops.FirstOrDefault(d => d.Id == desktopId);
             if (target is null) return;
 
-            // Remove any existing copy (possibly on a different desktop).
+            // Remove any existing copy (possibly on a different desktop). A copy found on some
+            // OTHER desktop means this call moved it — that other desktop's own row set changed
+            // too, so the persist below must cover it, not just the target.
+            var movedFromOtherDesktop = false;
+            DesktopProcess? prior = null;
             foreach (var d in _desktops)
-                d.Processes.RemoveAll(p => p.Id == process.Id);
+            {
+                prior ??= d.Processes.FirstOrDefault(p => p.Id == process.Id);
+                if (d.Processes.RemoveAll(p => p.Id == process.Id) > 0 && d.Id != desktopId)
+                    movedFromOtherDesktop = true;
+            }
 
-            var stored = process with { DesktopId = desktopId };
+            // A re-add that does not carry the daemon linkage (the frontend re-sends a process
+            // for a move or a rename) must not erase it: it is the only evidence restore has for
+            // whether a desktop-level PTY still lives. Same rule as RecordAttachment.
+            var stored = process with
+            {
+                DesktopId = desktopId,
+                DaemonProcessId = process.DaemonProcessId ?? prior?.DaemonProcessId,
+                DaemonInstanceId = process.DaemonInstanceId ?? prior?.DaemonInstanceId,
+                SessionKey = process.SessionKey ?? prior?.SessionKey,
+            };
             target.Processes.Add(stored);
 
             if (stored.IsForeground || target.ForegroundProcessId is null)
                 target.ForegroundProcessId = stored.Id;
 
-            PersistLocked();
+            if (movedFromOtherDesktop)
+                PersistLocked();
+            else
+                PersistLocked(desktopId);
             RaiseLocked();
         }
     }
@@ -493,8 +536,18 @@ public sealed class LayoutService
     /// <summary>
     /// Updates mutable fields of a process (state, pid, cwd, sessionManager
     /// linkage is GUI-side so not stored here). No-op if the process is unknown.
+    ///
+    /// <para>
+    /// A desktop-level PTY learns its daemon linkage only after it is added — the daemon's
+    /// process id arrives with <c>process:spawned</c> — so <paramref name="daemonProcessId"/>,
+    /// <paramref name="daemonInstanceId"/> and <paramref name="sessionKey"/> are set here. Null
+    /// leaves a field as it was; nothing here can clear one (a restart hands the tile a NEW
+    /// process id, it never takes the old one away without replacing it).
+    /// </para>
     /// </summary>
-    public void UpdateProcess(string processId, string? state = null, int? pid = null, string? cwd = null)
+    public void UpdateProcess(
+        string processId, string? state = null, int? pid = null, string? cwd = null,
+        string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null)
     {
         lock (_lock)
         {
@@ -509,6 +562,15 @@ public sealed class LayoutService
                     State = state ?? p.State,
                     Pid = pid ?? p.Pid,
                     Cwd = cwd ?? p.Cwd,
+                    DaemonProcessId = daemonProcessId ?? p.DaemonProcessId,
+                    // A new daemon process id comes from whichever daemon spawned it; an instance
+                    // id recorded against the OLD process would claim the wrong owner, so a new
+                    // process id without an instance id clears it ("cannot prove a restart").
+                    DaemonInstanceId = daemonInstanceId
+                        ?? (daemonProcessId is not null && daemonProcessId != p.DaemonProcessId
+                            ? null
+                            : p.DaemonInstanceId),
+                    SessionKey = sessionKey ?? p.SessionKey,
                 };
                 PersistLocked(d.Id);
                 RaiseLocked();
@@ -627,7 +689,15 @@ public sealed class LayoutService
         if (attached.Count > 0)
         {
             if (_activeDesktopId is null || attached.All(d => d.Id != _activeDesktopId))
+            {
                 _activeDesktopId = attached[0].Id;
+                // Without this, the reassignment lives only in memory: PersistLocked compares
+                // against _persistedActiveDesktopId, so the next scoped persist elsewhere in this
+                // process sees no active-id change and never rewrites is_active — the store keeps
+                // pointing at a desktop this process no longer considers active (e.g. one that
+                // just got detached), and a fresh instance loading from the store lands on it too.
+                PersistLocked();
+            }
             return;
         }
 
@@ -663,7 +733,8 @@ public sealed class LayoutService
                 procs.Add(new ProcessSnapshot(
                     p.Id, p.Name, p.Type, p.Command, p.ConnectionProfileId,
                     p.SourceKind, p.SourceUri, p.Cwd, p.State,
-                    p.Id == d.ForegroundProcessId, j));
+                    p.Id == d.ForegroundProcessId, j,
+                    p.DaemonProcessId, p.DaemonInstanceId, p.SessionKey));
             }
             // One list, ordered by creation. The kind rides along so restore can dispatch; this
             // is the only place the ordering is established, and the frontend relies on it (an

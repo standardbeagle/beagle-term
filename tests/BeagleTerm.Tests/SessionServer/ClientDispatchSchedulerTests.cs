@@ -19,6 +19,238 @@ public class ClientDispatchSchedulerTests
 {
     private static ClientDispatchScheduler NewScheduler() => new(_ => { });
 
+    [Fact]
+    public async Task RequestMemoryBudgetAnswersBusyWithoutStartingWork()
+    {
+        var scheduler = new ClientDispatchScheduler(_ => { }, new DispatchCapacity(maxRetainedChars: 100));
+        var ran = false;
+        var busy = 0;
+        var cleaned = 0;
+        var admitted = await scheduler.RunAsync(null,
+            () => { ran = true; return Task.CompletedTask; }, CancellationToken.None,
+            () => { cleaned++; return ValueTask.CompletedTask; }, retainedChars: 101,
+            onBusy: () => { busy++; return Task.CompletedTask; });
+
+        Assert.False(admitted);
+        Assert.False(ran);
+        Assert.Equal(1, busy);
+        Assert.Equal(1, cleaned);
+
+        // The refusal cost nothing: the next request fits and runs.
+        Assert.True(await scheduler.RunAsync(null, () => Task.CompletedTask, CancellationToken.None,
+            retainedChars: 100));
+        await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, scheduler.PendingCount);
+    }
+
+    [Fact]
+    public async Task ExecutionSlotsCapConcurrencyButAdmissionNeverBlocksTheReader()
+    {
+        var scheduler = NewScheduler();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = 0;
+        var peak = 0;
+        var extraRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            for (var i = 0; i < ClientDispatchScheduler.MaxOutstanding; i++)
+            {
+                Assert.True(await scheduler.RunAsync(null, async () =>
+                {
+                    var now = Interlocked.Increment(ref running);
+                    InterlockedMax(ref peak, now);
+                    if (now == ClientDispatchScheduler.MaxOutstanding) allRunning.TrySetResult();
+                    await release.Task;
+                    Interlocked.Decrement(ref running);
+                }, CancellationToken.None));
+            }
+            // Every slot is held before the extra request exists, so it cannot win a slot race.
+            await allRunning.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Admission returns at once even with every slot taken: the read loop is never parked.
+            var admission = scheduler.RunAsync(null,
+                () => { extraRan.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None);
+            Assert.True(admission.IsCompleted);
+            Assert.True(await admission);
+
+            await Task.Delay(100);
+            Assert.False(extraRan.Task.IsCompleted, "the 33rd request must wait for a slot");
+
+            release.SetResult();
+            await extraRan.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+            Assert.True(peak <= ClientDispatchScheduler.MaxOutstanding, $"peak {peak}");
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task FortyRequestsBehindAStuckStreamDoNotStarveUnorderedRequests()
+    {
+        // Slots used to be taken at admission, so requests merely QUEUED behind one stuck chain
+        // held them: 32 keystrokes behind a wedged agent turn used up the client's allowance, the
+        // next admission timed out, and its cancellation tore the connection down.
+        var scheduler = NewScheduler();
+        var stuck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            Assert.True(await scheduler.RunAsync("acp:stuck",
+                () => { started.TrySetResult(); return stuck.Task; }, CancellationToken.None));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            for (var i = 0; i < 40; i++)
+                Assert.True(await scheduler.RunAsync("acp:stuck", () => Task.CompletedTask, CancellationToken.None));
+
+            var unordered = Enumerable.Range(0, ClientDispatchScheduler.MaxOutstanding)
+                .Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+                .ToArray();
+            foreach (var done in unordered)
+            {
+                Assert.True(await scheduler.RunAsync(null,
+                    () => { done.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None));
+            }
+
+            await Task.WhenAll(unordered.Select(t => t.Task)).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            stuck.TrySetResult();
+            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(0, scheduler.PendingCount);
+    }
+
+    [Fact]
+    public async Task AFullStreamQueueAnswersBusyAndLeavesOtherStreamsAdmissible()
+    {
+        var scheduler = NewScheduler();
+        var stuck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            for (var i = 0; i < ClientDispatchScheduler.MaxPendingPerKey; i++)
+                Assert.True(await scheduler.RunAsync("process:p", () => stuck.Task, CancellationToken.None));
+
+            var busy = 0;
+            var ran = false;
+            Assert.False(await scheduler.RunAsync("process:p",
+                () => { ran = true; return Task.CompletedTask; }, CancellationToken.None,
+                onBusy: () => { busy++; return Task.CompletedTask; }));
+            Assert.Equal(1, busy);
+
+            var other = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert.True(await scheduler.RunAsync("process:q",
+                () => { other.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None));
+            await other.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(ran);
+        }
+        finally
+        {
+            stuck.TrySetResult();
+            await scheduler.DrainAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task ASlotWaitThatExpiresIsAnsweredBusy_NotDropped()
+    {
+        var capacity = new DispatchCapacity(maxExecuting: 1);
+        var holder = new ClientDispatchScheduler(_ => { }, capacity);
+        var waiter = new ClientDispatchScheduler(_ => { }, capacity, TimeSpan.FromMilliseconds(100));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await holder.RunAsync(null, () => { started.TrySetResult(); return release.Task; }, CancellationToken.None);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var busy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cleaned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ran = false;
+            Assert.True(await waiter.RunAsync(null, () => { ran = true; return Task.CompletedTask; },
+                CancellationToken.None,
+                () => { cleaned.TrySetResult(); return ValueTask.CompletedTask; },
+                onBusy: () => { busy.TrySetResult(); return Task.CompletedTask; }));
+
+            await busy.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cleaned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(ran);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await holder.DrainAsync(TimeSpan.FromSeconds(5));
+            await waiter.DrainAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(1, capacity.Slots.CurrentCount);
+    }
+
+    [Fact]
+    public async Task ServerCapacityIsPerInstance_NotShared()
+    {
+        // The global pool was static: every in-process test daemon drew from one set of slots.
+        var a = new DispatchCapacity(maxExecuting: 1);
+        var b = new DispatchCapacity(maxExecuting: 1);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var onA = new ClientDispatchScheduler(_ => { }, a);
+        var onB = new ClientDispatchScheduler(_ => { }, b);
+        var bRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await onA.RunAsync(null, () => release.Task, CancellationToken.None);
+            await onB.RunAsync(null, () => { bRan.TrySetResult(); return Task.CompletedTask; }, CancellationToken.None);
+            await bRan.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await onA.DrainAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task DisconnectCancelsQueuedWorkBehindAStuckHandler_AndRunsItsCleanup()
+    {
+        var scheduler = NewScheduler();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleaned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var ct = new CancellationTokenSource();
+        const int queued = 40;
+        var ran = 0;
+        var cleanupCount = 0;
+        try
+        {
+            await scheduler.RunAsync("stream", () => { started.SetResult(); return release.Task; }, ct.Token);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            for (var i = 0; i < queued; i++)
+                await scheduler.RunAsync("stream", () => { Interlocked.Increment(ref ran); return Task.CompletedTask; },
+                    ct.Token, () =>
+                    {
+                        if (Interlocked.Increment(ref cleanupCount) == queued)
+                            cleaned.SetResult();
+                        return ValueTask.CompletedTask;
+                    });
+            await ct.CancelAsync();
+            await cleaned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, ran);
+            Assert.False(release.Task.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private static void InterlockedMax(ref int target, int value)
+    {
+        int current;
+        while ((current = Volatile.Read(ref target)) < value
+            && Interlocked.CompareExchange(ref target, value, current) != current) { }
+    }
+
     private static JsonRpcRequest Request(string method, string? paramsJson = null)
         => JsonRpcProtocol.TryParseRequest(paramsJson is null
             ? $$"""{"jsonrpc":"2.0","id":1,"method":"{{method}}"}"""
@@ -146,6 +378,23 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void StopBySessionKeyJoinsTheLiveManagersChain()
+    {
+        // sm.stop may name its manager only by the persisted key. Keyed on the client's default
+        // chain instead, it could overtake an sm.exec already queued on the manager it stops.
+        string? Resolve(string key) => key == "saved-1" ? "sm-live" : null;
+        var exec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-live"}"""), true, Resolve);
+        var stop = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-1"}"""), true, Resolve);
+        var coldA = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-2"}"""), true, Resolve);
+        var coldB = DispatchOrdering.KeyFor(Request("sm.stop", """{"sessionKey":"saved-2"}"""), true, Resolve);
+        var fallback = DispatchOrdering.KeyFor(Request("sm.exec", "{}"), true, Resolve);
+
+        Assert.Equal(exec, stop);
+        Assert.Equal(coldA, coldB);
+        Assert.NotEqual(fallback, coldA);
+    }
+
+    [Fact]
     public void ANewTabsConnectIsNotOnAnAgentsChain()
     {
         // The property the original hang was about: a new tab must not queue behind a stuck
@@ -200,6 +449,14 @@ public class ClientDispatchSchedulerTests
         var b = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm1","command":"b"}"""), true);
         Assert.NotNull(a);
         Assert.Equal(a, b);
+    }
+
+    [Fact]
+    public void StopByChildIdSharesTheProcessStream()
+    {
+        var stop = DispatchOrdering.KeyFor(Request("sm.stop", """{"processId":"child"}"""), true);
+        var input = DispatchOrdering.KeyFor(Request("process.input", """{"processId":"child"}"""), true);
+        Assert.Equal(input, stop);
     }
 
     [Fact]

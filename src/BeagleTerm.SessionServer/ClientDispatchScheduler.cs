@@ -35,13 +35,180 @@ internal sealed class ClientDispatchScheduler
     private readonly ConcurrentDictionary<Task, byte> _inFlight = new();
     private readonly Action<string> _log;
 
-    public ClientDispatchScheduler(Action<string> log) => _log = log;
+    /// <summary>Requests of ONE client that may be EXECUTING at once.</summary>
+    internal const int MaxOutstanding = 32;
 
     /// <summary>
-    /// Queues <paramref name="work"/>. A null <paramref name="orderingKey"/> starts immediately;
-    /// otherwise it runs after everything already queued under the same key.
+    /// Requests of one client admitted but not yet finished (queued on a chain, waiting for an
+    /// execution slot, or running). A memory bound only — a request that is merely queued holds
+    /// no execution slot, so a stuck stream cannot starve the client's other streams of slots.
+    /// </summary>
+    internal const int MaxPendingPerClient = 1024;
+
+    /// <summary>
+    /// Pending requests on ONE ordering key. Separate from <see cref="MaxPendingPerClient"/> so a
+    /// single wedged stream (an agent turn that never returns, keystrokes piling up behind it)
+    /// runs out of queue room on its own, not out of the client's whole allowance.
+    /// </summary>
+    internal const int MaxPendingPerKey = 256;
+
+    /// <summary>
+    /// How long an admitted request waits for an execution slot once it reaches the head of its
+    /// chain. It heartbeats (<see cref="RequestProgress"/>) the whole time, so the client does not
+    /// time out underneath it; past this it is answered busy rather than held indefinitely.
+    /// </summary>
+    internal static readonly TimeSpan DefaultSlotTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Public (allowlisted) message for a request the daemon had no room for.</summary>
+    internal const string BusyMessage = "Server busy; try again";
+
+    private readonly DispatchCapacity _capacity;
+    private readonly TimeSpan _slotTimeout;
+    private readonly SemaphoreSlim _slots = new(MaxOutstanding, MaxOutstanding);
+    private readonly Dictionary<string, int> _pendingPerKey = new(StringComparer.Ordinal);
+    private int _pending;
+
+    /// <param name="log">Diagnostics sink.</param>
+    /// <param name="capacity">
+    /// The server-wide pool this client draws from. Owned by the <see cref="SessionServer"/>
+    /// instance, never static: two in-process test daemons must not starve each other of slots.
+    /// Null gives this scheduler a private pool.
+    /// </param>
+    /// <param name="slotTimeout">Override of <see cref="DefaultSlotTimeout"/> (tests).</param>
+    public ClientDispatchScheduler(Action<string> log, DispatchCapacity? capacity = null,
+        TimeSpan? slotTimeout = null)
+    {
+        _log = log;
+        _capacity = capacity ?? new DispatchCapacity();
+        _slotTimeout = slotTimeout ?? DefaultSlotTimeout;
+    }
+
+    /// <summary>
+    /// Admits a request and queues it on its ordering key.
+    ///
+    /// <para>
+    /// Admission never waits and never throws for lack of room. A request that cannot be admitted
+    /// (its stream's queue or the client's queue is full, or the server's retained-request memory
+    /// budget is spent) is answered through <paramref name="onBusy"/>, its
+    /// <paramref name="cleanup"/> runs, and the method returns false. The CONNECTION is untouched:
+    /// one full stream is not a reason to drop every session the client holds — that is what the
+    /// old admission timeout did, by letting its cancellation unwind the read loop.
+    /// </para>
+    /// <para>
+    /// The execution slot is taken only when the request reaches the head of its chain, so
+    /// requests parked behind a stuck stream hold (bounded) memory but no slot, and the client's
+    /// other streams and unordered requests keep running.
+    /// </para>
+    /// </summary>
+    /// <returns>True when admitted (the work will run, or be answered busy, later).</returns>
+    public async Task<bool> RunAsync(string? orderingKey, Func<Task> work, CancellationToken ct,
+        Func<ValueTask>? cleanup = null, int retainedChars = 0, Func<Task>? onBusy = null)
+    {
+        if (!TryAdmit(orderingKey, retainedChars, out var reason))
+        {
+            _log($"dispatch admission refused ({reason}) key={orderingKey ?? "<none>"}");
+            try
+            {
+                if (onBusy is not null && !ct.IsCancellationRequested)
+                    await onBusy().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log($"!! busy reply failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                if (cleanup is not null) await cleanup().ConfigureAwait(false);
+            }
+            return false;
+        }
+
+        Queue(orderingKey, async () =>
+        {
+            var held = 0; // 1 = client slot, 2 = client + server slot
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    deadline.CancelAfter(_slotTimeout);
+                    try
+                    {
+                        await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+                        held = 1;
+                        await _capacity.Slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+                        held = 2;
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        _log($"dispatch slot wait expired after {_slotTimeout.TotalSeconds:F0}s " +
+                            $"key={orderingKey ?? "<none>"}; answering busy");
+                        if (onBusy is not null) await onBusy().ConfigureAwait(false);
+                        return;
+                    }
+                }
+                ct.ThrowIfCancellationRequested();
+                await work().ConfigureAwait(false);
+            }
+            finally
+            {
+                if (held >= 2) _capacity.Slots.Release();
+                if (held >= 1) _slots.Release();
+                try { if (cleanup is not null) await cleanup().ConfigureAwait(false); }
+                finally { Release(orderingKey, retainedChars); }
+            }
+        }, ct);
+        return true;
+    }
+
+    private bool TryAdmit(string? orderingKey, int retainedChars, out string reason)
+    {
+        lock (_gate)
+        {
+            if (_pending >= MaxPendingPerClient) { reason = "client queue full"; return false; }
+            var perKey = 0;
+            if (orderingKey is not null
+                && _pendingPerKey.TryGetValue(orderingKey, out perKey)
+                && perKey >= MaxPendingPerKey)
+            {
+                reason = "stream queue full";
+                return false;
+            }
+            if (!_capacity.TryRetain(retainedChars)) { reason = "request memory budget spent"; return false; }
+
+            _pending++;
+            if (orderingKey is not null) _pendingPerKey[orderingKey] = perKey + 1;
+            reason = "";
+            return true;
+        }
+    }
+
+    private void Release(string? orderingKey, int retainedChars)
+    {
+        _capacity.ReleaseRetained(retainedChars);
+        lock (_gate)
+        {
+            _pending--;
+            if (orderingKey is not null && _pendingPerKey.TryGetValue(orderingKey, out var n))
+            {
+                if (n <= 1) _pendingPerKey.Remove(orderingKey);
+                else _pendingPerKey[orderingKey] = n - 1;
+            }
+        }
+    }
+
+    /// <summary>Admitted-but-unfinished requests of this client. Test seam.</summary>
+    internal int PendingCount { get { lock (_gate) return _pending; } }
+
+    /// <summary>
+    /// Queues <paramref name="work"/> with no connection token. A null
+    /// <paramref name="orderingKey"/> starts immediately; otherwise it runs after everything
+    /// already queued under the same key.
     /// </summary>
     public void Run(string? orderingKey, Func<Task> work)
+        => _ = RunAsync(orderingKey, work, CancellationToken.None);
+
+    private void Queue(string? orderingKey, Func<Task> work, CancellationToken ct = default)
     {
         Task task;
 
@@ -57,11 +224,12 @@ internal sealed class ClientDispatchScheduler
                 // faults and the continuation always runs — a failed request must not strand
                 // every later request on the same stream.
                 var previous = _chains.TryGetValue(orderingKey, out var t) ? t : Task.CompletedTask;
-                task = previous.ContinueWith(
-                    _ => GuardAsync(work),
-                    CancellationToken.None,
-                    TaskContinuationOptions.DenyChildAttach,
-                    TaskScheduler.Default).Unwrap();
+                task = Task.Run(async () =>
+                {
+                    try { await previous.WaitAsync(ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { }
+                    await GuardAsync(work).ConfigureAwait(false);
+                });
                 _chains[orderingKey] = task;
             }
         }
@@ -131,6 +299,44 @@ internal sealed class ClientDispatchScheduler
 }
 
 /// <summary>
+/// The server-wide half of dispatch capacity: execution slots shared by every client of one
+/// daemon, and a budget on the request text retained by admitted-but-unfinished requests. One
+/// instance per <see cref="SessionServer"/>. It used to be static, which made every in-process
+/// test daemon — and every client of every daemon in the process — contend for the same slots.
+/// </summary>
+internal sealed class DispatchCapacity
+{
+    internal const int DefaultMaxExecuting = 128;
+    internal const long DefaultMaxRetainedChars = 256L * 1024 * 1024;
+
+    private long _retainedChars;
+
+    public DispatchCapacity(int maxExecuting = DefaultMaxExecuting,
+        long maxRetainedChars = DefaultMaxRetainedChars)
+    {
+        Slots = new SemaphoreSlim(maxExecuting, maxExecuting);
+        MaxRetainedChars = maxRetainedChars;
+    }
+
+    public SemaphoreSlim Slots { get; }
+    public long MaxRetainedChars { get; }
+    public long RetainedChars => Interlocked.Read(ref _retainedChars);
+
+    public bool TryRetain(int chars)
+    {
+        if (chars <= 0) return true;
+        if (Interlocked.Add(ref _retainedChars, chars) <= MaxRetainedChars) return true;
+        Interlocked.Add(ref _retainedChars, -chars);
+        return false;
+    }
+
+    public void ReleaseRetained(int chars)
+    {
+        if (chars > 0) Interlocked.Add(ref _retainedChars, -chars);
+    }
+}
+
+/// <summary>
 /// Decides which requests must stay in order relative to each other.
 ///
 /// <para>
@@ -157,7 +363,14 @@ internal static class DispatchOrdering
     /// reads, so letting it race them would let a method be rejected by an auth check that was
     /// about to pass.
     /// </param>
-    public static string? KeyFor(JsonRpcRequest request, bool authenticated)
+    /// <param name="resolveSessionKey">
+    /// Maps a persisted <c>sessionKey</c> to the live session manager id it currently names, or
+    /// null. <c>sm.stop</c> may address a manager only by that key, and the manager's own chain is
+    /// keyed by its id, so without the lookup a stop queued on the client's default chain instead
+    /// and could overtake an <c>sm.exec</c> already queued on the manager it was stopping.
+    /// </param>
+    public static string? KeyFor(JsonRpcRequest request, bool authenticated,
+        Func<string, string?>? resolveSessionKey = null)
     {
         if (!authenticated) return "auth";
 
@@ -178,6 +391,20 @@ internal static class DispatchOrdering
 
         if (method.StartsWith("session.", StringComparison.Ordinal))
             return Scoped(method, request.GetStringParam("sessionId"));
+
+        if (method == "sm.stop"
+            && request.GetStringParam("processId") is { Length: > 0 } processId)
+            return "process:" + processId;
+
+        if (method == "sm.stop"
+            && request.GetStringParam("sessionKey") is { Length: > 0 } sessionKey)
+        {
+            // A live manager: its own chain. None: a chain of the key itself, so two stops under
+            // one saved key stay ordered even with nothing running behind it.
+            return resolveSessionKey?.Invoke(sessionKey) is { Length: > 0 } liveId
+                ? Scoped(method, liveId)
+                : "sm-key:" + sessionKey;
+        }
 
         // A session manager's runspace: two execs submitted in order must run in that order, and
         // nothing may touch one runspace concurrently. An absent id here is the client's default

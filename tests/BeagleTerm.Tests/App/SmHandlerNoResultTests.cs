@@ -137,6 +137,85 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.DoesNotContain("stub", error.Payload.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// The reconnect can land BEFORE the connect subscribes to BridgeReconnected (the read loop
+    /// reports the death, the manager reconnects fast, and only then does the handler start
+    /// waiting). The doc promised a probe after subscribing that did not exist, so such a connect
+    /// sat out the whole 60s wait although a live bridge was already published.
+    /// </summary>
+    [Fact]
+    public async Task Connect_DeadBridge_WhenTheReplacementIsAlreadyLive_DoesNotWaitForAnEvent()
+    {
+        var dead = new StubBridge { DeadForNextRequests = 1 };
+        var replacement = new StubBridge
+        {
+            NextResult = """{ "sessionId": "sm-1", "daemonInstanceId": "d-2" }"""
+        };
+        var handler = new SmHandler(
+            new MessageSender(_transport,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new AlreadyReconnectedBridgeManager(dead, replacement),
+            new StubResolver(),
+            _registry)
+        {
+            DeadBridgeReconnectWait = TimeSpan.FromSeconds(30)
+        };
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+        using var _ = handler;
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await routes["sm:connect"](
+            JsonDocument.Parse("""{ "connectionKind": "local", "correlationId": "c1" }""").RootElement)
+            .WaitAsync(TimeSpan.FromSeconds(20));
+        sw.Stop();
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"connect waited {sw.Elapsed} for an event that had already fired");
+        Assert.Contains("sm.connect", replacement.Sent);
+        var types = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return doc.RootElement.GetProperty("type").GetString()!;
+        }).ToList();
+        Assert.Contains("sm:connected", types);
+        Assert.DoesNotContain("sm:error", types);
+    }
+
+    /// <summary>
+    /// sm:reconnect used to pass its token to Task.Run: a token cancelled before the delegate was
+    /// scheduled skipped the delegate — and its finally — entirely, and a cancel racing the
+    /// attempt's own dispose threw ObjectDisposedException out of the handler.
+    /// </summary>
+    [Fact]
+    public async Task Reconnect_RapidSupersedeAndCancel_NeverThrows_AndLeavesNothingTracked()
+    {
+        var manager = new GatedBridgeManager();
+        var handler = new SmHandler(
+            new MessageSender(_transport,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new StubBridgeManager(_bridge),
+            new StubResolver(wslManager: manager),
+            _registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+        using var _ = handler;
+
+        _registry.Register("sm-q", new WslTransportConfig { Distro = "Ubuntu" });
+        var reconnect = JsonDocument.Parse("""{ "sessionManagerId": "sm-q" }""").RootElement;
+
+        for (var i = 0; i < 50; i++)
+        {
+            await routes["sm:reconnect"](reconnect);
+            await routes["sm:reconnect"](reconnect);
+            await routes["sm:cancel-reconnect"](reconnect);
+        }
+
+        var deadline = Environment.TickCount64 + 5000;
+        while (handler.TrackedReconnect("sm-q") is not null && Environment.TickCount64 < deadline)
+            await Task.Delay(10);
+        Assert.Null(handler.TrackedReconnect("sm-q"));
+    }
+
     [Fact]
     public async Task GetHistory_ResultWithoutEntries_AnswersWithAnEmptyTranscript()
     {
@@ -279,6 +358,27 @@ public sealed class SmHandlerNoResultTests : IDisposable
             => Task.FromResult(_bridge);
 
         public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    /// <summary>
+    /// A manager that still hands out the DEAD bridge from get-or-create (the watchdog has not
+    /// noticed yet) but whose reconnect has already published a live replacement — and whose
+    /// BridgeReconnected already fired, so no event will ever arrive for a late subscriber.
+    /// </summary>
+    private sealed class AlreadyReconnectedBridgeManager(ISessionBridge dead, ISessionBridge replacement)
+        : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromResult(dead);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public bool CanReportConnectedBridge => true;
+        public ISessionBridge? TryGetConnectedBridge(TransportConfig config) => replacement;
 
         public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }

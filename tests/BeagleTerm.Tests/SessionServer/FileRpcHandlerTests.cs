@@ -168,6 +168,185 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(256)]
+    public async Task FileWriteAndServe_BinaryRoundTrip(int length)
+    {
+        var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
+        var path = Path.Combine(_root, "nested", "bytes.bin");
+        var written = await ResultAsync("file.write", new { path, content = Convert.ToBase64String(bytes), encoding = "base64" });
+        Assert.True(written.GetProperty("success").GetBoolean());
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        var served = await ResultAsync("file.serve", new { path });
+        Assert.Equal(bytes, Convert.FromBase64String(served.GetProperty("content").GetString()!));
+        Assert.Equal(length, served.GetProperty("size").GetInt64());
+    }
+
+    [Theory]
+    [InlineData("base64", "not base64!")]
+    [InlineData("unknown", "abc")]
+    public async Task FileWrite_InvalidEncoding_DoesNotMutate(string encoding, string content)
+    {
+        var path = Path.Combine(_root, "invalid", "bytes.bin");
+        var response = await DispatchAsync("file.write", new { path, content, encoding });
+        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.False(Directory.Exists(Path.GetDirectoryName(path)));
+    }
+
+    [Fact]
+    public async Task FileServe_MetadataOverCap_IsRejected()
+    {
+        var path = Path.Combine(_root, "oversized.bin");
+        using (var file = File.Create(path)) file.SetLength(FileRpcHandler.MaxFileBytes + 1);
+        var response = await DispatchAsync("file.serve", new { path });
+        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(99)]
+    [InlineData(100)]
+    [InlineData(101)]
+    public async Task BoundedBytes_OnlyRejectsContentBeyondLimit(int length)
+    {
+        var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
+        using var stream = new MemoryStream(bytes);
+        var result = await FileRpcHandler.ReadBytesBoundedAsync(stream, 100, CancellationToken.None);
+        if (length > 100) Assert.Null(result);
+        else Assert.Equal(bytes, result);
+    }
+
+    [Fact]
+    public async Task BoundedBytes_ZeroLengthInfiniteStream_StopsAfterLimitPlusOne()
+    {
+        using var stream = new ZeroDeviceStream();
+        Assert.Equal(0, stream.Length);
+        Assert.Null(await FileRpcHandler.ReadBytesBoundedAsync(stream, 100, CancellationToken.None));
+        Assert.Equal(101, stream.BytesRead);
+    }
+
+    [SkippableFact]
+    public async Task FileServe_DevZero_IsRejectedByActualReadCap()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "/dev/zero requires Linux");
+        var response = await DispatchAsync("file.serve", new { path = "/dev/zero" });
+        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Contains("limit", response.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task BoundedBytes_HonorsCancellation()
+    {
+        using var stream = new ZeroDeviceStream();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            FileRpcHandler.ReadBytesBoundedAsync(stream, 100, cts.Token));
+        Assert.Equal(0, stream.BytesRead);
+    }
+
+    private sealed class ZeroDeviceStream : MemoryStream
+    {
+        public int BytesRead { get; private set; }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            buffer.Span.Clear();
+            BytesRead += buffer.Length;
+            return ValueTask.FromResult(buffer.Length);
+        }
+    }
+
+    // --- aggregate in-flight budget ------------------------------------------
+
+    [Fact]
+    public async Task FileServe_AnswersBusy_WhenTheInFlightBudgetNeverFrees()
+    {
+        // file.* is unordered, so the 50 MB per-call cap bounds one call, not memory: many
+        // concurrent serves each held the bytes plus their base64. Past the aggregate budget a
+        // call waits, and past the wait it is answered — with an allowlisted message and its id.
+        var path = Path.Combine(_root, "small.bin");
+        await File.WriteAllBytesAsync(path, new byte[10]);
+        var budget = new ByteBudget(100);
+        var handler = new FileRpcHandler(budget, TimeSpan.FromMilliseconds(200));
+
+        using (var hog = await budget.AcquireAsync(100, TimeSpan.FromSeconds(1), CancellationToken.None))
+        {
+            Assert.NotNull(hog);
+            var response = await DispatchAsync("file.serve", new { path }, handler);
+            Assert.Equal(1, response.GetProperty("id").GetInt32());
+            var error = response.GetProperty("error");
+            Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+            Assert.Equal(FileRpcHandler.BusyMessage, error.GetProperty("message").GetString());
+        }
+
+        var ok = await DispatchAsync("file.serve", new { path }, handler);
+        Assert.Equal(10, ok.GetProperty("result").GetProperty("size").GetInt64());
+        Assert.Equal(0, budget.InUse);
+    }
+
+    [Fact]
+    public async Task FileServe_WaitsForBudget_RatherThanFailing()
+    {
+        var path = Path.Combine(_root, "wait.bin");
+        await File.WriteAllBytesAsync(path, new byte[10]);
+        var budget = new ByteBudget(100);
+        var handler = new FileRpcHandler(budget, TimeSpan.FromSeconds(10));
+
+        var hog = await budget.AcquireAsync(100, TimeSpan.FromSeconds(1), CancellationToken.None);
+        var serve = DispatchAsync("file.serve", new { path }, handler);
+        await Task.Delay(100);
+        Assert.False(serve.IsCompleted, "a call over budget must wait for room, not allocate past it");
+
+        hog!.Dispose();
+        var response = await serve.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(10, response.GetProperty("result").GetProperty("size").GetInt64());
+        Assert.Equal(0, budget.InUse);
+    }
+
+    [Fact]
+    public async Task ByteBudget_ClampsAnOversizedCost_AndGrantsInArrivalOrder()
+    {
+        var budget = new ByteBudget(100);
+
+        // Larger than the whole budget: admissible alone, so a maximal file is never refused.
+        var big = await budget.AcquireAsync(1_000, TimeSpan.FromSeconds(1), CancellationToken.None);
+        Assert.NotNull(big);
+        Assert.Equal(100, budget.InUse);
+        big!.Dispose();
+        Assert.Equal(0, budget.InUse);
+
+        // 95 held: a queued 80 cannot fit, and a 5 that WOULD fit must still wait its turn.
+        var hog = await budget.AcquireAsync(95, TimeSpan.FromSeconds(1), CancellationToken.None);
+        var large = budget.AcquireAsync(80, TimeSpan.FromSeconds(10), CancellationToken.None);
+        var small = budget.AcquireAsync(5, TimeSpan.FromSeconds(10), CancellationToken.None);
+        Assert.False(large.IsCompleted);
+        Assert.False(small.IsCompleted, "a small request must not overtake a queued large one");
+
+        hog!.Dispose();
+        using var l = await large.WaitAsync(TimeSpan.FromSeconds(5));
+        using var s = await small.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(85, budget.InUse);
+    }
+
+    [Fact]
+    public async Task ByteBudget_CancellationThrows_AndFreesItsPlaceInLine()
+    {
+        var budget = new ByteBudget(100);
+        var hog = await budget.AcquireAsync(100, TimeSpan.FromSeconds(1), CancellationToken.None);
+        using var cts = new CancellationTokenSource();
+        var cancelled = budget.AcquireAsync(50, TimeSpan.FromSeconds(10), cts.Token);
+        var next = budget.AcquireAsync(50, TimeSpan.FromSeconds(10), CancellationToken.None);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+
+        hog!.Dispose();
+        using var granted = await next.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.NotNull(granted);
+        Assert.Equal(50, budget.InUse);
+    }
+
     // --- helpers ------------------------------------------------------------
 
     private static async Task<JsonElement> ResultAsync(string method, object parameters)
@@ -177,9 +356,10 @@ public sealed class FileRpcHandlerTests : IDisposable
         return response.GetProperty("result");
     }
 
-    private static async Task<JsonElement> DispatchAsync(string method, object parameters)
+    private static async Task<JsonElement> DispatchAsync(string method, object parameters,
+        FileRpcHandler? handler = null)
     {
-        var handler = new FileRpcHandler();
+        handler ??= new FileRpcHandler();
         var output = new MemoryStream();
         var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);

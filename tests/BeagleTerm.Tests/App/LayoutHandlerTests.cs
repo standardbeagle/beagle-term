@@ -358,6 +358,120 @@ public class LayoutHandlerTests : IDisposable
         Assert.Equal(first, layout.Desktops[0].Id);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shutdown_AfterReload_WaitsForStopAndRetainsOnFailure(bool fail)
+    {
+        var id = _layout.CreateDesktop("Detached");
+        _layout.AddProcess(id, new DesktopProcess { Id = "owner", DesktopId = id, Name = "PS", Type = "powershell" });
+        _layout.DetachDesktop(id);
+        var reloaded = new LayoutService(_store);
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), reloaded,
+            stopDesktop: (desktop, bindings) =>
+            {
+                Assert.Equal(id, desktop.Id);
+                Assert.Equal("owner", Assert.Single(desktop.Processes).Id);
+                Assert.NotNull(desktop.DetachedAt);
+                Assert.Empty(bindings);
+                return stopped.Task;
+            });
+        handler.Register((type, h) => _handlers[type] = h);
+        var shutdown = Invoke("desktop:shutdown", $$"""{"id":"{{id}}","correlationId":"stop-1"}""");
+        Assert.Contains(reloaded.GetLayout().Desktops, d => d.Id == id);
+        if (fail) stopped.SetException(new IOException("private-host-detail"));
+        else stopped.SetResult();
+        await shutdown;
+        Assert.Equal(fail, reloaded.GetLayout().Desktops.Any(d => d.Id == id));
+        Assert.Equal(fail ? "desktop:shutdown:error" : "desktop:shutdown:result", Last().Type);
+        Assert.Equal("stop-1", Last().Payload.GetProperty("correlationId").GetString());
+        Assert.DoesNotContain("private-host-detail", _transport.Messages[^1]);
+    }
+
+    [Fact]
+    public async Task Shutdown_DoesNotForgetWorkAddedDuringStop()
+    {
+        var id = _layout.CreateDesktop("Changing");
+        var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
+            stopDesktop: (_, _) =>
+            {
+                _layout.AddProcess(id, new DesktopProcess { Id = "new-work", DesktopId = id, Name = "PS", Type = "powershell" });
+                return Task.CompletedTask;
+            });
+        handler.Register((type, h) => _handlers[type] = h);
+        await Invoke("desktop:shutdown", $$"""{"id":"{{id}}"}""");
+        Assert.Equal("desktop:shutdown:error", Last().Type);
+        Assert.Contains(_layout.GetLayout().Desktops, d => d.Id == id);
+    }
+
+    [Fact]
+    public async Task Shutdown_ForwardsOnlyBindingsForThisDesktop()
+    {
+        var id = _layout.CreateDesktop("Raw");
+        _layout.AddProcess(id, new DesktopProcess { Id = "raw", DesktopId = id, Name = "PTY", Type = "pty" });
+        var called = false;
+        var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
+            stopDesktop: (_, bindings) =>
+            {
+                Assert.Equal(new DesktopProcessBinding("raw", "live-session", null), Assert.Single(bindings));
+                called = true;
+                return Task.CompletedTask;
+            });
+        handler.Register((type, h) => _handlers[type] = h);
+        await Invoke("desktop:shutdown", $$"""{"id":"{{id}}","bindings":[{"id":"raw","sessionId":"live-session"}]}""");
+        Assert.True(called);
+        Assert.Equal("desktop:shutdown:result", Last().Type);
+    }
+
+    /// <summary>
+    /// A binding for a process this layout snapshot does not know about is a race with
+    /// addProcess (the frontend already knows about a process that has not finished persisting),
+    /// not a malformed request. Rejecting the whole shutdown over it used to throw away every
+    /// other binding too; it must be ignored (and logged) instead.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_IgnoresUnknownBindings_RatherThanRejectingTheWholeRequest()
+    {
+        var id = _layout.CreateDesktop("Raw");
+        _layout.AddProcess(id, new DesktopProcess { Id = "raw", DesktopId = id, Name = "PTY", Type = "pty" });
+        List<DesktopProcessBinding>? seen = null;
+        var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
+            stopDesktop: (_, bindings) =>
+            {
+                seen = bindings.ToList();
+                return Task.CompletedTask;
+            });
+        handler.Register((type, h) => _handlers[type] = h);
+
+        await Invoke("desktop:shutdown", $$"""
+            {"id":"{{id}}","bindings":[
+                {"id":"foreign","sessionId":"live-session"},
+                {"id":"raw","sessionId":"other-session"}
+            ]}
+            """);
+
+        Assert.Equal("desktop:shutdown:result", Last().Type);
+        Assert.Equal(new DesktopProcessBinding("raw", "other-session", null), Assert.Single(seen!));
+    }
+
+    [Fact]
+    public async Task Shutdown_AllowsExitNotificationsToRemoveStoppedRows()
+    {
+        var id = _layout.CreateDesktop("Exiting");
+        _layout.AddProcess(id, new DesktopProcess { Id = "exiting", DesktopId = id, Name = "PTY", Type = "pty" });
+        var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
+            stopDesktop: (_, _) =>
+            {
+                _layout.RemoveProcess("exiting");
+                return Task.CompletedTask;
+            });
+        handler.Register((type, h) => _handlers[type] = h);
+        await Invoke("desktop:shutdown", $$"""{"id":"{{id}}"}""");
+        Assert.Equal("desktop:shutdown:result", Last().Type);
+        Assert.DoesNotContain(_layout.GetLayout().Desktops, d => d.Id == id);
+    }
+
     [Fact]
     public async Task SetActive_ChangesActiveDesktop()
     {

@@ -1,0 +1,522 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
+using Porta.Pty;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+[Collection("IntegrationServer")]
+public sealed class SmStopTests : IAsyncLifetime
+{
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
+    private readonly ConcurrentDictionary<string, string> _index = new();
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private readonly SmRpcHandler _handler;
+
+    public SmStopTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        _handler = new SmRpcHandler(_managers, _clients, _index);
+    }
+
+    private async Task<JsonElement> Call(string method, object payload, SmRpcHandler? handler = null)
+    {
+        _output.SetLength(0);
+        await (handler ?? _handler).HandleAsync(method, _client,
+            new JsonRpcRequest(1L, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None);
+        return JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())).RootElement.Clone();
+    }
+
+    [Theory]
+    [InlineData("sessionKey")]
+    [InlineData("sessionManagerId")]
+    [InlineData("processId")]
+    public async Task MissingStop_IsIdempotentAndNeverConstructsARunspace(string selector)
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var reply = await Call("sm.stop", new Dictionary<string, string> { [selector] = "missing" });
+            Assert.True(reply.GetProperty("result").GetProperty("stopped").GetBoolean());
+            Assert.False(reply.GetProperty("result").GetProperty("found").GetBoolean());
+            Assert.Empty(_managers);
+            Assert.Empty(_index);
+            Assert.Empty(_clients);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_WaitsForTheSameKeyConnectGate()
+    {
+        var gates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_connectGates");
+        using var gate = new SemaphoreSlim(0, 1);
+        gates["key:pending"] = gate;
+        var stop = Call("sm.stop", new { sessionKey = "pending" });
+        Assert.False(stop.IsCompleted);
+        gate.Release();
+        Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
+        Assert.Empty(_managers);
+    }
+
+    [Fact]
+    public async Task StrictChildStop_ReportsKillFailureWithoutClaimingExit()
+    {
+        var pty = new RecordingPty { FailKill = true, HasExited = false };
+        var model = new ProcessModel { Id = "failed-child", SessionManagerId = "owner", Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow };
+        using var child = new ManagedProcess(model, pty, onExited: null);
+        await Assert.ThrowsAsync<IOException>(() => child.StopAsync(CancellationToken.None));
+        Assert.NotEqual(ProcessModelState.Exited, model.State);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StopByKey_AfterDetachDisposesTheRunspaceAndChildrenButNotAnotherDesktop()
+    {
+        var a = await Call("sm.connect", new { connectionKind = "local", sessionKey = "desktop-a" });
+        var b = await Call("sm.connect", new { connectionKind = "local", sessionKey = "desktop-b" });
+        var idA = a.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var idB = b.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[idA];
+        var pty = new RecordingPty();
+        var model = new ProcessModel { Id = "child-a", SessionManagerId = idA, Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow };
+        Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes")[model.Id] =
+            new ManagedProcess(model, pty, onExited: null);
+        manager.MarkDisconnected();
+
+        var stopped = await Call("sm.stop", new { sessionKey = "desktop-a" });
+        Assert.True(stopped.GetProperty("result").GetProperty("found").GetBoolean());
+        Assert.True(pty.Killed);
+        Assert.True(pty.Disposed);
+        Assert.False(_managers.ContainsKey(idA));
+        Assert.True(_managers.ContainsKey(idB));
+        Assert.False(_index.ContainsKey("key:desktop-a"));
+        Assert.Equal(idB, _index["key:desktop-b"]);
+        Assert.DoesNotContain(_clients.Values, ids => ids.Contains(idA));
+        Assert.False((await Call("sm.stop", new { sessionKey = "desktop-a" }))
+            .GetProperty("result").GetProperty("found").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Stop_DoesNotGuessAUriKeyOrStopAForeignHolder()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var missingKey = (await Call("sm.stop", new { sessionKey = "local://localhost" })).GetProperty("result");
+        Assert.False(missingKey.GetProperty("found").GetBoolean());
+        Assert.True(missingKey.GetProperty("keylessSessionsPresent").GetBoolean());
+        Assert.True(_managers.ContainsKey(id));
+        _managers[id].Reattach("another-window");
+        Assert.True((await Call("sm.stop", new { sessionManagerId = id })).TryGetProperty("error", out _));
+        Assert.True(_managers.ContainsKey(id));
+    }
+
+    [Theory]
+    [InlineData("stop-key")]
+    [InlineData("stop-id")]
+    [InlineData("stop-child")]
+    [InlineData("disconnect")]
+    [Trait("Category", "Integration")]
+    public async Task RejectedTranscriptDelete_KeepsLiveIdsAndAllowsRetry(string mode)
+    {
+        const string key = "retryable";
+        const string indexKey = "key:" + key;
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = key });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var pty = new RecordingPty();
+        var model = new ProcessModel { Id = "retry-child", SessionManagerId = id, Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow };
+        var child = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
+        Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes")[model.Id] = child;
+
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-sm-stop-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root, queueCapacity: 3);
+            store.Begin("console", indexKey, new TranscriptHeader());
+            await store.FlushAsync();
+            child.BindTranscriptPersistence(store, new TranscriptHeader());
+            await store.FlushAsync();
+            var handler = new SmRpcHandler(_managers, _clients, _index, store);
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.UpdateHeader("console", indexKey, header =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                return header;
+            });
+            var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
+            object selector = mode switch
+            {
+                "stop-key" => new { sessionKey = key },
+                "stop-child" => new { processId = model.Id },
+                _ => new { sessionManagerId = id }
+            };
+            try
+            {
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                store.Append("console", indexKey, "queued");
+                store.Append("console", indexKey, "queued-two");
+                store.UpdateHeader("console", indexKey, header => { drained.TrySetResult(); return header; });
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Call(method, selector, handler));
+                Assert.Contains("control operation was not accepted", error.Message);
+                Assert.Same(manager, _managers[id]);
+                Assert.Equal(id, _index[indexKey]);
+                Assert.Contains(id, _clients[_client.Id]);
+                Assert.Equal(0, Field<int>(manager, "_disposed"));
+                Assert.True(pty.Killed);
+                Assert.False(pty.Disposed);
+                Assert.Same(child, manager.GetProcess(model.Id));
+                if (mode != "stop-child")
+                {
+                    Assert.True(manager.IsStopping);
+                    Assert.True(manager.HasLiveWork);
+                    Assert.Throws<InvalidOperationException>(() => manager.Reattach("another-window"));
+                    Assert.Equal(_client.Id, manager.ClientId);
+                    var reattach = await Call("sm.connect", new { connectionKind = "local", sessionKey = key }, handler);
+                    Assert.True(reattach.TryGetProperty("error", out _));
+                }
+            }
+            finally { release.Set(); }
+
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var retry = await Call(method, selector, handler);
+            Assert.True(retry.GetProperty("result").GetProperty(mode == "disconnect" ? "disconnected" : "stopped").GetBoolean());
+            Assert.True(pty.Killed);
+            if (mode != "stop-child")
+            {
+                Assert.False(_managers.ContainsKey(id));
+                Assert.False(_index.ContainsKey(indexKey));
+                Assert.DoesNotContain(id, _clients[_client.Id]);
+            }
+            Assert.Null(await store.LoadAsync(mode == "stop-child" ? "pipes" : "console",
+                mode == "stop-child" ? model.Id : indexKey));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static T Field<T>(object value, string name) =>
+        (T)value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value)!;
+
+    [Theory]
+    [InlineData("stop-child")]
+    [InlineData("stop-key")]
+    [InlineData("disconnect")]
+    [Trait("Category", "Integration")]
+    public async Task FailedKill_PreservesHistoryUntilStopAndDeleteSucceed(string mode)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "keep-history" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var pty = new RecordingPty { FailKill = true, HasExited = false };
+        var model = new ProcessModel { Id = "history-child", SessionManagerId = id, Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow };
+        var child = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
+        Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes")[model.Id] = child;
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-stop-history-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            store.Begin("console", "key:keep-history", new TranscriptHeader());
+            store.Append("console", "key:keep-history", "console history");
+            child.BindTranscriptPersistence(store, new TranscriptHeader());
+            store.Append("pipes", model.Id, "chat history");
+            var handler = new SmRpcHandler(_managers, _clients, _index, store);
+            var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
+            object selector = mode switch
+            {
+                "stop-child" => new { processId = model.Id },
+                "stop-key" => new { sessionKey = "keep-history" },
+                _ => new { sessionManagerId = id }
+            };
+            await Assert.ThrowsAsync<IOException>(() => Call(method, selector, handler));
+            Assert.Equal(new[] { "console history" }, (await store.LoadAsync("console", "key:keep-history"))!.Lines);
+            Assert.Equal(new[] { "chat history" }, (await store.LoadAsync("pipes", model.Id))!.Lines);
+            Assert.Same(manager, _managers[id]);
+            pty.FailKill = false;
+            pty.HasExited = true;
+            Assert.True((await Call(method, selector, handler)).TryGetProperty("result", out _));
+            Assert.Null(await store.LoadAsync("pipes", model.Id));
+            if (mode != "stop-child") Assert.Null(await store.LoadAsync("console", "key:keep-history"));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [Trait("Category", "Integration")]
+    public async Task StopDuringProviderAwait_KillsLateChildWithoutPublishing_AndRetainsFailedCleanup(bool failKill, bool failPid)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "spawn-race" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new TaskCompletionSource<IPtyConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pty = new RecordingPty { FailKill = failKill, HasExited = !failKill, FailPid = failPid };
+        var calls = 0;
+        manager.SpawnPtyAsync = (_, _) => { calls++; entered.TrySetResult(); return provider.Task; };
+        var spawn = manager.SpawnProcessAsync("x", null, 80, 24, null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stop = Call("sm.stop", new { sessionKey = "spawn-race" });
+            Assert.True(manager.IsStopping);
+            Assert.False(stop.IsCompleted);
+            var refused = manager.SpawnProcessAsync("must-not-spawn", null, 80, 24, null);
+            provider.SetResult(pty);
+            await Assert.ThrowsAnyAsync<Exception>(() => spawn);
+            if (failKill)
+            {
+                await Assert.ThrowsAsync<IOException>(() => stop);
+                Assert.Same(manager, _managers[id]);
+                Assert.Empty(manager.GetAllProcesses());
+                pty.FailKill = false;
+                pty.HasExited = true;
+                stop = Call("sm.stop", new { sessionKey = "spawn-race" });
+            }
+            Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => refused);
+            Assert.Equal(1, calls);
+            Assert.True(pty.Killed);
+            Assert.True(pty.Disposed);
+            Assert.Empty(manager.GetAllProcesses());
+            Assert.False(_managers.ContainsKey(id));
+        }
+        finally { provider.TrySetResult(pty); }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Connect_RejectsUnboundPersistenceAndRetriesWithoutPublishingAMemoryOnlyManager()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-connect-persistence-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root, queueCapacity: 2);
+            store.Begin("console", "block-writer", new TranscriptHeader());
+            await store.FlushAsync();
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            store.UpdateHeader("console", "block-writer", header =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException();
+                return header;
+            });
+            var handler = new SmRpcHandler(_managers, _clients, _index, store);
+            try
+            {
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                store.Append("console", "block-writer", "queued");
+                store.UpdateHeader("console", "block-writer", header => { drained.TrySetResult(); return header; });
+                var rejected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
+                Assert.True(rejected.TryGetProperty("error", out _));
+                Assert.Empty(_managers);
+                Assert.Empty(_index);
+                Assert.Empty(_clients);
+            }
+            finally { release.Set(); }
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
+            var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            Assert.Same(store, _managers[id].Transcripts);
+            Assert.Equal(id, _index["key:persisted"]);
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task LegacyFallback_RejectsAnIdThatActuallyNamesAProcessKeyedManager()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "current" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var rejected = await Call("sm.stop", new { sessionManagerId = id, legacyOnly = true });
+        Assert.True(rejected.TryGetProperty("error", out _));
+        Assert.False(_managers[id].IsStopping);
+        Assert.Equal(id, _index["key:current"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Disconnect_RefusesAManagerAnotherLiveWindowHolds()
+    {
+        // sm.disconnect stops and forgets exactly as sm.stop does, and had none of its guard: one
+        // window could end another window's runspace by id alone.
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "held-elsewhere" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        _managers[id].Reattach("another-window");
+
+        var refused = await Call("sm.disconnect", new { sessionManagerId = id });
+        var error = refused.GetProperty("error");
+        Assert.Equal(OwnershipGuard.RefusedMessage, error.GetProperty("message").GetString());
+        Assert.Equal("another-window", error.GetProperty("data").GetProperty("holderClientId").GetString());
+        Assert.True(_managers.ContainsKey(id));
+        Assert.False(_managers[id].IsStopping);
+
+        // Detached: nobody holds it, and an abandoned manager must stay stoppable by anyone.
+        _managers[id].MarkDisconnected();
+        var ok = await Call("sm.disconnect", new { sessionManagerId = id });
+        Assert.True(ok.GetProperty("result").GetProperty("disconnected").GetBoolean());
+        Assert.False(_managers.ContainsKey(id));
+    }
+
+    [Theory]
+    [InlineData("sm.disconnect")]
+    [InlineData("sm.stop")]
+    [Trait("Category", "Integration")]
+    public async Task StopAndDisconnect_ForgetThePerManagerState(string method)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "forget-me" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        Assert.Equal(1, _handler.StateCountsForTest.ConnectGates);
+
+        var reply = await Call(method, method == "sm.stop"
+            ? new { sessionKey = "forget-me" } : (object)new { sessionManagerId = id });
+        Assert.True(reply.TryGetProperty("result", out _));
+
+        var counts = _handler.StateCountsForTest;
+        Assert.Equal(0, counts.ConnectGates);
+        Assert.Equal(0, counts.ExecGates);
+        Assert.Equal(0, counts.FailedStops);
+
+        // A retired gate is not a broken key: the next connect under it builds a fresh one.
+        var again = await Call("sm.connect", new { connectionKind = "local", sessionKey = "forget-me" });
+        Assert.True(again.TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public void ForgetSessionState_DropsIdleStateAndKeepsAHeldConnectGate()
+    {
+        var connectGates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_connectGates");
+        var keyByManager = Field<ConcurrentDictionary<string, string>>(_handler, "_connectKeyByManager");
+        var execGates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_sessionExecGates");
+        var failedStops = Field<ConcurrentDictionary<string, byte>>(_handler, "_failedStops");
+
+        connectGates["key:idle"] = new SemaphoreSlim(1, 1);
+        keyByManager["m-idle"] = "key:idle";
+        execGates["m-idle"] = new SemaphoreSlim(1, 1);
+        failedStops["m-idle"] = 0;
+
+        var held = new SemaphoreSlim(1, 1);
+        held.Wait();
+        connectGates["key:held"] = held;
+        keyByManager["m-held"] = "key:held";
+
+        _handler.ForgetSessionState("m-idle");
+        _handler.ForgetSessionState("m-held");
+        _handler.ForgetSessionState("never-existed");
+
+        Assert.False(connectGates.ContainsKey("key:idle"));
+        Assert.False(execGates.ContainsKey("m-idle"));
+        Assert.False(failedStops.ContainsKey("m-idle"));
+        // Someone is inside the gate (a connect in progress): retiring it now would let a second
+        // connect for the same key run beside it.
+        Assert.Same(held, connectGates["key:held"]);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task FailedSpawnCleanup_DoesNotPoisonTheManager_AndTheOrphanIsKilledLater()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "orphan" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+
+        // The provider started a child, reading its pid failed, and killing it failed too.
+        var orphan = new RecordingPty { FailPid = true, FailKill = true, HasExited = false };
+        manager.SpawnPtyAsync = (_, _) => Task.FromResult<IPtyConnection>(orphan);
+        await Assert.ThrowsAsync<AggregateException>(() => manager.SpawnProcessAsync("x", null, 80, 24, null));
+
+        Assert.False(manager.IsStopping);
+        Assert.False(manager.HasLiveWork);
+        Assert.Equal(1, manager.OrphanCountForTest);
+        // Still usable: a reconnect is not refused as "stopping".
+        Assert.True((await Call("sm.connect", new { connectionKind = "local", sessionKey = "orphan" }))
+            .TryGetProperty("result", out _));
+
+        // The next spawn retries the kill first.
+        orphan.FailKill = false;
+        orphan.HasExited = true;
+        var healthy = new RecordingPty();
+        manager.SpawnPtyAsync = (_, _) => Task.FromResult<IPtyConnection>(healthy);
+        var spawned = await manager.SpawnProcessAsync("y", null, 80, 24, null);
+        Assert.NotNull(manager.GetProcess(spawned.Model.Id));
+        Assert.True(orphan.Killed);
+        Assert.True(orphan.Disposed);
+        Assert.Equal(0, manager.OrphanCountForTest);
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task PsVersion_AFallbackIsNotCachedAsAnAnswer()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "version" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        var real = manager.CachedPsVersionForTest;
+        Assert.NotNull(real);
+
+        // As if the constructor's read had lost to a busy runspace.
+        manager.ClearCachedPsVersionForTest();
+        var running = manager.ExecuteAsync("Start-Sleep -Seconds 4", _ => { }, _ => { }, _ => { });
+        await Task.Delay(300);
+        Assert.Equal(SessionManagerInstance.PsVersionFallback, manager.GetEnvironmentInfo().PsVersion);
+        Assert.Null(manager.CachedPsVersionForTest);
+        await running;
+
+        Assert.Equal(real, manager.GetEnvironmentInfo().PsVersion);
+        Assert.Equal(real, manager.CachedPsVersionForTest);
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var manager in _managers.Values) manager.Dispose();
+        await _client.DisposeAsync();
+    }
+
+    private sealed class RecordingPty : IPtyConnection
+    {
+        public bool Killed { get; private set; }
+        public bool Disposed { get; private set; }
+        public bool FailKill { get; set; }
+        public bool HasExited { get; set; } = true;
+        public bool FailPid { get; init; }
+        public Stream ReaderStream { get; } = new MemoryStream();
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => FailPid ? throw new InvalidOperationException("Cannot read provider pid") : 4242;
+        public int ExitCode => 0;
+#pragma warning disable CS0067
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int ms) => HasExited;
+        public void Kill()
+        {
+            if (FailKill) throw new IOException("Kill failed");
+            Killed = true;
+        }
+        public void Resize(int cols, int rows) { }
+        public void Dispose() => Disposed = true;
+    }
+}

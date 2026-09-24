@@ -79,4 +79,11 @@ public sealed record ProcessSnapshot(
     string? Cwd,
     string State,
     bool IsForeground,
-    int SortOrder);
+    int SortOrder,
+    // A desktop-level PTY's daemon linkage — the `process.*` id it runs under, the daemon that
+    // owned it, and the session key it was spawned under. Restore verifies the PTY against the
+    // daemon with these exactly as it verifies an inline PTY attachment. Null for PowerShell
+    // processes and for rows recorded before these existed (restore keeps those as inert tiles).
+    string? DaemonProcessId = null,
+    string? DaemonInstanceId = null,
+    string? SessionKey = null);

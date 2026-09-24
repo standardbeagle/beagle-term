@@ -304,13 +304,26 @@ public class BridgeSessionServeFileTests : IDisposable
     }
 
     [Fact]
-    public async Task ServeFileAsync_EmptyContent_ReturnsError()
+    public async Task ServeFileAsync_EmptyContent_ReturnsEmptyFile()
     {
         var resultJson = JsonSerializer.Serialize(new { content = "", mimeType = "text/plain", size = 0 });
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
         var (bytes, _, error) = await _context.ServeFileAsync("/empty");
+
+        Assert.NotNull(bytes);
+        Assert.Empty(bytes);
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public async Task ServeFileAsync_MissingContent_ReturnsError()
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L,
+            JsonDocument.Parse("""{"mimeType":"text/plain","size":0}""").RootElement, null));
+
+        var (bytes, _, error) = await _context.ServeFileAsync("/missing-content");
 
         Assert.Null(bytes);
         Assert.Equal("Empty content from remote", error);

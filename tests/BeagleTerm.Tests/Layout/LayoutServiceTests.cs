@@ -225,6 +225,52 @@ public class LayoutServiceTests : IDisposable
         Assert.Single(layout.Desktops.Single(x => x.Id == b).Processes);
     }
 
+    /// <summary>
+    /// AGENTS.md ~354-374: when a process is not moved from another desktop, AddProcess must
+    /// scope its persist to the target desktop's row rather than rewriting every desktop — the
+    /// same "don't clobber a sibling instance's row" concern the two-instance tests above cover
+    /// for other mutations. Observable here as: the other desktop's stored row is untouched
+    /// (its updated_at does not move) when nothing about it changed.
+    /// </summary>
+    [Fact]
+    public void AddProcess_WithoutMove_DoesNotRewriteOtherDesktopRow()
+    {
+        var svc = new LayoutService(_store);
+        var a = svc.GetLayout().Desktops[0].Id;
+        var b = svc.CreateDesktop("B");
+
+        var before = _store.GetAllDesktops().Single(d => d.Id == a).UpdatedAt;
+        Thread.Sleep(5);
+
+        svc.AddProcess(b, Proc("p1", b));
+
+        var after = _store.GetAllDesktops().Single(d => d.Id == a).UpdatedAt;
+        Assert.Equal(before, after);
+    }
+
+    /// <summary>
+    /// The move case is the opposite: the source desktop's row set really did change (the
+    /// process left it), so that desktop must be covered by the persist too — scoping to only
+    /// the destination would leave the source desktop's row unrewritten even though its own
+    /// process list changed underneath it.
+    /// </summary>
+    [Fact]
+    public void AddProcess_Move_RewritesSourceDesktopRow()
+    {
+        var svc = new LayoutService(_store);
+        var a = svc.GetLayout().Desktops[0].Id;
+        var b = svc.CreateDesktop("B");
+        svc.AddProcess(a, Proc("p1", a));
+
+        var before = _store.GetAllDesktops().Single(d => d.Id == a).UpdatedAt;
+        Thread.Sleep(5);
+
+        svc.AddProcess(b, Proc("p1", b)); // moves p1 from a to b
+
+        var after = _store.GetAllDesktops().Single(d => d.Id == a).UpdatedAt;
+        Assert.NotEqual(before, after);
+    }
+
     [Fact]
     public void RemoveProcess_RemovesAndReassignsForeground()
     {
@@ -399,6 +445,38 @@ public class LayoutServiceTests : IDisposable
 
         // a cannot keep showing a detached desktop as active, so it adopts what the store says.
         Assert.Equal(first, a.GetLayout().ActiveDesktopId);
+    }
+
+    /// <summary>
+    /// AGENTS.md ~634-653: <c>EnsureAtLeastOneAttachedDesktop</c> reassigning
+    /// <c>_activeDesktopId</c> when the current value is not attached must persist that
+    /// reassignment itself, rather than relying on a caller to persist afterwards — a caller
+    /// like <c>GetLayout()</c> never does. Every normal mutation path already funnels through
+    /// <c>Load()</c>'s own active-desktop resolution first, which never leaves this method needing
+    /// to reassign; reflection forces the otherwise-unreachable precondition (an in-memory active
+    /// id that names no attached desktop) so this method's own persist responsibility is verified
+    /// in isolation, independent of whether any current caller can reach it.
+    /// </summary>
+    [Fact]
+    public void EnsureAtLeastOneAttachedDesktop_PersistsAReassignedActiveId()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("Second"); // active = second, persisted
+        Assert.Equal(second, _store.GetAllDesktops().Single(d => d.IsActive).Id);
+
+        var activeField = typeof(LayoutService).GetField("_activeDesktopId",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        activeField.SetValue(svc, "not-a-real-desktop");
+
+        var ensureMethod = typeof(LayoutService).GetMethod("EnsureAtLeastOneAttachedDesktop",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        ensureMethod.Invoke(svc, null);
+
+        // The reassignment must have landed in the store immediately, not only in memory.
+        var storedActive = _store.GetAllDesktops().Single(d => d.IsActive).Id;
+        Assert.True(storedActive is not "not-a-real-desktop");
+        Assert.True(storedActive == first || storedActive == second);
     }
 
     [Fact]

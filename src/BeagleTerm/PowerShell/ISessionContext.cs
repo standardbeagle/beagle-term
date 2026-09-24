@@ -145,6 +145,14 @@ public interface ISessionContext : IDisposable
     Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
         string path, string? cwd, string content, CancellationToken ct = default);
 
+    Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+        string path, CancellationToken ct = default)
+        => throw new NotSupportedException("This session cannot serve files");
+
+    Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+        string path, string? cwd, byte[] content, CancellationToken ct = default)
+        => throw new NotSupportedException("This session cannot write binary files");
+
     /// <summary>
     /// Run a process and capture its output. Returns (stdout, stderr, exitCode).
     /// Used to execute CLI tools (e.g., git) in the correct environment

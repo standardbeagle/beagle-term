@@ -197,12 +197,9 @@ public sealed class FileTreeRpcHandlerTests : IClassFixture<FileTreeBulkDirector
     }
 
     [Fact]
-    public async Task HandleList_ReturnsToDispatchLoopBeforeEnumerationFinishes()
+    public async Task HandleList_CompletesOnlyAfterItsResponseIsWritten()
     {
-        // The dispatch loop that carries session.input awaits each handler inline, so filetree.list
-        // must hand back a completed task immediately and answer the client on a background task —
-        // otherwise a slow/blocked listing would freeze PTY keystrokes. Proven here at the handler
-        // seam: dispatch returns synchronously even for a directory large enough to take real time.
+        // The scheduler owns concurrency. A handler must expose its full work lifetime.
         var big = _bulk.Bulk;
 
         var output = new MemoryStream();
@@ -214,12 +211,8 @@ public sealed class FileTreeRpcHandlerTests : IClassFixture<FileTreeBulkDirector
             JsonRpcProtocol.SerializeRequest(1, "filetree.list", new { path = big, depth = 1 }))!;
 
         var dispatch = _handler.HandleAsync("filetree.list", client, request, CancellationToken.None);
-        Assert.True(dispatch.IsCompleted,
-            "filetree.list must return to the dispatch loop without blocking on the filesystem");
         await dispatch;
 
-        // The response is delivered on the offloaded background task.
-        await _handler.WaitForInFlightAsync();
         var line = Encoding.UTF8.GetString(output.ToArray());
         var result = JsonDocument.Parse(line).RootElement.GetProperty("result");
         Assert.Equal(FileTreeBulkDirectories.BulkCount, result.GetProperty("entries").GetArrayLength());

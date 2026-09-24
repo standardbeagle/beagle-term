@@ -59,6 +59,16 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// </summary>
     private string? _lostDaemonInstanceId;
 
+    /// <summary>
+    /// 1 while a LIVE bridge has been dropped and no replacement has been announced yet. Whoever
+    /// publishes the replacement — the reconnect loop OR an RPC that went through
+    /// <see cref="TryInitializeAsync"/> during the loop's backoff — claims it with an exchange and
+    /// raises <see cref="BridgeReconnected"/>, so the restart is surfaced exactly once no matter
+    /// who built the bridge. Before this, an RPC that won the race published silently and the loop,
+    /// losing its CAS, returned without raising anything: the daemon restart was never surfaced.
+    /// </summary>
+    private int _dropPending;
+
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
 
@@ -75,6 +85,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// </summary>
     public async Task<bool> TryInitializeAsync(CancellationToken ct = default)
     {
+        ISessionBridge? announce = null;
         await _createLock.WaitAsync(ct);
         try
         {
@@ -96,6 +107,11 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             }
 
             DiagnosticLog.Log("[LocalSessionBridgeManager] Local bridge initialized");
+
+            // This bridge replaces a dropped one: we won the race with the reconnect loop, so we
+            // own the announcement (the loop sees the published bridge and stands down).
+            if (Interlocked.Exchange(ref _dropPending, 0) == 1)
+                announce = bridge;
             return true;
         }
         catch (Exception ex)
@@ -106,7 +122,26 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         finally
         {
             _createLock.Release();
+            // Raised OUTSIDE the create lock: a handler whose fresh bridge dies again re-enters
+            // GetOrCreateBridgeAsync → TryInitializeAsync, and SemaphoreSlim is not reentrant.
+            if (announce is not null)
+                AnnounceReconnected(announce, "an on-demand connect");
         }
+    }
+
+    private void AnnounceReconnected(ISessionBridge bridge, string by)
+    {
+        var newInstance = (bridge as LocalSessionBridge)?.DaemonInstanceId;
+        DiagnosticLog.Log(
+            $"[LocalSessionBridgeManager] Reconnected to {LocalKey} via {by} " +
+            $"(lost daemon instance {_lostDaemonInstanceId ?? "unknown"}, " +
+            $"now {newInstance ?? "unknown"}" +
+            (_lostDaemonInstanceId is not null && newInstance is not null
+                && !string.Equals(_lostDaemonInstanceId, newInstance, StringComparison.Ordinal)
+                ? " — the daemon RESTARTED; its previous sessions are gone)"
+                : ")"));
+
+        BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(LocalKey, bridge));
     }
 
     public async Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
@@ -133,8 +168,15 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             "Local SessionServer bridge is not available (failed to start the local session server)");
     }
 
+    public bool CanReportConnectedBridge => true;
+
+    /// <summary>The published bridge, if any. Never starts or rejoins a daemon.</summary>
+    public ISessionBridge? TryGetConnectedBridge(TransportConfig config) => Volatile.Read(ref _bridge);
+
     public void RemoveBridge(TransportConfig config)
     {
+        // A deliberate removal is not a drop; the next initialize is a fresh connect.
+        Volatile.Write(ref _dropPending, 0);
         var bridge = Interlocked.Exchange(ref _bridge, null);
         if (bridge is not null)
         {
@@ -167,6 +209,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             if (removed is not null && (dead is null || ReferenceEquals(removed, dead)))
             {
                 _lostDaemonInstanceId = (removed as LocalSessionBridge)?.DaemonInstanceId;
+                Volatile.Write(ref _dropPending, 1);
                 removed.Disconnected -= OnBridgeDisconnected;
                 removed.Dispose();
             }
@@ -269,6 +312,15 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             if (ct.IsCancellationRequested) break;
 
+            // An RPC may have rebuilt the bridge (GetOrCreateBridgeAsync → TryInitializeAsync)
+            // during the backoff. Do not spawn a second one beside it — stand down, and make sure
+            // the restart is announced by exactly one of us (see _dropPending).
+            if (Volatile.Read(ref _bridge) is { } alreadyLive)
+            {
+                StandDownFor(key, alreadyLive);
+                return;
+            }
+
             ISessionBridge? bridge;
             try
             {
@@ -294,11 +346,13 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
             bridge.Disconnected += OnBridgeDisconnected;
 
-            if (Interlocked.CompareExchange(ref _bridge, bridge, null) is not null)
+            if (Interlocked.CompareExchange(ref _bridge, bridge, null) is { } winner)
             {
                 // Someone (a concurrent GetOrCreate) published first — theirs wins, ours goes.
+                // Theirs still REPLACES the dropped bridge, so it still has to be announced.
                 bridge.Disconnected -= OnBridgeDisconnected;
                 bridge.Dispose();
+                StandDownFor(key, winner);
                 return;
             }
 
@@ -306,17 +360,16 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             // start a NEW loop rather than finding this one and deferring to it.
             _finishingReconnects[key] = 0;
 
-            var newInstance = (bridge as LocalSessionBridge)?.DaemonInstanceId;
-            DiagnosticLog.Log(
-                $"[LocalSessionBridgeManager] Reconnected to {key} on attempt {attempt} " +
-                $"(lost daemon instance {_lostDaemonInstanceId ?? "unknown"}, " +
-                $"now {newInstance ?? "unknown"}" +
-                (_lostDaemonInstanceId is not null && newInstance is not null
-                    && !string.Equals(_lostDaemonInstanceId, newInstance, StringComparison.Ordinal)
-                    ? " — the daemon RESTARTED; its previous sessions are gone)"
-                    : ")"));
+            if (Interlocked.Exchange(ref _dropPending, 0) == 1)
+                AnnounceReconnected(bridge, $"reconnect attempt {attempt}");
+            return;
+        }
 
-            BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(key, bridge));
+        // Exhausted — unless an on-demand connect published a bridge after our last check, in
+        // which case the verdict is its success, not our failure.
+        if (!ct.IsCancellationRequested && Volatile.Read(ref _bridge) is { } lateWinner)
+        {
+            StandDownFor(key, lateWinner);
             return;
         }
 
@@ -326,6 +379,19 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
         BridgeReconnectFailed?.Invoke(this,
             new SessionBridgeReconnectFailedEventArgs(key, lastException));
+    }
+
+    /// <summary>
+    /// The loop found a replacement bridge published by someone else. If that publisher has not
+    /// claimed the announcement yet (it published before the drop flag was raised, or it is between
+    /// its CAS and its claim), the loop claims it; either way exactly one raise happens.
+    /// </summary>
+    private void StandDownFor(string key, ISessionBridge winner)
+    {
+        if (Interlocked.Exchange(ref _dropPending, 0) != 1) return;
+
+        _finishingReconnects[key] = 0;
+        AnnounceReconnected(winner, "a concurrent connect");
     }
 
     public void Dispose()

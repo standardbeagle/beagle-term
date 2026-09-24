@@ -226,9 +226,10 @@ public sealed class AcpService : IAsyncDisposable
         AcpConnection conn;
         try
         {
-            // Exit wiring goes through Launch so it is in place before the process starts. The
-            // session object does not exist yet, so the handler resolves it by id when it fires.
-            conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ => OnAgentExited(sessionId));
+            conn = AcpConnection.Launch(cmd, args, workdir, _logger, onExited: _ =>
+            {
+                if (session is not null) OnAgentExited(session);
+            });
         }
         catch (Win32Exception ex)
         {
@@ -248,6 +249,8 @@ public sealed class AcpService : IAsyncDisposable
             conn.Dispose();
             throw new InvalidOperationException($"ACP session ID collision: {sessionId}");
         }
+        // Exit can arrive before session publication. It must never remove a different session.
+        if (conn.HasExited) OnAgentExited(session);
 
         var resumed = false;
         try
@@ -295,7 +298,7 @@ public sealed class AcpService : IAsyncDisposable
             {
                 // The agent no longer has that session (its own store aged it out, or a different
                 // install). Start fresh instead of reporting the resume as the failure of the chat.
-                _logger($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
+                _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
                 resuming = false;
                 newRes = await conn.RequestAsync("session/new", new
                 {
@@ -330,8 +333,8 @@ public sealed class AcpService : IAsyncDisposable
         }
         catch
         {
-            _sessions.TryRemove(sessionId, out _);
-            conn.Dispose();
+            // Failed handshakes still own a process. Keep it addressable if strict stop fails.
+            await CloseSessionAsync(session, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
 
@@ -356,15 +359,15 @@ public sealed class AcpService : IAsyncDisposable
         return sessionId;
     }
 
-    private void OnAgentExited(string sessionId)
+    private void OnAgentExited(AcpSession exited)
     {
-        if (!_sessions.TryRemove(sessionId, out var exited)) return;
+        if (!_sessions.TryRemove(new KeyValuePair<string, AcpSession>(exited.Id, exited))) return;
 
         // The agent is gone, so nothing will ever answer these — and nothing will ever read the
         // answer either. Released so the awaiting handlers unwind instead of being held by a
         // session that no longer exists.
         ReleasePendingPermissions(exited, "the agent exited");
-        SessionExited?.Invoke(sessionId);
+        SessionExited?.Invoke(exited.Id);
     }
 
     /// <summary>
@@ -521,11 +524,22 @@ public sealed class AcpService : IAsyncDisposable
     }
 
     public bool CloseSession(string sessionId)
+        => CloseSessionAsync(sessionId).GetAwaiter().GetResult();
+
+    /// <summary>Closes only after confirmed process exit. A failed stop retains the session for retry.</summary>
+    public async Task<bool> CloseSessionAsync(string sessionId, CancellationToken ct = default)
     {
-        if (!_sessions.TryRemove(sessionId, out var s)) return false;
+        if (!_sessions.TryGetValue(sessionId, out var s)) return false;
+        await CloseSessionAsync(s, ct).ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task CloseSessionAsync(AcpSession s, CancellationToken ct)
+    {
+        await s.Connection.StopAsync(ct).ConfigureAwait(false);
+        _sessions.TryRemove(new KeyValuePair<string, AcpSession>(s.Id, s));
         ReleasePendingPermissions(s, "the session was closed");
         s.Connection.Dispose();
-        return true;
     }
 
     /// <summary>
@@ -728,7 +742,7 @@ public sealed class AcpService : IAsyncDisposable
 
             case "fs/write_text_file":
             {
-                var path = ResolvePath(session, GetString(prm, "path"));
+                var path = ResolvePath(session.Cwd, GetString(prm, "path"));
                 var content = GetString(prm, "content") ?? "";
                 if ((long)content.Length * sizeof(char) > MaxFsBytes)
                     throw new InvalidOperationException($"content exceeds the {MaxFsBytes} byte limit");
@@ -752,7 +766,7 @@ public sealed class AcpService : IAsyncDisposable
     /// </summary>
     private static async Task<object?> ReadTextFileAsync(AcpSession session, JsonElement? prm)
     {
-        var path = ResolvePath(session, GetString(prm, "path"));
+        var path = ResolvePath(session.Cwd, GetString(prm, "path"));
         var startLine = GetInt(prm, "line");
         var limit = GetInt(prm, "limit");
 
@@ -801,11 +815,43 @@ public sealed class AcpService : IAsyncDisposable
         return tcs.Task;
     }
 
-    private static string ResolvePath(AcpSession session, string? path)
+    /// <summary>
+    /// Resolves an agent-supplied <c>fs/read_text_file</c> / <c>fs/write_text_file</c> path.
+    ///
+    /// <para>
+    /// An absolute path is returned as-is, deliberately unrestricted: like <c>file.*</c>
+    /// (<c>FileRpcHandler.ResolveRemotePath</c>, AGENTS.md security requirement 1), this is a
+    /// host-wide capability an agent uses to read/write files it legitimately knows about outside
+    /// the session cwd — a path discovered via <c>file.*</c>, or one the user pasted — not a
+    /// sandbox. What containment closes is different: a RELATIVE path is resolved against the
+    /// session cwd and then verified to still be under it, so a relative <c>"../../etc/passwd"</c>
+    /// cannot walk out of the cwd the agent was told it is operating in. An absolute path was never
+    /// promised to stay under the cwd in the first place, so there is nothing to contain.
+    /// </para>
+    /// </summary>
+    internal static string ResolvePath(string cwd, string? path)
     {
         if (string.IsNullOrEmpty(path))
             throw new ArgumentException("Missing path");
-        return Path.IsPathRooted(path) ? path : Path.Combine(session.Cwd, path);
+
+        if (Path.IsPathRooted(path))
+            return path;
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
+        var resolved = Path.GetFullPath(Path.Combine(root, path));
+
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        // A filesystem root ("/", "C:\") keeps its trailing separator; don't double it.
+        var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        if (!string.Equals(resolved, root, comparison) &&
+            !resolved.StartsWith(prefix, comparison))
+        {
+            throw new ArgumentException($"Relative path escapes the session cwd: {path}");
+        }
+
+        return resolved;
     }
 
     private static string ExtractText(JsonElement update)

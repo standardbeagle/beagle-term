@@ -219,7 +219,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 {
                     sessionId,
                     executionId,
-                    error = ex.Message
+                    error = DescribeExecFault("ps.execute", ex)
                 });
                 await client.WriteLineAsync(errorNotification, CancellationToken.None);
 
@@ -242,6 +242,52 @@ internal sealed class PsRpcHandler : RpcHandlerBase
           }
         }, cancellationToken);
     }
+
+    /// <summary>
+    /// The text a client is told when a command's execution throws, for <c>ps.execute</c> and
+    /// <c>sm.exec</c> alike (security rule 3).
+    ///
+    /// <para>
+    /// Two different things arrive here and must not be treated alike. A PowerShell
+    /// <see cref="System.Management.Automation.RuntimeException"/> — a <c>throw</c>, a parse error,
+    /// an <c>-ErrorAction Stop</c> — is the USER'S command failing, and its message is their own
+    /// content: it is what a terminal shows, and hiding it would make every failing script read
+    /// "Internal error". Anything else (a disposed runspace, a stopping manager, a .NET fault in the
+    /// daemon's own plumbing) is an internal fault whose message can carry host paths and type
+    /// names; it is logged and replaced. The two allowlisted daemon messages are fixed text.
+    /// </para>
+    /// </summary>
+    internal static string DescribeExecFault(string context, Exception ex)
+    {
+        switch (ex)
+        {
+            case System.Management.Automation.RuntimeException:
+                return ex.Message;
+            case RunspaceBusyException:
+                return RunspaceBusyException.UserMessage;
+            case InvalidOperationException when ex.Message == SessionManagerInstance.StoppingMessage:
+                return SessionManagerInstance.StoppingMessage;
+        }
+        RpcErrorScrub.LogFault(context, ex);
+        return RpcErrorScrub.PublicInternalError;
+    }
+
+    /// <summary>
+    /// Replies to a request whose handler faulted: "busy" is the one allowlisted runspace state;
+    /// everything else is logged and answered with the opaque internal error.
+    /// </summary>
+    private static Task WriteFaultAsync(ServerClient client, JsonRpcRequest request, string context,
+        Exception ex, CancellationToken cancellationToken)
+        => ex is RunspaceBusyException
+            ? client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                RunspaceBusyException.UserMessage, cancellationToken)
+            : RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, context, ex, cancellationToken);
+
+    /// <summary>
+    /// Test seam: invoked (with the method name) at the top of each ps.* read/write handler's
+    /// try, so the error-disclosure sentinel tests can drive its catch without a runspace.
+    /// </summary>
+    internal Action<string>? FaultHookForTest { get; set; }
 
     private void WireJobEventsIfNeeded(string sessionId, SessionManagerInstance sm, ServerClient client)
     {
@@ -347,10 +393,11 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 {
                     decision = await Task.Run(() => sm.ResolveCommandForPty(command, cancellationToken), cancellationToken);
                 }
-                catch (RunspaceBusyException ex)
+                catch (RunspaceBusyException)
                 {
                     if (!request.IsNotification)
-                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, cancellationToken);
+                        await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                            RunspaceBusyException.UserMessage, cancellationToken);
                     return;
                 }
                 recommendPty = decision.UsePty;
@@ -445,6 +492,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         try
         {
+            FaultHookForTest?.Invoke("ps.getEnvironment");
             var sessionId = request.GetStringParam("sessionId") ?? client.Id;
             var sm = GetOrCreateSessionManager(sessionId, client.Id);
             var info = sm.GetEnvironmentInfo();
@@ -526,8 +574,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ex.Message, cancellationToken);
+            // A runspace construction failure names host paths and module names.
+            await WriteFaultAsync(client, request, "ps.getEnvironment", ex, cancellationToken);
         }
     }
 
@@ -538,6 +586,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         try
         {
+            FaultHookForTest?.Invoke("ps.getEnvVars");
             var sessionId = request.GetStringParam("sessionId") ?? client.Id;
             var sm = GetOrCreateSessionManager(sessionId, client.Id);
             var envVars = sm.GetEnvironmentVariables();
@@ -546,8 +595,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ex.Message, cancellationToken);
+            await WriteFaultAsync(client, request, "ps.getEnvVars", ex, cancellationToken);
         }
     }
 
@@ -568,6 +616,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         try
         {
+            FaultHookForTest?.Invoke("ps.setEnvVar");
             var sessionId = request.GetStringParam("sessionId") ?? client.Id;
             var sm = GetOrCreateSessionManager(sessionId, client.Id);
             var success = sm.SetEnvironmentVariable(name, value);
@@ -576,8 +625,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ex.Message, cancellationToken);
+            await WriteFaultAsync(client, request, "ps.setEnvVar", ex, cancellationToken);
         }
     }
 
@@ -597,6 +645,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         try
         {
+            FaultHookForTest?.Invoke("ps.deleteEnvVar");
             var sessionId = request.GetStringParam("sessionId") ?? client.Id;
             var sm = GetOrCreateSessionManager(sessionId, client.Id);
             var success = sm.DeleteEnvironmentVariable(name);
@@ -605,8 +654,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         }
         catch (Exception ex)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ex.Message, cancellationToken);
+            await WriteFaultAsync(client, request, "ps.deleteEnvVar", ex, cancellationToken);
         }
     }
 
@@ -617,14 +665,15 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 
         try
         {
+            FaultHookForTest?.Invoke("ps.getHistory");
             var entries = PowerShellHost.ReadHistoryFile(maxEntries: 500);
             await client.WriteResponseAsync(request.Id,
                 new { entries }, cancellationToken);
         }
         catch (Exception ex)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                ex.Message, cancellationToken);
+            // An IO fault on the history file names its absolute path.
+            await WriteFaultAsync(client, request, "ps.getHistory", ex, cancellationToken);
         }
     }
 

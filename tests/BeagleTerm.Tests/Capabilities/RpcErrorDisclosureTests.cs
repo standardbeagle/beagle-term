@@ -114,6 +114,77 @@ public sealed class RpcErrorDisclosureTests
         Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
     }
 
+    // --- ps.* ---------------------------------------------------------------
+
+    [Theory]
+    [InlineData("ps.getEnvironment", "{}")]
+    [InlineData("ps.getEnvVars", "{}")]
+    [InlineData("ps.setEnvVar", """{"name":"X","value":"y"}""")]
+    [InlineData("ps.deleteEnvVar", """{"name":"X"}""")]
+    [InlineData("ps.getHistory", "{}")]
+    public async Task PsHandlers_DoNotDiscloseExceptionDetail(string method, string rawParams)
+    {
+        const string secret = "/home/__PS_SENTINEL__/.local/share/powershell";
+        var handler = new PsRpcHandler(
+            new ConcurrentDictionary<string, SessionManagerInstance>(),
+            new ConcurrentDictionary<string, HashSet<string>>())
+        {
+            // The shape a runspace-construction or history-file IO fault takes: host paths in
+            // the message. These catch-alls forwarded ex.Message verbatim.
+            FaultHookForTest = _ => throw new IOException($"boom {secret}"),
+        };
+
+        var response = await DispatchAsync(handler, method, rawParams);
+
+        var error = response.GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InternalError, error.GetProperty("code").GetInt32());
+        Assert.Equal(OpaqueInternal, error.GetProperty("message").GetString());
+        Assert.DoesNotContain(secret, response.GetRawText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PsHandlers_ReportABusyRunspaceAsBusy()
+    {
+        // The one runspace state a client is told about: it is fixed text and retryable.
+        var handler = new PsRpcHandler(
+            new ConcurrentDictionary<string, SessionManagerInstance>(),
+            new ConcurrentDictionary<string, HashSet<string>>())
+        {
+            FaultHookForTest = _ => throw new RunspaceBusyException(),
+        };
+
+        var response = await DispatchAsync(handler, "ps.getEnvVars", "{}");
+
+        Assert.Equal(RunspaceBusyException.UserMessage,
+            response.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void ExecFault_InternalFaultIsScrubbed()
+    {
+        // sm.exec / ps.execute: a fault in the daemon's own plumbing (disposed runspace, IO) goes
+        // out as sm.error / ps.error and into the console transcript — neither may carry it.
+        const string secret = "/home/__EXEC_SENTINEL__/runspace";
+        Assert.Equal(OpaqueInternal,
+            PsRpcHandler.DescribeExecFault("sm.exec", new InvalidOperationException($"boom {secret}")));
+        Assert.Equal(OpaqueInternal,
+            PsRpcHandler.DescribeExecFault("ps.execute", new ObjectDisposedException(secret)));
+    }
+
+    [Fact]
+    public void ExecFault_TheUsersOwnPowerShellErrorPassesThrough()
+    {
+        // A `throw` in the user's command is their content, not a disclosure: scrubbing it would
+        // turn every failing script into "Internal error".
+        const string userText = "my script failed: C:\\work\\input.csv not found";
+        Assert.Equal(userText, PsRpcHandler.DescribeExecFault("sm.exec",
+            new System.Management.Automation.RuntimeException(userText)));
+        Assert.Equal(SessionManagerInstance.StoppingMessage, PsRpcHandler.DescribeExecFault("sm.exec",
+            new InvalidOperationException(SessionManagerInstance.StoppingMessage)));
+        Assert.Equal(RunspaceBusyException.UserMessage,
+            PsRpcHandler.DescribeExecFault("sm.exec", new RunspaceBusyException()));
+    }
+
     // --- ai.* ---------------------------------------------------------------
 
     [Fact]

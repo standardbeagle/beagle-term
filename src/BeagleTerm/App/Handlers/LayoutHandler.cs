@@ -20,6 +20,8 @@ internal sealed class LayoutHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly LayoutService _layout;
     private readonly bool _failRestore;
+    private readonly Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? _stopDesktop;
+    private readonly HashSet<string> _shuttingDown = new();
 
     /// <summary>
     /// Test seam: with <c>BEAGLE_E2E_FAIL_RESTORE=1</c> in the backend's environment,
@@ -48,10 +50,12 @@ internal sealed class LayoutHandler : IMessageHandler
     /// environment in tests, so a test cannot depend on mutating a value another test already
     /// captured into a static.
     /// </param>
-    public LayoutHandler(MessageSender sender, LayoutService layout, bool? failRestore = null)
+    public LayoutHandler(MessageSender sender, LayoutService layout, bool? failRestore = null,
+        Func<DesktopSnapshot, IReadOnlyList<DesktopProcessBinding>, Task>? stopDesktop = null)
     {
         _sender = sender;
         _layout = layout;
+        _stopDesktop = stopDesktop;
         _failRestore = failRestore ?? FailRestoreCountFromEnvironment > 0;
         // An injected `true` fails every request (the unit tests assert the error shape, not
         // recovery); the environment seam fails its configured count and then recovers.
@@ -72,7 +76,7 @@ internal sealed class LayoutHandler : IMessageHandler
         // close affordance does; `desktop:shutdown` is the deliberate act that ends the work.
         register("desktop:close", p => { HandleDetach(p); return Task.CompletedTask; });
         register("desktop:reattach", p => { HandleReattach(p); return Task.CompletedTask; });
-        register("desktop:shutdown", p => { HandleShutdown(p); return Task.CompletedTask; });
+        register("desktop:shutdown", HandleShutdownAsync);
         register("desktop:rename", p => { HandleRename(p); return Task.CompletedTask; });
         register("desktop:reorder", p => { HandleReorder(p); return Task.CompletedTask; });
         register("desktop:setActive", p => { HandleSetActive(p); return Task.CompletedTask; });
@@ -177,14 +181,74 @@ internal sealed class LayoutHandler : IMessageHandler
     }
 
     /// <summary>
-    /// Forgets a desktop. The client ends its work first — the layout knows which processes a
-    /// desktop had but not the live session ids needed to stop them — so this is the last step,
-    /// not the whole operation.
+    /// Stops the persisted work first, including detached desktops after GUI death.
+    /// A failed or unverified stop retains the layout so the user can retry.
     /// </summary>
-    private void HandleShutdown(JsonElement p)
+    private async Task HandleShutdownAsync(JsonElement p)
     {
+        var ids = RequestIds.From(p);
         var id = Str(p, "id");
-        if (id is not null) _layout.ShutdownDesktop(id);
+        if (id is null)
+        {
+            _sender.ReplyError("desktop:shutdown", ids, "Desktop shutdown requires an id");
+            return;
+        }
+        lock (_shuttingDown)
+        {
+            if (!_shuttingDown.Add(id))
+            {
+                _sender.ReplyError("desktop:shutdown", ids, "Desktop shutdown is already in progress");
+                return;
+            }
+        }
+        try
+        {
+            var desktop = _layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id);
+            if (desktop is not null)
+            {
+                var bindings = new List<DesktopProcessBinding>();
+                if (p.TryGetProperty("bindings", out var bindingArray))
+                {
+                    if (bindingArray.ValueKind != JsonValueKind.Array)
+                        throw new InvalidOperationException("Invalid desktop shutdown bindings");
+                    foreach (var binding in bindingArray.EnumerateArray())
+                    {
+                        var processId = Str(binding, "id");
+                        // A binding naming a process this layout snapshot does not know about is
+                        // a race with addProcess, not a malformed request: the frontend can send
+                        // a binding for a process that has not finished persisting yet, or one
+                        // more binding than there are persisted processes for the same reason.
+                        // Rejecting the whole shutdown over that race threw away every OTHER
+                        // binding's information too; ignoring the unknown one and keeping the
+                        // rest is safe because StopAsync already falls back to resolving a
+                        // process without a live binding.
+                        if (processId is null || !desktop.Processes.Any(process => process.Id == processId))
+                        {
+                            DiagnosticLog.Log(
+                                $"[LayoutHandler] desktop:shutdown ignoring unknown process binding: {processId ?? "(missing id)"}");
+                            continue;
+                        }
+                        bindings.Add(new(processId, Str(binding, "sessionId"), Str(binding, "sessionManagerId")));
+                    }
+                }
+                if (_stopDesktop is not null) await _stopDesktop(desktop, bindings);
+                else if (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
+                    a.Kind is not ("widget" or "editor" or "viewer")) == true)
+                    throw new InvalidOperationException("Desktop shutdown service is unavailable");
+                _layout.ShutdownDesktop(id, desktop);
+            }
+            _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LayoutHandler] desktop:shutdown failed: {ex}");
+            _sender.ReplyError("desktop:shutdown", ids,
+                "Could not stop all desktop work. The desktop was kept; reconnect it and retry.");
+        }
+        finally
+        {
+            lock (_shuttingDown) _shuttingDown.Remove(id);
+        }
     }
 
     private void HandleRename(JsonElement p)
@@ -233,7 +297,10 @@ internal sealed class LayoutHandler : IMessageHandler
     {
         var processId = Str(p, "processId");
         if (processId is null) return;
-        _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"));
+        _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"),
+            daemonProcessId: Str(p, "daemonProcessId"),
+            daemonInstanceId: Str(p, "daemonInstanceId"),
+            sessionKey: Str(p, "sessionKey"));
     }
 
     /// <summary>
@@ -284,6 +351,9 @@ internal sealed class LayoutHandler : IMessageHandler
         Pid = Int(el, "pid"),
         IsForeground = Bool(el, "isForeground"),
         SortOrder = Int(el, "sortOrder") ?? 0,
+        DaemonProcessId = Str(el, "daemonProcessId"),
+        DaemonInstanceId = Str(el, "daemonInstanceId"),
+        SessionKey = Str(el, "sessionKey"),
     };
 
     private static string? Str(JsonElement el, string name)

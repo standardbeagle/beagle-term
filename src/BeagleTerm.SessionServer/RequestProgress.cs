@@ -38,6 +38,7 @@ internal sealed class RequestProgress : IAsyncDisposable
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _ticker;
+    private int _disposed;
 
     private RequestProgress(ServerClient client, object? id, string method, CancellationToken ct)
     {
@@ -89,6 +90,7 @@ internal sealed class RequestProgress : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await _cts.CancelAsync();
         try { await _ticker; } catch { /* already logged / cancelled */ }
         _cts.Dispose();

@@ -40,6 +40,58 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
 
     // ---- console timeline ----
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Console_UnreadableTranscript_DoesNotReset_AndBindingCanRetry(bool accessDenied)
+    {
+        var first = new ConsoleProcess("sm-1");
+        await first.BindPersistenceAsync(_store, "k", Header("d-1"));
+        first.AppendCommand("original", "x1");
+        first.AppendComplete(0, "x1");
+        await _store.FlushAsync();
+        var path = _store.PathFor("console", "k");
+        var original = await File.ReadAllBytesAsync(path);
+        var unreadable = true;
+        // Inject only the file-open boundary; the existing file and all writes remain real.
+        await using var reader = new TranscriptStore(_root, openRead: file =>
+        {
+            if (unreadable)
+                throw accessDenied ? new UnauthorizedAccessException("Read denied") : new IOException("Read failed");
+            return File.OpenRead(file);
+        });
+        var second = new ConsoleProcess("sm-2");
+
+        var error = await Record.ExceptionAsync(() => second.BindPersistenceAsync(reader, "k", Header("d-2")));
+        Assert.NotNull(error);
+        Assert.Equal(accessDenied ? typeof(UnauthorizedAccessException) : typeof(IOException), error.GetType());
+        Assert.Empty(second.GetHistory());
+        Assert.Null(second.Recovery);
+        await reader.FlushAsync();
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+
+        unreadable = false;
+        await second.BindPersistenceAsync(reader, "k", Header("d-2"));
+        Assert.Equal("d-1", second.Recovery!.PreviousDaemonInstanceId);
+        Assert.Equal("x1", second.GetHistory()[0].ExecutionId);
+        second.AppendCommand("after retry", "x2");
+        var recovered = await reader.LoadAsync("console", "k");
+        Assert.Equal("d-2", recovered!.Header.DaemonInstanceId);
+        Assert.Contains(recovered.Lines, line => line.Contains("original"));
+        Assert.Contains(recovered.Lines, line => line.Contains("after retry"));
+    }
+
+    [Fact]
+    public async Task Console_RejectedBinding_DoesNotPublishPersistence()
+    {
+        await _store.DisposeAsync();
+        var console = new ConsoleProcess("sm");
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => console.BindPersistenceAsync(_store, "k", Header("d")));
+        console.AppendCommand("kept-in-memory", "x");
+        Assert.Single(console.GetHistory());
+        Assert.Equal(0, _store.DroppedWrites);
+    }
+
     [Fact]
     public async Task Console_SecondDaemon_RecoversTheFirstDaemonsTimeline()
     {
@@ -196,6 +248,47 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     }
 
     // ---- agent journal ----
+
+    [Theory]
+    [InlineData("acp")]
+    [InlineData("copilot")]
+    public async Task Journal_UnreadableTranscript_IsSkipped_LeftOnDisk_AndRecoveredOnRetry(string kind)
+    {
+        _store.Begin(kind, "readable", Header("d-1"));
+        _store.Append(kind, "readable", "first");
+        _store.Begin(kind, "unreadable", Header("d-1"));
+        _store.Append(kind, "unreadable", "second");
+        await _store.FlushAsync();
+        var path = _store.PathFor(kind, "unreadable");
+        var original = await File.ReadAllBytesAsync(path);
+        var unreadable = true;
+        await using var reader = new TranscriptStore(_root, openRead: file =>
+        {
+            if (unreadable && file == path) throw new IOException("Read failed");
+            return File.OpenRead(file);
+        });
+        var journal = new AgentSessionJournal(kind, reader);
+        var live = journal.Register("live", "client", "agent", null);
+
+        // Recovery runs at daemon start: an unreadable file costs only itself (logged, skipped,
+        // left on disk), never the daemon — it used to throw out of the handler constructors.
+        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.False(journal.TryGet("unreadable", out _));
+        Assert.True(journal.TryGet("readable", out _));
+        Assert.True(journal.TryGet("live", out var retained));
+        Assert.Same(live, retained);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+
+        unreadable = false;
+        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.Equal(0, journal.RecoverFromStore());
+        Assert.Equal(3, journal.Count);
+        var entry = journal.Attach("unreadable", "client");
+        Assert.NotNull(entry);
+        long cursor = 0;
+        Assert.Equal(new[] { "second" }, entry.TakeReplayBatch("client", ref cursor));
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
 
     [Fact]
     public void Journal_RecoversPersistedSessions_AsExitedDetachedAndRecovered()

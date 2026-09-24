@@ -55,13 +55,14 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// waits on it).
     /// </summary>
     internal static readonly TimeSpan ListStatTimeout = TimeSpan.FromSeconds(30);
+    internal const int MaxNativeOperations = 8;
+    private static readonly SemaphoreSlim NativeSlots = new(MaxNativeOperations, MaxNativeOperations);
+    private readonly SemaphoreSlim _nativeSlots;
+    private readonly TimeSpan _listStatTimeout;
 
     public override string CapabilityId => CapabilityIds.FileTree;
 
-    // In-flight offloaded filesystem operations (list/stat). filetree.list/stat run their blocking
-    // enumeration on the thread pool and the handler returns immediately, so a slow or wedged mount
-    // never stalls the per-client dispatch loop (which also carries session.input). Tracked here only
-    // so server shutdown and tests can await outstanding work; production otherwise fire-and-forgets.
+    // Native work outlives a timeout response, but holds only the filesystem pool's slot.
     private readonly ConcurrentDictionary<long, Task> _inFlight = new();
     private long _opSeq;
 
@@ -79,8 +80,12 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     internal Action? WatchInstalledForTest { get; set; }
     internal Action? DisposeStartedForTest { get; set; }
 
-    public FileTreeRpcHandler()
+    public FileTreeRpcHandler() : this(NativeSlots, ListStatTimeout) { }
+
+    internal FileTreeRpcHandler(SemaphoreSlim nativeSlots, TimeSpan listStatTimeout)
     {
+        _nativeSlots = nativeSlots;
+        _listStatTimeout = listStatTimeout;
         Register("filetree.list", HandleList);
         Register("filetree.stat", HandleStat);
         Register("filetree.watch", HandleWatch);
@@ -103,16 +108,13 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         var depth = GetIntParam(request, "depth") ?? 1;
         if (depth < 1) depth = 1;
 
-        // Offload the (potentially blocking) enumeration off the dispatch loop and return at once so
-        // a slow/hung filesystem cannot delay this client's other RPCs (notably session.input). The
-        // Directory.Exists probe runs inside the offloaded work too — it also blocks on a hung mount.
-        OffloadAndRespond(client, request.Id, cancellationToken, ct =>
+        // The scheduler permits unrelated requests while this offloaded syscall owns its slot.
+        return OffloadAndRespond(client, request.Id, cancellationToken, ct =>
         {
             if (!Directory.Exists(path))
                 throw new RpcFault(JsonRpcProtocol.InvalidParams, "Not a directory");
             return List(path, depth, ct);
         });
-        return Task.CompletedTask;
     }
 
     private Task HandleStat(ServerClient client, JsonRpcRequest request,
@@ -127,51 +129,83 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
                 "Missing 'path' parameter", cancellationToken);
         }
 
-        OffloadAndRespond(client, request.Id, cancellationToken, _ => Stat(path));
-        return Task.CompletedTask;
+        return OffloadAndRespond(client, request.Id, cancellationToken, _ => Stat(path));
     }
 
     /// <summary>
-    /// Runs a blocking filesystem <paramref name="compute"/> on the thread pool, then writes its
-    /// result (or an error) back to <paramref name="client"/>, without blocking the caller. The work
+    /// Runs a blocking filesystem <paramref name="compute"/> on a bounded dedicated thread, then writes its
+    /// result (or an error) back to <paramref name="client"/>. The work
     /// is raced against <see cref="ListStatTimeout"/>: if it does not finish in time — a wedged
     /// mount — the client is answered with a timeout error and the enumeration is asked to cancel
-    /// (best effort; a native syscall stuck in the kernel keeps its pool thread until the OS frees
-    /// it, but neither the client nor the dispatch loop waits on it). A <see cref="RpcFault"/> maps
+    /// (best effort; a native syscall stuck in the kernel retains its filesystem slot until the OS
+    /// frees it, but releases general dispatch capacity after the reply). A <see cref="RpcFault"/> maps
     /// to its carried JSON-RPC error code; any other exception maps to InternalError.
     /// </summary>
-    private void OffloadAndRespond(ServerClient client, object? requestId,
+    internal Task OffloadAndRespond(ServerClient client, object? requestId,
         CancellationToken connectionToken, Func<CancellationToken, object> compute)
     {
+        connectionToken.ThrowIfCancellationRequested();
+        if (!_nativeSlots.Wait(0))
+            return client.WriteErrorAsync(requestId, JsonRpcProtocol.InternalError,
+                "Filesystem operation capacity reached", connectionToken);
+
         var id = Interlocked.Increment(ref _opSeq);
-
-        var op = Task.Run(async () =>
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
+        cts.CancelAfter(_listStatTimeout);
+        Task<object> work;
+        try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-            var ct = cts.Token;
+            // A hung syscall must not starve the thread pool that serves control RPCs.
+            work = Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    return compute(cts.Token);
+                }
+                finally { _nativeSlots.Release(); }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+        catch
+        {
+            cts.Dispose();
+            _nativeSlots.Release();
+            throw;
+        }
 
-            var work = Task.Run(() => compute(ct), ct);
+        _inFlight[id] = work;
+        _ = work.ContinueWith(t =>
+        {
+            // Observe faults even when the request already returned a timeout or disconnected.
+            _ = t.Exception;
+            cts.Dispose();
+            _inFlight.TryRemove(id, out _);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
+        return RespondAsync();
+
+        async Task RespondAsync()
+        {
             // The timeout runs on its own CTS so it can be torn down the instant work wins — otherwise
             // its underlying system timer would linger the full ListStatTimeout after every fast op.
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
             Task timeout;
-            try { timeout = Task.Delay(ListStatTimeout, timeoutCts.Token); }
+            try { timeout = Task.Delay(_listStatTimeout, timeoutCts.Token); }
             catch (OperationCanceledException) { return; } // connection already gone
 
             var winner = await Task.WhenAny(work, timeout).ConfigureAwait(false);
             timeoutCts.Cancel(); // stop the timer (whichever side won)
 
             // Client disconnected while we worked — no one to answer.
-            if (connectionToken.IsCancellationRequested) return;
+            if (connectionToken.IsCancellationRequested)
+            {
+                return;
+            }
 
             if (winner != work)
             {
-                // Timed out. Ask the enumeration to stop and answer the client now. `work` is left
-                // running on its pool thread (a wedged syscall can't be aborted); observe its eventual
-                // fault so it doesn't surface as an unobserved task exception.
-                cts.Cancel();
-                ObserveFault(work);
+                // The native CTS has the same deadline. Return without awaiting a stuck syscall;
+                // its continuation observes faults and its finally releases filesystem capacity.
                 await TryWriteErrorAsync(client, requestId, JsonRpcProtocol.InternalError,
                     "Filesystem operation timed out").ConfigureAwait(false);
                 return;
@@ -207,10 +241,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
                 await client.WriteResponseAsync(requestId, result, CancellationToken.None).ConfigureAwait(false);
             }
             catch { /* connection is going away; nothing more to do */ }
-        });
-
-        _inFlight[id] = op;
-        _ = op.ContinueWith(_ => _inFlight.TryRemove(id, out Task? _), TaskScheduler.Default);
+        }
     }
 
     private static async Task TryWriteErrorAsync(ServerClient client, object? requestId, int code, string message)
@@ -220,19 +251,14 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     }
 
     /// <summary>
-    /// Swallows the eventual fault of a task we deliberately stopped awaiting (the timed-out
-    /// enumeration), so it never surfaces as a <c>TaskScheduler.UnobservedTaskException</c>.
+    /// Awaits native list/stat work, including calls whose response already timed out.
+    /// Responses belong to the returned handler task, not this native-work test seam.
     /// </summary>
-    private static void ObserveFault(Task task) =>
-        _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-
-    /// <summary>
-    /// Awaits all currently in-flight offloaded list/stat operations. Test seam: callers that need
-    /// the fire-and-forget response to have been written (unit harnesses, orderly shutdown) await
-    /// this after dispatching.
-    /// </summary>
-    internal Task WaitForInFlightAsync() => Task.WhenAll(_inFlight.Values.ToArray());
+    internal async Task WaitForInFlightAsync()
+    {
+        try { await Task.WhenAll(_inFlight.Values.ToArray()).ConfigureAwait(false); }
+        catch { /* Native faults are observed above and mapped by RespondAsync while connected. */ }
+    }
 
     /// <summary>
     /// A filesystem request that failed in a way the client should see as a specific JSON-RPC error

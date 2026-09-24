@@ -27,8 +27,21 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     ///
     /// This mirrors the rule the RPC layer already follows (RequestProgress / GuiRequestProgress
     /// heartbeat every in-flight request, and the receiver restarts its deadline on each tick).
+    ///
+    /// <para>Sized ABOVE the longest single stage that reports only at its start. It was 30s,
+    /// under WSL's cold-boot warm-up and daemon-start stages (60s each, see
+    /// <see cref="WslConnection.ColdBootTimeoutMs"/>), so a cold distro that was succeeding was
+    /// cancelled here at 30s of a stage that had its own, longer deadline. The stage deadlines
+    /// already bound a genuinely wedged step; this is only the backstop behind them.</para>
+    ///
+    /// <para>Time a PERSON spends answering (password prompt, replace-server confirmation) is
+    /// not silence and is not counted — see <see cref="RunConnectWithSilenceDeadlineAsync"/>.</para>
     /// </summary>
-    private static readonly TimeSpan ConnectionSilenceTimeout = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan ConnectionSilenceTimeout = TimeSpan.FromMilliseconds(
+        Math.Max(WslConnection.ColdBootTimeoutMs, WslConnection.DaemonStartTimeoutMs) + 30_000);
+
+    /// <summary>How often the silence deadline asks the manager whether a person is being asked.</summary>
+    private static readonly TimeSpan UserWaitPollInterval = TimeSpan.FromSeconds(1);
 
     private readonly MessageSender _sender;
     private readonly PtySessionManager _ptySessionManager;
@@ -165,6 +178,47 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         _sender.Send("workspace:doctor-result", new { connectionKey, results });
     }
 
+    /// <summary>
+    /// Runs <paramref name="connect"/> under a SILENCE deadline on <paramref name="cts"/>: every
+    /// progress report re-arms it (the caller does that in its reporter), and so does every
+    /// second in which the manager says a person is being asked (<see
+    /// cref="ISessionBridgeManager.IsAwaitingUser"/>). The manager's own connect budget is
+    /// suspended for exactly those waits; this deadline used to keep running, and cancelled
+    /// workspace:connect at 30s while a 3-minute password prompt or a 60s replace-server
+    /// question was still on screen.
+    /// </summary>
+    internal static async Task<T> RunConnectWithSilenceDeadlineAsync<T>(
+        ISessionBridgeManager manager, TransportConfig transport, CancellationTokenSource cts,
+        TimeSpan silence, TimeSpan pollInterval, Func<CancellationToken, Task<T>> connect)
+    {
+        cts.CancelAfter(silence);
+        using var stop = new CancellationTokenSource();
+        var watcher = Task.Run(async () =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested && !cts.IsCancellationRequested)
+                {
+                    await Task.Delay(pollInterval, stop.Token).ConfigureAwait(false);
+                    if (manager.IsAwaitingUser(transport))
+                        cts.CancelAfter(silence); // a person is answering: not silence
+                }
+            }
+            catch (OperationCanceledException) { /* connect finished */ }
+            catch (ObjectDisposedException) { /* raced the caller's dispose */ }
+        });
+
+        try
+        {
+            return await connect(cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            stop.Cancel();
+            await watcher.ConfigureAwait(false);
+        }
+    }
+
     private async Task HandleWorkspaceConnectAsync(JsonElement payload)
     {
         var host = payload.TryGetProperty("host", out var hostElement)
@@ -197,7 +251,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 cts.CancelAfter(ConnectionSilenceTimeout);
                 _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message });
             });
-            var bridge = await manager.GetOrCreateBridgeAsync(transport!, cts.Token, progress);
+            var bridge = await RunConnectWithSilenceDeadlineAsync(
+                manager, transport!, cts, ConnectionSilenceTimeout, UserWaitPollInterval,
+                token => manager.GetOrCreateBridgeAsync(transport!, token, progress));
             var sessions = await _ptySessionManager.ListRemoteSessionsAsync(bridge);
 
             _sender.Send("workspace:sessions", new
@@ -370,7 +426,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 _sender.Send("workspace:progress", new { host, stage = p.Stage, message = p.Message });
             });
             DiagnosticLog.Log($"Creating bridge for transport: {transport!.GetType().Name}");
-            var bridge = await manager.GetOrCreateBridgeAsync(transport, cts.Token, progress);
+            var bridge = await RunConnectWithSilenceDeadlineAsync(
+                manager, transport!, cts, ConnectionSilenceTimeout, UserWaitPollInterval,
+                token => manager.GetOrCreateBridgeAsync(transport!, token, progress));
             DiagnosticLog.Log("Bridge created successfully");
 
             // Verify the connection is actually usable by sending a round-trip request

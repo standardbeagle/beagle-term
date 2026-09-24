@@ -84,6 +84,38 @@ public sealed class BridgeFileContextProbeTests
         return (context, manager.Bridge);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(256)]
+    public async Task Serve_PreservesBinaryAndEmptyContent(int length)
+    {
+        var (context, bridge) = Build();
+        var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
+        Enqueue(bridge, new { content = Convert.ToBase64String(bytes), mimeType = "application/octet-stream" });
+        var (content, _, error) = await ((ISessionContext)context).ServeFileAsync("binary.bin");
+        Assert.Null(error);
+        Assert.Equal(bytes, content);
+        Assert.Equal("file.serve", Assert.Single(bridge.SentRequests).Method);
+    }
+
+    [Fact]
+    public async Task WriteBytes_UsesBase64ThroughTheBridge()
+    {
+        var (context, bridge) = Build();
+        byte[] bytes = [0, 255, 128, 192, 175];
+        Enqueue(bridge, new { success = true, path = "/tmp/renamed.bin" });
+        var (success, _, error) = await ((ISessionContext)context).WriteFileBytesAsync("renamed.bin", "/tmp", bytes);
+        Assert.True(success);
+        Assert.Null(error);
+        var (method, parameters) = Assert.Single(bridge.SentRequests);
+        Assert.Equal("file.write", method);
+        var payload = JsonSerializer.SerializeToElement(parameters);
+        Assert.Equal("base64", payload.GetProperty("encoding").GetString());
+        Assert.Equal(bytes, Convert.FromBase64String(payload.GetProperty("content").GetString()!));
+        Assert.Equal("renamed.bin", payload.GetProperty("path").GetString());
+        Assert.Equal("/tmp", payload.GetProperty("cwd").GetString());
+    }
+
     private static void Enqueue(FakeBridge bridge, object result)
     {
         var json = JsonSerializer.Serialize(result);

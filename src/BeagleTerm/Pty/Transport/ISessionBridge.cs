@@ -45,6 +45,31 @@ public interface ISessionBridgeManager
     /// <summary>Removes and disposes the bridge for the given config.</summary>
     void RemoveBridge(TransportConfig config);
 
+    /// <summary>
+    /// True when <see cref="TryGetConnectedBridge"/> answers authoritatively for this manager —
+    /// i.e. a null from it really means "not connected right now". The real managers do; a
+    /// manager that does not track connection state (test doubles) keeps the default, and callers
+    /// then fall back to <see cref="GetOrCreateBridgeAsync"/>.
+    /// </summary>
+    bool CanReportConnectedBridge => false;
+
+    /// <summary>
+    /// The live bridge for <paramref name="config"/> WITHOUT initiating a connect, or null when
+    /// there is none. For paths that must never trigger a (re)connect — keystrokes, resizes, and
+    /// the "did the reconnect already land?" probe — because while a host is down every such call
+    /// would otherwise run a full bootstrap (up to the connect deadline) serially.
+    /// </summary>
+    ISessionBridge? TryGetConnectedBridge(TransportConfig config) => null;
+
+    /// <summary>
+    /// True while a connect (initial or reconnect) for <paramref name="config"/> is waiting on a
+    /// PERSON — a credential prompt or a replace-the-running-server confirmation. Callers that run
+    /// their own silence deadline around a connect must not count that time: the manager's own
+    /// budget is already suspended for it (<see cref="ConnectDeadline.Suspend"/>), and a caller
+    /// that kept counting cancelled the connect while the dialog was still on screen.
+    /// </summary>
+    bool IsAwaitingUser(TransportConfig config) => false;
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 

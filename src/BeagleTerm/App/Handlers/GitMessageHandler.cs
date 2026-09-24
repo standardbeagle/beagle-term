@@ -104,16 +104,15 @@ internal sealed class GitMessageHandler : IMessageHandler
 
     private async Task ForwardAsync(string frontendMethod, string capabilityMethod, JsonElement payload)
     {
-        var sessionIdElement = default(JsonElement);
-        var hasSessionId = payload.ValueKind == JsonValueKind.Object
-            && payload.TryGetProperty("sessionId", out sessionIdElement);
-        var sessionId = hasSessionId && sessionIdElement.ValueKind == JsonValueKind.String
-            ? sessionIdElement.GetString()
-            : null;
-        var correlationId = GetString(payload, "correlationId");
+        var ids = RequestIds.From(payload);
+        var sessionId = ids.RoutingSessionId;
+        var correlationId = ids.CorrelationId;
         GitProxyResult outcome;
 
-        if (hasSessionId && string.IsNullOrWhiteSpace(sessionId))
+        // A "sessionId"/"sessionManagerId" key present but not a usable string (wrong JSON type,
+        // or blank) is a malformed request, not an absent one — fail closed instead of silently
+        // resolving against the local session, which is what RoutingSessionId(null) would do.
+        if (sessionId is null && HasMalformedSessionField(payload))
         {
             outcome = new GitProxyResult(null, "Invalid sessionId");
         }
@@ -176,4 +175,13 @@ internal sealed class GitMessageHandler : IMessageHandler
         && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    private static bool HasMalformedSessionField(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object
+        && (IsPresentAndNotUsableString(payload, "sessionId")
+            || IsPresentAndNotUsableString(payload, "sessionManagerId"));
+
+    private static bool IsPresentAndNotUsableString(JsonElement payload, string name) =>
+        payload.TryGetProperty(name, out var value)
+        && (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()));
 }

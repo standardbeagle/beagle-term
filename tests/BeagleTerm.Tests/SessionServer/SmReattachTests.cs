@@ -36,7 +36,9 @@ public class SmReattachTests
         var cts = new CancellationTokenSource();
         var handler = server.HandleStreamClientAsync(serverClient, cts.Token);
 
-        var auth = await bridge.SendRequestAsync("auth", new { key = server.AuthKey });
+        var auth = string.IsNullOrEmpty(server.AuthKey)
+            ? await bridge.SendRequestAsync("health", new { })
+            : await bridge.SendRequestAsync("auth", new { key = server.AuthKey });
         Assert.False(auth.IsError, $"auth failed: {auth.Error?.Message}");
         return (bridge, cts, handler);
     }
@@ -80,6 +82,110 @@ public class SmReattachTests
         finally
         {
             await server.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunningCommand_NewBridgeReceivesLaterOutputAndComplete(bool disconnectOld)
+    {
+        await using var server = new BeagleTerm.SessionServer.SessionServer(port: 1);
+        using var detachedGate = new ManualResetEventSlim();
+        using var laterGate = new ManualResetEventSlim();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var detached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = await ConnectAsync(server);
+        try
+        {
+            var connected = await first.bridge.SendRequestAsync("sm.connect",
+                new { connectionKind = "local", sessionKey = "running-reattach" });
+            Assert.False(connected.IsError);
+            var id = connected.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+            var managers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sm = managers[id];
+            var oldClient = GetField<ConcurrentDictionary<string, ServerClient>>(server, "_clients")[sm.ClientId];
+            sm.Host.SetVariable("reattachStarted", started);
+            sm.Host.SetVariable("reattachDetached", detached);
+            sm.Host.SetVariable("reattachDetachedGate", detachedGate);
+            sm.Host.SetVariable("reattachLaterGate", laterGate);
+            var oldEvents = new ConcurrentQueue<string>();
+            first.bridge.NotificationReceived += (_, e) =>
+            {
+                if (e.Method.StartsWith("sm.")) oldEvents.Enqueue(e.Params?.GetRawText() ?? "");
+            };
+            var exec = await first.bridge.SendRequestAsync("sm.exec", new
+            {
+                sessionId = id,
+                bashMode = false,
+                command = "$reattachStarted.SetResult(); " +
+                    "if (!$reattachDetachedGate.Wait(15000)) { throw 'detach gate timeout' }; " +
+                    "Write-Output 'detached-marker'; $reattachDetached.SetResult(); " +
+                    "if (!$reattachLaterGate.Wait(15000)) { throw 'later gate timeout' }; " +
+                    "Write-Output 'later-marker'"
+            });
+            Assert.False(exec.IsError);
+            var executionId = exec.Result!.Value.GetProperty("executionId").GetString();
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (disconnectOld)
+            {
+                first.bridge.Dispose();
+                await first.cts.CancelAsync();
+                await first.handler.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            detachedGate.Set();
+            await detached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var second = await ConnectAsync(server);
+            try
+            {
+                var later = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var complete = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                second.bridge.NotificationReceived += (_, e) =>
+                {
+                    if (e.Params is not { } p || !p.TryGetProperty("executionId", out var xid)
+                        || xid.GetString() != executionId) return;
+                    if (e.Method == "sm.output" && p.GetRawText().Contains("later-marker")) later.TrySetResult();
+                    if (e.Method == "sm.complete") complete.TrySetResult(p.GetProperty("exitCode").GetInt32());
+                };
+                var reattached = await second.bridge.SendRequestAsync("sm.connect",
+                    new { connectionKind = "local", sessionKey = "running-reattach" });
+                Assert.False(reattached.IsError);
+                Assert.Equal(id, reattached.Result!.Value.GetProperty("sessionManagerId").GetString());
+                Assert.True(reattached.Result.Value.GetProperty("reattached").GetBoolean());
+                // A late bind/cleanup from the old bridge must not overwrite the new owner.
+                sm.BindNotificationClient(oldClient);
+                Assert.False(sm.MarkDisconnectedIf(oldClient.Id));
+                laterGate.Set();
+                await later.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(0, await complete.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+                Assert.DoesNotContain(oldEvents, e => e.Contains("later-marker"));
+                Assert.DoesNotContain(oldEvents, e => e.Contains("\"exitCode\"") && e.Contains(executionId!));
+                if (disconnectOld) Assert.DoesNotContain(oldEvents, e => e.Contains("detached-marker"));
+
+                var history = await second.bridge.SendRequestAsync("sm.getHistory", new { sessionId = id });
+                Assert.False(history.IsError);
+                var entries = history.Result!.Value.GetProperty("entries").EnumerateArray()
+                    .Where(e => e.GetProperty("kind").GetString() == "output").ToArray();
+                Assert.Contains(entries, e => e.GetRawText().Contains("detached-marker"));
+                Assert.Contains(entries, e => e.GetRawText().Contains("later-marker"));
+            }
+            finally
+            {
+                second.bridge.Dispose();
+                await second.cts.CancelAsync();
+                await second.handler.WaitAsync(TimeSpan.FromSeconds(5));
+                second.cts.Dispose();
+            }
+        }
+        finally
+        {
+            detachedGate.Set();
+            laterGate.Set();
+            first.bridge.Dispose();
+            await first.cts.CancelAsync();
+            await first.handler.WaitAsync(TimeSpan.FromSeconds(5));
+            first.cts.Dispose();
         }
     }
 

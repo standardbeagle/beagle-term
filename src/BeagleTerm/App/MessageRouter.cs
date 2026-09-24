@@ -155,7 +155,10 @@ public sealed class MessageRouter : IDisposable
         [
             _smHandler,
             _processHandler,
-            new LayoutHandler(_dispatcher.Sender, _services.LayoutService),
+            new LayoutHandler(_dispatcher.Sender, _services.LayoutService,
+                stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
+                    _sessionTransportRegistry,
+                    id => DesktopShutdown.StopRawPtyAsync(_services.PtySessionManager, id)).StopAsync),
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
 
             new PtyMessageHandler(

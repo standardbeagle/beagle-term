@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Acp;
 
@@ -35,10 +36,12 @@ internal sealed class AcpConnection : IDisposable
     private readonly StreamWriter _stdin;
     private readonly Action<string>? _logger;
     private readonly object _writeLock = new();
+    private readonly EventSubscriptionTracker _subscriptions = new();
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
     private long _nextId;
     private int _disposed;
     private int _exitRaised;
+    internal Action? KillFaultHookForTest { get; set; }
 
     /// <summary>Handles an agent-initiated request. Returns the JSON-serializable result.</summary>
     public Func<string, JsonElement?, Task<object?>>? OnRequest { get; set; }
@@ -47,10 +50,9 @@ internal sealed class AcpConnection : IDisposable
     public Action<string, JsonElement?>? OnNotification { get; set; }
 
     /// <summary>
-    /// Fired once, when the agent process exits (or its output closes, which is treated the
-    /// same — see <see cref="ReadLoopAsync"/>). Subscribe through <see cref="Launch"/>'s
-    /// <c>onExited</c> so the subscription exists BEFORE the process starts; an agent that dies
-    /// on its first instruction fires this before <c>Launch</c> returns.
+    /// Fired once, after confirmed agent process exit. Closed output alone is not proof.
+    /// Subscribe through <see cref="Launch"/>'s
+    /// <c>onExited</c> so the subscription exists before the read loop and post-start exit check.
     /// </summary>
     public event Action<int>? Exited;
 
@@ -63,6 +65,8 @@ internal sealed class AcpConnection : IDisposable
         }
     }
 
+    internal bool HasExited => _process.HasExited;
+
     private AcpConnection(Process process, Action<string>? logger)
     {
         _process = process;
@@ -74,11 +78,8 @@ internal sealed class AcpConnection : IDisposable
     /// Launches the agent command and starts the read loop. <paramref name="command"/> is
     /// the executable; <paramref name="args"/> its arguments.
     /// <para>
-    /// <paramref name="onExited"/> is wired before the process starts. It used to be attached by
-    /// the caller after this returned, which left a window in which an agent that exited
-    /// instantly (bad command, missing runtime) raised <see cref="Exited"/> to nobody: the
-    /// session stayed registered, and the handshake that followed hung on a request no process
-    /// would ever answer.
+    /// <paramref name="onExited"/> is wired before the post-start exit check. Attaching it only
+    /// after this method returns can miss an agent that exits immediately.
     /// </para>
     /// </summary>
     public static AcpConnection Launch(
@@ -118,9 +119,11 @@ internal sealed class AcpConnection : IDisposable
         // has started (otherwise it throws "StandardIn has not been redirected").
         process.Start();
         var conn = new AcpConnection(process, logger);
-        if (onExited is not null) conn.Exited += onExited;
+        if (onExited is not null)
+            conn._subscriptions.Track(() => conn.Exited += onExited, () => conn.Exited -= onExited);
 
-        process.Exited += (_, _) => conn.RaiseExited();
+        EventHandler exited = (_, _) => conn.RaiseExited();
+        conn._subscriptions.Track(() => process.Exited += exited, () => process.Exited -= exited);
 
         // Guard the (tiny) window between Start and attaching Exited: if the
         // agent exited instantly (e.g. bad command), fail pending requests so
@@ -140,10 +143,16 @@ internal sealed class AcpConnection : IDisposable
     /// </summary>
     private void RaiseExited()
     {
+        if (Volatile.Read(ref _exitRaised) == 1) return;
+        int code;
+        try
+        {
+            if (!_process.HasExited) return;
+            code = _process.ExitCode;
+        }
+        catch (InvalidOperationException) { return; }
         if (Interlocked.Exchange(ref _exitRaised, 1) == 1) return;
 
-        var code = -1;
-        try { if (_process.HasExited) code = _process.ExitCode; } catch { }
         FailAllPending(new IOException($"ACP agent exited with code {code}"));
         try { Exited?.Invoke(code); }
         catch (Exception ex) { AcpLog($"exit handler error: {ex.Message}"); }
@@ -236,11 +245,8 @@ internal sealed class AcpConnection : IDisposable
     };
 
     /// <summary>
-    /// Reads stdout line by line with a bounded accumulator, then treats end-of-stream as an
-    /// exit. An agent that closes its stdout without exiting (a wrapper whose child inherited
-    /// the pipe, a crashed event loop with a live process) is as gone as one that exited; the
-    /// pending requests are failed and the process reaped so its session is released rather
-    /// than left waiting on an answer nothing will write.
+    /// Reads bounded lines. At EOF, fails pending requests and attempts a strict stop. If stop
+    /// fails, the service keeps the process handle so a later close can retry.
     /// </summary>
     private async Task ReadLoopAsync()
     {
@@ -297,18 +303,12 @@ internal sealed class AcpConnection : IDisposable
             AcpLog($"read loop ended: {ex.Message}");
         }
 
-        // End of stream. If the process is still around, it can no longer talk to us; reap it so
-        // the exit path runs and the session is released, instead of holding a dead pipe open.
+        FailAllPending(new IOException("ACP agent output closed"));
         if (Volatile.Read(ref _disposed) == 0)
         {
-            try
-            {
-                if (!_process.HasExited)
-                    _process.Kill(entireProcessTree: true);
-            }
-            catch { }
+            try { await StopAsync().ConfigureAwait(false); }
+            catch (Exception ex) { AcpLog($"agent stop after EOF failed: {ex.GetType().Name}: {ex.Message}"); }
         }
-        RaiseExited();
     }
 
     private void DispatchLine(string line)
@@ -421,10 +421,32 @@ internal sealed class AcpConnection : IDisposable
 
     private void AcpLog(string message) => _logger?.Invoke($"[ACP] {message}");
 
+    /// <summary>Stops the agent and proves exit before returning. Failure leaves its handle usable.</summary>
+    internal async Task StopAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!_process.HasExited)
+        {
+            KillFaultHookForTest?.Invoke();
+            try { _process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (_process.HasExited) { }
+        }
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        try { await _process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException("ACP agent exit could not be confirmed");
+        }
+        RaiseExited();
+    }
+
+    /// <summary>Best-effort process cleanup for service shutdown, not proof of a successful close.</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
+        _subscriptions.Dispose();
         FailAllPending(new ObjectDisposedException(nameof(AcpConnection)));
         lock (_writeLock)
         {

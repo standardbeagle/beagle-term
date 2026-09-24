@@ -71,8 +71,11 @@ public class RemoteConnectionManagerLifetimeTests
             return connection;
         }
 
+        /// <summary>Initial-connect bootstrap; succeeds by default.</summary>
+        public Func<FakeConnection, Task>? Bootstrap { get; set; }
+
         protected override Task BootstrapAsync(FakeConnection connection, CancellationToken ct,
-            IProgress<ConnectionProgress>? progress) => Task.CompletedTask;
+            IProgress<ConnectionProgress>? progress) => Bootstrap?.Invoke(connection) ?? Task.CompletedTask;
 
         protected override bool IsConnected(FakeConnection connection) => connection.Connected;
         protected override FakeConfig GetConfig(FakeConnection connection) => new(connection.Host);
@@ -157,6 +160,69 @@ public class RemoteConnectionManagerLifetimeTests
         Assert.NotNull(result);
         Assert.Equal(0, Volatile.Read(ref result!.DisposeCount)); // published: kept, not released
         Assert.Equal(1, SubscriberCount(result, "Disconnected"));
+    }
+
+    [Fact]
+    public async Task InitialConnect_ThatFails_DisposesAndUnsubscribesItsConnection()
+    {
+        // The initial path had no equivalent of RunReconnectAttemptAsync's guard: a failed
+        // bootstrap left the connection it built undisposed and still subscribed to Disconnected.
+        using var manager = new FakeManager
+        {
+            Bootstrap = _ => Task.FromException(new IOException("bootstrap failed"))
+        };
+
+        await Assert.ThrowsAnyAsync<Exception>(() => manager.GetOrCreateAsync(new FakeConfig("distro")));
+
+        var built = Assert.Single(manager.Built);
+        Assert.Equal(1, Volatile.Read(ref built.DisposeCount));
+        Assert.Equal(0, SubscriberCount(built, "Disconnected"));
+        Assert.False(manager.Holds("distro", built));
+    }
+
+    [Fact]
+    public async Task IsAwaitingUser_IsTrueExactlyWhileTheBootstrapHasItsDeadlineSuspended()
+    {
+        // A suspended connect deadline is how a connection says "a person is being asked"; the
+        // workspace handlers read it so their own silence deadline stops counting too.
+        var config = new FakeConfig("distro");
+        var observedWhileAsking = false;
+        var observedBeforeAsking = true;
+        FakeManager? manager = null;
+        manager = new FakeManager
+        {
+            Bootstrap = connection =>
+            {
+                observedBeforeAsking = manager!.IsAwaitingUser(config);
+                using (connection.ConnectDeadline!.Suspend())
+                    observedWhileAsking = manager.IsAwaitingUser(config);
+                return Task.CompletedTask;
+            }
+        };
+        using var _ = manager;
+
+        await manager.GetOrCreateAsync(config);
+
+        Assert.False(observedBeforeAsking);
+        Assert.True(observedWhileAsking);
+        Assert.False(manager.IsAwaitingUser(config)); // the connect is over
+    }
+
+    [Fact]
+    public async Task InitialConnect_EvictingAStaleConnection_UnsubscribesAndDisposesIt()
+    {
+        using var manager = new FakeManager();
+        var stale = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        stale.Connected = false; // registered but no longer usable
+
+        var fresh = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+
+        Assert.NotSame(stale, fresh);
+        Assert.Equal(1, Volatile.Read(ref stale.DisposeCount));
+        Assert.Equal(0, SubscriberCount(stale, "Disconnected"));
+        Assert.True(manager.Holds("distro", fresh));
+        Assert.Equal(0, Volatile.Read(ref fresh.DisposeCount));
+        Assert.Equal(1, SubscriberCount(fresh, "Disconnected"));
     }
 
     [Fact]

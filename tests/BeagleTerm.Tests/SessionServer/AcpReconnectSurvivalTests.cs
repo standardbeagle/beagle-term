@@ -1,5 +1,8 @@
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text.Json;
+using BeagleTerm.Acp;
+using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
 
@@ -77,6 +80,131 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         };
     }
 
+    [SkippableFact]
+    public async Task Close_FailedKillReturnsError_AndRetryAcknowledgesOnlyAfterExit()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        await using var client = await ConnectAsync();
+        var created = await RequestAsync(client, "acp.create", new
+        {
+            sessionId = "strict-close", command, cwd = AppContext.BaseDirectory
+        });
+        Assert.False(created.TryGetProperty("error", out _));
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var service = GetPrivate<AcpService>(handler, "_acp");
+        var sessions = GetPrivate<System.Collections.IDictionary>(service, "_sessions");
+        var session = sessions["strict-close"]!;
+        var connection = (AcpConnection)session.GetType().GetProperty("Connection")!.GetValue(session)!;
+        using var process = System.Diagnostics.Process.GetProcessById(connection.Pid);
+        connection.KillFaultHookForTest = () => throw new System.ComponentModel.Win32Exception("private kill detail");
+        try
+        {
+            var failed = await RequestAsync(client, "acp.close", new { sessionId = "strict-close" });
+            Assert.Equal("Internal error", failed.GetProperty("error").GetProperty("message").GetString());
+            Assert.False(failed.TryGetProperty("result", out _));
+            Assert.True(service.HasSession("strict-close"));
+            Assert.False(process.HasExited);
+            var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+            Assert.True(journal.TryGet("strict-close", out var entry));
+            Assert.Null(entry.ExitedAt);
+        }
+        finally { connection.KillFaultHookForTest = null; }
+
+        var closed = await RequestAsync(client, "acp.close", new { sessionId = "strict-close" });
+        Assert.True(closed.GetProperty("result").GetProperty("closed").GetBoolean());
+        Assert.True(process.HasExited);
+        Assert.False(service.HasSession("strict-close"));
+    }
+
+    private static T GetPrivate<T>(object target, string name) =>
+        (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DuplicateCreate_LeavesLiveAgentOwnerAndTranscriptIntact(bool sameClient)
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        await using var owner = await ConnectAsync();
+        await using var other = await ConnectAsync();
+        var created = await RequestAsync(owner, "acp.create", new
+        {
+            sessionId = "duplicate-live", command, cwd = AppContext.BaseDirectory,
+        });
+        Assert.False(created.TryGetProperty("error", out _));
+        await ReadUntilAsync(owner, "acp.configOptions");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        Assert.True(journal.TryGet("duplicate-live", out var original));
+        var summary = original.Summarize();
+        var ownerId = original.OwnerClientId;
+        var store = GetPrivate<TranscriptStore>(journal, "_store");
+        await store.FlushAsync();
+        var bytes = await File.ReadAllBytesAsync(store.PathFor("acp", "duplicate-live"));
+
+        var refused = await RequestAsync(sameClient ? owner : other, "acp.create", new
+        {
+            sessionId = "duplicate-live", command, cwd = AppContext.BaseDirectory,
+            correlationId = "duplicate-correlation",
+        });
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams, refused.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.True(journal.TryGet("duplicate-live", out var current));
+        Assert.Same(original, current);
+        Assert.Equal(summary, current.Summarize());
+        Assert.Equal(ownerId, current.OwnerClientId);
+        await store.FlushAsync();
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(store.PathFor("acp", "duplicate-live")));
+        var accepted = await RequestAsync(owner, "acp.input", new { sessionId = "duplicate-live", content = "still-owned" });
+        Assert.False(accepted.TryGetProperty("error", out _));
+        Assert.Contains(Deltas(await ReadUntilAsync(owner, "acp.idle")), d => d.Contains("still-owned", StringComparison.Ordinal));
+    }
+
+    [SkippableFact]
+    public async Task RecoveredCreate_ResumesProviderSessionAndReleasesHistoryAfterCreated()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        await using var owner = await ConnectAsync();
+        await RequestAsync(owner, "acp.create", new
+        {
+            sessionId = "resume-source", command, cwd = AppContext.BaseDirectory,
+        });
+        await RequestAsync(owner, "acp.input", new { sessionId = "resume-source", content = "resume-history" });
+        await ReadUntilAsync(owner, "acp.idle");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        Assert.True(journal.TryGet("resume-source", out var source));
+        var providerId = source.AgentSessionId;
+        Assert.NotNull(providerId);
+        var store = GetPrivate<TranscriptStore>(journal, "_store");
+        store.Reset("acp", "recovered-resume", new TranscriptHeader
+        {
+            Command = command, Cwd = AppContext.BaseDirectory,
+            AgentSessionId = providerId, DaemonInstanceId = "previous-daemon",
+        }, ["old-daemon-transcript"]);
+        await store.FlushAsync();
+        Assert.Equal(1, journal.RecoverFromStore());
+        await using var resumed = await ConnectAsync();
+
+        var response = await RequestAsync(resumed, "acp.create", new
+        {
+            sessionId = "recovered-resume", command, cwd = AppContext.BaseDirectory,
+            resumeAgentSessionId = providerId, correlationId = "resume-correlation",
+        });
+
+        Assert.False(response.TryGetProperty("error", out _));
+        var notifications = await ReadUntilAsync(resumed, "acp.delta");
+        Assert.Equal("acp.created", notifications[0].GetProperty("method").GetString());
+        Assert.Contains(Deltas(notifications), d => d.Contains("resume-history", StringComparison.Ordinal));
+        Assert.True(journal.TryGet("recovered-resume", out var current));
+        Assert.False(current.Recovered);
+        Assert.Equal(providerId, current.AgentSessionId);
+        Assert.Equal(providerId, (await store.LoadAsync("acp", "recovered-resume"))!.Header.AgentSessionId);
+    }
+
     private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)
     {
         var id = Interlocked.Increment(ref _requestId);
@@ -94,6 +222,154 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             if (el.TryGetProperty("id", out var replyId) && replyId.GetInt32() == id)
                 return el;
             if (el.TryGetProperty("method", out _)) conn.Notifications.Add(el);
+        }
+    }
+
+    private sealed class FailedResponseWriter(CancellationTokenSource cancellation, bool cancel)
+        : StreamWriter(new MemoryStream())
+    {
+        public bool Attempted { get; private set; }
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            Attempted = true;
+            if (!cancel) return Task.FromException(new IOException("Injected response transport failure"));
+            cancellation.Cancel();
+            return Task.FromCanceled(cancellation.Token);
+        }
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveredCreate_FailedResponseRetainsLiveSessionAndCompleteReplay(bool cancel)
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        var store = GetPrivate<TranscriptStore>(journal, "_store");
+        store.Reset("acp", "failed-response", new TranscriptHeader
+        {
+            Command = command, Cwd = AppContext.BaseDirectory, DaemonInstanceId = "previous-daemon",
+        }, ["old-daemon-transcript"]);
+        await store.FlushAsync();
+        Assert.Equal(1, journal.RecoverFromStore());
+        using var cancellation = new CancellationTokenSource();
+        var writer = new FailedResponseWriter(cancellation, cancel);
+        await using var creator = new ServerClient(new StreamReader(new MemoryStream()), writer);
+        var clients = GetPrivate<System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>>(handler, "_clients");
+        clients[creator.Id] = creator;
+        try
+        {
+            var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(701, "acp.create", new
+            {
+                sessionId = "failed-response", correlationId = "lost-response",
+                command, cwd = AppContext.BaseDirectory, initialPrompt = "/permission",
+            }))!;
+            await handler.HandleAsync("acp.create", creator, request, cancellation.Token).WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.True(writer.Attempted);
+            Assert.True(GetPrivate<AcpService>(handler, "_acp").HasSession("failed-response"));
+            Assert.True(journal.TryGet("failed-response", out var entry));
+            Assert.False(entry.Recovered);
+            Assert.Null(entry.ExitedAt);
+            Assert.Null(journal.OwnerOf("failed-response"));
+            Assert.True(handler.IsAnnouncedForTest("failed-response"));
+            var stored = await store.LoadAsync("acp", "failed-response");
+            Assert.NotNull(stored);
+            var methods = stored.Lines.Select(line => JsonDocument.Parse(line).RootElement.GetProperty("method").GetString()).ToList();
+            Assert.Equal("acp.created", methods[0]);
+            Assert.Contains("acp.configOptions", methods);
+
+            await using var attached = await ConnectAsync();
+            var response = await RequestAsync(attached, "acp.attach", new
+            {
+                sessionId = "failed-response", correlationId = "new-reader",
+            });
+            Assert.False(response.TryGetProperty("error", out _));
+            var replay = await ReadUntilAsync(attached, "acp.attached");
+            Assert.Equal("acp.created", replay[0].GetProperty("method").GetString());
+            Assert.Equal("new-reader", replay[0].GetProperty("params").GetProperty("correlationId").GetString());
+            Assert.Contains(replay, message => message.GetProperty("method").GetString() == "acp.configOptions");
+            var permissionId = PermissionRequestId(await ReadUntilAsync(attached, "acp.permissionRequest"));
+            var answered = await RequestAsync(attached, "acp.permissionResponse", new
+            {
+                sessionId = "failed-response", requestId = permissionId, optionId = "allow",
+            });
+            Assert.False(answered.TryGetProperty("error", out _));
+            await ReadUntilAsync(attached, "acp.idle");
+            attached.Notifications.Clear();
+            var accepted = await RequestAsync(attached, "acp.input", new { sessionId = "failed-response", content = "still-alive" });
+            Assert.False(accepted.TryGetProperty("error", out _));
+            Assert.Contains(Deltas(await ReadUntilAsync(attached, "acp.idle")), d => d.Contains("still-alive", StringComparison.Ordinal));
+        }
+        finally { clients.TryRemove(creator.Id, out _); }
+    }
+
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AttachDuringCreate_IsRejectedWithoutChangingOwner_OnSuccessOrFailure(bool succeed)
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        var store = GetPrivate<TranscriptStore>(journal, "_store");
+        store.Reset("acp", "reserved-attach", new TranscriptHeader
+        {
+            Command = command, Cwd = AppContext.BaseDirectory, DaemonInstanceId = "previous-daemon",
+        }, [JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "reserved-attach", content = "old-history" })]);
+        await store.FlushAsync();
+        Assert.Equal(1, journal.RecoverFromStore());
+        Assert.True(journal.TryGet("reserved-attach", out var recovered));
+        await using var owner = await ConnectAsync();
+        await using var other = await ConnectAsync();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.CreateReservedForTest = async () =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+            if (!succeed) throw new InvalidOperationException("Injected handshake failure");
+        };
+        var create = RequestAsync(owner, "acp.create", new
+        {
+            sessionId = "reserved-attach", command, cwd = AppContext.BaseDirectory,
+        });
+        AgentSessionEntry? reserved = null;
+        string? ownerId = null;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(journal.TryGet("reserved-attach", out reserved));
+            ownerId = reserved.OwnerClientId;
+            var refused = await RequestAsync(other, "acp.attach", new { sessionId = "reserved-attach" });
+            Assert.Equal(JsonRpcProtocol.InvalidParams, refused.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.Contains("still being created", refused.GetProperty("error").GetProperty("message").GetString());
+            Assert.Same(reserved, GetJournalEntry());
+            Assert.Equal(ownerId, journal.OwnerOf("reserved-attach"));
+            Assert.False(handler.IsAnnouncedForTest("reserved-attach"));
+            Assert.Empty(other.Notifications);
+        }
+        finally
+        {
+            handler.CreateReservedForTest = null;
+            release.TrySetResult();
+            await create.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        Assert.Equal(succeed, (await create).TryGetProperty("result", out _));
+        Assert.Same(succeed ? reserved : recovered, GetJournalEntry());
+        Assert.Equal(succeed ? ownerId : null, journal.OwnerOf("reserved-attach"));
+        var attached = await RequestAsync(other, "acp.attach", new { sessionId = "reserved-attach" });
+        Assert.False(attached.TryGetProperty("error", out _));
+        await ReadUntilAsync(other, "acp.attached");
+
+        AgentSessionEntry GetJournalEntry()
+        {
+            Assert.True(journal.TryGet("reserved-attach", out var current));
+            return current;
         }
     }
 

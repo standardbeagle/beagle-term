@@ -117,11 +117,30 @@ public static class ServerDeployment
         };
 
         process.Start();
-        await process.WaitForExitAsync(ct);
 
+        // Drain stderr CONCURRENTLY. Reading it only after WaitForExitAsync deadlocks as soon as
+        // tar writes more than the pipe buffer (a long list of "file changed as we read it"
+        // warnings): tar blocks on the full pipe, and we block waiting for tar to exit.
+        // Not tied to ct — it ends when tar's stderr closes, which the kill below guarantees.
+        var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+
+        try
+        {
+            await process.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            // A cancelled connect must not leave tar running (and writing outputPath) behind it.
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { /* already exited */ }
+            catch (System.ComponentModel.Win32Exception) { /* exiting; nothing left to kill */ }
+            try { await stderrTask.ConfigureAwait(false); } catch { /* cancellation wins */ }
+            throw;
+        }
+
+        var stderr = await stderrTask.ConfigureAwait(false);
         if (process.ExitCode != 0)
         {
-            var stderr = await process.StandardError.ReadToEndAsync(ct);
             throw new InvalidOperationException(
                 $"Failed to create deploy tarball: {stderr}");
         }

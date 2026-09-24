@@ -56,7 +56,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
         var sessionId = payload.GetProperty("sessionId").GetString()!;
         var input = payload.GetProperty("input").GetString() ?? "";
 
-        DiagnosticLog.Log($"[PTY] Input received - sessionId: {sessionId}, inputLength: {input.Length}, input: {(input.Length <= 10 ? input : input[..10] + "...")}");
+        DiagnosticLog.Log($"[PTY] Input received - sessionId: {sessionId}, inputLength: {input.Length}");
 
         var session = _ptySessionManager.GetSession(sessionId);
         if (session == null)

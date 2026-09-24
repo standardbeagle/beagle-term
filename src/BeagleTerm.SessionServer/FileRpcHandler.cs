@@ -19,8 +19,38 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// </summary>
     internal const long MaxFileBytes = 50L * 1024 * 1024; // 50 MB
 
-    public FileRpcHandler()
+    /// <summary>
+    /// Ceiling on the memory all in-flight <c>file.read</c> / <c>file.serve</c> calls may hold at
+    /// once, estimated per call from the file's size (see <see cref="ServeCostFactor"/>). The
+    /// per-call cap alone is not a memory bound: file.* is unordered, so a client can run many at
+    /// once, and one 50 MB serve holds the bytes, their base64 and the serialized reply — roughly
+    /// 6x the file in managed memory. A call that would exceed the budget WAITS for room
+    /// (cancellable, bounded by <see cref="BudgetWait"/>) rather than allocating past it.
+    /// </summary>
+    internal const long DefaultInFlightBudgetBytes = 256L * 1024 * 1024;
+
+    /// <summary>Peak managed bytes per file byte for file.serve: bytes + base64 (UTF-16) + reply text.</summary>
+    internal const int ServeCostFactor = 6;
+
+    /// <summary>Peak managed bytes per file byte for file.read: bytes + decoded string + reply text.</summary>
+    internal const int ReadCostFactor = 5;
+
+    /// <summary>Public (allowlisted) message when a call could not get budget in time.</summary>
+    internal const string BusyMessage = "File transfer capacity reached; try again";
+
+    internal static readonly TimeSpan DefaultBudgetWait = TimeSpan.FromSeconds(30);
+
+    private readonly ByteBudget _budget;
+    internal TimeSpan BudgetWait { get; }
+
+    public FileRpcHandler() : this(null, null) { }
+
+    /// <param name="budget">Shared in-flight budget; null for a private one of the default size.</param>
+    /// <param name="budgetWait">How long a call waits for budget before answering busy.</param>
+    internal FileRpcHandler(ByteBudget? budget, TimeSpan? budgetWait)
     {
+        _budget = budget ?? new ByteBudget(DefaultInFlightBudgetBytes);
+        BudgetWait = budgetWait ?? DefaultBudgetWait;
         Register("file.stat", HandleFileStat);
         Register("file.read", HandleFileRead);
         Register("file.write", HandleFileWrite);
@@ -120,6 +150,18 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
+            // Held until the reply has been written: the decoded string lives until then.
+            // ReadBoundedAsync sizes its buffer from the reported length (min 1), so unlike
+            // serve a zero-length device costs nothing here.
+            using var lease = await _budget.AcquireAsync(
+                ReadCostFactor * Math.Max(1, Math.Min(size, limit)), BudgetWait, cancellationToken);
+            if (lease is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    BusyMessage, cancellationToken);
+                return;
+            }
+
             var (content, truncated) = await ReadBoundedAsync(resolved, limit, cancellationToken);
             await client.WriteResponseAsync(request.Id,
                 new { content, isNew = false, size, truncated }, cancellationToken);
@@ -154,7 +196,16 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (Encoding.UTF8.GetByteCount(content) > MaxFileBytes)
+        var encoding = request.GetStringParam("encoding") ?? "utf8";
+        if (encoding is not ("utf8" or "base64"))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Unsupported file encoding", cancellationToken);
+            return;
+        }
+
+        if (encoding == "base64" ? content.Length > 4 * ((MaxFileBytes + 2) / 3)
+            : Encoding.UTF8.GetByteCount(content) > MaxFileBytes)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 $"Content exceeds the {MaxFileBytes / (1024 * 1024)} MB limit", cancellationToken);
@@ -163,13 +214,27 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         try
         {
+            byte[] bytes;
+            try { bytes = encoding == "base64" ? Convert.FromBase64String(content) : Encoding.UTF8.GetBytes(content); }
+            catch (FormatException)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Invalid base64 content", cancellationToken);
+                return;
+            }
+            if (bytes.LongLength > MaxFileBytes)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"Content exceeds the {MaxFileBytes / (1024 * 1024)} MB limit", cancellationToken);
+                return;
+            }
             var resolved = ResolveRemotePath(path, cwd);
 
             var directory = Path.GetDirectoryName(resolved);
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                 Directory.CreateDirectory(directory);
 
-            await File.WriteAllTextAsync(resolved, content, cancellationToken);
+            await File.WriteAllBytesAsync(resolved, bytes, cancellationToken);
             await client.WriteResponseAsync(request.Id,
                 new { success = true, path = resolved }, cancellationToken);
         }
@@ -217,17 +282,65 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
-            var bytes = await File.ReadAllBytesAsync(resolved, cancellationToken);
+            // Held until the reply has been written: the bytes, their base64 and the serialized
+            // reply all live until then.
+            using var lease = await _budget.AcquireAsync(
+                ServeCostFactor * ChargedBytes(info.Length, MaxFileBytes), BudgetWait, cancellationToken);
+            if (lease is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    BusyMessage, cancellationToken);
+                return;
+            }
+
+            await using var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite, 64 * 1024, useAsync: true);
+            var bytes = await ReadBytesBoundedAsync(stream, (int)MaxFileBytes, cancellationToken);
+            if (bytes is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    $"File exceeds the {MaxFileBytes / (1024 * 1024)} MB limit", cancellationToken);
+                return;
+            }
             var mimeType = MimeTypeResolver.GetMimeType(resolved);
 
             await client.WriteResponseAsync(request.Id,
-                new { content = Convert.ToBase64String(bytes), mimeType, size = info.Length },
+                new { content = Convert.ToBase64String(bytes), mimeType, size = bytes.LongLength },
                 cancellationToken);
         }
         catch (Exception ex)
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "file.serve", ex,
                 cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Bytes a call is charged for: the file's reported length, capped by the call's read limit.
+    /// A reported length of 0 is charged the full limit, because that is what a device or a /proc
+    /// file reports, and the read that follows is bounded only by the limit.
+    /// </summary>
+    private static long ChargedBytes(long reportedLength, long limit)
+        => reportedLength > 0 ? Math.Min(reportedLength, limit) : limit;
+
+    // Metadata is only an early rejection: devices and growing files can outlive their length.
+    // Read one extra byte to distinguish an exact-limit file from an oversized stream.
+    internal static async Task<byte[]?> ReadBytesBoundedAsync(
+        Stream stream, int limit, CancellationToken cancellationToken)
+    {
+        using var output = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = limit - (int)output.Length;
+            var read = await stream.ReadAsync(buffer.AsMemory(0,
+                (int)Math.Min(buffer.Length, (long)remaining + 1)), cancellationToken);
+            if (read == 0) return output.ToArray();
+            if (read > remaining) return null;
+            if (output.Length + read > output.Capacity)
+                output.Capacity = (int)Math.Min(limit, Math.Max(output.Length + read, 2L * output.Capacity));
+            output.Write(buffer, 0, read);
         }
     }
 
@@ -332,5 +445,102 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         var element = request.GetParam(name);
         if (element is not { } el) return null;
         return el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var value) ? value : null;
+    }
+}
+
+/// <summary>
+/// A byte-weighted, FIFO, async semaphore: callers ask for a cost and wait until the total in
+/// flight leaves room for it. A cost larger than the whole budget is clamped to it, so one
+/// maximal call is always admissible on its own — it just runs alone. FIFO so a large request is
+/// not starved by a stream of small ones slipping in ahead of it.
+/// </summary>
+internal sealed class ByteBudget
+{
+    private readonly object _lock = new();
+    private readonly LinkedList<Waiter> _waiters = new();
+    private long _used;
+
+    private sealed record Waiter(long Cost, TaskCompletionSource<bool> Granted);
+
+    public ByteBudget(long capacity)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        Capacity = capacity;
+    }
+
+    public long Capacity { get; }
+    public long InUse { get { lock (_lock) return _used; } }
+
+    /// <summary>
+    /// Waits for <paramref name="cost"/> bytes of budget. Returns null if <paramref name="timeout"/>
+    /// passes first; throws if <paramref name="cancellationToken"/> is cancelled.
+    /// </summary>
+    public async Task<Lease?> AcquireAsync(long cost, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        cost = Math.Clamp(cost, 1, Capacity);
+        Waiter waiter;
+        LinkedListNode<Waiter> node;
+        lock (_lock)
+        {
+            if (_waiters.Count == 0 && _used + cost <= Capacity)
+            {
+                _used += cost;
+                return new Lease(this, cost);
+            }
+            waiter = new Waiter(cost, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            node = _waiters.AddLast(waiter);
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        bool granted;
+        using (deadline.Token.Register(() =>
+        {
+            lock (_lock)
+            {
+                if (node.List is null) return; // already granted
+                _waiters.Remove(node);
+                waiter.Granted.TrySetResult(false);
+                // Leaving the head of the queue can let the next waiter in.
+                GrantLocked();
+            }
+        }))
+        {
+            granted = await waiter.Granted.Task.ConfigureAwait(false);
+        }
+
+        if (granted) return new Lease(this, cost);
+        cancellationToken.ThrowIfCancellationRequested();
+        return null;
+    }
+
+    private void Release(long cost)
+    {
+        lock (_lock)
+        {
+            _used -= cost;
+            GrantLocked();
+        }
+    }
+
+    private void GrantLocked()
+    {
+        while (_waiters.First is { } first && _used + first.Value.Cost <= Capacity)
+        {
+            _used += first.Value.Cost;
+            _waiters.RemoveFirst();
+            first.Value.Granted.TrySetResult(true);
+        }
+    }
+
+    internal sealed class Lease : IDisposable
+    {
+        private ByteBudget? _owner;
+        private readonly long _cost;
+
+        internal Lease(ByteBudget owner, long cost) { _owner = owner; _cost = cost; }
+
+        public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Release(_cost);
     }
 }

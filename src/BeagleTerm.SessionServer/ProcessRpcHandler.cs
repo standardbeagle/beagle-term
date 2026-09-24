@@ -305,7 +305,9 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             try { transcript = await store.LoadAsync(ManagedProcess.TranscriptKind, processId, cancellationToken); }
             catch (Exception ex)
             {
-                ServerLog.Log($"Pipes transcript load failed for {processId}: {ex.GetType().Name}: {ex.Message}");
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.transcript", ex,
+                    cancellationToken);
+                return;
             }
         }
 

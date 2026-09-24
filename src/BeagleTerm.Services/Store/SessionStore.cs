@@ -289,11 +289,11 @@ public sealed class SessionStore : IDisposable
             INSERT INTO desktop_processes
                 (id, desktop_id, name, type, command, connection_profile_id,
                  source_kind, source_uri, cwd, state, pid, is_foreground,
-                 sort_order, created_at)
+                 sort_order, created_at, daemon_process_id, daemon_instance_id, session_key)
             VALUES
                 (@id, @desktopId, @name, @type, @command, @connectionProfileId,
                  @sourceKind, @sourceUri, @cwd, @state, @pid, @isForeground,
-                 @sortOrder, @createdAt)
+                 @sortOrder, @createdAt, @daemonProcessId, @daemonInstanceId, @sessionKey)
             ON CONFLICT(id) DO UPDATE SET
                 desktop_id = excluded.desktop_id,
                 name = excluded.name,
@@ -306,7 +306,10 @@ public sealed class SessionStore : IDisposable
                 state = excluded.state,
                 pid = excluded.pid,
                 is_foreground = excluded.is_foreground,
-                sort_order = excluded.sort_order
+                sort_order = excluded.sort_order,
+                daemon_process_id = excluded.daemon_process_id,
+                daemon_instance_id = excluded.daemon_instance_id,
+                session_key = excluded.session_key
             """;
 
         lock (_connectionLock)
@@ -327,6 +330,9 @@ public sealed class SessionStore : IDisposable
             cmd.Parameters.AddWithValue("@isForeground", process.IsForeground ? 1 : 0);
             cmd.Parameters.AddWithValue("@sortOrder", process.SortOrder);
             cmd.Parameters.AddWithValue("@createdAt", process.CreatedAt.ToString("o"));
+            cmd.Parameters.AddWithValue("@daemonProcessId", (object?)process.DaemonProcessId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@daemonInstanceId", (object?)process.DaemonInstanceId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@sessionKey", (object?)process.SessionKey ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
     }
@@ -714,16 +720,19 @@ public sealed class SessionStore : IDisposable
 
     public int GetSchemaVersion()
     {
-        using var cmd = _connection.CreateCommand();
-        cmd.CommandText = "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1";
-        try
+        lock (_connectionLock)
         {
-            var result = cmd.ExecuteScalar();
-            return result is long v ? (int)v : 0;
-        }
-        catch (SqliteException)
-        {
-            return 0;
+            using var cmd = _connection.CreateCommand();
+            cmd.CommandText = "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1";
+            try
+            {
+                var result = cmd.ExecuteScalar();
+                return result is long v ? (int)v : 0;
+            }
+            catch (SqliteException)
+            {
+                return 0;
+            }
         }
     }
 
@@ -861,6 +870,9 @@ public sealed class SessionStore : IDisposable
             IsForeground = reader.GetInt32(reader.GetOrdinal("is_foreground")) != 0,
             SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
             CreatedAt = DateTime.Parse(reader.GetString(reader.GetOrdinal("created_at")), null, System.Globalization.DateTimeStyles.RoundtripKind),
+            DaemonProcessId = GetNullableString(reader, "daemon_process_id"),
+            DaemonInstanceId = GetNullableString(reader, "daemon_instance_id"),
+            SessionKey = GetNullableString(reader, "session_key"),
         };
     }
 
@@ -1075,6 +1087,19 @@ public sealed class SessionStore : IDisposable
         // "detached" is exactly "has a detach time".
         (9, """
             ALTER TABLE desktops ADD COLUMN detached_at TEXT;
+            """),
+
+        // A desktop-level PTY process was recorded with no way to find it again: no daemon process
+        // id, no daemon instance, no session key. Restore could neither reattach it nor prove it
+        // gone, so it either deleted the row on every reload (a failed reattach deleting state) or
+        // kept it as an inert tile forever. These are the same three facts an inline PTY attachment
+        // carries (its id, `daemon_instance_id`, and its owner's session), so restore can run the
+        // same verdict on both. All nullable: a pre-migration row has no answer, and restore keeps
+        // treating it as it did.
+        (10, """
+            ALTER TABLE desktop_processes ADD COLUMN daemon_process_id TEXT;
+            ALTER TABLE desktop_processes ADD COLUMN daemon_instance_id TEXT;
+            ALTER TABLE desktop_processes ADD COLUMN session_key TEXT;
             """),
     ];
 }

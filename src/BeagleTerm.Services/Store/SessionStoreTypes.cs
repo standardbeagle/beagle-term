@@ -69,6 +69,30 @@ public sealed record DesktopProcess
     public bool IsForeground { get; init; }
     public int SortOrder { get; init; }
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>
+    /// For a desktop-level PTY: the daemon's <c>process.*</c> id the terminal runs under (the
+    /// session-manager process id-space, the same one an inline PTY attachment is keyed by). Null
+    /// for PowerShell processes, and for PTY rows written before this was recorded — restore keeps
+    /// those as inert tiles, because without it nothing can be asked whether the PTY still lives.
+    /// </summary>
+    public string? DaemonProcessId { get; init; }
+
+    /// <summary>
+    /// The daemon instance that owned <see cref="DaemonProcessId"/> when it was recorded. Same
+    /// meaning and same use as <see cref="DesktopAttachment.DaemonInstanceId"/>: a recorded PTY
+    /// missing from the live list exited if the daemon is the same one, and is a restart casualty
+    /// if it is not. Null means "cannot prove a restart".
+    /// </summary>
+    public string? DaemonInstanceId { get; init; }
+
+    /// <summary>
+    /// The session-manager key the PTY was spawned under — what a reconnect presents to get the
+    /// same <c>SessionManagerInstance</c> (and so the same process list) back. The host is
+    /// <see cref="SourceKind"/>/<see cref="SourceUri"/>, as for every other process. Null means
+    /// the process id itself, which is what a desktop-level PTY keys its session on.
+    /// </summary>
+    public string? SessionKey { get; init; }
 }
 
 /// <summary>

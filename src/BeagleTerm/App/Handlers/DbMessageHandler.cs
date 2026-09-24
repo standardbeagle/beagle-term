@@ -48,49 +48,45 @@ internal sealed class DbMessageHandler : IMessageHandler
         Func<DbProxy, TRequest, Task<DbProxyResult<TResult>>> invoke)
         where TResult : class
     {
-        var correlationId = GetString(payload, "correlationId");
-        JsonElement sessionElement = default;
-        var hasSessionId = payload.ValueKind == JsonValueKind.Object
-            && payload.TryGetProperty("sessionId", out sessionElement);
-        var sessionId = hasSessionId && sessionElement.ValueKind == JsonValueKind.String
-            ? sessionElement.GetString()
-            : null;
+        var ids = RequestIds.From(payload);
+        var correlationId = ids.CorrelationId;
+        var sessionId = ids.RoutingSessionId;
         DbProxyResult<TResult> outcome;
 
-        if (hasSessionId && string.IsNullOrWhiteSpace(sessionId))
+        // A "sessionId"/"sessionManagerId" key present but not a usable string (wrong JSON type,
+        // or blank) is a malformed request, not an absent one — fail closed instead of silently
+        // resolving against the local session, which is what RoutingSessionId(null) would do.
+        if (sessionId is null && HasMalformedSessionField(payload))
         {
             outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
                 DbProxyErrorKinds.InvalidSession, "Invalid sessionId"));
         }
-        else
+        else try
         {
-            try
-            {
-                var bridge = await _resolveSession(sessionId).ConfigureAwait(false);
-                if (bridge is null)
-                {
-                    outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
-                        DbProxyErrorKinds.InvalidSession,
-                        sessionId is null ? "No session bridge available" : "Session not found"));
-                }
-                else
-                {
-                    var request = DeserializeRequest<TRequest>(payload);
-                    outcome = await invoke(new DbProxy(bridge), request).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex) when (ex is JsonException or ArgumentException)
+            var bridge = await _resolveSession(sessionId).ConfigureAwait(false);
+            if (bridge is null)
             {
                 outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
-                    DbProxyErrorKinds.RequestFailed, "Invalid database request",
-                    JsonRpcProtocol.InvalidParams));
+                    DbProxyErrorKinds.InvalidSession,
+                    sessionId is null ? "No session bridge available" : "Session not found"));
             }
-            catch (Exception ex)
+            else
             {
-                DiagnosticLog.Log($"[DbMessageHandler] {route} failed: {ex.Message}");
-                outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
-                    DbProxyErrorKinds.BridgeFailure, "Database bridge request failed"));
+                var request = DeserializeRequest<TRequest>(payload);
+                outcome = await invoke(new DbProxy(bridge), request).ConfigureAwait(false);
             }
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
+                DbProxyErrorKinds.RequestFailed, "Invalid database request",
+                JsonRpcProtocol.InvalidParams));
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[DbMessageHandler] {route} failed: {ex.Message}");
+            outcome = DbProxyResult<TResult>.Failure(new DbProxyError(
+                DbProxyErrorKinds.BridgeFailure, "Database bridge request failed"));
         }
 
         _sender.Send($"{route}:result", new
@@ -109,10 +105,12 @@ internal sealed class DbMessageHandler : IMessageHandler
         return payload.Deserialize<TRequest>(JsonOptions) ?? throw new JsonException();
     }
 
-    private static string? GetString(JsonElement payload, string name) =>
+    private static bool HasMalformedSessionField(JsonElement payload) =>
         payload.ValueKind == JsonValueKind.Object
-        && payload.TryGetProperty(name, out var value)
-        && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
+        && (IsPresentAndNotUsableString(payload, "sessionId")
+            || IsPresentAndNotUsableString(payload, "sessionManagerId"));
+
+    private static bool IsPresentAndNotUsableString(JsonElement payload, string name) =>
+        payload.TryGetProperty(name, out var value)
+        && (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()));
 }

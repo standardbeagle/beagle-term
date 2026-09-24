@@ -86,6 +86,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private readonly string _root;
     private readonly long _maxFileBytes;
+    private readonly Func<string, Stream> _openRead;
+    private readonly int _maxTrackedSizes;
     private readonly Channel<Op> _queue;
     private readonly Task _writer;
     private readonly Dictionary<string, long> _sizes = new(StringComparer.Ordinal);
@@ -98,19 +100,26 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private sealed record DeleteOp(string Path) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
     private sealed record FlushOp(TaskCompletionSource Done) : Op;
+    private sealed record ReadOp(string Path, TaskCompletionSource<RecoveredTranscript?> Done) : Op;
+    private sealed record ReadAllOp(string Directory, TaskCompletionSource<IReadOnlyList<RecoveredTranscript>> Done,
+        List<RecoveredTranscript> Partial) : Op;
 
     public string Root => _root;
-    /// <summary>Writes refused because the queue was full. Diagnostic only.</summary>
+    /// <summary>Appends refused by the size limit, full queue, or closed store. Diagnostic only.</summary>
     public long DroppedWrites => Interlocked.Read(ref _dropped);
 
-    public TranscriptStore(string root, long? maxFileBytes = null)
+    public TranscriptStore(string root, long? maxFileBytes = null, int queueCapacity = QueueCapacity,
+        Func<string, Stream>? openRead = null, int maxTrackedSizes = MaxTrackedSizes)
     {
         _root = root;
         _maxFileBytes = maxFileBytes ?? MaxFileBytes;
-        _queue = Channel.CreateBounded<Op>(new BoundedChannelOptions(QueueCapacity)
+        _openRead = openRead ?? (path => File.OpenRead(path));
+        _maxTrackedSizes = Math.Max(1, maxTrackedSizes);
+        _queue = Channel.CreateBounded<Op>(new BoundedChannelOptions(queueCapacity)
         {
             SingleReader = true,
-            FullMode = BoundedChannelFullMode.DropWrite,
+            // TryWrite must report rejection; DropWrite returns true even for a dropped flush.
+            FullMode = BoundedChannelFullMode.Wait,
         });
         _writer = Task.Run(DrainAsync);
     }
@@ -140,7 +149,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
     }
 
-    // ---- writes (enqueue and return) ----
+    // ---- writes (enqueue and return; controls throw if full or disposed) ----
 
     /// <summary>Starts a transcript: (re)creates the file holding only its header.</summary>
     public void Begin(string kind, string key, TranscriptHeader header)
@@ -170,12 +179,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
     public void UpdateHeader(string kind, string key, Func<TranscriptHeader, TranscriptHeader> mutate)
         => Enqueue(new UpdateHeaderOp(PathFor(kind, key), mutate));
 
-    /// <summary>Waits until every write enqueued before this call has reached the file system.</summary>
+    /// <summary>Waits for prior queued writes. Throws if the bounded queue cannot accept the barrier.</summary>
     public async Task FlushAsync(CancellationToken ct = default)
     {
-        if (Volatile.Read(ref _disposed) == 1) return;
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_queue.Writer.TryWrite(new FlushOp(tcs))) return;
+        Enqueue(new FlushOp(tcs));
         await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
     }
 
@@ -189,31 +197,94 @@ internal sealed class TranscriptStore : IAsyncDisposable
     // ---- reads ----
 
     /// <summary>
-    /// Reads one transcript, after draining pending writes so a caller never reads behind its own
-    /// appends. Null when there is none, or when the file is not a transcript of ours.
+    /// Reads one transcript in queue order, before later writes can change it.
+    /// Null when there is none, or when the file is not a transcript of ours.
+    /// Read failures propagate: callers must not replace a transcript they could not read.
     /// </summary>
     public async Task<RecoveredTranscript?> LoadAsync(string kind, string key, CancellationToken ct = default)
     {
-        await FlushAsync(ct).ConfigureAwait(false);
-        return ReadFile(PathFor(kind, key));
+        var tcs = new TaskCompletionSource<RecoveredTranscript?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new ReadOp(PathFor(kind, key), tcs));
+        return await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>Every transcript of a kind on disk. Meant for daemon start, before any write.</summary>
-    public IReadOnlyList<RecoveredTranscript> LoadAll(string kind)
+    /// <summary>How long <see cref="LoadAll"/> waits for the writer to finish reading a kind.</summary>
+    internal static readonly TimeSpan LoadAllTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Every READABLE transcript of a kind on disk, oldest first. Meant for daemon start, before
+    /// any write.
+    ///
+    /// <para>
+    /// This runs from the agent handlers' constructors, i.e. while the daemon starts, so it does
+    /// not throw on what it finds: a file it cannot open or read is logged and skipped (and left
+    /// on disk — a failed read is not evidence the transcript is gone, so nothing here deletes
+    /// it), an unlistable directory is logged and yields nothing, and a read that outlasts
+    /// <see cref="LoadAllTimeout"/> returns what had been read so far with a warning. It used to
+    /// fail the whole call on any one of those, and one unreadable file then stopped the daemon
+    /// starting at all — taking every live-session promise with it. Only a refused enqueue (a full
+    /// or disposed queue, which cannot happen at start) still throws, as every control does.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<RecoveredTranscript> LoadAll(string kind, TimeSpan? timeout = null)
     {
-        // Behind our own queue, as LoadAsync is: a caller that just wrote must see its write.
-        FlushBlocking(TimeSpan.FromSeconds(5));
-        var dir = Path.Combine(_root, SafeKind(kind));
-        if (!Directory.Exists(dir)) return [];
-        var list = new List<RecoveredTranscript>();
-        foreach (var file in Directory.EnumerateFiles(dir, "*.jsonl"))
+        var tcs = new TaskCompletionSource<IReadOnlyList<RecoveredTranscript>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var partial = new List<RecoveredTranscript>();
+        Enqueue(new ReadAllOp(Path.Combine(_root, SafeKind(kind)), tcs, partial));
+        try
         {
-            var t = ReadFile(file);
-            if (t is not null) list.Add(t);
+            return tcs.Task.WaitAsync(timeout ?? LoadAllTimeout).GetAwaiter().GetResult();
         }
-        list.Sort((a, b) => a.Header.Created.CompareTo(b.Header.Created));
+        catch (TimeoutException)
+        {
+            List<RecoveredTranscript> soFar;
+            lock (partial) soFar = [.. partial];
+            SortOldestFirst(soFar);
+            ServerLog.Log($"Transcript load for '{kind}' timed out after " +
+                $"{(timeout ?? LoadAllTimeout).TotalSeconds:F0}s; recovering the {soFar.Count} read so far");
+            return soFar;
+        }
+        catch (Exception ex)
+        {
+            // ReadAll does not throw; this is a writer that failed around it. Nothing was read.
+            ServerLog.Log($"Transcript load for '{kind}' failed: {ex.GetType().Name}: {ex.Message}");
+            List<RecoveredTranscript> soFar;
+            lock (partial) soFar = [.. partial];
+            SortOldestFirst(soFar);
+            return soFar;
+        }
+    }
+
+    private IReadOnlyList<RecoveredTranscript> ReadAll(string dir, List<RecoveredTranscript> partial)
+    {
+        string[] files;
+        try { files = Directory.GetFiles(dir, "*.jsonl"); }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Transcript directory unreadable ({Path.GetFileName(dir)}): {ex.GetType().Name}: {ex.Message}");
+            return [];
+        }
+        foreach (var file in files)
+        {
+            RecoveredTranscript? t;
+            try { t = ReadFile(file); }
+            catch (Exception ex)
+            {
+                // ReadFile logs the read itself; an open failure it rethrows unlogged.
+                ServerLog.Log($"Skipping unreadable transcript {Path.GetFileName(file)}: {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+            if (t is not null) lock (partial) partial.Add(t);
+        }
+        List<RecoveredTranscript> list;
+        lock (partial) list = [.. partial];
+        SortOldestFirst(list);
         return list;
     }
+
+    private static void SortOldestFirst(List<RecoveredTranscript> list)
+        => list.Sort((a, b) => a.Header.Created.CompareTo(b.Header.Created));
 
     /// <summary>Deletes transcripts untouched for longer than <see cref="Retention"/>. Returns the count.</summary>
     public int SweepStale(DateTime? nowUtc = null)
@@ -241,8 +312,15 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private void Enqueue(Op op)
     {
-        if (Volatile.Read(ref _disposed) == 1) return;
-        if (!_queue.Writer.TryWrite(op)) Interlocked.Increment(ref _dropped);
+        if (Volatile.Read(ref _disposed) == 0 && _queue.Writer.TryWrite(op)) return;
+        if (op is AppendOp)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        // Controls never disappear silently and never wait behind an unbounded list of producers.
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+        throw new InvalidOperationException("Transcript queue is full; control operation was not accepted");
     }
 
     private static string SerializeHeader(TranscriptHeader header) => JsonSerializer.Serialize(header, HeaderJson);
@@ -265,12 +343,16 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return Path.Combine(_root, SafeKind(kind), hash + ".jsonl");
     }
 
-    private static RecoveredTranscript? ReadFile(string path)
+    private RecoveredTranscript? ReadFile(string path)
     {
+        Stream stream;
+        // Exists masks access and I/O errors as absence. Open the path to distinguish them.
+        try { stream = _openRead(path); }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
         try
         {
-            if (!File.Exists(path)) return null;
-            using var reader = new StreamReader(path, Encoding.UTF8);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
             var first = reader.ReadLine();
             if (first is null) return null;
             TranscriptHeader? header;
@@ -290,7 +372,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         catch (Exception ex)
         {
             ServerLog.Log($"Transcript read failed for {Path.GetFileName(path)}: {ex.GetType().Name}: {ex.Message}");
-            return null;
+            throw;
         }
     }
 
@@ -325,8 +407,13 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 try { Apply(op); }
                 catch (Exception ex)
                 {
-                    ServerLog.Log($"Transcript write failed: {ex.GetType().Name}: {ex.Message}");
-                    if (op is FlushOp f) f.Done.TrySetResult();
+                    switch (op)
+                    {
+                        case ReadOp read: read.Done.TrySetException(ex); break;
+                        case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
+                        case FlushOp flush: flush.Done.TrySetException(ex); break;
+                    }
+                    ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
                 }
             }
         }
@@ -336,6 +423,14 @@ internal sealed class TranscriptStore : IAsyncDisposable
     {
         switch (op)
         {
+            case ReadOp read:
+                read.Done.TrySetResult(ReadFile(read.Path));
+                break;
+
+            case ReadAllOp readAll:
+                readAll.Done.TrySetResult(ReadAll(readAll.Directory, readAll.Partial));
+                break;
+
             case FlushOp flush:
                 flush.Done.TrySetResult();
                 break;
@@ -376,10 +471,27 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 }
                 using (var fs = new FileStream(append.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
                     fs.Write(bytes);
-                _sizes[append.Path] = size + bytes.Length;
+                TrackSize(append.Path, size + bytes.Length);
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// Entries the size cache may hold before it is dropped wholesale. The cache is only a way to
+    /// skip a stat per append; every entry can be re-derived from disk. Without a bound it kept one
+    /// entry per transcript ever written (every session id, every process id) for the daemon's
+    /// lifetime, since only an explicit Delete removed one.
+    /// </summary>
+    internal const int MaxTrackedSizes = 4096;
+
+    /// <summary>Size-cache entries currently held. Test seam; read from the writer's side only in tests.</summary>
+    internal int TrackedSizeCount => _sizes.Count;
+
+    private void TrackSize(string path, long size)
+    {
+        if (_sizes.Count >= _maxTrackedSizes && !_sizes.ContainsKey(path)) _sizes.Clear();
+        _sizes[path] = size;
     }
 
     private long SizeOf(string path)
@@ -387,7 +499,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (_sizes.TryGetValue(path, out var known)) return known;
         var info = new FileInfo(path);
         if (!info.Exists) return -1;
-        _sizes[path] = info.Length;
+        TrackSize(path, info.Length);
         return info.Length;
     }
 
@@ -417,7 +529,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         }
         File.Move(temp, path, overwrite: true);
         RestrictMode(path);
-        _sizes[path] = written;
+        TrackSize(path, written);
     }
 
     /// <summary>Rewrites a file that hit the cap keeping its header and the newer half of its lines.</summary>

@@ -79,6 +79,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     // RunWithDeadlineAsync mid-connect. Key cleared on exit of GetOrCreateAsync.
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inProgressCts = new();
 
+    // The connect deadline of the bootstrap currently running for each key (initial or reconnect
+    // attempt — both run under the per-key connect lock, so there is at most one). A SUSPENDED
+    // deadline is how a connection says "a person is being asked"; IsAwaitingUser reads it.
+    private readonly ConcurrentDictionary<string, ConnectDeadline> _activeDeadlines = new();
+
     private readonly CancellationTokenSource _disposeCts = new();
     private int _disposed;
 
@@ -291,14 +296,20 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             if (Connections.TryGetValue(key, out existing) && IsConnected(existing))
                 return existing;
 
-            // Remove stale connection if any.
+            // Remove stale connection if any — by VALUE, and unsubscribed before disposal, exactly
+            // as RemoveConnection does. Disposing it while still subscribed let its own dying
+            // Disconnected run the eviction/reconnect handler for a connection this path is
+            // already replacing.
             if (existing is not null)
             {
-                Connections.TryRemove(key, out _);
+                ((ICollection<KeyValuePair<string, TConn>>)Connections)
+                    .Remove(new KeyValuePair<string, TConn>(key, existing));
+                existing.Disconnected -= OnConnectionDisconnected;
                 existing.Dispose();
             }
 
             var connection = CreateConnection(key, config);
+            var published = false;
 
             // Register an in-progress CTS so a cancel message can interrupt mid-bootstrap.
             using var inProgressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -313,6 +324,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             // its clock for the duration — see RemoteConnectionBase.ConfirmDeploymentAsync.
             using var connectDeadline = new ConnectDeadline(ConnectTimeout);
             connection.ConnectDeadline = connectDeadline;
+            _activeDeadlines[key] = connectDeadline;
 
             try
             {
@@ -324,6 +336,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     ct: inProgressCts.Token).ConfigureAwait(false);
 
                 Connections[key] = connection;
+                published = true;
                 OnConnectionEstablished(key, config, connection);
                 return connection;
             }
@@ -338,8 +351,22 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // Closes the final stage and records connect.total, for successes and failures
                 // alike — a slow failure is as interesting as a slow success.
                 PerfStageTimer.DisposeIfTimer(timedProgress);
-                _inProgressCts.TryRemove(key, out _);
+                // By VALUE: only this attempt's CTS.
+                ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_inProgressCts)
+                    .Remove(new KeyValuePair<string, CancellationTokenSource>(key, inProgressCts));
+                ((ICollection<KeyValuePair<string, ConnectDeadline>>)_activeDeadlines)
+                    .Remove(new KeyValuePair<string, ConnectDeadline>(key, connectDeadline));
                 connection.ConnectDeadline = null;
+
+                // A failed (or cancelled) bootstrap never reached the registry, so nothing else
+                // can release it: unsubscribe and dispose, as RunReconnectAttemptAsync does. Left
+                // alone it kept its half-built transport (an SshClient, a wsl.exe process) and a
+                // live Disconnected subscription into this manager.
+                if (!published)
+                {
+                    connection.Disconnected -= OnConnectionDisconnected;
+                    connection.Dispose();
+                }
             }
         }
         finally
@@ -374,6 +401,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
         using var deadline = new ConnectDeadline(ConnectTimeout);
         connection.ConnectDeadline = deadline;
+        _activeDeadlines[key] = deadline;
 
         try
         {
@@ -384,6 +412,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         {
             // The deadline dies with this attempt; a published connection must not keep
             // pointing at it.
+            ((ICollection<KeyValuePair<string, ConnectDeadline>>)_activeDeadlines)
+                .Remove(new KeyValuePair<string, ConnectDeadline>(key, deadline));
             connection.ConnectDeadline = null;
 
             if (!ReferenceEquals(published, connection))
@@ -444,6 +474,29 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     {
         if (config is TConfig typed) Remove(typed);
     }
+
+    public bool CanReportConnectedBridge => true;
+
+    /// <summary>
+    /// The registered connection for <paramref name="config"/> when it is usable; null otherwise.
+    /// Never bootstraps — see <see cref="ISessionBridgeManager.TryGetConnectedBridge"/>.
+    /// </summary>
+    public ISessionBridge? TryGetConnectedBridge(TransportConfig config)
+        => config is TConfig typed
+           && Connections.TryGetValue(BuildKey(typed), out var existing)
+           && IsConnected(existing)
+            ? existing
+            : null;
+
+    /// <summary>
+    /// True while the bootstrap running for <paramref name="config"/>'s key has its connect
+    /// deadline suspended — which the connections do exactly while a person is being asked
+    /// (credential prompt, replace-server confirmation).
+    /// </summary>
+    public bool IsAwaitingUser(TransportConfig config)
+        => config is TConfig typed
+           && _activeDeadlines.TryGetValue(BuildKey(typed), out var deadline)
+           && deadline.IsSuspended;
 
     // --- Disconnect → reconnect ---------------------------------------------
 

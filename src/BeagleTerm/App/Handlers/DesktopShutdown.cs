@@ -1,0 +1,179 @@
+using System.Text.Json;
+using BeagleTerm.Layout;
+using BeagleTerm.Pty;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// Stops recorded work through its owning host, without needing a mounted desktop.
+/// Bridge acquisition keeps the transport's daemon bootstrap policy; shutdown never calls
+/// sm.connect to create a new session.
+/// </summary>
+internal sealed class DesktopShutdown(
+    ISessionBridgeManager localBridgeManager,
+    ITransportResolver transportResolver,
+    SessionTransportRegistry? registry = null,
+    Func<string, Task<bool>>? stopRawPty = null)
+{
+    public async Task StopAsync(DesktopSnapshot desktop, IReadOnlyList<DesktopProcessBinding>? bindings = null)
+    {
+        bindings ??= [];
+        var bridges = new Dictionary<string, ISessionBridge>();
+        async Task<ISessionBridge> Bridge(string? kind, string? uri)
+        {
+            var key = uri ?? kind ?? "local";
+            if (bridges.TryGetValue(key, out var existing)) return existing;
+            TransportConfig config;
+            ISessionBridgeManager manager;
+            if ((kind is null or "local") && string.IsNullOrEmpty(uri))
+            {
+                config = new LocalTransportConfig();
+                manager = localBridgeManager;
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(uri) || !transportResolver.TryParse(uri, out var parsed) || parsed is null)
+                    throw new InvalidOperationException("Cannot resolve the recorded host");
+                config = parsed;
+                manager = transportResolver.GetBridgeManager(config)
+                    ?? throw new InvalidOperationException("No session bridge for the recorded host");
+            }
+            return bridges[key] = await manager.GetOrCreateBridgeAsync(config);
+        }
+
+        async Task<ISessionBridge> ProcessBridge(ProcessSnapshot process)
+        {
+            if (process.Type == "powershell" && (process.SourceKind is not null || process.SourceUri is not null))
+                return await Bridge(process.SourceKind, process.SourceUri);
+            var live = bindings.FirstOrDefault(b => b.Id == process.Id);
+            if (live?.SessionManagerId is { } smId)
+            {
+                if (registry is null || !registry.TryGet(smId, out var config))
+                    throw new InvalidOperationException("Cannot resolve the live session host");
+                var (kind, uri) = SessionTransportRegistry.GetKindAndUri(config);
+                return await Bridge(kind, uri);
+            }
+            return await Bridge(process.SourceKind, process.SourceUri);
+        }
+
+        foreach (var attachment in desktop.Attachments ?? [])
+        {
+            if (attachment.Kind is "widget" or "editor" or "viewer") continue;
+            var owner = desktop.Processes.FirstOrDefault(p => p.Id == attachment.OwnerProcessId);
+            ISessionBridge bridge;
+            if (attachment.SourceKind is not null || attachment.SourceUri is not null)
+                bridge = await Bridge(attachment.SourceKind, attachment.SourceUri);
+            else if (owner is not null)
+                bridge = await ProcessBridge(owner);
+            else
+            {
+                // Shipped chat records omitted owner/source but DID record the daemon id.
+                // Match that identity against the desktop's hosts; foreground is not evidence.
+                if (string.IsNullOrEmpty(attachment.DaemonInstanceId))
+                    throw new InvalidOperationException("Cannot verify the recorded agent host");
+                var candidates = new HashSet<ISessionBridge>();
+                foreach (var process in desktop.Processes.Where(p => p.Type == "powershell"
+                    || bindings.Any(b => b.Id == p.Id && b.SessionManagerId is not null)))
+                    candidates.Add(await ProcessBridge(process));
+                var matches = new List<ISessionBridge>();
+                foreach (var candidate in candidates)
+                {
+                    var health = await Call(candidate, "health", new { });
+                    if (health.GetProperty("instanceId").GetString() == attachment.DaemonInstanceId)
+                        matches.Add(candidate);
+                }
+                if (matches.Count != 1) throw new InvalidOperationException("Cannot verify the recorded agent host");
+                bridge = matches[0];
+            }
+            if (attachment.Kind is "pty" or "claude")
+            {
+                await Stop(bridge, new { processId = attachment.Id });
+                continue;
+            }
+            var method = attachment.Kind switch
+            {
+                "acp" => "acp.close",
+                "copilot" => "copilot.kill",
+                _ => throw new InvalidOperationException("Unknown session attachment kind")
+            };
+            // A journal list also covers exited/recovered chats. Missing means already closed,
+            // not an error to suppress by interpreting an RPC error message.
+            var list = await Call(bridge, attachment.Kind + ".list", new { });
+            if (!list.GetProperty("sessions").EnumerateArray().Any(s =>
+                s.GetProperty("sessionId").GetString() == attachment.Id)) continue;
+            var closed = await Call(bridge, method, new { sessionId = attachment.Id });
+            if (!closed.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
+                throw new InvalidOperationException("Agent did not confirm shutdown");
+        }
+
+        foreach (var process in desktop.Processes)
+        {
+            var live = bindings.FirstOrDefault(b => b.Id == process.Id);
+            if (process.Type == "pty" && live?.SessionId is { } rawId
+                && stopRawPty is not null && await stopRawPty(rawId))
+                continue;
+            if (process.Type is not ("powershell" or "pty"))
+            {
+                if (process.State == "exited") continue;
+                throw new InvalidOperationException("Unknown desktop process kind");
+            }
+            var bridge = await ProcessBridge(process);
+            var stopped = await Stop(bridge, new { sessionKey = process.Id });
+            if (!stopped.GetProperty("found").GetBoolean() && live?.SessionManagerId is { } sessionManagerId
+                && (process.Type == "pty" || stopped.TryGetProperty("keylessSessionsPresent", out var legacy) && legacy.GetBoolean()))
+            {
+                stopped = await Stop(bridge, new { sessionManagerId, legacyOnly = process.Type == "powershell" });
+                if (!stopped.GetProperty("found").GetBoolean())
+                    throw new InvalidOperationException("The live session binding is stale; shutdown was not verified");
+            }
+            if (stopped.TryGetProperty("keylessSessionsPresent", out var keyless) && keyless.GetBoolean())
+                throw new InvalidOperationException("Cannot attribute a legacy URI-keyed session to this desktop");
+            // A cold raw-PTY row (no live binding — e.g. after a GUI restart) may name a
+            // GUI-owned transport that sm.stop's keyed managers do not cover, so a bare
+            // found:false here used to be treated as "cannot prove it stopped" and retained the
+            // desktop forever with no way to clear it. But reaching this line already means the
+            // daemon answered sm.stop successfully (Stop()/Call() throw before here on an
+            // unreachable daemon or an RPC error) — found:false from a daemon that DID answer is
+            // the daemon proving the PTY is not there, not a failure to verify. Only an
+            // unreachable daemon or a genuine RPC error must retain; both already throw earlier
+            // in this method, so there is nothing left to guard here.
+        }
+    }
+
+    internal static async Task<bool> StopRawPtyAsync(PtySessionManager manager, string id)
+    {
+        var session = manager.GetSession(id);
+        if (session is null) return false;
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscriptions = new EventSubscriptionTracker();
+        EventHandler<PtyExitEventArgs> onExit = (_, _) => exited.TrySetResult();
+        subscriptions.Track(() => session.Exited += onExit, () => session.Exited -= onExit);
+        if (session.ExitCode is not null) exited.TrySetResult();
+        session.Kill();
+        // Disposal can mean detach on remote transports. Require an exit before removing the
+        // binding, rather than treating CloseSession's removal from the GUI map as proof.
+        await exited.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        manager.CloseSession(id);
+        return true;
+    }
+
+    private static async Task<JsonElement> Stop(ISessionBridge bridge, object selector)
+    {
+        var result = await Call(bridge, "sm.stop", selector);
+        if (!result.GetProperty("stopped").GetBoolean())
+            throw new InvalidOperationException("Session did not confirm shutdown");
+        return result;
+    }
+
+    private static async Task<JsonElement> Call(ISessionBridge bridge, string method, object payload)
+    {
+        var response = await bridge.SendRequestAsync(method, payload);
+        if (response.IsError || response.Result is not { ValueKind: JsonValueKind.Object } result)
+            throw new InvalidOperationException($"Desktop shutdown RPC failed: {method}");
+        return result;
+    }
+}
+
+internal sealed record DesktopProcessBinding(string Id, string? SessionId, string? SessionManagerId);

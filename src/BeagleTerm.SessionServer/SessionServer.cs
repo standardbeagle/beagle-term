@@ -17,6 +17,16 @@ namespace BeagleTerm.SessionServer;
 public sealed class SessionServer : IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, ManagedSession> _sessions = new();
+    /// <summary>
+    /// Live clients, counted against <see cref="MaxClients"/> in <see cref="AcceptLoopAsync"/>.
+    /// A client is removed only when its read loop exits (<see cref="HandleClientAsync"/>'s
+    /// finally, via <c>ReadLineAsync</c> returning null) — clean EOF, cancellation, or an I/O
+    /// fault. No TCP keepalive is configured on the socket, so a genuinely half-open peer (network
+    /// dropped without a FIN — cable pulled, VPN killed, laptop slept) leaves its entry here
+    /// indefinitely: the blocking read has nothing to time out against. On a Unix domain socket
+    /// (the normal local transport) a dead peer process is usually reported by the OS promptly;
+    /// the exposure is real only for the SSH-forwarded-socket case this daemon also serves.
+    /// </summary>
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers = new();
     private readonly ConcurrentDictionary<string, HashSet<string>> _clientPsSessions = new();
@@ -345,6 +355,10 @@ public sealed class SessionServer : IAsyncDisposable
                 if (dead.IndexKey is { } reattachKey)
                     _reattachIndex.TryRemove(new KeyValuePair<string, string>(reattachKey, id));
                 try { dead.Dispose(); } catch { /* best effort */ }
+                // SmRpcHandler keeps per-session-manager state (exec gate, failed-stop mark, and
+                // the connect gate of the swept manager's index key) that only its own close path
+                // used to drop; a sweep left it behind for the daemon's lifetime.
+                RunCleanupStep("sm.forget", () => _smHandler.ForgetSessionState(id));
                 ServerLog.Log($"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
             }
         }
@@ -483,7 +497,46 @@ public sealed class SessionServer : IAsyncDisposable
         ServerLog.Log($"Idle self-shutdown armed: {idle.TotalSeconds:F0}s with no clients");
     }
 
-    private void NoteClientConnected() => Volatile.Write(ref _idleSinceTicks, 0);
+    private void NoteClientConnected()
+    {
+        Volatile.Write(ref _idleSinceTicks, 0);
+        _idleKeptLogged = false;
+    }
+
+    private bool _idleKeptLogged;
+
+    /// <summary>
+    /// Whether anything a GUI could come back for is still running with nobody attached: a live
+    /// PTY session (<c>session.*</c>), a session manager with live work — a PTY or pipes process
+    /// (<c>/claude</c>), an executing command, a job — or a running agent on any of the three
+    /// agent surfaces. Idle self-shutdown must never take any of these; it used to consult only
+    /// ACP and Copilot, so a detached htop or <c>/claude</c> died with the daemon after the window.
+    /// </summary>
+    internal bool HasLiveDetachedWork(out string what)
+    {
+        if (_acpHandler.HasRunningAgents) { what = "an ACP agent"; return true; }
+        if (_copilotHandler.HasRunningAgents) { what = "a Copilot agent"; return true; }
+        if (_aiManager.Count > 0) { what = "an ai.* agent"; return true; }
+        foreach (var (_, session) in _sessions)
+        {
+            if (session.IsRunning) { what = "a PTY session"; return true; }
+        }
+        foreach (var (_, sm) in _sessionManagers)
+        {
+            bool live;
+            try { live = sm.HasLiveWork; }
+            catch (ObjectDisposedException) { continue; }
+            if (live) { what = "a process or command in a session manager"; return true; }
+        }
+        what = "";
+        return false;
+    }
+
+    /// <summary>Runs one idle check now. Test seam.</summary>
+    internal void CheckIdleForTest() => CheckIdle();
+
+    /// <summary>Registers a <c>session.*</c> PTY session directly. Test seam.</summary>
+    internal void AddSessionForTest(ManagedSession session) => _sessions[session.Id] = session;
 
     private void NoteClientDisconnected()
     {
@@ -502,8 +555,14 @@ public sealed class SessionServer : IAsyncDisposable
         // alive across a GUI that is gone, and shutting down here would kill it — the one loss
         // the detach contract exists to prevent. The clock restarts so a chat that exits later
         // still lets the daemon reap itself after the window.
-        if (_acpHandler.HasRunningAgents || _copilotHandler.HasRunningAgents)
+        if (HasLiveDetachedWork(out var what))
         {
+            if (!_idleKeptLogged)
+            {
+                _idleKeptLogged = true;
+                ServerLog.Log($"Idle self-shutdown deferred: no clients, but {what} still running " +
+                    "(logged once per idle period)");
+            }
             Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks);
             return;
         }
@@ -582,6 +641,23 @@ public sealed class SessionServer : IAsyncDisposable
         handler(reason);
     }
 
+    /// <summary>
+    /// Ceiling on simultaneously connected clients (GUI + any E2E/test harness sockets sharing
+    /// this daemon). Read fresh on every accept (cheap; accepts are not a hot path) rather than
+    /// cached at startup, so a test can flip <c>BEAGLE_MAX_CLIENTS</c> per case without a process
+    /// restart. Past this ceiling, a new socket used to be closed with no word to anyone and no
+    /// trace in the log — the connecting side saw a bare disconnect indistinguishable from a
+    /// crashed daemon.
+    /// </summary>
+    internal static int MaxClients
+    {
+        get
+        {
+            var raw = Environment.GetEnvironmentVariable("BEAGLE_MAX_CLIENTS");
+            return int.TryParse(raw, out var configured) && configured > 0 ? configured : 16;
+        }
+    }
+
     private async Task AcceptLoopAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
@@ -589,6 +665,14 @@ public sealed class SessionServer : IAsyncDisposable
             try
             {
                 var clientSocket = await _listener!.AcceptAsync(cancellationToken);
+                var currentCount = _clients.Count;
+                if (currentCount >= MaxClients)
+                {
+                    ServerLog.Log($"Rejecting new client: at capacity ({currentCount}/{MaxClients}, " +
+                        "set BEAGLE_MAX_CLIENTS to raise it).");
+                    await RejectOverCapacityAsync(clientSocket, cancellationToken);
+                    continue;
+                }
                 var client = new ServerClient(clientSocket);
 
                 if (_clients.TryAdd(client.Id, client))
@@ -618,6 +702,31 @@ public sealed class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// Tells a client refused for capacity why, before closing it. Best-effort: the socket is
+    /// brand new and has sent nothing, so there is no request id to answer — this is a
+    /// notification, not a reply, and a client that cannot even read one line is no worse off
+    /// than under the old silent close.
+    /// </summary>
+    private static async Task RejectOverCapacityAsync(Socket clientSocket, CancellationToken cancellationToken)
+    {
+        var rejected = new ServerClient(clientSocket);
+        try
+        {
+            var notification = JsonRpcProtocol.SerializeNotification("server.clientLimitReached", new
+            {
+                message = "session server client limit reached",
+                maxClients = MaxClients,
+            });
+            await rejected.WriteLineAsync(notification, cancellationToken);
+        }
+        catch { /* best effort: the point is to close it either way */ }
+        finally
+        {
+            await rejected.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// Registers a stream-backed client and processes it. Used by in-process test harnesses.
     /// </summary>
     internal async Task HandleStreamClientAsync(ServerClient client, CancellationToken cancellationToken)
@@ -630,7 +739,9 @@ public sealed class SessionServer : IAsyncDisposable
     {
         // Lambda, not a method group: ServerLog.Log's [CallerMemberName] parameter makes it a
         // two-arg method that no Action<string> can bind to.
-        var scheduler = new ClientDispatchScheduler(msg => ServerLog.Log(msg));
+        var scheduler = new ClientDispatchScheduler(msg => ServerLog.Log(msg), _dispatchCapacity);
+        using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cancellationToken = connection.Token;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -655,7 +766,8 @@ public sealed class SessionServer : IAsyncDisposable
                 // own deadline killed it. The scheduler keeps order where order is meaningful
                 // (a PTY's keystrokes, a session's command queue, one agent conversation) and
                 // lets unrelated streams proceed. See ClientDispatchScheduler.
-                var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated);
+                var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated,
+                    key => _reattachIndex.TryGetValue("key:" + key, out var liveId) ? liveId : null);
                 // The heartbeat starts HERE, at enqueue, not inside DispatchAsync. A request that
                 // is queued behind another on the same ordering key has not started running, and
                 // it is exactly as slow from the client's side as one that has — but a heartbeat
@@ -665,12 +777,32 @@ public sealed class SessionServer : IAsyncDisposable
                 // ClientDispatchScheduler landed. "Deadlines are on silence, not duration" only
                 // holds if the daemon is never silent while it owes an answer.
                 var progress = RequestProgress.Begin(client, request, cancellationToken);
-                scheduler.Run(orderingKey,
-                    () => DispatchAsync(client, request, cancellationToken, progress));
+                var ct = cancellationToken;
+                try
+                {
+                    // A request the scheduler has no room for is ANSWERED (a scrubbed busy error
+                    // echoing its id) and the loop goes on reading. It used to surface as an
+                    // exception that ended this loop, which disconnected the client — and with it
+                    // released every session it held — because one stream was backed up.
+                    await scheduler.RunAsync(orderingKey,
+                        () => DispatchAsync(client, request, ct, progress), ct,
+                        progress is null ? null : () => progress.DisposeAsync(), line.Length,
+                        onBusy: () => ReplyBusyAsync(client, request, ct));
+                }
+                catch
+                {
+                    if (progress is not null) await progress.DisposeAsync();
+                    throw;
+                }
             }
+        }
+        catch (OperationCanceledException)
+        {
+            // Connection or server teardown; the finally does the rest.
         }
         finally
         {
+            await connection.CancelAsync();
             // The read loop ending no longer means the client is quiescent. Let in-flight
             // handlers finish before cleanup tears their sessions down — bounded, so one wedged
             // handler delays the cleanup rather than preventing it.
@@ -779,6 +911,23 @@ public sealed class SessionServer : IAsyncDisposable
     /// this null (a single null-check on the dispatch path).
     /// </summary>
     internal Func<JsonRpcRequest, Task>? DispatchFaultHookForTest { get; set; }
+
+    /// <summary>
+    /// Server-wide dispatch capacity (execution slots + retained request text), shared by this
+    /// daemon's clients only. An instance member on purpose: it was static, so every in-process
+    /// test daemon drew from one pool.
+    /// </summary>
+    private readonly DispatchCapacity _dispatchCapacity = new();
+
+    private static Task ReplyBusyAsync(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        ServerLog.Log($"!! busy: {request.Method} id={request.Id} client={client.Id[..8]} not admitted");
+        return request.IsNotification
+            ? Task.CompletedTask
+            : client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                ClientDispatchScheduler.BusyMessage, cancellationToken);
+    }
 
     /// <param name="progress">
     /// The heartbeat for this request, already ticking since it was ENQUEUED (see
@@ -1779,6 +1928,21 @@ internal sealed class ServerClient : IAsyncDisposable
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    /// <summary>
+    /// Safety cap on writes queued behind the one in progress. NOT the dead-peer detector — that
+    /// is <see cref="SendTimeout"/> on the write itself, plus the char budget below. Notifications
+    /// are fire-and-forget single writes (one <c>sm.output</c> per line, a filetree flush of up to
+    /// 256 events, a burst of agent deltas), so a legitimate burst behind one slow write runs to
+    /// hundreds or thousands; at 64 this cap dropped healthy clients mid-burst. It exists only to
+    /// bound the queued closures of responses, whose text is not counted until serialized.
+    /// </summary>
+    internal const int MaxPendingWrites = 32_768;
+    internal const long MaxPendingWriteChars = 128L * 1024 * 1024;
+
+    /// <summary>Per-instance char budget; <see cref="MaxPendingWriteChars"/> unless a test narrows it.</summary>
+    internal long PendingWriteCharBudget { get; init; } = MaxPendingWriteChars;
+    private int _pendingWrites;
+    private long _pendingWriteChars;
     private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
@@ -1912,15 +2076,13 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteResponseAsync(object? id, object? result,
         CancellationToken cancellationToken = default)
     {
-        var json = JsonRpcProtocol.SerializeResponse(id, result);
-        await WriteLineAsync(json, cancellationToken);
+        await WriteSerializedAsync(() => JsonRpcProtocol.SerializeResponse(id, result), 0, cancellationToken);
     }
 
     public async Task WriteErrorAsync(object? id, int code, string message,
         CancellationToken cancellationToken = default)
     {
-        var json = JsonRpcProtocol.SerializeErrorResponse(id, code, message);
-        await WriteLineAsync(json, cancellationToken);
+        await WriteSerializedAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message), 0, cancellationToken);
     }
 
     /// <summary>
@@ -1930,19 +2092,39 @@ internal sealed class ServerClient : IAsyncDisposable
     public async Task WriteErrorAsync(object? id, int code, string message, object? data,
         CancellationToken cancellationToken)
     {
-        var json = JsonRpcProtocol.SerializeErrorResponse(id, code, message, data);
-        await WriteLineAsync(json, cancellationToken);
+        await WriteSerializedAsync(() => JsonRpcProtocol.SerializeErrorResponse(id, code, message, data), 0, cancellationToken);
     }
 
-    public async Task WriteLineAsync(string line, CancellationToken cancellationToken)
+    public Task WriteLineAsync(string line, CancellationToken cancellationToken)
+        => WriteSerializedAsync(() => line, line.Length, cancellationToken);
+
+    private async Task WriteSerializedAsync(Func<string> serialize, int retainedChars,
+        CancellationToken cancellationToken)
     {
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1) return;
 
+        var count = Interlocked.Increment(ref _pendingWrites);
+        var chars = Interlocked.Add(ref _pendingWriteChars, retainedChars);
         var lockTaken = false;
         try
         {
+            if (count > MaxPendingWrites || chars > PendingWriteCharBudget)
+            {
+                Console.Error.WriteLine($"Client {Id}: outbound backlog exceeded " +
+                    $"({count} writes, {chars} chars); dropping connection");
+                MarkFaulted();
+                return;
+            }
+
+            // The wait for the lock is NOT on the send timeout. A queued write that has waited
+            // 10s is behind a backlog, not behind a dead peer: the write in progress carries its
+            // own timeout, and if the peer really is dead that write faults the client and every
+            // waiter below returns on IsFaulted. Timing the wait too dropped healthy clients whose
+            // burst merely took longer than 10s to drain.
             await _writeLock.WaitAsync(cancellationToken);
             lockTaken = true;
+            if (IsFaulted) return;
+            var line = serialize();
 
             // Bound the send: a half-open client (GUI died / VPN dropped without a FIN) leaves
             // the socket write blocked once its buffer fills. Without a timeout that write — and
@@ -1966,6 +2148,8 @@ internal sealed class ServerClient : IAsyncDisposable
         }
         finally
         {
+            Interlocked.Decrement(ref _pendingWrites);
+            Interlocked.Add(ref _pendingWriteChars, -retainedChars);
             // Semaphore may already be disposed if DisposeAsync raced us; swallow that.
             if (lockTaken)
             {

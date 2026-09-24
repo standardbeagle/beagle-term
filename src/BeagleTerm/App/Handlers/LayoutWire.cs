@@ -77,6 +77,11 @@ internal static class LayoutWire
             state = p.State,
             isForeground = p.IsForeground,
             sortOrder = p.SortOrder,
+            // A desktop-level PTY's daemon linkage; null for PowerShell processes and for PTY
+            // rows recorded before it existed. Restore verifies the PTY with these.
+            daemonProcessId = p.DaemonProcessId,
+            daemonInstanceId = p.DaemonInstanceId,
+            sessionKey = p.SessionKey,
         }).ToArray(),
         // One array for every attachment kind. It replaced `ptySessions` + `agentSessions`, which
         // were the same rows split by kind here and re-joined by the frontend — a split that cost

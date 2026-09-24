@@ -43,14 +43,14 @@ public class SessionStoreTests : IDisposable
     [Fact]
     public void Constructor_SetsSchemaVersion()
     {
-        Assert.Equal(9, _store.GetSchemaVersion());
+        Assert.Equal(10, _store.GetSchemaVersion());
     }
 
     [Fact]
     public void Constructor_MigrationsAreIdempotent()
     {
         using var store2 = new SessionStore(_dbPath);
-        Assert.Equal(9, store2.GetSchemaVersion());
+        Assert.Equal(10, store2.GetSchemaVersion());
     }
 
     // -- Desktop layout blob (extended canvas, Phase 1) -----------------------
@@ -408,6 +408,36 @@ public class SessionStoreTests : IDisposable
         await Task.WhenAll(writeTask, readTask);
     }
 
+    /// <summary>
+    /// AGENTS.md: GetSchemaVersion used to run its SELECT without taking _connectionLock, unlike
+    /// every other method on this store — a reader racing a writer on the shared
+    /// Microsoft.Data.Sqlite connection object is a real hazard, not just an inconsistency.
+    /// This does not deterministically reproduce the race (that would need to catch the
+    /// underlying provider mid-corruption), but it exercises GetSchemaVersion concurrently with
+    /// writes on the same connection so a regression that drops the lock has a chance to be
+    /// caught by CI flakiness rather than only by code review.
+    /// </summary>
+    [Fact]
+    public async Task ConcurrentGetSchemaVersionAndWrites_DoNotThrow()
+    {
+        _store.UpsertDesktop(MakeDesktop("d1", "Desktop"));
+
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var writeTask = Task.Run(() =>
+        {
+            var i = 0;
+            while (!cts.Token.IsCancellationRequested)
+                _store.UpsertDesktopProcess(MakeProcess($"schema-race-{i++}", "d1"));
+        });
+        var versionTask = Task.Run(() =>
+        {
+            while (!cts.Token.IsCancellationRequested)
+                Assert.True(_store.GetSchemaVersion() > 0);
+        });
+
+        await Task.WhenAll(writeTask, versionTask);
+    }
+
     // -- FK Cascade: Profile -> Desktop Process Reference ---------------------
 
     [Fact]
@@ -516,7 +546,7 @@ public class SessionStoreTests : IDisposable
         Assert.NotNull(reopened.GetDesktop("d1"));
         Assert.NotNull(reopened.GetDesktopProcess("proc1"));
         Assert.Single(reopened.GetRecentHistory());
-        Assert.Equal(9, reopened.GetSchemaVersion());
+        Assert.Equal(10, reopened.GetSchemaVersion());
     }
 
     // -- History Entry with ConnectionProfileId ------------------------------
@@ -789,7 +819,7 @@ public class SessionStoreTests : IDisposable
         // Reopen - migrations should be idempotent
         using (var store2 = new SessionStore(dbPath))
         {
-            Assert.Equal(9, store2.GetSchemaVersion());
+            Assert.Equal(10, store2.GetSchemaVersion());
             Assert.NotNull(store2.GetConnectionProfile("p-mig"));
             Assert.NotNull(store2.GetDesktop("d-mig"));
             Assert.NotNull(store2.GetDesktopProcess("proc-mig"));

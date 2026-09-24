@@ -95,6 +95,8 @@ internal sealed class AgentSessionJournal
     private readonly string _kind;
     private readonly TranscriptStore? _store;
     private readonly ConcurrentDictionary<string, AgentSessionEntry> _entries = new();
+    // Protected by _entries, together with replacement and ownership transitions.
+    private readonly Dictionary<string, AgentSessionEntry?> _reservedCreates = new();
 
     /// <param name="kind">Surface name for logs, e.g. <c>acp</c>, <c>ai</c>, <c>copilot</c>.</param>
     /// <param name="store">
@@ -109,22 +111,70 @@ internal sealed class AgentSessionJournal
 
     public string Kind => _kind;
 
+    // ACP and Copilot reserve a memory-only entry until the handshake succeeds. A failed
+    // create/resume must not reset the recovered transcript on disk or discard its original entry.
+    // allowExited: an entry whose agent EXITED on this daemon (not only a recovered one) may be
+    // replaced too — Copilot's contract, where reusing an exited chat's id is a restart. The
+    // replaced entry is restored by RollbackCreate if the create fails, so a missing or
+    // unauthenticated CLI no longer costs the user the conversation it was meant to continue.
+    internal AgentSessionEntry? ReserveCreate(string sessionId, string ownerClientId,
+        string? command, string? cwd, out AgentSessionEntry? previous, bool allowExited = false)
+    {
+        lock (_entries)
+        {
+            _entries.TryGetValue(sessionId, out previous);
+            var replaceable = previous is not null
+                && (previous.Recovered || allowExited && previous.ExitedAt is not null);
+            if (previous is not null && (!replaceable
+                || previous.OwnerClientId is { } owner && owner != ownerClientId)) return null;
+            var entry = new AgentSessionEntry(sessionId, command, cwd) { OwnerClientId = ownerClientId };
+            _reservedCreates.Add(sessionId, previous);
+            _entries[sessionId] = entry;
+            return entry;
+        }
+    }
+
+    internal void CommitCreate(AgentSessionEntry entry, string? agentSessionId)
+    {
+        lock (_entries)
+        {
+            if (!_entries.TryGetValue(entry.SessionId, out var current) || !ReferenceEquals(current, entry))
+                throw new InvalidOperationException("Agent session creation was superseded");
+            entry.StartPersisting(_store, _kind, agentSessionId);
+            _reservedCreates.Remove(entry.SessionId);
+        }
+    }
+
+    internal void RollbackCreate(AgentSessionEntry entry, AgentSessionEntry? previous)
+    {
+        lock (_entries)
+        {
+            if (!_entries.TryGetValue(entry.SessionId, out var current) || !ReferenceEquals(current, entry)) return;
+            if (previous is null) _entries.TryRemove(entry.SessionId, out _);
+            else _entries[entry.SessionId] = previous;
+            _reservedCreates.Remove(entry.SessionId);
+        }
+    }
+
     /// <summary>Registers a newly created session as owned by its creator.</summary>
     public AgentSessionEntry Register(string sessionId, string ownerClientId, string? command, string? cwd)
     {
-        var entry = new AgentSessionEntry(sessionId, command, cwd) { OwnerClientId = ownerClientId };
-        if (_store is { } store)
+        lock (_entries)
         {
-            store.Begin(_kind, sessionId, new TranscriptHeader
+            var entry = new AgentSessionEntry(sessionId, command, cwd) { OwnerClientId = ownerClientId };
+            if (_store is { } store)
             {
-                Command = command,
-                Cwd = cwd,
-                DaemonInstanceId = SessionServer.InstanceId,
-            });
-            entry.Persist = line => store.Append(_kind, sessionId, line);
+                store.Begin(_kind, sessionId, new TranscriptHeader
+                {
+                    Command = command,
+                    Cwd = cwd,
+                    DaemonInstanceId = SessionServer.InstanceId,
+                });
+                entry.Persist = line => store.Append(_kind, sessionId, line);
+            }
+            _entries[sessionId] = entry;
+            return entry;
         }
-        _entries[sessionId] = entry;
-        return entry;
     }
 
     /// <summary>
@@ -150,7 +200,15 @@ internal sealed class AgentSessionJournal
         {
             var sessionId = t.Header.Key;
             if (string.IsNullOrEmpty(sessionId) || _entries.ContainsKey(sessionId)) continue;
-            var entry = AgentSessionEntry.FromTranscript(sessionId, t);
+            // One malformed transcript costs only itself: this runs in the handler's constructor,
+            // i.e. at daemon start, and a throw here used to stop the daemon starting at all.
+            AgentSessionEntry entry;
+            try { entry = AgentSessionEntry.FromTranscript(sessionId, t); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"Skipping unreadable {_kind} transcript: {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
             if (_entries.TryAdd(sessionId, entry)) count++;
         }
         if (count > 0)
@@ -176,6 +234,9 @@ internal sealed class AgentSessionJournal
     /// </summary>
     public string DescribeMissing(string sessionId)
     {
+        lock (_entries)
+            if (_reservedCreates.ContainsKey(sessionId))
+                return "The agent session is still being created; retry after creation finishes";
         if (!_entries.TryGetValue(sessionId, out var entry))
             return $"{_kind} session '{sessionId}' not found on this session server — it belongs "
                  + "to an earlier one, or it was already closed";
@@ -191,7 +252,10 @@ internal sealed class AgentSessionJournal
 
     /// <summary>The client currently owning a session, or null when detached/unknown.</summary>
     public string? OwnerOf(string sessionId)
-        => _entries.TryGetValue(sessionId, out var e) ? e.OwnerClientId : null;
+    {
+        lock (_entries)
+            return _entries.TryGetValue(sessionId, out var e) ? e.OwnerClientId : null;
+    }
 
     /// <summary>
     /// Records the provider's own id for a session, once the provider has answered with one, and
@@ -200,9 +264,12 @@ internal sealed class AgentSessionJournal
     public void SetAgentSessionId(string sessionId, string? agentSessionId)
     {
         if (string.IsNullOrEmpty(agentSessionId)) return;
-        if (!_entries.TryGetValue(sessionId, out var entry)) return;
-        entry.AgentSessionId = agentSessionId;
-        _store?.UpdateHeader(_kind, sessionId, h => h with { AgentSessionId = agentSessionId });
+        lock (_entries)
+        {
+            if (!_entries.TryGetValue(sessionId, out var entry)) return;
+            _store?.UpdateHeader(_kind, sessionId, h => h with { AgentSessionId = agentSessionId });
+            entry.AgentSessionId = agentSessionId;
+        }
     }
 
     /// <summary>
@@ -230,10 +297,23 @@ internal sealed class AgentSessionJournal
     /// </summary>
     public AgentSessionEntry? Attach(string sessionId, string clientId, out bool replayAlreadyInFlight)
     {
-        replayAlreadyInFlight = false;
-        if (!_entries.TryGetValue(sessionId, out var entry)) return null;
-        replayAlreadyInFlight = entry.Attach(clientId);
-        return entry;
+        lock (_entries)
+        {
+            replayAlreadyInFlight = false;
+            if (_reservedCreates.ContainsKey(sessionId)
+                || !_entries.TryGetValue(sessionId, out var entry)) return null;
+            replayAlreadyInFlight = entry.Attach(clientId);
+            return entry;
+        }
+    }
+
+    public void Detach(string sessionId, string clientId)
+    {
+        lock (_entries)
+        {
+            if (_entries.TryGetValue(sessionId, out var entry)) entry.DetachIf(clientId);
+            if (_reservedCreates.TryGetValue(sessionId, out var previous)) previous?.DetachIf(clientId);
+        }
     }
 
     /// <summary>Whether any session's agent is still running, attached or not.</summary>
@@ -250,13 +330,18 @@ internal sealed class AgentSessionJournal
     /// </summary>
     public IReadOnlyList<string> DetachClient(string clientId)
     {
-        List<string>? released = null;
-        foreach (var (sessionId, entry) in _entries)
+        lock (_entries)
         {
-            if (!entry.DetachIf(clientId)) continue;
-            (released ??= []).Add(sessionId);
+            List<string>? released = null;
+            foreach (var (sessionId, entry) in _entries)
+            {
+                if (!entry.DetachIf(clientId)) continue;
+                (released ??= []).Add(sessionId);
+            }
+            // A rollback must not restore ownership to a client that disconnected mid-handshake.
+            foreach (var previous in _reservedCreates.Values) previous?.DetachIf(clientId);
+            return released ?? (IReadOnlyList<string>)[];
         }
-        return released ?? (IReadOnlyList<string>)[];
     }
 
     /// <summary>
@@ -265,9 +350,12 @@ internal sealed class AgentSessionJournal
     /// </summary>
     public bool Forget(string sessionId)
     {
-        var removed = _entries.TryRemove(sessionId, out _);
-        _store?.Delete(_kind, sessionId);
-        return removed;
+        lock (_entries)
+        {
+            _store?.Delete(_kind, sessionId);
+            _reservedCreates.Remove(sessionId);
+            return _entries.TryRemove(sessionId, out _);
+        }
     }
 
     /// <summary>
@@ -292,10 +380,21 @@ internal sealed class AgentSessionJournal
             // A recovered transcript is not "an exit the client missed"; see RecoverFromStore.
             if (entry.Recovered) continue;
             if (entry.ExitedAt is not { } at || at >= cutoff) continue;
-            if (_entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry)))
+            try
             {
-                _store?.Delete(_kind, sessionId);
-                pruned++;
+                lock (_entries)
+                {
+                    if (!_entries.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, entry)) continue;
+                    if (_reservedCreates.ContainsKey(sessionId)) continue;
+                    _store?.Delete(_kind, sessionId);
+                    if (_entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry)))
+                        pruned++;
+                }
+            }
+            catch (InvalidOperationException ex)
+            {
+                // Keep the entry so the next sweep can retry; one full queue must not stop it.
+                ServerLog.Log($"Transcript prune deferred: {ex.GetType().Name}: {ex.Message}");
             }
         }
         return pruned;
@@ -389,6 +488,23 @@ internal sealed class AgentSessionEntry
         Cwd = cwd;
     }
 
+    internal void StartPersisting(TranscriptStore? store, string kind, string? agentSessionId)
+    {
+        lock (_lock)
+        {
+            if (store is not null)
+            {
+                store.Reset(kind, SessionId, new TranscriptHeader
+                {
+                    Command = Command, Cwd = Cwd, AgentSessionId = agentSessionId,
+                    DaemonInstanceId = SessionServer.InstanceId,
+                }, _transcript.Select(item => item.Json).ToArray());
+                Persist = line => store.Append(kind, SessionId, line);
+            }
+            AgentSessionId = agentSessionId;
+        }
+    }
+
     /// <summary>
     /// Buffers <paramref name="notification"/> and returns the client to send it to live, or null
     /// when it must stay buffered.
@@ -396,14 +512,16 @@ internal sealed class AgentSessionEntry
     public string? Record(string notification)
     {
         string? owner;
+        Action<string>? persist;
         lock (_lock)
         {
             LastActivity = DateTime.UtcNow;
             Append(notification);
             owner = _replayingFor is null ? OwnerClientId : null;
+            persist = Persist;
         }
         // Outside the lock: the sink only enqueues, and nothing here should wait on it.
-        try { Persist?.Invoke(notification); }
+        try { persist?.Invoke(notification); }
         catch (Exception ex) { ServerLog.Log($"Agent transcript persist failed for {SessionId}: {ex.GetType().Name}: {ex.Message}"); }
         return owner;
     }

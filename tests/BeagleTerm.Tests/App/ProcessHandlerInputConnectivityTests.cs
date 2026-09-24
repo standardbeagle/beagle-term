@@ -1,0 +1,144 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Keystrokes and resizes must never START a connect. They used to go through
+/// <c>GetOrCreateBridgeAsync(config)</c> with no token, so while a host was down every queued
+/// keystroke ran a full bootstrap (up to 180s on WSL), one after another. Now they take the live
+/// bridge if there is one and otherwise report "not connected" and drop.
+/// </summary>
+public sealed class ProcessHandlerInputConnectivityTests
+{
+    private readonly RecordingTransport _transport = new();
+    private readonly SessionTransportRegistry _registry = new();
+
+    private Dictionary<string, Func<JsonElement, Task>> Routes(ISessionBridgeManager local, ISessionBridgeManager wsl)
+    {
+        var sender = new MessageSender(_transport,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var handler = new ProcessHandler(sender, local, _registry, new Resolver(wsl));
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+        return routes;
+    }
+
+    private static JsonElement Json(string raw) => JsonDocument.Parse(raw).RootElement;
+
+    private List<(string Type, JsonElement Payload)> Messages() => _transport.Snapshot().Select(raw =>
+    {
+        using var doc = JsonDocument.Parse(raw);
+        return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
+    }).ToList();
+
+    [Theory]
+    [InlineData("process:input", """{ "sessionManagerId": "sm-w", "processId": "p1", "data": "x" }""")]
+    [InlineData("process:resize", """{ "sessionManagerId": "sm-w", "processId": "p1", "cols": 80, "rows": 24 }""")]
+    public async Task RemoteHostDown_InputAndResize_DoNotConnect_AndReportNotConnected(string route, string payload)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var wsl = new ProbeManager(live: null);
+        var routes = Routes(new ProbeManager(live: null), wsl);
+
+        await routes[route](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, wsl.ConnectCalls);
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("not-connected", error.Payload.GetProperty("code").GetString());
+        // Never stamped with the processId: ClaudeChat reads a process:error naming its attach
+        // target as a failed reattach and forgets the linkage.
+        Assert.False(error.Payload.TryGetProperty("processId", out _));
+    }
+
+    [Fact]
+    public async Task RemoteHostUp_Input_UsesTheLiveBridge_WithoutConnecting()
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge();
+        var wsl = new ProbeManager(live: bridge);
+        var routes = Routes(new ProbeManager(live: null), wsl);
+
+        await routes["process:input"](Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "x" }"""));
+
+        Assert.Equal(0, wsl.ConnectCalls);
+        Assert.Equal(new[] { "process.input" }, bridge.Sent);
+    }
+
+    [Fact]
+    public async Task LocalDaemonDown_Input_DoesNotRespawnIt()
+    {
+        var local = new ProbeManager(live: null);
+        var routes = Routes(local, new ProbeManager(live: null));
+
+        await routes["process:input"](Json("""{ "processId": "p1", "data": "x" }"""));
+
+        Assert.Equal(0, local.ConnectCalls);
+        Assert.Contains(Messages(), m => m.Type == "process:error");
+    }
+
+    // -- Stubs ----------------------------------------------------------------
+
+    private sealed class ProbeManager(ISessionBridge? live) : ISessionBridgeManager
+    {
+        public int ConnectCalls;
+
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+        {
+            Interlocked.Increment(ref ConnectCalls);
+            return Task.FromException<ISessionBridge>(new InvalidOperationException("must not connect"));
+        }
+
+        public void RemoveBridge(TransportConfig config) { }
+        public bool CanReportConnectedBridge => true;
+        public ISessionBridge? TryGetConnectedBridge(TransportConfig config) => live;
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    private sealed class RecordingBridge : ISessionBridge
+    {
+        public List<string> Sent { get; } = [];
+        public string Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            Sent.Add(method);
+            return Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null));
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose() { }
+    }
+
+    private sealed class Resolver(ISessionBridgeManager wsl) : ITransportResolver
+    {
+        public bool TryParse(string? host, out TransportConfig? config) { config = null; return false; }
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config)
+            => config is WslTransportConfig ? wsl : null;
+        public bool IsRemoteDaemon(TransportConfig? config) => config is WslTransportConfig;
+        public bool TriggerReconnect(string connectionKey) => false;
+        public bool CancelConnect(string connectionKey) => false;
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) => _messages.Enqueue(message);
+        public string[] Snapshot() => _messages.ToArray();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

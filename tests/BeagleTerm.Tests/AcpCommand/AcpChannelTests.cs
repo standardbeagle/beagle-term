@@ -3,7 +3,12 @@ using BeagleTerm.Acp;
 using BeagleTerm.Sessions;
 using Xunit;
 
-namespace BeagleTerm.Tests.Acp;
+// Deliberately NOT BeagleTerm.Tests.Acp: the fast gate excludes that namespace (it holds the
+// SDK-backed /acp suites). Every test in this file is hermetic — ParseConfigOptions is pure JSON
+// parsing, and the channel/scope tests spawn no agent process (LocalAcpChannel/RemoteAcpChannel
+// are exercised only up to the point where they would start one, via FakeBridgeManager or a
+// cwd-resolution failure that throws before spawning) — so this must run on every change.
+namespace BeagleTerm.Tests.AcpCommand;
 
 /// <summary>
 /// Covers the channel seam and the agent-reported config model.

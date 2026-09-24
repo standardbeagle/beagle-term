@@ -276,3 +276,174 @@ public sealed class CopilotSessionExitTests
         Assert.Empty(list[0].GetProperty("result").GetProperty("sessions").EnumerateArray());
     }
 }
+
+/// <summary>
+/// Copilot had no ownership checks at all: any authenticated client could send into, abort or
+/// kill another window's chat by id. These pin the same contract <c>acp.input</c> /
+/// <c>acp.abort</c> / <c>acp.close</c> keep (see <c>OwnershipGuard</c>). No SDK is involved:
+/// the session is seeded with a live-handle wrapper and no SDK session behind it.
+/// </summary>
+public sealed class CopilotOwnershipTests
+{
+    private static ServerClient NewClient(MemoryStream output) =>
+        new(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+
+    private static async Task<List<JsonElement>> CallAsync(CopilotRpcHandler handler, ServerClient client,
+        MemoryStream output, string json)
+    {
+        output.SetLength(0);
+        var request = JsonRpcProtocol.TryParseRequest(json)!;
+        await handler.HandleAsync(request.Method, client, request, CancellationToken.None);
+        return Encoding.UTF8.GetString(output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement.Clone())
+            .ToList();
+    }
+
+    [Theory]
+    [InlineData("copilot.send", """{"sessionId":"held-1","content":"hi"}""")]
+    [InlineData("copilot.abort", """{"sessionId":"held-1"}""")]
+    [InlineData("copilot.kill", """{"sessionId":"held-1"}""")]
+    public async Task AnotherClientCannotActOnASessionItDoesNotHold(string method, string rawParams)
+    {
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedOwnedNullSessionForTest("held-1", "window-a");
+        var output = new MemoryStream();
+        await using var intruder = NewClient(output);
+
+        var reply = await CallAsync(handler, intruder, output,
+            $$"""{"jsonrpc":"2.0","id":1,"method":"{{method}}","params":{{rawParams}}}""");
+
+        var error = reply[0].GetProperty("error");
+        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+        Assert.Equal(OwnershipGuard.RefusedMessage, error.GetProperty("message").GetString());
+        Assert.Equal("window-a", error.GetProperty("data").GetProperty("holderClientId").GetString());
+
+        // Refused means untouched: still listed, still held by its owner, still running.
+        var list = await CallAsync(handler, intruder, output,
+            """{"jsonrpc":"2.0","id":2,"method":"copilot.list"}""");
+        var entry = list[0].GetProperty("result").GetProperty("sessions").EnumerateArray().Single();
+        Assert.Equal("held-1", entry.GetProperty("sessionId").GetString());
+        Assert.True(entry.GetProperty("attached").GetBoolean());
+        Assert.False(entry.GetProperty("exited").GetBoolean());
+    }
+
+    [Fact]
+    public async Task NamingTheHolderInForceOverridesTheRefusal()
+    {
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedOwnedNullSessionForTest("held-2", "window-a");
+        var output = new MemoryStream();
+        await using var other = NewClient(output);
+
+        var kill = await CallAsync(handler, other, output,
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.kill","params":{"sessionId":"held-2","force":"window-a"}}""");
+        Assert.True(kill[^1].TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task ADetachedSessionIsKillableByAnyone()
+    {
+        // No holder is the reattach contract, not a hole: an abandoned chat must stay closable.
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedDetachedJournalSessionForTest("loose-1", "gpt-4.1",
+            JsonRpcProtocol.SerializeNotification("copilot.delta", new { sessionId = "loose-1", content = "x" }));
+        handler.SimulateSessionShutdownForTest("loose-1");
+        var output = new MemoryStream();
+        await using var anyone = NewClient(output);
+
+        var kill = await CallAsync(handler, anyone, output,
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.kill","params":{"sessionId":"loose-1"}}""");
+        Assert.True(kill[0].TryGetProperty("result", out _));
+    }
+
+    [Fact]
+    public async Task AFailedCreateOverAnExitedSessionKeepsItsEntryAndTranscript()
+    {
+        // A restart of an exited chat whose create then fails (CLI missing, signed out) used to
+        // Forget the old entry — deleting its transcript — BEFORE the client was even started.
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-copilot-create-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>(), store)
+            {
+                CreateReservedForTest = () => throw new InvalidOperationException("copilot CLI not found"),
+            };
+            handler.SeedDetachedJournalSessionForTest("restart-1", "gpt-4.1",
+                JsonRpcProtocol.SerializeNotification("copilot.delta", new { sessionId = "restart-1", content = "keep-me" }));
+            handler.SimulateSessionShutdownForTest("restart-1");
+            await store.FlushAsync();
+
+            var output = new MemoryStream();
+            await using var client = NewClient(output);
+            var create = await CallAsync(handler, client, output,
+                """{"jsonrpc":"2.0","id":1,"method":"copilot.create","params":{"sessionId":"restart-1"}}""");
+            Assert.True(create[0].TryGetProperty("error", out _));
+
+            var list = await CallAsync(handler, client, output,
+                """{"jsonrpc":"2.0","id":2,"method":"copilot.list"}""");
+            var entry = list[0].GetProperty("result").GetProperty("sessions").EnumerateArray().Single();
+            Assert.Equal("restart-1", entry.GetProperty("sessionId").GetString());
+            Assert.True(entry.GetProperty("exited").GetBoolean());
+
+            await store.FlushAsync();
+            var transcript = await store.LoadAsync("copilot", "restart-1");
+            Assert.NotNull(transcript);
+            Assert.Contains(transcript!.Lines, l => l.Contains("keep-me"));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task AKillWhoseTranscriptDeleteIsRejectedLeavesAnExitedEntry()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-copilot-kill-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root, queueCapacity: 3);
+            var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>(), store);
+            var output = new MemoryStream();
+            await using var owner = NewClient(output);
+            handler.SeedOwnedNullSessionForTest("kill-1", owner.Id);
+            await store.FlushAsync();
+
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            // Occupy the single writer, then fill the queue, so the kill's Delete is refused.
+            store.UpdateHeader("copilot", "kill-1", header =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+                return header;
+            });
+            try
+            {
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                store.Append("copilot", "kill-1", "queued");
+                store.Append("copilot", "kill-1", "queued-two");
+                store.UpdateHeader("copilot", "kill-1", header => { drained.TrySetResult(); return header; });
+
+                var kill = await CallAsync(handler, owner, output,
+                    """{"jsonrpc":"2.0","id":1,"method":"copilot.kill","params":{"sessionId":"kill-1"}}""");
+                Assert.True(kill[^1].TryGetProperty("error", out _));
+
+                var list = await CallAsync(handler, owner, output,
+                    """{"jsonrpc":"2.0","id":2,"method":"copilot.list"}""");
+                var entry = list[0].GetProperty("result").GetProperty("sessions").EnumerateArray().Single();
+                Assert.True(entry.GetProperty("exited").GetBoolean(),
+                    "a killed session whose transcript delete was refused must list as exited, not running");
+                Assert.False(handler.HasRunningAgents);
+            }
+            finally { release.Set(); }
+
+            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var retry = await CallAsync(handler, owner, output,
+                """{"jsonrpc":"2.0","id":3,"method":"copilot.kill","params":{"sessionId":"kill-1"}}""");
+            Assert.True(retry[^1].TryGetProperty("result", out _));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+}

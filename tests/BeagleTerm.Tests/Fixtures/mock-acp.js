@@ -96,6 +96,11 @@ function handle(msg) {
   if (id === undefined || id === null) return;
 
   switch (method) {
+    case 'test/close-output':
+      // Unix EOF probe. Windows uses mock-acp-eof.ps1 to close its native std handle.
+      // Keep stdin open so the agent remains alive after stdout EOF.
+      fs.closeSync(1);
+      break;
     case 'initialize':
       reply(id, {
         protocolVersion: 1,
@@ -134,8 +139,11 @@ function handle(msg) {
       // ordering contract (acp.created before acp.configOptions) is testable without a real agent.
       reply(id, {
         // pid in the id: a session/load after a daemon restart reaches a NEW mock process, and
-        // a per-process counter alone would let it collide with the old process's ids.
-        sessionId: 'acp-mock-' + process.pid + '-' + sessionCounter,
+        // a per-process counter alone would let it collide with the old process's ids. The
+        // random suffix: the history dir outlives every run and PIDs are reused, so pid+counter
+        // alone let a new session load a stale conversation from an earlier run.
+        sessionId: 'acp-mock-' + process.pid + '-' + sessionCounter + '-'
+          + require('crypto').randomBytes(4).toString('hex'),
         configOptions: [
           {
             id: 'model',
@@ -238,7 +246,9 @@ process.stdin.on('data', (chunk) => {
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    try { handle(JSON.parse(trimmed)); } catch (_) { /* skip non-JSON */ }
+    let message;
+    try { message = JSON.parse(trimmed); } catch (_) { continue; }
+    handle(message);
   }
 });
 process.stdin.on('end', () => process.exit(0));

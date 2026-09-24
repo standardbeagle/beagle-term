@@ -135,7 +135,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// the runtime relative to its own directory rather than the system-installed .NET.
     /// </summary>
     private string RemoteServerCommand => _useFd
-        ? $"{_dotnetPath ?? "dotnet"} ~/{RemoteServerDir}/{RemoteServerDll}"
+        ? $"{PosixShell.Quote(_dotnetPath ?? "dotnet")} ~/{RemoteServerDir}/{RemoteServerDll}"
         : RemoteServerPath;
 
     private readonly WorkspaceTransportConfig _config;
@@ -954,6 +954,36 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
+    /// The deploy step that unpacks the uploaded payload over <paramref name="remoteDir"/>.
+    ///
+    /// <para><paramref name="remoteDir"/> and <paramref name="versionFile"/> are built from the
+    /// host's reported <c>$HOME</c>, so they are <see cref="PosixShell.Quote"/>d rather than
+    /// interpolated raw (a home directory with a space or an apostrophe split or ended the
+    /// command). The step is one <c>&amp;&amp;</c> chain: it used to be
+    /// <c>... &amp;&amp; mv ...; chmod ... &amp;&amp; echo hash &gt; .version</c>, and the
+    /// <c>;</c> restarted the chain, so a failed extraction still wrote the NEW version hash
+    /// over whatever was on disk — the next connect then trusted a payload that never landed.
+    /// Any failure now exits non-zero (reported by <c>RunCommandAsync</c>) before the marker.</para>
+    /// </summary>
+    internal static string BuildExtractScript(string remoteDir, string tarName, string? localHash, string versionFile)
+    {
+        var tar = PosixShell.Quote(tarName);
+        return
+            $"{{ cd {PosixShell.Quote(remoteDir)} && " +
+            $"rm -f {RemoteServerBinary} && " +
+            $"tar xzf {tar} && " +
+            $"{{ if [ -f BeagleTerm.SessionServer ]; then mv BeagleTerm.SessionServer {RemoteServerBinary}; fi; }} && " +
+            $"chmod +x {RemoteServerBinary} && " +
+            $"rm -f {tar} *.pdb && " +
+            // Written beside the marker and renamed over it: atomic, so a reader never sees half a
+            // hash, and it replaces a marker the deploying user cannot write in place (a stray
+            // root-owned one) because only the DIRECTORY needs to be writable for a rename.
+            $"echo {PosixShell.Quote(localHash ?? string.Empty)} > {PosixShell.Quote(versionFile + ".tmp")} && " +
+            $"mv -f {PosixShell.Quote(versionFile + ".tmp")} {PosixShell.Quote(versionFile)}; }} " +
+            "|| { echo 'beagle-term: deploying the session server failed' >&2; exit 1; }";
+    }
+
+    /// <summary>
     /// Single SSH call that conditionally deploys and/or starts the daemon.
     /// </summary>
     private async Task DeployAndStartDaemonSshAsync(
@@ -977,14 +1007,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
                 "sleep 0.3");
 
             // Extract tar, rename binary, set permissions, write version file, clean up
-            parts.Add(
-                $"cd {remoteDir} && " +
-                $"rm -f {RemoteServerBinary} && " +
-                $"tar xzf {tarName} && " +
-                $"[ -f BeagleTerm.SessionServer ] && mv BeagleTerm.SessionServer {RemoteServerBinary}; " +
-                $"chmod +x {RemoteServerBinary} && " +
-                $"rm -f {tarName} *.pdb && " +
-                $"echo '{localHash}' > {versionFile}");
+            parts.Add(BuildExtractScript(remoteDir, tarName, localHash, versionFile));
 
             // Remove any stale PSGallery PsBash install — the version-matched module
             // ships embedded in the session server and is imported by path at runspace

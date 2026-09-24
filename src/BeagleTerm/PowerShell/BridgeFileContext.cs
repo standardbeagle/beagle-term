@@ -43,7 +43,7 @@ internal sealed class BridgeFileContext
                 var base64 = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
                 var mimeType = result.TryGetProperty("mimeType", out var mEl) ? mEl.GetString() : null;
 
-                if (string.IsNullOrEmpty(base64))
+                if (base64 is null)
                     return (null, null, "Empty content from remote");
 
                 var bytes = Convert.FromBase64String(base64);
@@ -52,6 +52,7 @@ internal sealed class BridgeFileContext
 
             return (null, null, "Empty response from remote");
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             return (null, null, ex.Message);
@@ -86,14 +87,22 @@ internal sealed class BridgeFileContext
         }
     }
 
-    public async Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
+    public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
         string path, string? cwd, string content, CancellationToken ct = default)
+        => WriteFileEncodedAsync(path, cwd, content, "utf8", ct);
+
+    public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+        string path, string? cwd, byte[] content, CancellationToken ct = default)
+        => WriteFileEncodedAsync(path, cwd, Convert.ToBase64String(content), "base64", ct);
+
+    private async Task<(bool Success, string? Path, string? Error)> WriteFileEncodedAsync(
+        string path, string? cwd, string content, string encoding, CancellationToken ct)
     {
         try
         {
             var bridge = await _getBridge(ct);
             var response = await bridge.SendRequestAsync("file.write",
-                new { path, cwd, content }, ct);
+                new { path, cwd, content, encoding }, ct);
 
             if (response.IsError)
                 return (false, null, response.Error!.Message);
@@ -108,6 +117,7 @@ internal sealed class BridgeFileContext
 
             return (false, null, "Empty response from remote");
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             return (false, null, ex.Message);

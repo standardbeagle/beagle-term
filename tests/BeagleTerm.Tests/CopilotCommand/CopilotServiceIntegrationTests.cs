@@ -1,8 +1,14 @@
 using Xunit;
 using Xunit.Abstractions;
 using BeagleTerm.Copilot;
+using BeagleTerm.Tests.Copilot; // FakeCopilotClient stays in its own directory/namespace
 
-namespace BeagleTerm.Tests.Copilot;
+// Deliberately NOT BeagleTerm.Tests.Copilot: the fast gate excludes that namespace (it holds the
+// SDK-backed suites that spawn a real CLI, e.g. MockCopilotCliTests). Every test below but the
+// last runs against an in-process FakeCopilotClient with no process spawned at all, so — despite
+// this class's old name — it is pure/hermetic and must run on every change. The one real-resource
+// test stays a SkippableFact gated on BEAGLE_COPILOT_LIVE=1, so it costs nothing when absent.
+namespace BeagleTerm.Tests.CopilotCommand;
 
 /// <summary>
 /// Hermetic integration tests for <see cref="CopilotService"/>. By DEFAULT these run

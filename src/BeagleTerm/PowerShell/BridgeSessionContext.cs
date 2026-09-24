@@ -611,6 +611,10 @@ public sealed class BridgeSessionContext : ISessionContext
         string path, string? cwd, string content, CancellationToken ct = default)
         => _fileContext.WriteFileAsync(path, cwd, content, ct);
 
+    public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+        string path, string? cwd, byte[] content, CancellationToken ct = default)
+        => _fileContext.WriteFileBytesAsync(path, cwd, content, ct);
+
     /// <summary>
     /// The bridge does the moving. Local, WSL and SSH bridges each implement
     /// <see cref="Pty.Transport.ITreeUploader"/> in the way their host is reachable; this only

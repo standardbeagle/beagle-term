@@ -53,7 +53,7 @@ internal sealed class FileMessageHandler : IMessageHandler
         var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
             ? reqIdElement.GetString() ?? ""
             : "";
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var sessionId = RequestIds.From(payload).RoutingSessionId;
 
         try
         {
@@ -79,7 +79,7 @@ internal sealed class FileMessageHandler : IMessageHandler
         var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
             ? reqIdElement.GetString() ?? ""
             : "";
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var sessionId = RequestIds.From(payload).RoutingSessionId;
 
         try
         {

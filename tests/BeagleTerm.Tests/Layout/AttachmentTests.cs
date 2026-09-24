@@ -217,4 +217,69 @@ public sealed class AttachmentTests : IDisposable
         // A widget panel has nothing to verify against a daemon — it is a binding, not a session.
         Assert.False(DesktopAttachmentKinds.IsSession(DesktopAttachmentKinds.Widget));
     }
+
+    // -- ShutdownDesktop reconciliation ---------------------------------------
+
+    /// <summary>
+    /// An editor's unsaved draft ticks over into its attachment payload on every keystroke
+    /// (AGENTS.md: "the editor row also carries the unsaved draft in its payload"). A user still
+    /// typing while the desktop is being shut down must not turn that into a failed shutdown —
+    /// only NEW session-kind attachments (a live thing that needs verifying) count as work added
+    /// during the stop.
+    /// </summary>
+    [Fact]
+    public void ShutdownDesktop_EditorPayloadChangeDuringShutdown_DoesNotBlock()
+    {
+        var svc = new LayoutService(_store);
+        var doomed = svc.CreateDesktop("Doomed");
+        svc.RecordAttachment(doomed, "editor-1", DesktopAttachmentKinds.Editor,
+            payload: """{"path":"/tmp/a.txt","draft":"hello"}""");
+
+        var expected = svc.GetLayout().Desktops.Single(d => d.Id == doomed);
+
+        // The user keeps typing; the draft in the payload changes after `expected` was captured.
+        svc.RecordAttachment(doomed, "editor-1", DesktopAttachmentKinds.Editor,
+            payload: """{"path":"/tmp/a.txt","draft":"hello world"}""");
+
+        svc.ShutdownDesktop(doomed, expected);
+
+        Assert.DoesNotContain(svc.GetLayout().Desktops, d => d.Id == doomed);
+    }
+
+    /// <summary>
+    /// The opposite case: a brand-new session-kind attachment (an inline PTY here) appearing
+    /// after `expected` was captured IS new work, and must still fail the shutdown — this is
+    /// the case the reconciliation exists to catch.
+    /// </summary>
+    [Fact]
+    public void ShutdownDesktop_NewSessionAttachmentDuringShutdown_StillBlocks()
+    {
+        var svc = new LayoutService(_store);
+        var doomed = svc.CreateDesktop("Doomed");
+
+        var expected = svc.GetLayout().Desktops.Single(d => d.Id == doomed);
+
+        svc.RecordAttachment(doomed, "pty-new", DesktopAttachmentKinds.Pty, command: "top");
+
+        var ex = Assert.Throws<InvalidOperationException>(() => svc.ShutdownDesktop(doomed, expected));
+        Assert.Equal("Desktop work changed during shutdown", ex.Message);
+        Assert.Contains(svc.GetLayout().Desktops, d => d.Id == doomed);
+    }
+
+    /// <summary>A new widget panel binding is not a session either, so it must not block.</summary>
+    [Fact]
+    public void ShutdownDesktop_NewWidgetAttachmentDuringShutdown_DoesNotBlock()
+    {
+        var svc = new LayoutService(_store);
+        var doomed = svc.CreateDesktop("Doomed");
+
+        var expected = svc.GetLayout().Desktops.Single(d => d.Id == doomed);
+
+        svc.RecordAttachment(doomed, "panel-new", DesktopAttachmentKinds.Widget,
+            payload: """{"widgetKind":"gitStatus","repoPath":"/src/api"}""");
+
+        svc.ShutdownDesktop(doomed, expected);
+
+        Assert.DoesNotContain(svc.GetLayout().Desktops, d => d.Id == doomed);
+    }
 }

@@ -27,6 +27,20 @@ internal sealed class SessionManagerInstance : IDisposable
     private readonly Dictionary<string, string?> _envOverlay = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _envLock = new();
     private readonly ConcurrentDictionary<string, ManagedProcess> _processes = new();
+    // The gate covers provider awaits; the short lock pairs stop admission with publication.
+    private readonly SemaphoreSlim _processGate = new(1, 1);
+    private readonly object _processAdmission = new();
+    // Failed spawn cleanup remains owned and retryable, but never appears in process lookups.
+    private readonly List<ManagedProcess> _unpublishedProcesses = new();
+    private readonly List<IPtyConnection> _unpublishedConnections = new();
+    /// <summary>Fixed, allowlisted text for work refused by a stopping manager (see PsRpcHandler.DescribeExecFault).</summary>
+    internal const string StoppingMessage = "The session manager is stopping";
+    private bool _stopping;
+    private bool _workStopped;
+    private Exception? _stopFailure;
+    public bool IsStopping { get { lock (_processAdmission) return _stopping; } }
+    internal Func<PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
+        = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
     private readonly ConsoleProcess _console;
     // Serializes command execution per session. The PowerShell runspace is non-reentrant:
     // two concurrent ExecuteAsync calls would issue overlapping BeginInvoke on one runspace,
@@ -41,6 +55,27 @@ internal sealed class SessionManagerInstance : IDisposable
 
     public string Id { get; }
     public string ClientId { get; private set; }
+    private readonly object _ownerLock = new();
+    private ServerClient? _notificationClient;
+
+    internal void BindNotificationClient(ServerClient client)
+    {
+        lock (_ownerLock)
+            if (ClientId == client.Id && State == SessionManagerState.Connected)
+                _notificationClient = client;
+    }
+
+    internal Task SendNotificationAsync(string notification)
+    {
+        lock (_ownerLock)
+        {
+            var client = _notificationClient;
+            return Volatile.Read(ref _disposed) == 0 && client is not null && !client.IsFaulted && ClientId == client.Id
+                && State == SessionManagerState.Connected
+                ? client.WriteLineAsync(notification, CancellationToken.None)
+                : Task.CompletedTask;
+        }
+    }
     public ConnectionKind ConnectionKind { get; }
     public string? ConnectionUri { get; }
 
@@ -131,7 +166,7 @@ internal sealed class SessionManagerInstance : IDisposable
         var cwdMs = Split();
         // The runspace is idle here and never will be more reliably: read the version now so
         // GetEnvironmentInfo never has to touch the runspace later.
-        _psVersion = ReadPsVersion();
+        _psVersion = TryReadPsVersion();
 
         _console = new ConsoleProcess(sessionId);
         var consoleMs = Split();
@@ -218,6 +253,7 @@ internal sealed class SessionManagerInstance : IDisposable
         await _execGate.WaitAsync(cancellationToken);
         try
         {
+            if (IsStopping) throw new InvalidOperationException(StoppingMessage);
             if (!string.IsNullOrEmpty(syncCwd) && syncCwd != Cwd)
             {
                 _host.SetCurrentDirectory(syncCwd);
@@ -398,7 +434,9 @@ internal sealed class SessionManagerInstance : IDisposable
         // life, and reading SessionStateProxy while a command runs is itself a concurrent
         // pipeline. sm.connect's reattach reply asked for this against a busy runspace on every
         // reload that landed mid-command.
-        var psVersion = _psVersion ??= ReadPsVersion();
+        // Only a real answer is cached: the fallback is returned but not stored, so a read that
+        // lost to a busy runspace is retried next time instead of reporting "7.4" forever.
+        var psVersion = _psVersion ??= TryReadPsVersion();
 
         return new SessionEnvironmentInfo
         {
@@ -407,7 +445,7 @@ internal sealed class SessionManagerInstance : IDisposable
             Cwd = cwd,
             Home = home,
             Platform = platform,
-            PsVersion = psVersion,
+            PsVersion = psVersion ?? PsVersionFallback,
             LoginShell = ShellConfig.LoginShell,
             ShellVersion = ShellConfig.ShellVersion
         };
@@ -415,7 +453,15 @@ internal sealed class SessionManagerInstance : IDisposable
 
     private string? _psVersion;
 
-    private string ReadPsVersion()
+    /// <summary>What <see cref="GetEnvironmentInfo"/> reports while the real version is unknown.</summary>
+    internal const string PsVersionFallback = "7.4";
+
+    /// <summary>
+    /// The runspace's PowerShell version, or null when it could not be read (busy, unreadable, or
+    /// no version in the table). Null rather than the fallback so the caller does not cache a
+    /// guess as if it were an answer.
+    /// </summary>
+    private string? TryReadPsVersion()
     {
         try
         {
@@ -423,16 +469,22 @@ internal sealed class SessionManagerInstance : IDisposable
             {
                 var versionObj = _host.GetRunspace().SessionStateProxy.GetVariable("PSVersionTable");
                 return versionObj is System.Collections.Hashtable ht && ht["PSVersion"] is { } ver
-                    ? ver.ToString() ?? "7.4"
-                    : "7.4";
+                    ? ver.ToString()
+                    : null;
             }, ReadWait);
         }
         catch
         {
-            // Busy or unreadable: answer the fallback now, and read it for real next time.
-            return "7.4";
+            // Busy or unreadable: the caller answers the fallback now, and reads for real next time.
+            return null;
         }
     }
+
+    /// <summary>Test seam: whether a real version has been cached.</summary>
+    internal string? CachedPsVersionForTest => _psVersion;
+
+    /// <summary>Test seam: forgets the cached version, as if the constructor's read had failed.</summary>
+    internal void ClearCachedPsVersionForTest() => _psVersion = null;
 
     // --- Connection Lifecycle ---
 
@@ -449,8 +501,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public void MarkDisconnected()
     {
-        DisconnectedAt = DateTime.UtcNow;
-        State = SessionManagerState.Disconnected;
+        lock (_ownerLock)
+        {
+            _notificationClient = null;
+            DisconnectedAt = DateTime.UtcNow;
+            State = SessionManagerState.Disconnected;
+        }
     }
 
     /// <summary>
@@ -470,9 +526,12 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <returns>true if this call detached the manager; false if a newer client owns it.</returns>
     public bool MarkDisconnectedIf(string clientId)
     {
-        if (!string.Equals(ClientId, clientId, StringComparison.Ordinal)) return false;
-        MarkDisconnected();
-        return true;
+        lock (_ownerLock)
+        {
+            if (!string.Equals(ClientId, clientId, StringComparison.Ordinal)) return false;
+            MarkDisconnected();
+            return true;
+        }
     }
 
     /// <summary>
@@ -482,7 +541,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// destroys its runspace immediately, not merely ten minutes later.
     /// </summary>
     public bool IsOwnedBy(string clientId)
-        => string.Equals(ClientId, clientId, StringComparison.Ordinal);
+    {
+        lock (_ownerLock) return string.Equals(ClientId, clientId, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Reattaches a client to this session manager after reconnect.
@@ -490,11 +551,17 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public bool Reattach(string clientId)
     {
-        ClientId = clientId;
-        State = SessionManagerState.Connected;
-        DisconnectedAt = null;
-        KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
-        return true;
+        lock (_processAdmission)
+        lock (_ownerLock)
+        {
+            if (_stopping) throw new InvalidOperationException(StoppingMessage);
+            if (ClientId != clientId) _notificationClient = null;
+            ClientId = clientId;
+            State = SessionManagerState.Connected;
+            DisconnectedAt = null;
+            KeptAbandonedLoggedAt = null; // a future "kept abandoned" is news again
+            return true;
+        }
     }
 
     /// <summary>
@@ -531,8 +598,10 @@ internal sealed class SessionManagerInstance : IDisposable
     /// alone: guarding only <c>process.*</c> children let a <c>ps.exec</c> or job that was still
     /// running in a closed tab's manager be disposed with the host — the same
     /// ownership-is-not-lifetime violation, in the runspace instead of the PTY.
+    /// A pending explicit stop also retains the manager: sweeping its id would lose the retry
+    /// path for transcript deletion even when its processes have already stopped.
     /// </summary>
-    public bool HasLiveWork => HasLiveProcesses || IsExecuting || HasRunningJobs;
+    public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || HasRunningJobs;
 
     /// <summary>
     /// Transitions this session manager to a new state.
@@ -540,19 +609,22 @@ internal sealed class SessionManagerInstance : IDisposable
     /// </summary>
     public bool TryTransitionState(SessionManagerState newState)
     {
-        var valid = (State, newState) switch
+        lock (_ownerLock)
         {
-            (SessionManagerState.Connected, SessionManagerState.Disconnected) => true,
-            (SessionManagerState.Disconnected, SessionManagerState.Reconnecting) => true,
-            (SessionManagerState.Reconnecting, SessionManagerState.Connected) => true,
-            (SessionManagerState.Reconnecting, SessionManagerState.Failed) => true,
-            (SessionManagerState.Disconnected, SessionManagerState.Failed) => true,
-            _ => false
-        };
+            var valid = (State, newState) switch
+            {
+                (SessionManagerState.Connected, SessionManagerState.Disconnected) => true,
+                (SessionManagerState.Disconnected, SessionManagerState.Reconnecting) => true,
+                (SessionManagerState.Reconnecting, SessionManagerState.Connected) => true,
+                (SessionManagerState.Reconnecting, SessionManagerState.Failed) => true,
+                (SessionManagerState.Disconnected, SessionManagerState.Failed) => true,
+                _ => false
+            };
 
-        if (!valid) return false;
-        State = newState;
-        return true;
+            if (!valid) return false;
+            State = newState;
+            return true;
+        }
     }
 
     /// <summary>
@@ -614,71 +686,188 @@ internal sealed class SessionManagerInstance : IDisposable
         CancellationToken cancellationToken = default,
         bool usePty = true)
     {
-        var cwd = Cwd;
-        var env = BuildProcessEnvironment(cols, rows);
-
-        // Test-only substitution of a known AI CLI (BEAGLE_CLAUDE_PATH). No-op in production.
-        (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
-
-        var processId = Guid.NewGuid().ToString("N");
-
-        IPtyConnection ptyConnection;
-        if (usePty)
+        await _processGate.WaitAsync(cancellationToken);
+        ManagedProcess? managed = null;
+        IPtyConnection? ptyConnection = null;
+        try
         {
-            ptyConnection = await PtyProvider.SpawnAsync(new PtyOptions
+            lock (_processAdmission)
             {
-                App = resolvedCommand,
-                CommandLine = resolvedArgs,
+                if (_stopping || Volatile.Read(ref _disposed) != 0)
+                    throw new InvalidOperationException(StoppingMessage);
+            }
+            await RetryOrphanCleanupAsync();
+            var cwd = Cwd;
+            var env = BuildProcessEnvironment(cols, rows);
+            (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
+            var processId = Guid.NewGuid().ToString("N");
+
+            if (usePty)
+            {
+                ptyConnection = await SpawnPtyAsync(new PtyOptions
+                {
+                    App = resolvedCommand,
+                    CommandLine = resolvedArgs,
+                    Cols = cols,
+                    Rows = rows,
+                    Cwd = cwd,
+                    Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
+                    Environment = env
+                }, cancellationToken);
+            }
+            else
+            {
+                ptyConnection = PipeProcessConnection.Spawn(resolvedCommand, resolvedArgs, cwd, env);
+            }
+            _unpublishedConnections.Add(ptyConnection);
+            // Track the connection before even constructing its wrapper: a property/constructor
+            // failure must not lose the child that the provider already started.
+            if (usePty) BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
+
+            var model = new ProcessModel
+            {
+                Id = processId,
+                SessionManagerId = Id,
+                Pid = ptyConnection.Pid,
+                Kind = ProcessKind.Pty,
+                Command = command,
+                Name = Path.GetFileName(command),
                 Cols = cols,
                 Rows = rows,
-                Cwd = cwd,
-                Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
-                Environment = env
-            }, cancellationToken);
-            // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
-            // for other sessions (Porta.Pty omits this — see PtyCloexec).
-            BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
-        }
-        else
-        {
-            ptyConnection = PipeProcessConnection.Spawn(resolvedCommand, resolvedArgs, cwd, env);
-        }
+                StartedAt = DateTime.UtcNow
+            };
+            managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty);
+            _unpublishedProcesses.Add(managed);
+            _unpublishedConnections.Remove(ptyConnection);
 
-        var model = new ProcessModel
-        {
-            Id = processId,
-            SessionManagerId = Id,
-            Pid = ptyConnection.Pid,
-            Kind = ProcessKind.Pty,
-            Command = command,
-            Name = Path.GetFileName(command),
-            Cols = cols,
-            Rows = rows,
-            StartedAt = DateTime.UtcNow
-        };
-
-        var managed = new ManagedProcess(model, ptyConnection, onExited, hasScreen: usePty);
-        if (!_processes.TryAdd(processId, managed))
-        {
-            ptyConnection.Kill();
-            ptyConnection.Dispose();
-            throw new InvalidOperationException("Failed to register process");
-        }
-
-        // A pipes process's ring IS its transcript (a /claude chat's JSONL), so it is the one
-        // process kind whose bytes are worth keeping past the daemon. A PTY's ring is a hand-off
-        // buffer behind a screen that cannot be rebuilt from bytes, so it is not persisted.
-        if (!usePty && Transcripts is { } store)
-        {
-            managed.BindTranscriptPersistence(store, new TranscriptHeader
+            lock (_processAdmission)
             {
-                Command = command,
-                Cwd = cwd,
-                DaemonInstanceId = SessionServer.InstanceId,
-            });
+                // A late provider result is retained for strict cleanup, never published.
+                if (_stopping || Volatile.Read(ref _disposed) != 0)
+                    throw new InvalidOperationException(StoppingMessage);
+                if (!usePty && Transcripts is { } store)
+                    managed.BindTranscriptPersistence(store, new TranscriptHeader
+                    {
+                        Command = command,
+                        Cwd = cwd,
+                        DaemonInstanceId = SessionServer.InstanceId,
+                    });
+                if (!_processes.TryAdd(processId, managed))
+                    throw new InvalidOperationException("Failed to register process");
+                _unpublishedProcesses.Remove(managed);
+            }
+            return managed;
         }
+        catch (Exception spawnError)
+        {
+            if (ptyConnection is not null)
+            {
+                try
+                {
+                    if (managed is not null)
+                    {
+                        await managed.StopAsync(CancellationToken.None);
+                        managed.DeleteTranscript();
+                        managed.Dispose();
+                        _unpublishedProcesses.Remove(managed);
+                    }
+                    else
+                    {
+                        await ManagedProcess.StopConnectionAsync(ptyConnection, CancellationToken.None);
+                        ptyConnection.Dispose();
+                        _unpublishedConnections.Remove(ptyConnection);
+                    }
+                }
+                catch (Exception cleanupError)
+                {
+                    // The child stays in _unpublishedProcesses / _unpublishedConnections — owned,
+                    // never published — so the next spawn, StopAsync or Dispose kills it. This
+                    // used to set _stopping instead, which poisoned the manager for its whole
+                    // life over ONE failed child: every later connect/exec/spawn was refused
+                    // and HasLiveWork stayed true, so the sweep could never reap it either.
+                    ServerLog.Log($"session-manager {Id[..Math.Min(8, Id.Length)]}: spawn cleanup failed; " +
+                        $"orphan retained for a later kill: {cleanupError.GetType().Name}: {cleanupError.Message}");
+                    throw new AggregateException(spawnError, cleanupError);
+                }
+            }
+            throw;
+        }
+        finally { _processGate.Release(); }
+    }
 
-        return managed;
+    /// <summary>
+    /// Another attempt at children a failed spawn could not clean up. Called under
+    /// <see cref="_processGate"/>, where the unpublished lists hold only such orphans (a spawn in
+    /// flight holds the gate). Failures are logged and the orphan kept for the next attempt —
+    /// or for <see cref="StopAsync"/> / <see cref="Dispose"/>, which kill whatever remains.
+    /// </summary>
+    private async Task RetryOrphanCleanupAsync()
+    {
+        foreach (var orphan in _unpublishedProcesses.ToArray())
+        {
+            try
+            {
+                await orphan.StopAsync(CancellationToken.None);
+                orphan.DeleteTranscript();
+                orphan.Dispose();
+                _unpublishedProcesses.Remove(orphan);
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"session-manager {Id[..Math.Min(8, Id.Length)]}: orphan cleanup retry failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        foreach (var connection in _unpublishedConnections.ToArray())
+        {
+            try
+            {
+                await ManagedProcess.StopConnectionAsync(connection, CancellationToken.None);
+                connection.Dispose();
+                _unpublishedConnections.Remove(connection);
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"session-manager {Id[..Math.Min(8, Id.Length)]}: orphan cleanup retry failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>Test seam: children a failed spawn left behind, awaiting a later kill.</summary>
+    internal int OrphanCountForTest => _unpublishedProcesses.Count + _unpublishedConnections.Count;
+
+    /// <summary>Closes admission and stops work, retaining all lookup state until deletion is accepted.</summary>
+    public async Task StopAsync(CancellationToken ct)
+    {
+        lock (_processAdmission) _stopping = true;
+        await _processGate.WaitAsync(ct);
+        try
+        {
+            if (_workStopped) return;
+            if (_stopFailure is not null) throw new InvalidOperationException("Runspace shutdown did not complete", _stopFailure);
+            _host.Cancel();
+            await _execGate.WaitAsync(ct);
+            try
+            {
+                foreach (var child in _processes.Values.Concat(_unpublishedProcesses))
+                    await child.StopAsync(ct);
+                foreach (var connection in _unpublishedConnections)
+                    await ManagedProcess.StopConnectionAsync(connection, ct);
+                try
+                {
+                    _host.Dispose();
+                    _jobManager.Dispose();
+                }
+                catch (Exception ex) { _stopFailure = ex; throw; }
+                _workStopped = true;
+            }
+            finally { _execGate.Release(); }
+        }
+        finally { _processGate.Release(); }
+    }
+
+    internal void DeleteProcessTranscripts()
+    {
+        foreach (var child in _processes.Values.Concat(_unpublishedProcesses)) child.DeleteTranscript();
     }
 
     /// <summary>
@@ -725,7 +914,7 @@ internal sealed class SessionManagerInstance : IDisposable
     /// disconnected at exit time still learns the exit code via <see cref="Reconcile"/> when it
     /// reattaches. Running/backgrounded/detached processes are never touched.
     /// </summary>
-    public int ReapExitedProcesses(DateTime cutoff) => ReapExitedProcesses(_processes, cutoff);
+    public int ReapExitedProcesses(DateTime cutoff) => IsStopping ? 0 : ReapExitedProcesses(_processes, cutoff);
 
     /// <summary>
     /// The reaping policy, over the process map directly so it is unit-testable without a
@@ -849,18 +1038,29 @@ internal sealed class SessionManagerInstance : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
-
-        // Dispose all owned processes
-        foreach (var (_, process) in _processes)
+        lock (_processAdmission) _stopping = true;
+        _processGate.Wait();
+        try
         {
-            process.Dispose();
+            if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+            foreach (var process in _processes.Values) process.Dispose();
+            _processes.Clear();
+            foreach (var process in _unpublishedProcesses) process.Dispose();
+            _unpublishedProcesses.Clear();
+            foreach (var connection in _unpublishedConnections)
+            {
+                ManagedProcess.StopConnectionAsync(connection, CancellationToken.None).GetAwaiter().GetResult();
+                connection.Dispose();
+            }
+            _unpublishedConnections.Clear();
+            if (!_workStopped)
+            {
+                _host.Dispose();
+                _jobManager.Dispose();
+            }
+            _execGate.Dispose();
         }
-        _processes.Clear();
-
-        _host.Dispose();
-        _jobManager.Dispose();
-        _execGate.Dispose();
+        finally { _processGate.Release(); }
     }
 }
 
@@ -954,12 +1154,7 @@ internal sealed class ConsoleProcess
     public async Task BindPersistenceAsync(TranscriptStore store, string key, TranscriptHeader header,
         CancellationToken ct = default)
     {
-        RecoveredTranscript? recovered = null;
-        try { recovered = await store.LoadAsync(TranscriptKind, key, ct).ConfigureAwait(false); }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"Console transcript load failed for {Model.SessionManagerId[..Math.Min(8, Model.SessionManagerId.Length)]}: {ex.GetType().Name}: {ex.Message}");
-        }
+        var recovered = await store.LoadAsync(TranscriptKind, key, ct).ConfigureAwait(false);
 
         // Only a transcript a DIFFERENT daemon wrote is recovered. One this daemon wrote belongs
         // to a manager that was closed or swept while this daemon ran — the user ended it, or
@@ -975,20 +1170,17 @@ internal sealed class ConsoleProcess
             recovered = null;
         }
 
-        List<string> snapshot;
         lock (_lock)
         {
             if (recovered is not null && _history.Count == 0)
                 Seed(recovered);
 
+            // Publish persistence only after its reset is accepted, before any live append.
+            var snapshot = _history.Select(Serialize).ToList();
+            store.Reset(TranscriptKind, key, header, snapshot);
             _store = store;
             _storeKey = key;
-            snapshot = _history.Select(Serialize).ToList();
         }
-
-        // The file now reflects the timeline exactly — including the recovery markers — so a
-        // second restart recovers this one's view rather than the original file plus a suffix.
-        store.Reset(TranscriptKind, key, header, snapshot);
     }
 
     private void Seed(RecoveredTranscript recovered)
@@ -1240,6 +1432,7 @@ internal sealed class ManagedProcess : IDisposable
     // same reason as ManagedSession._paintPending. Guarded by _bufferLock.
     private bool _paintPending;
     private int _disposed;
+    private int _exitConfirmed;
     private readonly object _exitLock = new();
     private int? _pendingExitCode;
 
@@ -1309,12 +1502,16 @@ internal sealed class ManagedProcess : IDisposable
     internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header)
     {
         if (_hasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
-        _transcripts = store;
         store.Begin(TranscriptKind, Model.Id, header);
+        _transcripts = store;
     }
 
     /// <summary>Drops the persisted stream — the user closed the chat, so there is nothing to come back to.</summary>
-    internal void DeleteTranscript() => _transcripts?.Delete(TranscriptKind, Model.Id);
+    internal void DeleteTranscript()
+    {
+        _transcripts?.Delete(TranscriptKind, Model.Id);
+        _transcripts = null;
+    }
 
     /// <summary>
     /// Attaches a client and starts reading PTY output. Call once after creation.
@@ -1378,6 +1575,24 @@ internal sealed class ManagedProcess : IDisposable
             // Process may have already exited
         }
     }
+
+    /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _exitConfirmed) != 0) return;
+        await StopConnectionAsync(_connection, cancellationToken);
+        Volatile.Write(ref _exitConfirmed, 1);
+    }
+
+    internal static Task StopConnectionAsync(IPtyConnection connection, CancellationToken cancellationToken) => Task.Run(() =>
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try { connection.Kill(); }
+        catch when (connection.WaitForExit(0)) { /* It exited before the kill arrived. */ }
+        if (!connection.WaitForExit(10_000))
+            throw new TimeoutException("The process did not confirm its exit");
+    }, cancellationToken);
 
     /// <summary>
     /// Transitions to Backgrounded state. Output is buffered on the server

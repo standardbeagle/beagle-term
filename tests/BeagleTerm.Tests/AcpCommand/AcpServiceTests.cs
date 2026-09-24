@@ -1,10 +1,55 @@
 using BeagleTerm.Acp;
 using Xunit;
 
-namespace BeagleTerm.Tests.Acp;
+// Deliberately NOT BeagleTerm.Tests.Acp: the fast gate excludes that namespace (it holds the
+// SDK-backed /acp suites), and these are pure path/command-line-parsing logic tests with no
+// agent process involved, that must run on every change. See AgentExecutableResolverTests for
+// the same move made earlier, and AGENTS.md's note on this class of bug.
+namespace BeagleTerm.Tests.AcpCommand;
 
 public class AcpServiceTests
 {
+    // -- ResolvePath (fs/read_text_file, fs/write_text_file) ------------------
+    //
+    // ResolvePath is pure path logic over (cwd, path), tested directly rather than through the
+    // agent-process wiring HandleRequestAsync needs.
+
+    private static string ResolveAgentPath(string cwd, string path) =>
+        AcpService.ResolvePath(cwd, path);
+
+    [Fact]
+    public void ResolvePath_AbsolutePath_IsAllowedThrough()
+    {
+        var abs = OperatingSystem.IsWindows() ? @"C:\elsewhere\file.txt" : "/elsewhere/file.txt";
+        Assert.Equal(abs, ResolveAgentPath("/home/user/project", abs));
+    }
+
+    [Fact]
+    public void ResolvePath_PlainRelativePath_ResolvesUnderCwd()
+    {
+        var cwd = Path.GetTempPath();
+        var resolved = ResolveAgentPath(cwd, "subdir/file.txt");
+        Assert.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd)), resolved);
+        Assert.EndsWith(Path.Combine("subdir", "file.txt"), resolved);
+    }
+
+    [Fact]
+    public void ResolvePath_RelativeTraversal_EscapingCwd_Throws()
+    {
+        var cwd = Path.Combine(Path.GetTempPath(), "acp-cwd-test");
+        Assert.Throws<ArgumentException>(() => ResolveAgentPath(cwd, "../../etc/passwd"));
+    }
+
+    [Fact]
+    public void ResolvePath_RelativeTraversal_StayingUnderCwd_IsAllowed()
+    {
+        var cwd = Path.Combine(Path.GetTempPath(), "acp-cwd-test", "nested");
+        // Dips out and back in — never actually escapes the cwd.
+        var resolved = ResolveAgentPath(cwd, Path.Combine("..", "nested", "file.txt"));
+        var expectedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
+        Assert.StartsWith(expectedRoot, resolved);
+    }
+
     [Fact]
     public void ResolveAgentCommand_SplitsExplicitOverride()
     {

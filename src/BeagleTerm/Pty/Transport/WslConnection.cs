@@ -35,7 +35,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         IReadOnlyList<string> localPaths, string remoteDir,
         IProgress<TreeUploadProgress>? progress, CancellationToken ct)
     {
-        var (files, bytes) = LocalTreeInventory.Measure(localPaths);
+        // rsync -a / cp -a (below) already satisfy "never follow a link out of the dropped
+        // tree" on their own: both copy a symlink AS a symlink rather than descending into or
+        // through it, so unlike the local-copy and tar-ssh paths there is nothing here that
+        // needs to skip one. Measure's SkippedLinks (which never descends into a symlinked
+        // directory either) is still reported so the count reaching the frontend is uniform
+        // across transports, even though the WSL script itself still transfers the link entry.
+        var (files, bytes, skippedLinks) = LocalTreeInventory.Measure(localPaths);
         progress?.Report(new TreeUploadProgress(0, bytes, null));
 
         // Budget scales with the payload: a floor for wsl.exe startup and rsync's scan, then
@@ -44,7 +50,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         var stdout = await RunWslAsync(WslTreeUploadScript.Build(localPaths, remoteDir), ct, timeoutMs, "upload");
 
         progress?.Report(new TreeUploadProgress(bytes, bytes, null));
-        return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout));
+        return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout), skippedLinks);
     }
 
     private const string ServerDirName = ".beagle-term";
@@ -54,9 +60,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private const string ServerDllPath = $"~/{ServerDirName}/{ServerDllName}";
 
     // Per-stage timeouts replace the former single BootstrapTimeoutMs constant.
-    // The outer ConnectTimeout in WorkspaceConnectionManager is now 120s and
-    // these per-stage values sum to well under that ceiling so each stage's
-    // error message reaches the caller before the outer deadline fires.
+    // The outer ConnectTimeout is WslConnectionManager's 180s (SSH's is 120s — deliberately not
+    // unified: a cold WSL2 distro pays a full systemd boot first). The per-stage values below
+    // (60 + 15 + 30 + 60 = 165s) fit under that ceiling so each stage's error message reaches
+    // the caller before the outer deadline fires.
 
     /// <summary>
     /// Timeout for the cold-boot warm-up call that runs before the probe.
@@ -65,7 +72,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// session before any command runs. Measured cold-boot on a systemd Ubuntu-24.04
     /// was ~13.5s; loaded machines are worse. This stage absorbs that variable latency
     /// with a generous budget so the probe — which assumes a warm instance — keeps a
-    /// tight deadline. Well under the outer 120s ConnectTimeout.
+    /// tight deadline. Well under WslConnectionManager's outer 180s ConnectTimeout.
     /// </summary>
     internal const int ColdBootTimeoutMs = 60_000;
 
@@ -91,7 +98,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// The shell script starts the daemon and exits immediately; socket polling
     /// is done in .NET (<see cref="PollForSocketAsync"/>) so it is fully subject
     /// to <see cref="CancellationToken"/>. 60s covers first-JIT cold-start overhead
-    /// on loaded machines and slow WSL 2 I/O. The outer ConnectTimeout (120s) on
+    /// on loaded machines and slow WSL 2 I/O. The outer ConnectTimeout (180s) on
     /// WslConnectionManager is the hard ceiling; each stage must fit within it.
     /// </summary>
     internal const int DaemonStartTimeoutMs = 60_000;
@@ -130,10 +137,20 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private const int StderrCollectionTimeoutMs = 10_000;
 
     /// <summary>
-    /// Path inside WSL where daemon startup output is captured.
-    /// Written by invokeDaemon; read by PollForSocketAsync on crash or timeout.
+    /// Path inside WSL where daemon startup output is captured — a SHELL EXPRESSION (it expands
+    /// <c>$(id -u)</c>), so it is always used double-quoted. Written by invokeDaemon; read by
+    /// <see cref="TryReadDaemonLogAsync"/> on crash or timeout.
+    ///
+    /// <para>It used to be a fixed <c>/tmp/beagle-term-daemon.log</c>, shared by every user,
+    /// instance and checkout on the distro and <c>rm -f</c>'d by every daemon start: an E2E
+    /// instance's start erased the crash log the dev instance was about to read (and another
+    /// user's file made ours unwritable). The uid and the instance name now scope it. The instance
+    /// name is normalised to <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
     /// </summary>
-    private const string DaemonLogPath = "/tmp/beagle-term-daemon.log";
+    internal static string DaemonLogPathFor(string instanceName)
+        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
+
+    private static string DaemonLogPath => DaemonLogPathFor(Utilities.BeagleTermPaths.InstanceName);
 
     /// <summary>
     /// Timeout for the health RPC probe used to verify the bridge is alive.
@@ -678,18 +695,20 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // Try setsid first (preferred: creates new session, immune to SIGHUP and SIGTERM).
         // Use probed full path (e.g. /usr/bin/setsid) to survive minimal PATH environments.
         // Fall back to: subshell that ignores SIGTERM+SIGHUP via trap, then nohup for SIGHUP.
-        var setsid = _setsidPath;
+        // Probed paths are quoted: they came back from the host, and an unquoted interpolation
+        // into a shell string is a command-injection seam however unlikely the value.
+        var setsid = PosixShell.Quote(_setsidPath);
         string daemonCmd = _useFdInvocation
-            ? $"{dotnet} {ServerDllPath} --daemon"
+            ? $"{PosixShell.Quote(dotnet)} {ServerDllPath} --daemon"
             : $"{ServerPath} --daemon";
         var expectedFile = _useFdInvocation ? ServerDllName : ServerBinaryName;
 
-        return $"rm -f '{DaemonLogPath}'; " +
+        return $"rm -f \"{DaemonLogPath}\"; " +
                RemoteSocketPathPrologue + "; " +
-               $"if command -v '{setsid}' > /dev/null 2>&1; then " +
-               $"  {setsid} {daemonCmd} < /dev/null >> '{DaemonLogPath}' 2>&1 &" +
+               $"if command -v {setsid} > /dev/null 2>&1; then " +
+               $"  {setsid} {daemonCmd} < /dev/null >> \"{DaemonLogPath}\" 2>&1 &" +
                $" else " +
-               $"  (trap '' TERM HUP; nohup {daemonCmd} < /dev/null >> '{DaemonLogPath}' 2>&1 &); " +
+               $"  (trap '' TERM HUP; nohup {daemonCmd} < /dev/null >> \"{DaemonLogPath}\" 2>&1 &); " +
                $"fi; " +
                // Block until the socket binds (keeps the WSL2 instance alive through cold
                // start), breaking early if the daemon process is confirmed gone so a real
@@ -719,6 +738,41 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
+    /// The deploy step that replaces <c>~/.beagle-term</c> with the payload in
+    /// <paramref name="tarPath"/> (a Windows path, translated inside the distro by
+    /// <c>wslpath</c>).
+    ///
+    /// <para>Two things are load-bearing. The path is <see cref="PosixShell.Quote"/>d — a Windows
+    /// user name or temp dir with an apostrophe (<c>C:\Users\O'Brien\...</c>) used to end the
+    /// hand-written <c>'...'</c> early. And the whole step is ONE <c>&amp;&amp;</c> chain that
+    /// starts at the translation: <c>_TAR=$(wslpath ...); rm -rf ~/.beagle-term</c> went on to
+    /// wipe the working install whenever <c>wslpath</c> failed, and the old
+    /// <c>[ -f X ] &amp;&amp; mv ... || true &amp;&amp; ...</c> precedence let an early failure
+    /// fall through the <c>|| true</c> and still write the NEW version hash over the OLD install.
+    /// Any failure now exits non-zero — which <c>RunWslAsync</c> reports as a failed deploy
+    /// stage — and nothing after it runs.</para>
+    /// </summary>
+    internal static string BuildExtractScript(string tarPath, string? localHash, string versionFile)
+    {
+        var tar = PosixShell.Quote(tarPath.Replace('\\', '/'));
+        var dir = $"~/{ServerDirName}";
+        return
+            $"{{ _TAR=$(wslpath {tar}) && [ -n \"$_TAR\" ] && [ -f \"$_TAR\" ] && " +
+            $"rm -rf {dir} && " +
+            $"mkdir -p {dir} && " +
+            $"tar xzf \"$_TAR\" -C {dir} && " +
+            $"{{ if [ -f {dir}/BeagleTerm.SessionServer ]; then mv {dir}/BeagleTerm.SessionServer {dir}/{ServerBinaryName}; fi; }} && " +
+            $"chmod +x {dir}/{ServerBinaryName} && " +
+            $"rm -f {dir}/*.pdb && " +
+            // Temp + rename, as WorkspaceConnection.BuildExtractScript does: atomic, and it
+            // replaces a marker the user cannot write in place since only the directory must be
+            // writable. (versionFile stays unquoted: it is `~/…` and the tilde must expand.)
+            $"echo {PosixShell.Quote(localHash ?? string.Empty)} > {versionFile}.tmp && " +
+            $"mv -f {versionFile}.tmp {versionFile}; }} " +
+            "|| { echo 'beagle-term: deploying the session server failed' >&2; exit 1; }";
+    }
+
+    /// <summary>
     /// Single WSL call that conditionally deploys and/or starts the daemon.
     /// </summary>
     private async Task DeployAndStartDaemonAsync(
@@ -745,17 +799,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
                 "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
                 "sleep 0.3");
 
-            // Extract pre-built tar via wslpath
-            parts.Add(
-                $"_TAR=$(wslpath '{tarPath.Replace('\\', '/')}'); " +
-                $"rm -rf ~/{ServerDirName} && " +
-                $"mkdir -p ~/{ServerDirName} && " +
-                $"tar xzf \"$_TAR\" -C ~/{ServerDirName} && " +
-                $"[ -f ~/{ServerDirName}/BeagleTerm.SessionServer ] && " +
-                $"  mv ~/{ServerDirName}/BeagleTerm.SessionServer ~/{ServerDirName}/{ServerBinaryName} || true && " +
-                $"chmod +x ~/{ServerDirName}/{ServerBinaryName} && " +
-                $"rm -f ~/{ServerDirName}/*.pdb && " +
-                $"echo '{localHash}' > {versionFile}");
+            parts.Add(BuildExtractScript(tarPath, localHash, versionFile));
 
             // Remove any stale PSGallery PsBash install — the version-matched module
             // ships embedded in the session server and is imported by path at runspace
@@ -1039,13 +1083,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             // If the log is empty or missing, the diagnostic lines surface what's wrong.
             var dotnet = _dotnetPath ?? "dotnet";
             var script = _useFdInvocation
-                ? $"if [ -s '{DaemonLogPath}' ]; then cat '{DaemonLogPath}'; " +
-                  $"elif [ -f '{DaemonLogPath}' ]; then echo 'LOG_EMPTY'; " +
+                ? $"if [ -s \"{DaemonLogPath}\" ]; then cat \"{DaemonLogPath}\"; " +
+                  $"elif [ -f \"{DaemonLogPath}\" ]; then echo 'LOG_EMPTY'; " +
                   $"else echo 'LOG_MISSING'; fi; " +
-                  $"echo \"DOTNET_OK=$({dotnet} --version 2>&1 || echo FAIL)\"; " +
+                  $"echo \"DOTNET_OK=$({PosixShell.Quote(dotnet)} --version 2>&1 || echo FAIL)\"; " +
                   $"[ -f {ServerDllPath} ] && echo 'DLL_EXISTS' || echo 'DLL_MISSING'"
-                : $"if [ -s '{DaemonLogPath}' ]; then cat '{DaemonLogPath}'; " +
-                  $"elif [ -f '{DaemonLogPath}' ]; then echo 'LOG_EMPTY'; " +
+                : $"if [ -s \"{DaemonLogPath}\" ]; then cat \"{DaemonLogPath}\"; " +
+                  $"elif [ -f \"{DaemonLogPath}\" ]; then echo 'LOG_EMPTY'; " +
                   $"else echo 'LOG_MISSING'; fi; " +
                   $"[ -x {ServerPath} ] && echo 'BIN_EXISTS' || echo 'BIN_MISSING'";
 
@@ -1091,7 +1135,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         _bridgeProcess.StartInfo.ArgumentList.Add("-lc");
         var dotnet = _dotnetPath ?? "dotnet";
         var attachCmd = _useFdInvocation
-            ? $"exec {dotnet} {ServerDllPath} --attach"
+            ? $"exec {PosixShell.Quote(dotnet)} {ServerDllPath} --attach"
             : $"exec {ServerPath} --attach";
         _bridgeProcess.StartInfo.ArgumentList.Add(attachCmd);
 

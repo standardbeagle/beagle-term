@@ -126,9 +126,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// same <c>{ executionId, sessionId, error }</c> shape. It used to go out as <c>sm:error</c>
     /// with no correlation id, which nothing was listening for: the execution spun forever.
     /// </summary>
-    private void SendExecError(RequestIds ids, string? sessionManagerId, string error)
+    private void SendExecError(RequestIds ids, string? sessionManagerId, string error, string? code = null)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
+        if (code is not null) fields["code"] = code;
         if (ids.ExecutionId is not null) fields["executionId"] = ids.ExecutionId;
         // `sessionId` here IS the session-manager id — the historical spelling the execution
         // store keys on (it matches the daemon's own sm.error notification, which carries the
@@ -421,7 +422,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // dispatcher's catch-all, which the frontend cannot match to this request.
             DiagnosticLog.Log($"[SmHandler] sm.connect hit a dead bridge; riding the reconnect: {ex.Message}");
             _sender.Send("sm:connecting", new { correlationId, stage = "bridge:reacquire", message = "The session server went away; reconnecting" });
-            bridge = await WaitForReplacementBridgeAsync(managerUsed, bridge) ?? await AcquireBridgeAsync();
+            bridge = await WaitForReplacementBridgeAsync(managerUsed, transportConfig!, bridge) ?? await AcquireBridgeAsync();
             if (bridge is null) return;
             try
             {
@@ -590,7 +591,15 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                     errorMessage = response.Error?.Message,
                 });
             }
-            SendExecError(ids, sessionManagerId, response.Error?.Message ?? "sm.exec failed");
+            // The daemon names the manager it does not know together with its own instance id
+            // (SmRpcHandler.HandleSmExec). That pair is what separates "the daemon restarted under
+            // this page" from any other refusal, and it is the one case where the frontend can
+            // recover by itself: rebind the process under its key and resend — the command never ran.
+            var gone = response.Error?.Data is { ValueKind: JsonValueKind.Object } errorData
+                && errorData.TryGetProperty("daemonInstanceId", out _)
+                && errorData.TryGetProperty("sessionManagerId", out _);
+            SendExecError(ids, sessionManagerId, response.Error?.Message ?? "sm.exec failed",
+                gone ? "session-manager-gone" : null);
             return;
         }
 
@@ -686,19 +695,23 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         //
         // A result without `entries` settles the subscriber with an empty transcript rather than
         // with silence: "this host has no history for you" is an answer; nothing is not.
-        _sender.Send("sm:history", new
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            sessionManagerId,
-            entries = result.TryGetProperty("entries", out var entriesEl)
+            ["sessionManagerId"] = sessionManagerId,
+            ["entries"] = result.TryGetProperty("entries", out var entriesEl)
                 ? JsonSerializer.Deserialize<object>(entriesEl.GetRawText())!
                 : Array.Empty<object>(),
             // Present only when the daemon seeded this timeline from a previous daemon's
             // transcript: names the cut (throughSeq) so the frontend can mark what came back.
-            recovered = result.TryGetProperty("recovered", out var recoveredEl)
+            ["recovered"] = result.TryGetProperty("recovered", out var recoveredEl)
                 && recoveredEl.ValueKind == JsonValueKind.Object
                 ? JsonSerializer.Deserialize<object>(recoveredEl.GetRawText())
-                : null
-        });
+                : null,
+        };
+        // Echo the request's ids so the frontend's correlated request settles on the answer
+        // rather than on its silence deadline.
+        ids.MergeInto(fields);
+        _sender.Send("sm:history", fields);
     }
 
     private async Task HandleSmListProcessesAsync(JsonElement payload)
@@ -853,10 +866,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         }
 
         // Cancel any existing in-flight reconnect for this session manager.
+        // The superseded attempt may already be in its finally, disposing this very CTS.
         if (_reconnectCts.TryRemove(sessionManagerId, out var existing))
-        {
-            existing.Cancel();
-        }
+            CancelQuietly(existing);
 
         var cts = new CancellationTokenSource();
         _reconnectCts[sessionManagerId] = cts;
@@ -872,10 +884,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         // Fire-and-forget: reconnect runs asynchronously; connection state events
         // emitted by EventBridge will keep the frontend updated thereafter.
+        //
+        // NOT Task.Run(..., cts.Token): a token cancelled before the delegate is scheduled (a
+        // second sm:reconnect or sm:cancel-reconnect arriving at once) makes Task.Run skip the
+        // delegate entirely — and with it the finally below, leaking the registry entry and the
+        // CTS. The delegate observes the token itself.
         _ = Task.Run(async () =>
         {
             try
             {
+                cts.Token.ThrowIfCancellationRequested();
+
                 if (_transportResolver.TriggerReconnect(connectionKey))
                     return;
 
@@ -918,9 +937,19 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                     .Remove(new KeyValuePair<string, CancellationTokenSource>(sessionManagerId, cts));
                 cts.Dispose();
             }
-        }, cts.Token);
+        });
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Cancels a reconnect's CTS that its own task may be disposing concurrently (the task's
+    /// finally disposes it). A disposed CTS means that attempt has already ended — nothing to do.
+    /// </summary>
+    private static void CancelQuietly(CancellationTokenSource cts)
+    {
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { /* the attempt already finished */ }
     }
 
     private Task HandleSmCancelReconnectAsync(JsonElement payload)
@@ -933,9 +962,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         // Cancel any in-flight reconnect task tracked in this handler.
         if (_reconnectCts.TryRemove(sessionManagerId, out var cts))
-        {
-            cts.Cancel();
-        }
+            CancelQuietly(cts);
 
         // Also cancel the underlying manager's bootstrap/reconnect loop.
         if (_registry.TryGet(sessionManagerId, out var config))
@@ -1015,9 +1042,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// Waits for <paramref name="manager"/> to announce a replacement for <paramref name="dead"/>
     /// (matched by host), or for it to give up. Returns null on give-up or timeout so the caller
     /// falls back to a plain re-acquire — the reconnect may also have finished before this
-    /// subscribed, which the probe after subscribing catches.
+    /// subscribed, which the probe after subscribing catches: without it, a reconnect that landed
+    /// in the window between the IOException and the subscription stalled the connect for the
+    /// whole <see cref="DeadBridgeReconnectWait"/>.
     /// </summary>
-    private async Task<ISessionBridge?> WaitForReplacementBridgeAsync(ISessionBridgeManager? manager, ISessionBridge dead)
+    private async Task<ISessionBridge?> WaitForReplacementBridgeAsync(
+        ISessionBridgeManager? manager, TransportConfig config, ISessionBridge dead)
     {
         if (manager is null) return null;
 
@@ -1032,6 +1062,14 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         using var tracker = new EventSubscriptionTracker();
         tracker.Track(() => manager.BridgeReconnected += onReconnected, () => manager.BridgeReconnected -= onReconnected);
         tracker.Track(() => manager.BridgeReconnectFailed += onFailed, () => manager.BridgeReconnectFailed -= onFailed);
+
+        // The probe — AFTER subscribing, so a reconnect cannot slip between the two: either it
+        // published before this line (the probe sees it) or after the subscription (the event
+        // does). Never initiates a connect; a manager that cannot answer returns null.
+        if (manager.TryGetConnectedBridge(config) is { } live
+            && !ReferenceEquals(live, dead)
+            && string.Equals(live.Host, dead.Host, StringComparison.Ordinal))
+            return live;
 
         var completed = await Task.WhenAny(replaced.Task, Task.Delay(DeadBridgeReconnectWait));
         if (completed == replaced.Task) return await replaced.Task;

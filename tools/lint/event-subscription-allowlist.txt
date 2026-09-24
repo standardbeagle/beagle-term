@@ -19,9 +19,6 @@
 # with `EventSubscriptionTracker.Track(subscribe, unsubscribe)` OR earn an
 # entry here (with rationale). See .claude/rules/event-subscriptions.md.
 
-src/BeagleTerm.Core/Acp/AcpConnection.cs::process.Exited += (_, _) => conn.RaiseExited();  # owned child process; connection lifetime, disposed with process
-src/BeagleTerm.Core/Acp/AcpConnection.cs::if (onExited is not null) conn.Exited += onExited;  # the connection's own event, subscribed by its creator BEFORE the process starts so an instant exit is not missed; the connection is disposed by the session that owns it
-src/BeagleTerm.Core/Acp/AcpService.cs::conn.Exited += exitCode =>  # owned ACP connection; connection lifetime, disposed by session/service
 src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Error.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
 src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Warning.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
 src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::outputCollection.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime

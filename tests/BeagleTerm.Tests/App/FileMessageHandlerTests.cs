@@ -133,6 +133,37 @@ public class FileMessageHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task FileRead_PrefersSessionManagerIdOverSessionId()
+    {
+        string? seen = null;
+        var recordingContext = new StubSessionContext();
+        var handler = new FileMessageHandler(_sender, null!, id =>
+        {
+            seen = id;
+            return recordingContext;
+        });
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+
+        await Dispatch2(routes, "file:read", new
+        {
+            path = "/some/path",
+            requestId = "r-pref",
+            sessionManagerId = "sm-1",
+            sessionId = "legacy-2"
+        });
+
+        Assert.Equal("sm-1", seen);
+    }
+
+    private static Task Dispatch2(Dictionary<string, Func<JsonElement, Task>> routes, string type, object payload)
+    {
+        var json = JsonSerializer.Serialize(payload);
+        var element = JsonDocument.Parse(json).RootElement;
+        return routes[type](element);
+    }
+
+    [Fact]
     public async Task FileRead_ErrorFromContext_ReturnsError()
     {
         _context.ForceReadError = "disk failure";

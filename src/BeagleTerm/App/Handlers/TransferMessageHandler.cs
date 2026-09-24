@@ -11,6 +11,8 @@ namespace BeagleTerm.App.Handlers;
 /// </summary>
 internal sealed class TransferMessageHandler : IMessageHandler
 {
+    // Matches the daemon's file.write byte limit, before bridge base64 encoding.
+    internal const int MaxUploadBytes = 50 * 1024 * 1024;
     /// <summary>
     /// Default download directory under the user's profile.
     /// </summary>
@@ -61,7 +63,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// session manager the listing belongs to. The bytes move by whatever the session's transport
     /// does best — <see cref="Pty.Transport.ITreeUploader"/> — through <see cref="ISessionContext"/>,
     /// so nothing here knows or asks which transport it is. Unlike <c>transfer:upload</c>, which
-    /// reads one text file into a <c>file.write</c> bounded at 50 MB, this streams whole trees.
+    /// reads one binary file into a <c>file.write</c> bounded at 50 MB, this streams whole trees.
     /// </para>
     /// <para>
     /// Progress rides the same <c>transfer:started/progress/complete/error</c> messages the single
@@ -114,7 +116,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         try
         {
             var context = _contextResolver(sessionKey);
-            var (files, totalBytes) = Pty.Transport.LocalTreeInventory.Measure(localPaths);
+            var (files, totalBytes, _) = Pty.Transport.LocalTreeInventory.Measure(localPaths, cts.Token);
 
             // Dictionaries, not anonymous objects: the payload carries both spellings the two
             // sides use (`fileName`/`operation` here, `filename`/`direction` in the store), and
@@ -144,11 +146,24 @@ internal sealed class TransferMessageHandler : IMessageHandler
             var result = await context.UploadTreeAsync(localPaths, targetDir, progress, cts.Token);
             sw.Stop();
 
+            if (result.SkippedLinks.Count > 0)
+            {
+                DiagnosticLog.Log($"[TransferMessageHandler] HandleUploadTree skipped " +
+                    $"{result.SkippedLinks.Count} symlink/reparse entr" +
+                    $"{(result.SkippedLinks.Count == 1 ? "y" : "ies")} in '{label}': " +
+                    string.Join(", ", result.SkippedLinks.Take(10)));
+            }
+
             _sender.Send("transfer:complete", new
             {
                 transferId, filesTransferred = result.FilesTransferred, totalSize = result.TotalBytes,
                 bytesTransferred = result.TotalBytes, duration = sw.ElapsedMilliseconds,
-                localPath = targetDir, targetDir, method = result.Method, correlationId = ids.CorrelationId
+                localPath = targetDir, targetDir, method = result.Method, correlationId = ids.CorrelationId,
+                // Symlinks/reparse points inside the dropped tree are never followed or copied
+                // (AGENTS.md security requirement 1's shape, applied here); the drop otherwise
+                // succeeds, so the count and paths ride the completion payload instead of an error.
+                skippedLinks = result.SkippedLinks.Count,
+                skippedLinkPaths = result.SkippedLinks
             });
         }
         catch (OperationCanceledException)
@@ -291,17 +306,16 @@ internal sealed class TransferMessageHandler : IMessageHandler
         });
 
         var sw = Stopwatch.StartNew();
-        var (content, _, error) = await context.ReadFileAsync(remotePath, null, ct);
+        var (bytes, _, error) = await context.ServeFileAsync(remotePath, ct);
 
-        if (error is not null)
+        if (error is not null || bytes is null)
         {
-            _sender.Send("transfer:error", new { transferId, error, fileName });
+            _sender.Send("transfer:error", new { transferId, error = error ?? "Missing file content", fileName });
             return;
         }
 
         ct.ThrowIfCancellationRequested();
 
-        var bytes = System.Text.Encoding.UTF8.GetBytes(content ?? "");
         await WriteLocalBytesAsync(destPath, bytes, ct);
         sw.Stop();
 
@@ -325,7 +339,14 @@ internal sealed class TransferMessageHandler : IMessageHandler
         string? remotePath, ISessionContext context, CancellationToken ct)
     {
         var fileName = Path.GetFileName(localPath);
-        var (_, totalBytes, _) = await ProbeLocalFileAsync(localPath, ct);
+        await using var source = new FileStream(localPath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var totalBytes = source.Length;
+        if (totalBytes > MaxUploadBytes)
+        {
+            _sender.Send("transfer:error", new { transferId, error = "File exceeds the 50 MiB upload limit", fileName });
+            return;
+        }
 
         _sender.Send("transfer:started", new
         {
@@ -333,19 +354,28 @@ internal sealed class TransferMessageHandler : IMessageHandler
         });
 
         var sw = Stopwatch.StartNew();
-        var content = await ReadLocalTextAsync(localPath, ct);
+        var content = new byte[(int)totalBytes];
+        await source.ReadExactlyAsync(content, ct);
+        // Do not let a growing source expand the allocation or reach bridge encoding.
+        if (await source.ReadAsync(new byte[1], ct) != 0)
+        {
+            _sender.Send("transfer:error", new { transferId, error = "File grew during upload; retry with a file no larger than 50 MiB", fileName });
+            return;
+        }
 
         ct.ThrowIfCancellationRequested();
 
         var targetPath = remotePath ?? fileName;
-        var (success, resolvedPath, error) = await context.WriteFileAsync(targetPath, null, content, ct);
+        var (success, resolvedPath, error) = await context.WriteFileBytesAsync(targetPath, null, content, ct);
         sw.Stop();
 
-        if (error is not null)
+        if (!success || error is not null)
         {
-            _sender.Send("transfer:error", new { transferId, error, fileName });
+            _sender.Send("transfer:error", new { transferId, error = error ?? "File upload failed", fileName });
             return;
         }
+
+        totalBytes = content.LongLength;
 
         _sender.Send("transfer:progress", new
         {
@@ -391,12 +421,6 @@ internal sealed class TransferMessageHandler : IMessageHandler
             return Task.FromResult((false, 0L, (string?)ErrorSanitizer.ForClient(ex)));
         }
     }
-
-    /// <summary>
-    /// Reads a text file from the local GUI machine's filesystem.
-    /// </summary>
-    private static Task<string> ReadLocalTextAsync(string path, CancellationToken ct)
-        => File.ReadAllTextAsync(path, ct);
 
     /// <summary>
     /// Writes bytes to a file on the local GUI machine's filesystem.

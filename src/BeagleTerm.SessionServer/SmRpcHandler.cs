@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// Handles sm.* RPC methods: connect, reconcile, exec, cancel, getHistory, listProcesses.
-/// sm.connect creates or reattaches a session manager by connectionUri.
+/// sm.connect creates or reattaches by sessionKey, or by connectionUri for keyless callers.
 /// sm.reconcile returns alive/exited/lost process lists after reconnect.
 /// sm.exec wraps PowerShell execution and appends results to the console
 /// process history as HistoryEntry records.
@@ -35,10 +35,17 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     private readonly ConcurrentDictionary<string, byte> _jobEventsWired = new();
     // Per-index-key sm.connect gate: makes check-build-publish atomic for one reattach key so
     // two clients racing the same key produce ONE session manager (the second reattaches the
-    // first's) instead of two runspaces and a permanently orphaned loser. Entries are never
-    // removed: an index key is a desktop's identity for the daemon's life, the value is a
-    // SemaphoreSlim(1,1), and the count is bounded by the number of desktops ever connected.
+    // first's) instead of two runspaces and a permanently orphaned loser. An entry is retired by
+    // ForgetSessionState once its manager is gone and nothing else is indexed under the key;
+    // HandleSmConnect re-checks the gate it acquired is still current, so retirement cannot let
+    // two connects for one key run side by side.
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _connectGates = new();
+    // Manager id -> the index key it was published under, so ForgetSessionState (which is given
+    // only the id, possibly after the manager has left _sessionManagers) can find its gate.
+    private readonly ConcurrentDictionary<string, string> _connectKeyByManager = new();
+    // Managers whose Dispose threw during a stop. Kept for the log line on the retry; a retry
+    // is ATTEMPTED, never refused — this used to make every later stop throw forever.
+    private readonly ConcurrentDictionary<string, byte> _failedStops = new();
 
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
@@ -62,6 +69,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         Register("sm.listProcesses", HandleSmListProcesses);
         Register("sm.get-env", HandleSmGetEnv);
         Register("sm.disconnect", HandleSmDisconnect);
+        Register("sm.stop", HandleSmStop);
         Register("sm.getCompletions", HandleSmGetCompletions);
         Register("sm.getChildren", HandleSmGetChildren);
     }
@@ -108,11 +116,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // For local connections, synthesize a canonical URI
         connectionUri ??= "local://localhost";
 
-        // The reattach index key. When the client supplies a sessionKey (each
-        // local desktop generates a unique one), sessions key on that so every
-        // desktop gets its OWN runspace — cwd, variables, and history are isolated.
-        // Without a sessionKey we fall back to connectionUri (remote reattach by
-        // host: connecting to the same ssh://host reuses its session).
+        // The GUI supplies the persisted process id as sessionKey on local AND remote bridges.
+        // Only keyless callers use connectionUri; shutdown must never guess a URI-keyed slot
+        // when a process-keyed slot is missing, because another desktop could own that slot.
         var sessionKey = request.GetStringParam("sessionKey");
         // Namespace the key by kind so a client-supplied sessionKey can never collide with a
         // connectionUri slot (e.g. sessionKey="ssh://host" hijacking a URI-keyed session).
@@ -131,8 +137,18 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // divergent cwd, env and history. The same-client case was already safe (an id-less
         // sm.connect keys to sm:<default>, so one client's connects serialise); this covers the
         // two-client case, which is the one that actually happens.
-        var gate = _connectGates.GetOrAdd(indexKey, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
+        // A gate can be retired (ForgetSessionState) between GetOrAdd and acquiring it. Holding a
+        // retired gate would let this connect run beside one that took the replacement — the
+        // two-runspaces race the gate exists to prevent — so re-check it is still current.
+        SemaphoreSlim gate;
+        while (true)
+        {
+            gate = _connectGates.GetOrAdd(indexKey, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            if (_connectGates.TryGetValue(indexKey, out var current) && ReferenceEquals(current, gate))
+                break;
+            gate.Release();
+        }
         try
         {
             await ConnectUnderKeyAsync(client, request, indexKey, connectionKind, connectionUri,
@@ -156,6 +172,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         if (_reattachIndex.TryGetValue(indexKey, out var existingId) &&
             _sessionManagers.TryGetValue(existingId, out var existing))
         {
+            if (existing.IsStopping)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Session manager is stopping; retry shutdown", cancellationToken);
+                return;
+            }
             // Hand the manager over from whoever held it. Dropping it from the PREVIOUS owner's
             // set is not bookkeeping tidiness: that set is what CleanupClient walks when the old
             // socket finally faults, and a manager left in it is a manager the old client's late
@@ -163,6 +185,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             // harmless; removing it here stops the stale sets accumulating at all.
             var previousOwner = existing.ClientId;
             existing.Reattach(client.Id);
+            existing.BindNotificationClient(client);
             if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal)
                 && _clientPsSessions.TryGetValue(previousOwner, out var previousSessions))
             {
@@ -196,6 +219,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         try
         {
             sm = new SessionManagerInstance(sessionId, client.Id, connectionKind, connectionUri, defaultPsBashRc);
+            sm.BindNotificationClient(client);
         }
         catch (Exception ex)
         {
@@ -239,8 +263,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             }
             catch (Exception ex)
             {
-                // Persistence is an add-on to a session that already works; never fail the connect.
-                ServerLog.Log($"Console transcript binding failed for {indexKey}: {ex.GetType().Name}: {ex.Message}");
+                Exception failure = ex;
+                try { sm.Dispose(); }
+                catch (Exception cleanupError) { failure = new AggregateException(ex, cleanupError); }
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", failure,
+                    cancellationToken);
+                return;
             }
         }
 
@@ -253,6 +281,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
 
         _reattachIndex[indexKey] = sessionId;
+        _connectKeyByManager[sessionId] = indexKey;
 
         var clientSessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
         lock (clientSessions) { clientSessions.Add(sessionId); }
@@ -401,6 +430,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         try
         {
             sm = GetOrCreateSessionManager(sessionId, client.Id);
+            if (sm.IsOwnedBy(client.Id)) sm.BindNotificationClient(client);
             WireJobEventsIfNeeded(sessionId, sm, client);
         }
         catch
@@ -416,13 +446,22 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // would put its Set-Location on a busy runspace.
 
         var executionId = Guid.NewGuid().ToString("N");
-        var execCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // A connection owns the request, not the running command. sm.cancel or manager disposal
+        // ends execution; losing this bridge must leave it available to the next bridge.
+        var execCts = new CancellationTokenSource();
         _runningExecutions.TryAdd(executionId, execCts);
 
-        if (!request.IsNotification)
+        try
         {
-            await client.WriteResponseAsync(request.Id,
-                new { sessionId, executionId }, cancellationToken);
+            if (!request.IsNotification)
+                await client.WriteResponseAsync(request.Id,
+                    new { sessionId, executionId }, cancellationToken);
+        }
+        catch
+        {
+            _runningExecutions.TryRemove(executionId, out _);
+            execCts.Dispose();
+            throw;
         }
 
         _ = Task.Run(async () =>
@@ -463,7 +502,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                             executionId,
                             output
                         });
-                        _ = client.WriteLineAsync(notification, CancellationToken.None);
+                        _ = sm.SendNotificationAsync(notification);
                     },
                     obj =>
                     {
@@ -474,7 +513,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                             executionId,
                             data = obj
                         });
-                        _ = client.WriteLineAsync(notification, CancellationToken.None);
+                        _ = sm.SendNotificationAsync(notification);
                     },
                     error =>
                     {
@@ -485,7 +524,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                             executionId,
                             error
                         });
-                        _ = client.WriteLineAsync(notification, CancellationToken.None);
+                        _ = sm.SendNotificationAsync(notification);
                     },
                     execCts.Token,
                     syncCwd: cwd);
@@ -509,7 +548,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     exitCode = sm.LastExitCode,
                     cwd = sm.Cwd
                 });
-                await client.WriteLineAsync(complete, CancellationToken.None);
+                await sm.SendNotificationAsync(complete);
             }
             catch (OperationCanceledException)
             {
@@ -524,19 +563,23 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     exitCode = -1,
                     cwd = sm.Cwd
                 });
-                await client.WriteLineAsync(complete, CancellationToken.None);
+                await sm.SendNotificationAsync(complete);
             }
             catch (Exception ex)
             {
-                console.AppendError(ex.Message, executionId);
+                // The user's own PowerShell error passes through; an internal fault is logged and
+                // replaced (security rule 3). The transcript gets the same text as the wire: it is
+                // replayed to clients by sm.getHistory.
+                var error = PsRpcHandler.DescribeExecFault("sm.exec", ex);
+                console.AppendError(error, executionId);
                 console.AppendComplete(1, executionId);
                 var errorNotification = JsonRpcProtocol.SerializeNotification("sm.error", new
                 {
                     sessionId,
                     executionId,
-                    error = ex.Message
+                    error
                 });
-                await client.WriteLineAsync(errorNotification, CancellationToken.None);
+                await sm.SendNotificationAsync(errorNotification);
 
                 var complete = JsonRpcProtocol.SerializeNotification("sm.complete", new
                 {
@@ -545,7 +588,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     exitCode = 1,
                     cwd = sm.Cwd
                 });
-                await client.WriteLineAsync(complete, CancellationToken.None);
+                await sm.SendNotificationAsync(complete);
             }
             finally
             {
@@ -559,7 +602,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             // of letting the work-item fault unobserved (client just won't get sm.complete).
             ServerLog.Log($"sm.exec work-item for {sessionId}/{executionId} faulted after dispatch: {fault.GetType().Name}: {fault.Message}");
           }
-        }, cancellationToken);
+        });
     }
 
     private async Task HandleSmCancel(ServerClient client, JsonRpcRequest request,
@@ -722,6 +765,111 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             new { processes, daemonInstanceId = SessionServer.InstanceId }, cancellationToken);
     }
 
+    /// <summary>
+    /// Stop-only addressing for saved layouts and live GUI bindings. Missing is idempotent;
+    /// unlike sm.connect this never constructs a runspace or executes startup configuration.
+    /// </summary>
+    private async Task HandleSmStop(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var key = request.GetStringParam("sessionKey");
+        var id = request.GetStringParam("sessionManagerId");
+        var processId = request.GetStringParam("processId");
+        var selectors = new[] { key, id, processId };
+        if (selectors.Count(s => s is not null) != 1 || selectors.Any(s => s is { Length: 0 or > 512 }))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Specify exactly one sessionKey, sessionManagerId, or processId", ct);
+            return;
+        }
+
+        if (processId is not null)
+        {
+            var process = _sessionManagers.Values.Select(sm => sm.GetProcess(processId)).FirstOrDefault(p => p is not null);
+            if (process is not null)
+            {
+                if (await OwnershipGuard.RefuseIfForeignAsync(client, request, process.AttachedClientId, ct)) return;
+                await process.StopAsync(ct);
+                process.DeleteTranscript();
+            }
+            else _transcripts?.Delete(ManagedProcess.TranscriptKind, processId);
+            await client.WriteResponseAsync(request.Id, new { stopped = true, found = process is not null }, ct);
+            return;
+        }
+
+        var indexKey = key is not null ? "key:" + key
+            : _sessionManagers.TryGetValue(id!, out var named) ? named.IndexKey : null;
+        // Share the connect lock across clients: a stop cannot miss a manager still being built
+        // under the same persisted key. An explicit missing id does not need a key lock.
+        // Connect publishes its gate before its manager. No gate means no connect has begun at
+        // this instant; do not retain a new dictionary entry for every arbitrary missing id.
+        SemaphoreSlim? gate = null;
+        if (indexKey is not null) _connectGates.TryGetValue(indexKey, out gate);
+        if (gate is not null) await gate.WaitAsync(ct);
+        string? stoppedId = null;
+        try
+        {
+            if (key is not null) _reattachIndex.TryGetValue(indexKey!, out id);
+            SessionManagerInstance? sm = null;
+            if (id is not null) _sessionManagers.TryGetValue(id, out sm);
+            var found = sm is not null;
+            var legacyKey = sm?.IndexKey;
+            if (request.GetParam("legacyOnly") is { ValueKind: JsonValueKind.True } && sm is not null
+                && (legacyKey is null || !legacyKey.StartsWith("uri:", StringComparison.Ordinal)
+                    || !_reattachIndex.TryGetValue(legacyKey, out var currentLegacyId) || currentLegacyId != id))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "The live binding is not a current legacy session", ct);
+                return;
+            }
+            if (sm is not null)
+            {
+                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
+                    sm.DisconnectedAt is null ? sm.ClientId : null, ct)) return;
+                await StopAndForgetAsync(sm, indexKey, ct);
+                stoppedId = sm.Id;
+            }
+            else if (key is not null) _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey!);
+            // A layout with no live GUI id cannot attribute an old URI-keyed manager. Report
+            // that ambiguity without stopping it or pretending the missing process key owns it.
+            var keylessSessionsPresent = key is not null && !found && _sessionManagers.Values.Any(manager =>
+                manager.IndexKey?.StartsWith("uri:", StringComparison.Ordinal) == true);
+            await client.WriteResponseAsync(request.Id, new { stopped = true, found, keylessSessionsPresent }, ct);
+        }
+        finally
+        {
+            gate?.Release();
+            // After the release: forgetting retires the connect gate, which needs it free.
+            if (stoppedId is not null) ForgetSessionState(stoppedId);
+        }
+    }
+
+    private async Task StopAndForgetAsync(SessionManagerInstance sm, string? indexKey, CancellationToken ct)
+    {
+        if (_failedStops.ContainsKey(sm.Id))
+            ServerLog.Log($"sm stop: retrying a stop whose dispose failed earlier: {sm.Id[..Math.Min(8, sm.Id.Length)]}");
+        await sm.StopAsync(ct);
+        // Stopped-but-delete-pending stays indexed and rejects new work. Queue rejection can
+        // therefore be retried without deleting history for a process whose stop failed.
+        sm.DeleteProcessTranscripts();
+        if (indexKey is not null) _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey);
+        // A failed Dispose leaves the manager indexed (so the caller can retry) and is recorded;
+        // the retry runs this whole path again. Dispose is idempotent past its first entry, so a
+        // retry after a partial dispose completes the forget rather than failing forever.
+        try { sm.Dispose(); }
+        catch
+        {
+            _failedStops.TryAdd(sm.Id, 0);
+            throw;
+        }
+        _failedStops.TryRemove(sm.Id, out _);
+        _sessionManagers.TryRemove(new KeyValuePair<string, SessionManagerInstance>(sm.Id, sm));
+        if (indexKey is not null) _reattachIndex.TryRemove(new KeyValuePair<string, string>(indexKey, sm.Id));
+        foreach (var sessions in _clientPsSessions.Values)
+            lock (sessions) sessions.Remove(sm.Id);
+        _jobEventsWired.TryRemove(sm.Id, out _);
+    }
+
     private async Task HandleSmDisconnect(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -735,41 +883,89 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!_sessionManagers.TryRemove(sessionManagerId, out var sm))
+        if (!_sessionManagers.TryGetValue(sessionManagerId, out var sm))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 $"Session manager '{sessionManagerId}' not found", cancellationToken);
             return;
         }
 
-        // Remove from the reattach index. IndexKey is the namespaced key set at connect;
-        // fall back to a "uri:"-prefixed ConnectionUri so it matches the namespaced write.
         var indexKey = sm.IndexKey ?? (sm.ConnectionUri is { } uri ? "uri:" + uri : null);
-        if (indexKey is not null)
-            // Value-conditional remove: only drop the index entry if it still points at
-            // THIS sm. A concurrent connect with the same indexKey may have already
-            // rebound index[indexKey] to a new live sm between the TryRemove above and
-            // here; an unconditional remove would silently orphan that new sm.
-            _reattachIndex.TryRemove(new KeyValuePair<string, string>(indexKey, sessionManagerId));
-
-        // Remove from client sessions
-        if (_clientPsSessions.TryGetValue(client.Id, out var sessions))
+        SemaphoreSlim? gate = null;
+        if (indexKey is not null) _connectGates.TryGetValue(indexKey, out gate);
+        if (gate is not null) await gate.WaitAsync(cancellationToken);
+        var stopped = false;
+        try
         {
-            lock (sessions) { sessions.Remove(sessionManagerId); }
+            if (_sessionManagers.TryGetValue(sessionManagerId, out var current) && ReferenceEquals(current, sm))
+            {
+                // Destructive exactly as sm.stop is, so guarded exactly as sm.stop is: a manager
+                // another live window holds is refused (its holder id in the error data, for an
+                // informed `force`); a DETACHED one has no holder and stays stoppable by anyone.
+                // Checked under the connect gate so a reattach cannot slip in between.
+                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
+                    sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
+                await StopAndForgetAsync(sm, indexKey, cancellationToken);
+                stopped = true;
+            }
+            await client.WriteResponseAsync(request.Id, new { disconnected = true }, cancellationToken);
         }
-
-        sm.Dispose();
-
-        // sm.disconnect is the user ending the session (closing the process, shutting the desktop
-        // down), never a transport loss — the abandonment sweep disposes without coming here. So
-        // this is the one place the timeline is deleted rather than kept for recovery.
-        if (indexKey is not null)
-            _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey);
-
-        _jobEventsWired.TryRemove(sessionManagerId, out _);
-
-        await client.WriteResponseAsync(request.Id, new { disconnected = true }, cancellationToken);
+        finally
+        {
+            gate?.Release();
+            if (stopped) ForgetSessionState(sessionManagerId);
+        }
     }
+
+    /// <summary>
+    /// Drops the per-manager bookkeeping this handler keeps outside the manager itself — the exec
+    /// gate and running-execution slot (keyed by manager id), the job-event wiring flag, the
+    /// failed-stop record, and the connect gate of the key it was published under once nothing
+    /// is indexed there any more. Each of these only grew: a daemon that lived for weeks kept one
+    /// of each for every manager it had ever built.
+    ///
+    /// <para>
+    /// Called on the success paths of <c>sm.disconnect</c> / <c>sm.stop</c>, and by the server's
+    /// abandonment sweep after it disposes a manager. Idempotent, and safe for an unknown id.
+    /// </para>
+    /// <para>
+    /// Semaphores are dropped, not disposed. A <see cref="SemaphoreSlim"/> whose
+    /// <c>AvailableWaitHandle</c> was never touched owns nothing unmanaged, and a late waiter
+    /// can still hold a reference (an sm.exec queued before the stop): disposing under it would
+    /// turn that wait into an <see cref="ObjectDisposedException"/> instead of a normal release.
+    /// </para>
+    /// </summary>
+    public void ForgetSessionState(string sessionManagerId)
+    {
+        if (string.IsNullOrEmpty(sessionManagerId)) return;
+
+        // Only an IDLE exec gate is dropped: a held one still has an execution (or a queue behind
+        // it) that will release it, and removing it now would let a new exec for a recycled id
+        // (the client-default id is the client's own, and is reused) run beside that one.
+        if (_sessionExecGates.TryGetValue(sessionManagerId, out var execGate) && execGate.CurrentCount == 1)
+            _sessionExecGates.TryRemove(new KeyValuePair<string, SemaphoreSlim>(sessionManagerId, execGate));
+        _jobEventsWired.TryRemove(sessionManagerId, out _);
+        _failedStops.TryRemove(sessionManagerId, out _);
+
+        if (!_connectKeyByManager.TryRemove(sessionManagerId, out var indexKey)) return;
+        // Another manager now published under the same key (a reconnect after this one was
+        // replaced) still needs the gate.
+        if (_reattachIndex.ContainsKey(indexKey)) return;
+        if (!_connectGates.TryGetValue(indexKey, out var gate)) return;
+        // Retire it only while nobody holds it. A connect that already took a reference and
+        // acquires it after this point sees it is no longer current and retries (HandleSmConnect).
+        if (!gate.Wait(0)) return;
+        try
+        {
+            if (!_reattachIndex.ContainsKey(indexKey))
+                _connectGates.TryRemove(new KeyValuePair<string, SemaphoreSlim>(indexKey, gate));
+        }
+        finally { gate.Release(); }
+    }
+
+    /// <summary>Test seam: sizes of the per-manager maps ForgetSessionState prunes.</summary>
+    internal (int ExecGates, int ConnectGates, int FailedStops, int JobEventsWired) StateCountsForTest
+        => (_sessionExecGates.Count, _connectGates.Count, _failedStops.Count, _jobEventsWired.Count);
 
     private async Task HandleSmGetCompletions(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -830,11 +1026,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             children = await Task.Run(() => sm.GetChildren(path), cancellationToken);
         }
-        catch (RunspaceBusyException ex)
+        catch (RunspaceBusyException)
         {
             // "Busy", not the runspace's own concurrency error: the file tree shows this as a
             // retryable state rather than a broken session.
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, ex.Message, cancellationToken);
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                RunspaceBusyException.UserMessage, cancellationToken);
             return;
         }
 

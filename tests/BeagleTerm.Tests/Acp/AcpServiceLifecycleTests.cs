@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Reflection;
 using BeagleTerm.Acp;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace BeagleTerm.Tests.Acp;
 
@@ -15,6 +17,8 @@ namespace BeagleTerm.Tests.Acp;
 [Trait("Category", "Integration")]
 public class AcpServiceLifecycleTests
 {
+    private readonly ITestOutputHelper _output;
+    public AcpServiceLifecycleTests(ITestOutputHelper output) => _output = output;
     // Every await is bounded: the ACP handshake (initialize/session/new) and
     // prompt use no internal timeout, so a stalled agent must surface as a test
     // TimeoutException rather than hanging the whole test run.
@@ -146,6 +150,54 @@ public class AcpServiceLifecycleTests
         Assert.True(svc.CloseSession("acp-close"));
         Assert.False(svc.HasSession("acp-close"));
         Assert.False(svc.CloseSession("acp-close")); // second close is a no-op
+    }
+
+    [SkippableTheory]
+    [InlineData("kill")]
+    [InlineData("cancel")]
+    [InlineData("eof")]
+    public async Task StrictClose_FailureRetainsAgent_UntilConfirmedExit(string failure)
+    {
+        var command = ResolveMockCommand();
+        if (failure == "eof" && OperatingSystem.IsWindows())
+        {
+            var fixture = Path.Combine(Path.GetDirectoryName(MockAcpScript)!, "mock-acp-eof.ps1");
+            command = $"pwsh -NoProfile -File \"{fixture}\"";
+        }
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+        var elapsed = Stopwatch.StartNew();
+        await using var svc = new AcpService(message => _output.WriteLine($"+{elapsed.ElapsedMilliseconds}ms {message}"));
+        await svc.CreateSessionAsync(null, Cwd, command, "strict", sendInitialPrompt: false).WaitAsync(Timeout);
+        var sessions = (System.Collections.IDictionary)typeof(AcpService)
+            .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(svc)!;
+        var session = sessions["strict"]!;
+        var connection = (AcpConnection)session.GetType().GetProperty("Connection")!.GetValue(session)!;
+        using var process = Process.GetProcessById(connection.Pid);
+        using var ct = new CancellationTokenSource();
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (failure == "cancel") ct.Cancel();
+        else connection.KillFaultHookForTest = () =>
+        {
+            attempted.TrySetResult();
+            throw new System.ComponentModel.Win32Exception("kill denied");
+        };
+
+        if (failure == "eof")
+        {
+            await Assert.ThrowsAsync<IOException>(() => connection.RequestAsync("test/close-output", null).WaitAsync(Timeout));
+            await attempted.Task.WaitAsync(Timeout);
+        }
+        else if (failure == "cancel")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => svc.CloseSessionAsync("strict", ct.Token));
+        else
+            await Assert.ThrowsAsync<System.ComponentModel.Win32Exception>(() => svc.CloseSessionAsync("strict"));
+        Assert.True(svc.HasSession("strict"));
+        Assert.False(process.HasExited);
+
+        connection.KillFaultHookForTest = null;
+        Assert.True(await svc.CloseSessionAsync("strict").WaitAsync(Timeout));
+        Assert.True(process.HasExited);
+        Assert.False(svc.HasSession("strict"));
     }
 
     /// <summary>

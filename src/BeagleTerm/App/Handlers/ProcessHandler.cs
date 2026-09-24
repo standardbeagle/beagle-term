@@ -123,6 +123,53 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         return await GetLocalBridgeAsync(correlationId);
     }
 
+    /// <summary>
+    /// The bridge for a keystroke or resize: the CONNECTED one, never a new connect. While a host
+    /// is down, going through <see cref="GetBridgeForSessionAsync"/> made every queued keystroke
+    /// run a full bootstrap (up to the transport's connect deadline, 180s on WSL) one after
+    /// another — the reconnect loop owns bringing the bridge back, and input typed into a dead
+    /// terminal has nowhere meaningful to go. Returns null (after reporting "not connected")
+    /// when there is no live bridge. A manager that cannot answer the question (test doubles)
+    /// keeps the historical get-or-create path.
+    /// </summary>
+    private async Task<ISessionBridge?> GetConnectedBridgeForInputAsync(string? sessionManagerId, string? processId)
+    {
+        ISessionBridgeManager manager = _localBridgeManager;
+        TransportConfig config = new LocalTransportConfig();
+        if (sessionManagerId != null &&
+            _registry.TryGet(sessionManagerId, out var registered) &&
+            registered is not LocalTransportConfig &&
+            _transportResolver?.GetBridgeManager(registered) is { } remote)
+        {
+            manager = remote;
+            config = registered;
+        }
+
+        if (!manager.CanReportConnectedBridge)
+            return await GetBridgeForSessionAsync(sessionManagerId);
+
+        var bridge = manager.TryGetConnectedBridge(config);
+        if (bridge is null)
+        {
+            // Deliberately NOT stamped with processId: ClaudeChat treats a process:error naming its
+            // attach target as "the reattach failed" and forgets the desktop linkage — a dropped
+            // keystroke during a reconnect must never erase state. The connection state itself
+            // reaches the UI through sm:state-changed.
+            DiagnosticLog.Log($"[ProcessHandler] dropped input/resize for {processId}: no live bridge for {sessionManagerId ?? "local"}");
+            _sender.Send("process:error", new
+            {
+                error = "Not connected to the session server; input was not delivered",
+                code = "not-connected",
+                sessionManagerId
+            });
+            return null;
+        }
+
+        if (ReferenceEquals(manager, _localBridgeManager)) WireIfNeeded(bridge);
+        else WireIfNeeded(bridge, sessionManagerId);
+        return bridge;
+    }
+
     private async Task HandleProcessSpawnAsync(JsonElement payload)
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
@@ -213,12 +260,12 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
         var processId = payload.TryGetProperty("processId", out var pidEl)
             ? pidEl.GetString() : null;
-        var data = payload.TryGetProperty("data", out var dataEl)
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId);
+        if (bridge is null) return;
+
+        var data =payload.TryGetProperty("data", out var dataEl)
             ? dataEl.GetString() : null;
 
         if (string.IsNullOrEmpty(processId) || data is null)
@@ -250,11 +297,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
         var processId = payload.TryGetProperty("processId", out var pidEl)
             ? pidEl.GetString() : null;
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId);
+        if (bridge is null) return;
+
         var cols = payload.TryGetProperty("cols", out var colsEl) && colsEl.ValueKind == JsonValueKind.Number
             ? colsEl.GetInt32() : (int?)null;
         var rows = payload.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Number
@@ -426,6 +473,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                     error = response.Error!.Message,
                     code = "held-elsewhere",
                     holderClientId = holder,
+                    processId
+                });
+            else if (response.Error?.Message == $"Process '{processId}' not found")
+                // The only answer that proves the process is gone. Anything else (busy, a
+                // transient bridge fault) must not make the frontend forget the linkage.
+                _sender.Send("process:error", new
+                {
+                    error = response.Error.Message,
+                    code = "not-found",
                     processId
                 });
             else

@@ -49,7 +49,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
     private async Task HandleViewOpen(JsonElement payload)
     {
         var path = payload.GetProperty("path").GetString()!;
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var sessionId = RequestIds.From(payload).RoutingSessionId;
 
         try
         {
@@ -92,7 +92,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
     private async Task HandleViewReadFile(JsonElement payload)
     {
         var path = payload.GetProperty("path").GetString()!;
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var sessionId = RequestIds.From(payload).RoutingSessionId;
         var maxSize = payload.TryGetProperty("maxSize", out var msEl) ? msEl.GetInt64() : DefaultMaxTextSize;
 
         try
@@ -136,7 +136,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
     private Task HandleViewOpenExternal(JsonElement payload)
     {
         var path = payload.GetProperty("path").GetString()!;
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var sessionId = RequestIds.From(payload).RoutingSessionId;
 
         try
         {

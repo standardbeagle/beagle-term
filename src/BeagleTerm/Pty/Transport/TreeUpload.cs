@@ -13,7 +13,13 @@ public sealed record TreeUploadProgress(long BytesTransferred, long TotalBytes, 
 /// (a gzip tar streamed into <c>tar xzf -</c> over the SSH connection). Reported to the user so
 /// "why was that slow" has an answer.
 /// </param>
-public sealed record TreeUploadResult(int FilesTransferred, long TotalBytes, string Method);
+/// <param name="SkippedLinks">
+/// Full paths of symlinks/reparse points found inside the dropped tree and left out of the
+/// upload — never followed, never copied. A repo with <c>node_modules/.bin</c> symlinks used to
+/// fail the whole drop; skipping them keeps the "never follow a link out of the dropped tree"
+/// property without refusing everything else alongside it.
+/// </param>
+public sealed record TreeUploadResult(int FilesTransferred, long TotalBytes, string Method, IReadOnlyList<string> SkippedLinks);
 
 /// <summary>
 /// Moves files and directory trees from the GUI machine onto the host a session runs on.
@@ -39,21 +45,60 @@ public interface ITreeUploader
         IProgress<TreeUploadProgress>? progress, CancellationToken ct);
 }
 
+/// <summary>
+/// Lists a directory tree without ever descending into a symlink or reparse point — the entries
+/// a tree upload must not follow out of the dropped tree. <see cref="Directory.EnumerateFileSystemEntries"/>
+/// with <see cref="SearchOption.AllDirectories"/> recurses into a symlinked subdirectory before
+/// yielding it (pre-order), so throwing or skipping ONE entry mid-enumeration does not stop that
+/// recursion — a self-referential loop still walks forever. Walking one directory level at a time
+/// and deciding whether to recurse ourselves is what actually stops at the link.
+/// </summary>
+public static class LocalTreeWalker
+{
+    public readonly record struct Node(string FullPath, bool IsDirectory);
+
+    public static IEnumerable<Node> Walk(string dir, List<string> skippedLinks, CancellationToken ct)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+        {
+            ct.ThrowIfCancellationRequested();
+            var attributes = File.GetAttributes(entry);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                skippedLinks.Add(entry);
+                continue;
+            }
+            var isDirectory = (attributes & FileAttributes.Directory) != 0;
+            yield return new Node(entry, isDirectory);
+            if (isDirectory)
+            {
+                foreach (var child in Walk(entry, skippedLinks, ct))
+                    yield return child;
+            }
+        }
+    }
+}
+
 /// <summary>Counts what a set of local paths holds, so every transport reports the same total.</summary>
 public static class LocalTreeInventory
 {
-    public static (int Files, long Bytes) Measure(IEnumerable<string> localPaths)
+    public static (int Files, long Bytes, IReadOnlyList<string> SkippedLinks) Measure(
+        IEnumerable<string> localPaths, CancellationToken ct = default)
     {
         var files = 0;
         long bytes = 0;
+        var skippedLinks = new List<string>();
         foreach (var path in localPaths)
         {
+            ct.ThrowIfCancellationRequested();
             if (Directory.Exists(path))
             {
-                foreach (var f in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                foreach (var node in LocalTreeWalker.Walk(path, skippedLinks, ct))
                 {
+                    ct.ThrowIfCancellationRequested();
+                    if (node.IsDirectory) continue;
                     files++;
-                    try { bytes += new FileInfo(f).Length; } catch { /* unreadable: counted, unsized */ }
+                    bytes += new FileInfo(node.FullPath).Length;
                 }
             }
             else if (File.Exists(path))
@@ -62,7 +107,7 @@ public static class LocalTreeInventory
                 bytes += new FileInfo(path).Length;
             }
         }
-        return (files, bytes);
+        return (files, bytes, skippedLinks);
     }
 }
 
@@ -73,10 +118,30 @@ public static class LocalTreeCopy
         IReadOnlyList<string> localPaths, string destinationDir,
         IProgress<TreeUploadProgress>? progress, CancellationToken ct)
     {
-        var (_, total) = LocalTreeInventory.Measure(localPaths);
+        ct.ThrowIfCancellationRequested();
+        var sources = localPaths.Select(ResolveCopyPath).ToArray();
+        var destination = ResolveCopyPath(destinationDir);
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        // Validate the entire batch before creating anything: an earlier target can alter a later source.
+        foreach (var source in localPaths)
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = ResolveCopyPath(Path.Combine(destination,
+                Path.GetFileName(Path.TrimEndingDirectorySeparator(source))));
+            foreach (var input in sources)
+            {
+                if (string.Equals(target, input, comparison) ||
+                    target.StartsWith(Path.EndsInDirectorySeparator(input) ? input : input + Path.DirectorySeparatorChar, comparison) ||
+                    input.StartsWith(Path.EndsInDirectorySeparator(target) ? target : target + Path.DirectorySeparatorChar, comparison))
+                    throw new IOException("Source and destination paths overlap");
+            }
+        }
+        var (_, total, _) = LocalTreeInventory.Measure(localPaths, ct);
+        ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(destinationDir);
         long moved = 0;
         var files = 0;
+        var skippedLinks = new List<string>();
 
         foreach (var source in localPaths)
         {
@@ -86,14 +151,20 @@ public static class LocalTreeCopy
 
             if (Directory.Exists(source))
             {
-                foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-                    Directory.CreateDirectory(Path.Combine(target, Path.GetRelativePath(source, dir)));
                 Directory.CreateDirectory(target);
-                foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+                // LocalTreeWalker, not Directory.Enumerate*(AllDirectories): the latter recurses
+                // into a symlinked subdirectory before we ever see it, so a self-referential link
+                // (or one that escapes the dropped tree) is never actually skipped, just followed.
+                foreach (var node in LocalTreeWalker.Walk(source, skippedLinks, ct))
                 {
                     ct.ThrowIfCancellationRequested();
-                    var rel = Path.GetRelativePath(source, file);
-                    moved += await CopyFileAsync(file, Path.Combine(target, rel), ct);
+                    var rel = Path.GetRelativePath(source, node.FullPath);
+                    if (node.IsDirectory)
+                    {
+                        Directory.CreateDirectory(Path.Combine(target, rel));
+                        continue;
+                    }
+                    moved += await CopyFileAsync(node.FullPath, Path.Combine(target, rel), ct);
                     files++;
                     progress?.Report(new TreeUploadProgress(moved, total, rel));
                 }
@@ -110,7 +181,22 @@ public static class LocalTreeCopy
             }
         }
 
-        return new TreeUploadResult(files, moved, "copy");
+        return new TreeUploadResult(files, moved, "copy", skippedLinks);
+    }
+
+    private static string ResolveCopyPath(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(fullPath)!;
+        var resolved = root;
+        foreach (var part in fullPath[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            resolved = Path.Combine(resolved, part);
+            FileSystemInfo info = Directory.Exists(resolved) ? new DirectoryInfo(resolved) : new FileInfo(resolved);
+            if (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                resolved = info.ResolveLinkTarget(returnFinalTarget: true)!.FullName;
+        }
+        return Path.TrimEndingDirectorySeparator(resolved);
     }
 
     private static async Task<long> CopyFileAsync(string source, string target, CancellationToken ct)
@@ -134,9 +220,10 @@ public static class TarTreeStreamer
         IReadOnlyList<string> localPaths, Stream destination,
         IProgress<TreeUploadProgress>? progress, CancellationToken ct)
     {
-        var (_, total) = LocalTreeInventory.Measure(localPaths);
+        var (_, total, _) = LocalTreeInventory.Measure(localPaths, ct);
         var counting = new CountingStream(destination, total, progress);
         var files = 0;
+        var skippedLinks = new List<string>();
 
         await using (var gzip = new GZipStream(counting, CompressionLevel.Fastest, leaveOpen: true))
         await using (var tar = new TarWriter(gzip, TarEntryFormat.Pax, leaveOpen: true))
@@ -148,17 +235,20 @@ public static class TarTreeStreamer
                 if (Directory.Exists(source))
                 {
                     await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, name + "/"), ct);
-                    foreach (var dir in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-                    {
-                        var rel = ToTarPath(name, Path.GetRelativePath(source, dir));
-                        await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, rel + "/"), ct);
-                    }
-                    foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+                    // LocalTreeWalker: never descend into a symlinked subdirectory (see its
+                    // remarks) rather than Directory.Enumerate*(AllDirectories), which already
+                    // recurses into one before this loop can decide to skip it.
+                    foreach (var node in LocalTreeWalker.Walk(source, skippedLinks, ct))
                     {
                         ct.ThrowIfCancellationRequested();
-                        var rel = ToTarPath(name, Path.GetRelativePath(source, file));
+                        var rel = ToTarPath(name, Path.GetRelativePath(source, node.FullPath));
+                        if (node.IsDirectory)
+                        {
+                            await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, rel + "/"), ct);
+                            continue;
+                        }
                         counting.CurrentItem = rel;
-                        await tar.WriteEntryAsync(file, rel, ct);
+                        await tar.WriteEntryAsync(node.FullPath, rel, ct);
                         files++;
                     }
                 }
@@ -176,7 +266,7 @@ public static class TarTreeStreamer
         }
 
         await destination.FlushAsync(ct);
-        return new TreeUploadResult(files, total, "tar-ssh");
+        return new TreeUploadResult(files, total, "tar-ssh", skippedLinks);
     }
 
     private static string ToTarPath(string root, string relative)

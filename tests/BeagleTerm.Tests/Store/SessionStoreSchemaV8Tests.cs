@@ -50,6 +50,23 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
                     kind TEXT NOT NULL DEFAULT 'pty',
                     daemon_instance_id TEXT
                 );
+                -- Every real v7 database has this (migration 1); migration 10 extends it.
+                CREATE TABLE desktop_processes (
+                    id TEXT PRIMARY KEY,
+                    desktop_id TEXT NOT NULL REFERENCES desktops(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    command TEXT,
+                    connection_profile_id TEXT,
+                    source_kind TEXT,
+                    source_uri TEXT,
+                    cwd TEXT,
+                    state TEXT DEFAULT 'running',
+                    pid INTEGER,
+                    is_foreground INTEGER DEFAULT 0,
+                    sort_order INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -103,7 +120,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
 
         using var store = new SessionStore(_dbPath);
 
-        Assert.Equal(9, store.GetSchemaVersion());
+        Assert.Equal(10, store.GetSchemaVersion());
 
         var d1 = store.GetDesktopAttachments("d1");
         Assert.Equal(2, d1.Count);
@@ -175,7 +192,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
             Assert.Single(first.GetDesktopAttachments("d1"));
 
         using var second = new SessionStore(_dbPath);
-        Assert.Equal(9, second.GetSchemaVersion());
+        Assert.Equal(10, second.GetSchemaVersion());
         Assert.Single(second.GetDesktopAttachments("d1"));
     }
 
@@ -183,7 +200,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
     public void FreshInstall_HasTheNewTableAndNotTheOld()
     {
         using var store = new SessionStore(_dbPath);
-        Assert.Equal(9, store.GetSchemaVersion());
+        Assert.Equal(10, store.GetSchemaVersion());
 
         using var connection = new SqliteConnection($"Data Source={_dbPath}");
         connection.Open();

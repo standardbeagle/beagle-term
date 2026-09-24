@@ -36,10 +36,34 @@ public sealed class TreeUploadTests : IDisposable
         var lone = Path.Combine(_root, "lone.txt");
         File.WriteAllText(lone, "12345");
 
-        var (files, bytes) = LocalTreeInventory.Measure([src, lone]);
+        var (files, bytes, skippedLinks) = LocalTreeInventory.Measure([src, lone]);
 
         Assert.Equal(4, files);
         Assert.Equal(5 + 11 + 3000 + 5, bytes);
+        Assert.Empty(skippedLinks);
+    }
+
+    [SkippableFact]
+    public void Inventory_SkipsSymlinkedEntries_WithoutFollowingThem_AndReportsThem()
+    {
+        var src = MakeTree();
+        var linkedFile = Path.Combine(src, "shortcut.txt");
+        var outsideTarget = Path.Combine(_root, "outside.txt");
+        File.WriteAllText(outsideTarget, "should never travel");
+        try { File.CreateSymbolicLink(linkedFile, outsideTarget); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Symbolic link creation is unavailable"); }
+
+        try
+        {
+            var (files, bytes, skippedLinks) = LocalTreeInventory.Measure([src]);
+
+            // The four real files from MakeTree(), never the symlink or what it points to.
+            Assert.Equal(4, files);
+            Assert.Equal(5 + 11 + 3000, bytes);
+            Assert.Contains(linkedFile, skippedLinks);
+        }
+        finally { File.Delete(linkedFile); }
     }
 
     [Fact]
@@ -70,6 +94,98 @@ public sealed class TreeUploadTests : IDisposable
     {
         await Assert.ThrowsAsync<FileNotFoundException>(() =>
             LocalTreeCopy.CopyAsync([Path.Combine(_root, "nope")], Path.Combine(_root, "dst"), null, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData("src")]
+    [InlineData("src/child/new")]
+    [InlineData(".")]
+    public async Task LocalCopy_OverlapRejectsWholeBatchBeforeMutation(string destination)
+    {
+        var src = MakeTree();
+        var first = Path.Combine(_root, "first.txt");
+        File.WriteAllText(first, "unchanged");
+        var before = Directory.GetFileSystemEntries(_root, "*", SearchOption.AllDirectories).Order().ToArray();
+
+        await Assert.ThrowsAsync<IOException>(() => LocalTreeCopy.CopyAsync([first, src],
+            Path.Combine(_root, destination), null, CancellationToken.None));
+
+        Assert.Equal(before, Directory.GetFileSystemEntries(_root, "*", SearchOption.AllDirectories).Order().ToArray());
+        Assert.Equal("unchanged", File.ReadAllText(first));
+        Assert.Equal("alpha", File.ReadAllText(Path.Combine(src, "a.txt")));
+    }
+
+    [Fact]
+    public async Task LocalCopy_SiblingWithSamePrefix_IsAllowed()
+    {
+        var src = MakeTree();
+        var dst = Path.Combine(_root, "src-other");
+        await LocalTreeCopy.CopyAsync([src], dst, null, CancellationToken.None);
+        Assert.Equal("alpha", File.ReadAllText(Path.Combine(dst, "src", "a.txt")));
+    }
+
+    [Fact]
+    public async Task LocalCopy_FilesystemRootSource_IsRejectedBeforeInventory()
+    {
+        var dst = Path.Combine(_root, "dst");
+        await Assert.ThrowsAsync<IOException>(() => LocalTreeCopy.CopyAsync(
+            [Path.GetPathRoot(_root)!], dst, null, CancellationToken.None));
+        Assert.False(Directory.Exists(dst));
+    }
+
+    [SkippableFact]
+    public async Task LocalCopy_DestinationAliasIntoSource_IsRejectedBeforeMutation()
+    {
+        var src = MakeTree();
+        var alias = Path.Combine(_root, "alias");
+        try { Directory.CreateSymbolicLink(alias, src); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Directory symbolic link creation is unavailable"); }
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => LocalTreeCopy.CopyAsync([src],
+                Path.Combine(alias, "new"), null, CancellationToken.None));
+            Assert.False(Directory.Exists(Path.Combine(src, "new")));
+        }
+        finally { Directory.Delete(alias); }
+    }
+
+    [SkippableFact]
+    public async Task LocalCopy_SourceDirectoryLoop_IsSkippedNeverFollowed()
+    {
+        // A repo with node_modules/.bin-style symlinks used to fail the WHOLE drop
+        // (LocalTreeInventory.Measure threw on the first reparse point it saw). A
+        // self-referential loop is the sharpest case: if it were followed instead of skipped,
+        // this walks forever rather than merely copying too much.
+        var src = MakeTree();
+        var loop = Path.Combine(src, "loop");
+        try { Directory.CreateSymbolicLink(loop, src); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Directory symbolic link creation is unavailable"); }
+        var dst = Path.Combine(_root, "dst");
+        try
+        {
+            var result = await LocalTreeCopy.CopyAsync([src], dst, null, CancellationToken.None);
+
+            Assert.False(Directory.Exists(Path.Combine(dst, "src", "loop")),
+                "a symlinked directory must never be followed or copied");
+            Assert.Contains(loop, result.SkippedLinks);
+            Assert.Equal(4, result.FilesTransferred);
+            Assert.Equal("alpha", File.ReadAllText(Path.Combine(dst, "src", "a.txt")));
+        }
+        finally { Directory.Delete(loop); }
+    }
+
+    [Fact]
+    public async Task LocalCopy_CancelledDirectoryOnlyTree_DoesNotCreateDestination()
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_root, "empty-tree", "nested")).Parent!.FullName;
+        var dst = Path.Combine(_root, "dst");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => LocalTreeCopy.CopyAsync([src], dst, null, cts.Token));
+        Assert.False(Directory.Exists(dst));
+        Assert.ThrowsAny<OperationCanceledException>(() => LocalTreeInventory.Measure([src], cts.Token));
     }
 
     [Fact]
@@ -109,6 +225,35 @@ public sealed class TreeUploadTests : IDisposable
         Assert.DoesNotContain(names, n => n.Contains('\\'));
         Assert.Equal("alpha", contents["src/a.txt"]);
         Assert.Equal("12345", contents["lone.txt"]);
+    }
+
+    [SkippableFact]
+    public async Task TarStream_SkipsSymlinkedEntries_NeverFollowingThem_AndReportsThem()
+    {
+        var src = MakeTree();
+        var loop = Path.Combine(src, "loop");
+        try { Directory.CreateSymbolicLink(loop, src); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Directory symbolic link creation is unavailable"); }
+        using var buffer = new MemoryStream();
+
+        try
+        {
+            var result = await TarTreeStreamer.WriteAsync([src], buffer, null, CancellationToken.None);
+
+            Assert.Equal(4, result.FilesTransferred);
+            Assert.Contains(loop, result.SkippedLinks);
+
+            buffer.Position = 0;
+            var names = new List<string>();
+            await using (var gunzip = new GZipStream(buffer, CompressionMode.Decompress))
+            await using (var reader = new TarReader(gunzip))
+            {
+                while (await reader.GetNextEntryAsync() is { } entry) names.Add(entry.Name);
+            }
+            Assert.DoesNotContain(names, n => n.Contains("loop"));
+        }
+        finally { Directory.Delete(loop); }
     }
 
     [Fact]

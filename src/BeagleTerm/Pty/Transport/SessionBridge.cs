@@ -414,6 +414,11 @@ internal sealed class SessionBridge : ISessionBridge
         }
 
         _readCts?.Dispose();
-        _writeLock.Dispose();
+        // _writeLock is deliberately NOT disposed. Writers may still hold it (a keystroke or a
+        // request mid-write when the bridge dies): disposing it under them made their finally's
+        // Release() throw ObjectDisposedException, which REPLACED the real transport error the
+        // caller should have seen. A SemaphoreSlim whose AvailableWaitHandle was never touched
+        // owns no unmanaged resource, so leaving it to the GC costs nothing; a late writer now
+        // fails on the closed transport with the real error.
     }
 }

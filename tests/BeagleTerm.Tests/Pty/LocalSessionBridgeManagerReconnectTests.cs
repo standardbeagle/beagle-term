@@ -204,6 +204,85 @@ public sealed class LocalSessionBridgeManagerReconnectTests
     }
 
     [Fact]
+    public async Task RpcRebuildsBridgeDuringBackoff_RaisesReconnectedOnce_AndLoopStandsDown()
+    {
+        // An RPC landing in the loop's backoff goes GetOrCreateBridgeAsync → TryInitializeAsync and
+        // publishes a bridge. It used to do that silently, and the loop then lost its CAS and
+        // returned without raising anything — the daemon restart was never surfaced.
+        var first = new FakeBridge("daemon-a");
+        var rebuilt = new FakeBridge("daemon-b");
+        var built = 0;
+
+        using var manager = new LocalSessionBridgeManager
+        {
+            BackoffMs = [300, 1, 1],
+            BridgeFactory = _ =>
+            {
+                var n = Interlocked.Increment(ref built);
+                return Task.FromResult<ISessionBridge?>(n == 1 ? first : rebuilt);
+            }
+        };
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        var reconnected = 0;
+        var failed = 0;
+        ISessionBridge? announced = null;
+        manager.BridgeReconnected += (_, e) => { Interlocked.Increment(ref reconnected); announced = e.NewBridge; };
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        first.RaiseDisconnected();
+        var viaRpc = await manager.GetOrCreateBridgeAsync(new LocalTransportConfig());
+
+        Assert.Same(rebuilt, viaRpc);
+        Assert.True(await WaitFor(() => Volatile.Read(ref reconnected) == 1));
+        Assert.Same(rebuilt, announced);
+
+        // Past the loop's backoff: it must stand down, not build a second bridge or raise again.
+        await Task.Delay(500);
+        Assert.Equal(1, Volatile.Read(ref reconnected));
+        Assert.Equal(0, Volatile.Read(ref failed));
+        Assert.Equal(2, Volatile.Read(ref built));
+        Assert.Same(rebuilt, manager.CurrentBridge);
+    }
+
+    [Fact]
+    public async Task LoopLosesItsCasToAnRpc_WinnerIsAnnouncedExactlyOnce()
+    {
+        var first = new FakeBridge();
+        var loopBridge = new FakeBridge();
+        var rpcBridge = new FakeBridge();
+        var built = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var manager = NewManager(async _ =>
+        {
+            var n = Interlocked.Increment(ref built);
+            if (n == 1) return first;
+            if (n == 2) { await gate.Task; return loopBridge; } // the loop's attempt, held open
+            return rpcBridge;
+        });
+
+        Assert.True(await manager.TryInitializeAsync());
+
+        var reconnected = 0;
+        ISessionBridge? announced = null;
+        manager.BridgeReconnected += (_, e) => { Interlocked.Increment(ref reconnected); announced = e.NewBridge; };
+
+        first.RaiseDisconnected();
+        Assert.True(await WaitFor(() => Volatile.Read(ref built) == 2));
+
+        Assert.Same(rpcBridge, await manager.GetOrCreateBridgeAsync(new LocalTransportConfig()));
+        gate.SetResult();
+
+        Assert.True(await WaitFor(() => Volatile.Read(ref loopBridge.Disposals) == 1));
+        await Task.Delay(50);
+        Assert.Equal(1, Volatile.Read(ref reconnected));
+        Assert.Same(rpcBridge, announced);
+        Assert.Same(rpcBridge, manager.CurrentBridge);
+    }
+
+    [Fact]
     public async Task Dispose_CancelsAnInFlightReconnect()
     {
         var first = new FakeBridge();

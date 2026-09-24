@@ -823,4 +823,35 @@ public class SessionBridgeTests
             bridge.Dispose();
         }
     }
+
+    /// <summary>
+    /// Dispose used to dispose the write lock while a writer still held it; that writer's
+    /// finally then threw ObjectDisposedException from Release(), REPLACING the transport error
+    /// the caller should have seen.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_WhileAWriterHoldsTheLock_SurfacesTheWritersRealError()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var bridge = new SessionBridge(
+            readLine: ct => Task.Delay(Timeout.Infinite, ct).ContinueWith(_ => (string?)null),
+            writeLine: async (_, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+                throw new IOException("pipe is broken");
+            },
+            hostDisplay: "write-lock-test");
+
+        var send = bridge.SendNotificationAsync("pty.input");
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        bridge.Dispose();
+        release.SetResult();
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => send.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.IsType<IOException>(ex);
+    }
 }

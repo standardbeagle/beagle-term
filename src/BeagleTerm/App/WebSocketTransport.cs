@@ -20,6 +20,9 @@ namespace BeagleTerm.App;
 /// </summary>
 public sealed class WebSocketTransport : IMessageTransport, IDisposable
 {
+    // 50 MiB of base64 is 66.67 MiB; leave space for the JSON envelope.
+    internal const int MaxIncomingMessageBytes = 72 * 1024 * 1024;
+    internal static readonly TimeSpan IncomingSilenceTimeout = TimeSpan.FromSeconds(30);
     private readonly int _port;
     private readonly HttpListener _listener;
     private readonly ConcurrentDictionary<string, ClientState> _clients = new();
@@ -115,10 +118,28 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     }
 
     /// <summary>
+    /// The frontend's own dev-server port (see <c>.claude/rules/port-configuration.md</c>).
+    /// Vite is pinned to this with <c>strictPort: true</c>, so it is the correct default rather
+    /// than a guess.
+    /// </summary>
+    internal const int DefaultFrontendOriginPort = 5273;
+
+    /// <summary>
+    /// Escape hatch for a frontend dev server running on a non-default port (e.g. a alternate
+    /// Playwright/CI setup). A comma-separated list of extra ports to accept alongside
+    /// <see cref="DefaultFrontendOriginPort"/>. Never widen the check to "any localhost port"
+    /// instead of using this — that is exactly the hole this method exists to close.
+    /// </summary>
+    internal const string AllowedOriginPortEnvVar = "BEAGLE_FRONTEND_PORT";
+
+    /// <summary>
     /// Reject WebSocket upgrades (and HTTP requests) that carry a cross-origin <c>Origin</c> header.
-    /// Browsers always send <c>Origin</c> on WS upgrades and cannot forge it, so a loopback-only
-    /// allowlist stops a malicious public web page from opening <c>ws://127.0.0.1:{port}/</c> and
-    /// driving <c>terminal:execute</c> / <c>pty:create</c> (arbitrary code execution on the host).
+    /// Browsers always send <c>Origin</c> on WS upgrades and cannot forge it, so a loopback allowlist
+    /// scoped to the configured frontend port(s) stops a malicious public web page — or any other
+    /// local web page — from opening <c>ws://127.0.0.1:{port}/</c> and driving
+    /// <c>terminal:execute</c> / <c>pty:create</c> (arbitrary code execution on the host). Accepting
+    /// every localhost port, not just the frontend's, would defeat the purpose of checking Origin
+    /// at all: any page served from any local dev server could still drive the backend.
     /// A missing/empty Origin is allowed for non-browser local clients (node ws, Playwright direct).
     /// </summary>
     internal static bool IsAllowedOrigin(string? origin)
@@ -130,10 +151,28 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
             return false;
 
         var host = uri.Host;
-        return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        var isLoopbackHost = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
             || host == "127.0.0.1"
             || host == "::1"
             || host == "[::1]";
+
+        return isLoopbackHost && AllowedOriginPorts().Contains(uri.Port);
+    }
+
+    private static IReadOnlySet<int> AllowedOriginPorts()
+    {
+        var ports = new HashSet<int> { DefaultFrontendOriginPort };
+        var configured = Environment.GetEnvironmentVariable(AllowedOriginPortEnvVar);
+        if (string.IsNullOrWhiteSpace(configured))
+            return ports;
+
+        foreach (var part in configured.Split(',', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (int.TryParse(part.Trim(), out var port))
+                ports.Add(port);
+        }
+
+        return ports;
     }
 
     private async Task HandleWebSocketAsync(HttpListenerContext context, CancellationToken cancellationToken)
@@ -158,31 +197,7 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
             Console.WriteLine($"Client connected: {clientId}");
 
-            var buffer = new byte[4096];
-            var messageBuilder = new StringBuilder();
-
-            while (ws.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
-            {
-                var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken);
-
-                if (result.MessageType == WebSocketMessageType.Close)
-                {
-                    await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", cancellationToken);
-                    break;
-                }
-
-                if (result.MessageType == WebSocketMessageType.Text)
-                {
-                    messageBuilder.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
-
-                    if (result.EndOfMessage)
-                    {
-                        var message = messageBuilder.ToString();
-                        messageBuilder.Clear();
-                        MessageReceived?.Invoke(message);
-                    }
-                }
-            }
+            await ReceiveMessagesAsync(ws, cancellationToken);
         }
         catch (WebSocketException ex)
         {
@@ -197,6 +212,57 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
             if (_clients.TryRemove(clientId, out var state))
                 state.Dispose();
             Console.WriteLine($"Client disconnected: {clientId}");
+        }
+    }
+
+    internal async Task ReceiveMessagesAsync(WebSocket ws, CancellationToken cancellationToken,
+        int maxMessageBytes = MaxIncomingMessageBytes, TimeSpan? silenceTimeout = null)
+    {
+        var buffer = new byte[4096];
+        var chars = new char[4097]; // Includes a code point carried over from the previous receive.
+        var decoder = new UTF8Encoding(false, true).GetDecoder();
+        var messageBuilder = new StringBuilder();
+        var messageBytes = 0;
+        var receivingMessage = false;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
+        {
+            while (ws.State == WebSocketState.Open)
+            {
+                var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), deadline.Token);
+                if (result.MessageType == WebSocketMessageType.Close)
+                {
+                    deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", deadline.Token);
+                    return;
+                }
+                if (result.MessageType != WebSocketMessageType.Text || result.Count > maxMessageBytes - messageBytes)
+                {
+                    ws.Abort();
+                    return;
+                }
+
+                messageBytes += result.Count;
+                var count = decoder.GetChars(buffer, 0, result.Count, chars, 0, result.EndOfMessage);
+                messageBuilder.Append(chars, 0, count);
+                // Empty continuation frames are not progress. Idle sockets hold no partial message.
+                if (!receivingMessage || result.Count > 0)
+                    deadline.CancelAfter(silenceTimeout ?? IncomingSilenceTimeout);
+                receivingMessage = true;
+                if (result.EndOfMessage)
+                {
+                    deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                    MessageReceived?.Invoke(messageBuilder.ToString());
+                    messageBuilder.Clear();
+                    messageBytes = 0;
+                    receivingMessage = false;
+                    decoder.Reset();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is DecoderFallbackException or OperationCanceledException or WebSocketException)
+        {
+            ws.Abort();
         }
     }
 

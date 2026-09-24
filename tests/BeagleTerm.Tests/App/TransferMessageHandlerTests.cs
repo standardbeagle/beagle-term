@@ -222,6 +222,33 @@ public class TransferMessageHandlerTests
             StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 256)]
+    [InlineData(true, 0)]
+    [InlineData(true, 256)]
+    public async Task SingleFileTransfer_PreservesEveryByte(bool upload, int length)
+    {
+        var root = Directory.CreateTempSubdirectory("beagle-binary-").FullName;
+        try
+        {
+            var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
+            var source = Path.Combine(root, "binary.bin");
+            var destination = Path.Combine(root, "destination");
+            await File.WriteAllBytesAsync(source, bytes);
+            if (upload)
+                await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(destination, "renamed.bin") });
+            else
+                await Dispatch("transfer:download", new { path = source, localPath = destination });
+
+            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
+            var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+            Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(destination, upload ? "renamed.bin" : "binary.bin")));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task Download_LocalFile_Success()
     {
@@ -317,6 +344,87 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
+    public async Task Upload_UnsuccessfulByteWrite_DoesNotReportCompletion()
+    {
+        var context = new LocalFileContext { RejectWrites = true };
+        new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
+        var root = Directory.CreateTempSubdirectory("beagle-rejected-upload-").FullName;
+        try
+        {
+            var source = Path.Combine(root, "source.bin");
+            var target = Path.Combine(root, "target.bin");
+            await File.WriteAllBytesAsync(source, new byte[] { 0, 255 });
+            await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
+            Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
+            Assert.False(File.Exists(target));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Upload_OverCapOrGrowth_RejectsBeforeBridgeWrite(bool growAfterSizeCheck)
+    {
+        var context = new LocalFileContext();
+        new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
+        var root = Directory.CreateTempSubdirectory("beagle-upload-cap-").FullName;
+        try
+        {
+            var source = Path.Combine(root, "source.bin");
+            using var writer = new FileStream(source, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+            writer.SetLength(TransferMessageHandler.MaxUploadBytes + (growAfterSizeCheck ? 0 : 1));
+            _transport.OnSend = raw =>
+            {
+                using var message = JsonDocument.Parse(raw);
+                if (growAfterSizeCheck && message.RootElement.GetProperty("type").GetString() == "transfer:started")
+                    writer.SetLength(TransferMessageHandler.MaxUploadBytes + 1L);
+            };
+
+            await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(root, "target.bin") });
+
+            var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error");
+            Assert.Contains("50 MiB", error.Payload.GetProperty("error").GetString());
+            Assert.Equal(0, context.ByteWriteCalls);
+            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:complete");
+            if (!growAfterSizeCheck)
+                Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:started");
+        }
+        finally { _transport.OnSend = null; Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public async Task Upload_ExactlyFiftyMiB_ReachesBridgeIntact()
+    {
+        var context = new LocalFileContext();
+        new TransferMessageHandler(_sender, _ => context).Register((type, handler) => _routes[type] = handler);
+        var root = Directory.CreateTempSubdirectory("beagle-upload-boundary-").FullName;
+        try
+        {
+            var source = Path.Combine(root, "source.bin");
+            var target = Path.Combine(root, "target.bin");
+            using (var writer = File.Create(source))
+            {
+                writer.SetLength(TransferMessageHandler.MaxUploadBytes);
+                writer.Position = TransferMessageHandler.MaxUploadBytes - 1;
+                writer.WriteByte(255);
+            }
+
+            await Dispatch("transfer:upload", new { localPath = source, remotePath = target });
+
+            Assert.DoesNotContain(GetMessages(), m => m.Type == "transfer:error");
+            Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+            Assert.Equal(1, context.ByteWriteCalls);
+            using var reader = File.OpenRead(target);
+            Assert.Equal(TransferMessageHandler.MaxUploadBytes, reader.Length);
+            reader.Position = reader.Length - 1;
+            Assert.Equal(255, reader.ReadByte());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task UploadTree_CopiesFoldersAndFilesIntoTheTarget_AndReportsTheMethod()
     {
         var root = Path.Combine(Path.GetTempPath(), $"beagle-tree-{Guid.NewGuid():N}");
@@ -398,6 +506,23 @@ public class TransferMessageHandlerTests
     {
         public string Id => "test-local";
         public string? Host => null;
+        public bool RejectWrites { get; init; }
+        public int ByteWriteCalls { get; private set; }
+
+        public async Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
+            string path, CancellationToken ct = default)
+            => File.Exists(path) ? (await File.ReadAllBytesAsync(path, ct), "application/octet-stream", null)
+                : (null, null, "File not found");
+
+        public async Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
+            string path, string? cwd, byte[] content, CancellationToken ct = default)
+        {
+            ByteWriteCalls++;
+            if (RejectWrites) return (false, null, null);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, content, ct);
+            return (true, path, null);
+        }
 
         // What a local bridge does: copy. The handler must not care which.
         public Task<BeagleTerm.Pty.Transport.TreeUploadResult> UploadTreeAsync(
@@ -475,9 +600,14 @@ public class TransferMessageHandlerTests
     private sealed class RecordingTransport : IMessageTransport
     {
         public List<string> Messages { get; } = new();
+        public Action<string>? OnSend { get; set; }
         public event Action<string>? MessageReceived;
 
-        public void Send(string message) => Messages.Add(message);
+        public void Send(string message)
+        {
+            Messages.Add(message);
+            OnSend?.Invoke(message);
+        }
         public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task StopAsync() => Task.CompletedTask;
 
