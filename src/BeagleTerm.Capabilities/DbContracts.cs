@@ -170,8 +170,9 @@ public sealed record DbScalar
 
     // Property-level on purpose: a converter in JsonSerializerOptions.Converters outranks the
     // enum's type-level attribute, and the GUI dispatcher registers a camelCase enum converter,
-    // so every GUI reply sent "null"/"integer" to a frontend that matches "Null"/"Integer".
-    // Only a property attribute outranks the options list.
+    // so GUI replies sent "null"/"integer" against the declared "Null"/"Integer" contract (the
+    // renderer's scalarKind() lowercases and hid it; the cross-channel E2E did not). Only a
+    // property attribute outranks the options list.
     [JsonPropertyName("kind"), JsonConverter(typeof(JsonStringEnumConverter<DbScalarKind>))]
     public DbScalarKind Kind { get; }
     [JsonPropertyName("textValue")] public string? TextValue { get; }

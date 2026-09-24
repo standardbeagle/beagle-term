@@ -49,8 +49,8 @@ public sealed class DbProxyTests
     /// <summary>
     /// The GUI replies to the frontend with a camelCase enum converter in its options
     /// (MessageDispatcher), and an options converter outranks the enum's type-level attribute.
-    /// Every live reply said "null"/"integer" while the renderer matches "Null"/"Integer"; only
-    /// the cross-channel E2E caught it.
+    /// Every live reply said "null"/"integer" against the declared "Null"/"Integer" contract. The
+    /// renderer's scalarKind() lowercases, so the UI hid it; the cross-channel E2E caught it.
     /// </summary>
     [Fact]
     public void ScalarKind_StaysPascalCase_UnderTheGuiDispatchersCamelCaseEnumConverter()
