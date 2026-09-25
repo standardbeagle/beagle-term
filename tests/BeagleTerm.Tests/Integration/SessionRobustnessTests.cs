@@ -17,13 +17,24 @@ namespace BeagleTerm.Tests.Integration;
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("IntegrationServer")]
-public class SessionRobustnessTests : IClassFixture<InProcessServerClassFixture>
+public class SessionRobustnessTests : IAsyncLifetime
 {
-    private readonly ISessionBridge _bridge;
+    private InProcessSessionServer _server = null!;
+    private ISessionBridge _bridge = null!;
 
-    public SessionRobustnessTests(InProcessServerClassFixture fixture)
+    // Per-test server, not a class fixture. These tests deliberately close, exit and detach
+    // sessions, and under a loaded full-suite run a single faulted server on a shared bridge
+    // cascades: every sibling after it fails with "Session bridge disconnected (in-process)"
+    // though it never ran. A fresh server per test bounds the blast radius to the test that
+    // actually provoked it.
+    public async Task InitializeAsync()
     {
-        _bridge = fixture.Bridge;
+        (_server, _bridge) = await InProcessSessionServer.CreateAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _server.DisposeAsync();
     }
 
     private async Task<string> CreateSessionAsync(int cols = 80, int rows = 24)
