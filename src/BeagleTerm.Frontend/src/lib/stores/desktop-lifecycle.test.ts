@@ -285,6 +285,20 @@ describe('shutting a desktop down ends its work', () => {
     expect(desktopStore.desktops.some(d => d.id === 'd-live')).toBe(true);
   });
 
+  it('forwards a forced shutdown so an unverifiable desktop can still be forgotten', async () => {
+    restore([attachedDesktop()]);
+    mockSend.mockClear();
+
+    const shutdown = desktopStore.shutdownDesktop('d-live', true);
+
+    expect(sent('desktop:shutdown')).toEqual([
+      expect.objectContaining({ id: 'd-live', force: true })
+    ]);
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
+    expect(desktopStore.desktops.some(d => d.id === 'd-live')).toBe(false);
+  });
+
   it('can shut down a detached desktop after reload, but ignores another request reply', async () => {
     restore([
       attachedDesktop(),

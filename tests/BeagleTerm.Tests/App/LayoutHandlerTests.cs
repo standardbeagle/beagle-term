@@ -389,6 +389,31 @@ public class LayoutHandlerTests : IDisposable
         Assert.DoesNotContain("private-host-detail", _transport.Messages[^1]);
     }
 
+    /// <summary>
+    /// A failed stop keeps the desktop so the user can retry. A host that cannot be reached — a
+    /// decommissioned VM — or a legacy chat record whose daemon is gone makes every retry fail
+    /// after the full connect deadline, so the user-confirmed <c>force</c> path must forget the
+    /// rows it could not verify. Without it the desktop was retained forever.
+    /// </summary>
+    [Fact]
+    public async Task Shutdown_ForceForgetsTheDesktopAfterAFailedStop()
+    {
+        var id = _layout.CreateDesktop("Unreachable");
+        _layout.AddProcess(id, new DesktopProcess { Id = "owner", DesktopId = id, Name = "PS", Type = "powershell" });
+        var handler = new LayoutHandler(new MessageSender(_transport, JsonOptions()), _layout,
+            stopDesktop: (_, _) => throw new IOException("host unreachable"));
+        handler.Register((type, h) => _handlers[type] = h);
+
+        await Invoke("desktop:shutdown", $$"""{"id":"{{id}}","correlationId":"stop-1"}""");
+        Assert.Equal("desktop:shutdown:error", Last().Type);
+        Assert.Contains(_layout.GetLayout().Desktops, d => d.Id == id);
+        Assert.DoesNotContain("host unreachable", _transport.Messages[^1]);
+
+        await Invoke("desktop:shutdown", $$"""{"id":"{{id}}","force":true}""");
+        Assert.Equal("desktop:shutdown:result", Last().Type);
+        Assert.DoesNotContain(_layout.GetLayout().Desktops, d => d.Id == id);
+    }
+
     [Fact]
     public async Task Shutdown_DoesNotForgetWorkAddedDuringStop()
     {

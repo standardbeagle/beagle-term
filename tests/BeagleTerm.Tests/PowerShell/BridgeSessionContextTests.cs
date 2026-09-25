@@ -70,12 +70,16 @@ internal sealed class FakeBridgeManager : ISessionBridgeManager
 {
     public FakeBridge Bridge { get; } = new();
 
+    /// <summary>How many times a bridge was acquired by the transport's bootstrap policy.</summary>
+    public int GetOrCreateCalls { get; private set; }
+
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
 
     public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config, CancellationToken ct = default,
         IProgress<ConnectionProgress>? progress = null)
     {
+        GetOrCreateCalls++;
         return Task.FromResult<ISessionBridge>(Bridge);
     }
 

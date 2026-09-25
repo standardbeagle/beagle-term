@@ -22,8 +22,15 @@ public class DesktopShutdownTests
         manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L,
             JsonDocument.Parse(json).RootElement.Clone(), null));
 
+    /// <summary>
+    /// Shutdown resolves each owner on its own recorded host and stops it by its stable session
+    /// key. It does NOT create a session to do it (no <c>sm.connect</c>), but it DOES acquire a
+    /// bridge through the transport's normal bootstrap policy — the old name
+    /// "WithoutConnecting" overclaimed by conflating the two, and the fake manager reached here
+    /// through <c>GetOrCreateBridgeAsync</c> exactly as production does.
+    /// </summary>
     [Fact]
-    public async Task DetachedShutdown_StopsStableKeysOnTheirOwnHostsWithoutConnecting()
+    public async Task DetachedShutdown_StopsStableKeysOnTheirOwnHostsWithoutCreatingASession()
     {
         var local = new FakeBridgeManager();
         var remote = new FakeBridgeManager();
@@ -33,6 +40,8 @@ public class DesktopShutdownTests
         await shutdown.StopAsync(Desktop(Process("owner-a"), Process("owner-b", "wsl", "wsl://Ubuntu")));
         foreach (var (manager, owner) in new[] { (local, "owner-a"), (remote, "owner-b") })
         {
+            Assert.Equal(1, manager.GetOrCreateCalls);
+            Assert.DoesNotContain(manager.Bridge.SentRequests, r => r.Method == "sm.connect");
             Assert.Equal("sm.stop", Assert.Single(manager.Bridge.SentRequests).Method);
             Assert.Equal(owner, JsonSerializer.SerializeToElement(manager.Bridge.SentRequests[0].Params)
                 .GetProperty("sessionKey").GetString());
@@ -160,6 +169,34 @@ public class DesktopShutdownTests
         Assert.DoesNotContain(remote.Bridge.SentRequests, r => r.Method == "sm.connect");
         var stop = remote.Bridge.SentRequests[kind == "claude" ? 1 : 2];
         Assert.Equal(kind == "claude" ? "sm.stop" : kind == "acp" ? "acp.close" : "copilot.kill", stop.Method);
+    }
+
+    /// <summary>
+    /// A legacy chat record carries only the daemon instance that stamped it. Once that daemon
+    /// restarts, no candidate's health matches — but the recorded session is absent from every
+    /// reachable host, which is the daemon proving the record's work is gone, not a failure to
+    /// verify. Demanding an exact instance match retained the desktop forever with no way to
+    /// clear it (the Force path is the user's escape, not the only one).
+    /// </summary>
+    [Fact]
+    public async Task Stop_TreatsARestartedDaemonAsProofALegacyChatIsGone()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        Reply(local, """{"instanceId":"local-now"}""");
+        Reply(local, """{"sessions":[]}""");
+        Reply(remote, """{"instanceId":"remote-now"}""");
+        Reply(remote, """{"sessions":[]}""");
+        Reply(local, """{"stopped":true,"found":true}""");
+        Reply(remote, """{"stopped":true,"found":true}""");
+        var desktop = Desktop(Process("a"), Process("b", "wsl", "wsl://Ubuntu")) with {
+            Attachments = [new("agent", "acp", null, null, null, null, "gone-daemon")]
+        };
+        await new DesktopShutdown(local, new TransportResolver(remote, remote)).StopAsync(desktop);
+        Assert.DoesNotContain(local.Bridge.SentRequests, r => r.Method == "acp.close");
+        Assert.DoesNotContain(remote.Bridge.SentRequests, r => r.Method == "acp.close");
+        Assert.Contains(local.Bridge.SentRequests, r => r.Method == "sm.stop");
+        Assert.Contains(remote.Bridge.SentRequests, r => r.Method == "sm.stop");
     }
 
     [Fact]
