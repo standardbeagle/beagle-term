@@ -22,10 +22,16 @@ internal sealed class DesktopShutdown(
     {
         bindings ??= [];
         var bridges = new Dictionary<string, ISessionBridge>();
+        // Acquiring a bridge is where the connect deadline lives (120-180s for an unreachable
+        // host). A failure is remembered for the rest of this shutdown, keyed like a success, so
+        // the second row on a host that could not be reached does not pay that deadline again.
+        var unreachable = new Dictionary<string, Exception>();
         async Task<ISessionBridge> Bridge(string? kind, string? uri)
         {
             var key = uri ?? kind ?? "local";
             if (bridges.TryGetValue(key, out var existing)) return existing;
+            if (unreachable.TryGetValue(key, out var failure))
+                ExceptionDispatchInfo.Capture(failure).Throw();
             TransportConfig config;
             ISessionBridgeManager manager;
             if ((kind is null or "local") && string.IsNullOrEmpty(uri))
@@ -41,7 +47,15 @@ internal sealed class DesktopShutdown(
                 manager = transportResolver.GetBridgeManager(config)
                     ?? throw new InvalidOperationException("No session bridge for the recorded host");
             }
-            return bridges[key] = await manager.GetOrCreateBridgeAsync(config);
+            try
+            {
+                return bridges[key] = await manager.GetOrCreateBridgeAsync(config);
+            }
+            catch (Exception ex)
+            {
+                unreachable[key] = ex;
+                throw;
+            }
         }
 
         async Task<ISessionBridge> ProcessBridge(ProcessSnapshot process)
