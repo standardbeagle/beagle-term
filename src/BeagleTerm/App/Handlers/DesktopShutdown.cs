@@ -120,7 +120,19 @@ internal sealed class DesktopShutdown(
                 throw new InvalidOperationException("Unknown desktop process kind");
             }
             var bridge = await ProcessBridge(process);
-            var stopped = await Stop(bridge, new { sessionKey = process.Id });
+            // A desktop-level PTY tile names the exact daemon process it runs (restore verifies
+            // it by the same id), so that process is stopped first, by id: the tile's work is
+            // that process, and ending it must not depend on which manager the key resolves to
+            // today. Its dedicated manager is still stopped below, so nothing is left running
+            // beside it. The id is daemon-minted and unique, so a stale one (a daemon restart
+            // since it was recorded) answers found:false — gone, not a failure to verify; an
+            // unreachable daemon or an RPC error throws and retains the desktop, as for every
+            // other stop here.
+            if (process.Type == "pty" && !string.IsNullOrEmpty(process.DaemonProcessId))
+                await Stop(bridge, new { processId = process.DaemonProcessId });
+            // A PTY tile's session is keyed on what it was spawned under (its own id unless
+            // recorded otherwise), the same key restore reconnects it with.
+            var stopped = await Stop(bridge, new { sessionKey = process.SessionKey ?? process.Id });
             if (!stopped.GetProperty("found").GetBoolean() && live?.SessionManagerId is { } sessionManagerId
                 && (process.Type == "pty" || stopped.TryGetProperty("keylessSessionsPresent", out var legacy) && legacy.GetBoolean()))
             {

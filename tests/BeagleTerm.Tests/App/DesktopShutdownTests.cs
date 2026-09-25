@@ -196,6 +196,115 @@ public class DesktopShutdownTests
         Assert.Equal("sm-live", JsonSerializer.SerializeToElement(request.Params).GetProperty("sessionManagerId").GetString());
     }
 
+    private static ProcessSnapshot PtyTile(string id, string? daemonProcessId, string? sessionKey = null,
+        string kind = "local", string? uri = null) =>
+        new(id, "pwsh", "pty", "pwsh", null, kind, uri, null, "running", true, 0,
+            DaemonProcessId: daemonProcessId, DaemonInstanceId: "daemon-A", SessionKey: sessionKey,
+            Args: ["-NoLogo"]);
+
+    private static JsonElement Params(FakeBridgeManager manager, int index) =>
+        JsonSerializer.SerializeToElement(manager.Bridge.SentRequests[index].Params);
+
+    /// <summary>
+    /// A PTY tile records the daemon process it runs. Shutdown stops THAT process by id first,
+    /// then the tile's dedicated session by its key, so neither the process nor the manager that
+    /// held it is left running.
+    /// </summary>
+    [Fact]
+    public async Task PtyTile_StopsItsExactDaemonProcess_ThenItsSession()
+    {
+        var manager = new FakeBridgeManager();
+        Reply(manager, """{"stopped":true,"found":true}""");
+        Reply(manager, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("tile", "p-pwsh", sessionKey: "tile")));
+
+        Assert.Equal(new[] { "sm.stop", "sm.stop" }, manager.Bridge.SentRequests.Select(r => r.Method));
+        Assert.Equal("p-pwsh", Params(manager, 0).GetProperty("processId").GetString());
+        Assert.False(Params(manager, 0).TryGetProperty("sessionKey", out _));
+        Assert.Equal("tile", Params(manager, 1).GetProperty("sessionKey").GetString());
+    }
+
+    [Fact]
+    public async Task PtyTile_StopsTheSessionItWasSpawnedUnder_WhenThatKeyIsRecorded()
+    {
+        var manager = new FakeBridgeManager();
+        Reply(manager, """{"stopped":true,"found":true}""");
+        Reply(manager, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("tile", "p-pwsh", sessionKey: "spawn-key")));
+
+        Assert.Equal("spawn-key", Params(manager, 1).GetProperty("sessionKey").GetString());
+    }
+
+    /// <summary>
+    /// A recorded process id that the reachable daemon no longer has (a restart since it was
+    /// recorded) is proof it is gone. The session is still stopped and the desktop released.
+    /// </summary>
+    [Fact]
+    public async Task PtyTile_AProcessTheDaemonNoLongerHas_StillStopsTheSession()
+    {
+        var manager = new FakeBridgeManager();
+        Reply(manager, """{"stopped":true,"found":false}""");
+        Reply(manager, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("tile", "p-gone")));
+
+        Assert.Equal(2, manager.Bridge.SentRequests.Count);
+        Assert.Equal("tile", Params(manager, 1).GetProperty("sessionKey").GetString());
+    }
+
+    /// <summary>
+    /// A failed stop of the tile's process is not proof it ended, so the desktop is retained —
+    /// the shutdown throws before anything else is stopped or forgotten.
+    /// </summary>
+    [Fact]
+    public async Task PtyTile_AFailedProcessStop_RetainsTheDesktop()
+    {
+        var manager = new FakeBridgeManager();
+        manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(-32000, "unreachable")));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new DesktopShutdown(manager, new TransportResolver(manager, manager))
+                .StopAsync(Desktop(PtyTile("tile", "p-pwsh"))));
+
+        var only = Assert.Single(manager.Bridge.SentRequests);
+        Assert.Equal("p-pwsh", JsonSerializer.SerializeToElement(only.Params).GetProperty("processId").GetString());
+    }
+
+    [Fact]
+    public async Task PtyTile_OnARemoteHost_IsStoppedThere()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        Reply(remote, """{"stopped":true,"found":true}""");
+        Reply(remote, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(local, new TransportResolver(remote, remote))
+            .StopAsync(Desktop(PtyTile("tile", "p-htop", kind: "wsl", uri: "wsl://Ubuntu")));
+
+        Assert.Empty(local.Bridge.SentRequests);
+        Assert.Equal("p-htop", Params(remote, 0).GetProperty("processId").GetString());
+        Assert.Equal("tile", Params(remote, 1).GetProperty("sessionKey").GetString());
+    }
+
+    [Fact]
+    public async Task PtyTile_WithNoRecordedProcess_StopsOnlyItsSession()
+    {
+        var manager = new FakeBridgeManager();
+        Reply(manager, """{"stopped":true,"found":true}""");
+
+        await new DesktopShutdown(manager, new TransportResolver(manager, manager))
+            .StopAsync(Desktop(PtyTile("tile", daemonProcessId: null)));
+
+        var only = Assert.Single(manager.Bridge.SentRequests);
+        Assert.Equal("tile", JsonSerializer.SerializeToElement(only.Params).GetProperty("sessionKey").GetString());
+    }
+
     [Fact]
     public async Task PowerShell_StopsReplacementByPersistedKeyInsteadOfStaleLiveId()
     {
