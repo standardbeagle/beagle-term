@@ -88,15 +88,59 @@ public sealed class DbRpcHandlerSchemaTests : IDisposable
     }
 
     [Fact]
-    public async Task Schema_RejectsObjectsExceedingColumnBound()
+    public async Task Schema_ListsAWideTableTruncatedInsteadOfFailingTheWholeSchema()
     {
+        // One table past MaxColumns used to fail the entire schema, hiding every other table.
         var columns = string.Join(',', Enumerable.Range(0, DbContractLimits.MaxColumns + 1).Select(i => $"c{i}"));
-        var path = CreateDatabase($"CREATE TABLE wide({columns})");
+        var path = CreateDatabase($"CREATE TABLE wide({columns}); CREATE TABLE narrow(id INTEGER)");
         using var handler = new DbRpcHandler();
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
         var response = await Schema(handler, client, output, id);
-        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+
+        var tables = response.GetProperty("result").GetProperty("tables");
+        Assert.Equal(["narrow", "wide"], tables.EnumerateArray().Select(t => t.GetProperty("name").GetString()));
+        Assert.False(tables[0].TryGetProperty("columnsTruncated", out _));
+        Assert.True(tables[1].GetProperty("columnsTruncated").GetBoolean());
+        Assert.Equal(DbContractLimits.MaxColumns, tables[1].GetProperty("columns").GetArrayLength());
+        Assert.Equal("c0", tables[1].GetProperty("columns")[0].GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Schema_StaysWithinTheSerializedReplyBudgetAndSaysSo()
+    {
+        // 1000 tables x 256 columns whose declared types are long: the schema is several times
+        // the budget once serialized, so it must stop early and say truncated.
+        var type = new string('T', 200);
+        var columns = string.Join(',', Enumerable.Range(0, DbContractLimits.MaxColumns).Select(i => $"c{i} {type}"));
+        var sql = string.Join(';', Enumerable.Range(0, 200).Select(i => $"CREATE TABLE t{i:D4}({columns})"));
+        var path = CreateDatabase(sql);
+        using var handler = new DbRpcHandler();
+        await using var client = CreateClient(out var output);
+        var id = await Connect(handler, client, output, path);
+
+        var response = await Schema(handler, client, output, id);
+
+        Assert.True(response.GetProperty("result").GetProperty("truncated").GetBoolean());
+        Assert.InRange(response.GetProperty("result").GetProperty("tables").GetArrayLength(), 1, 199);
+        Assert.True(output.Length <= DbContractLimits.MaxResultBytes,
+            $"schema reply was {output.Length} bytes against a {DbContractLimits.MaxResultBytes} budget");
+    }
+
+    [Fact]
+    public async Task Schema_ListsAViewSQLiteCannotDescribeWithoutFailingTheRest()
+    {
+        var path = CreateDatabase("CREATE TABLE gone(id INTEGER); CREATE VIEW broken AS SELECT id FROM gone; " +
+            "CREATE TABLE kept(id INTEGER); DROP TABLE gone");
+        using var handler = new DbRpcHandler();
+        await using var client = CreateClient(out var output);
+        var id = await Connect(handler, client, output, path);
+
+        var tables = (await Schema(handler, client, output, id)).GetProperty("result").GetProperty("tables");
+
+        Assert.Equal(["broken", "kept"], tables.EnumerateArray().Select(t => t.GetProperty("name").GetString()));
+        Assert.Equal(0, tables[0].GetProperty("columns").GetArrayLength());
+        Assert.Equal(1, tables[1].GetProperty("columns").GetArrayLength());
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);

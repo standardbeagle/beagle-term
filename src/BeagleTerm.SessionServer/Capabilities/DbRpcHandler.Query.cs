@@ -8,10 +8,22 @@ using SQLitePCL;
 
 namespace BeagleTerm.SessionServer.Capabilities;
 
+/// <remarks>
+/// Known and deliberately out of scope here (noted so they are not rediscovered as new):
+/// <list type="bullet">
+/// <item>The header sniff and <see cref="DbFileClassifier"/> vet the main database file only. A
+/// WAL database's <c>-wal</c> / <c>-shm</c> siblings are opened by SQLite itself, so a FIFO planted
+/// under one of those names could still block an open. The same uid can already do worse to its
+/// own files; closing it needs a VFS-level check.</item>
+/// <item>SQL containing a NUL: the tokenizer reads the whole .NET string while
+/// <c>sqlite3_prepare_v2</c> stops at the NUL, so the two can disagree about what the "rest" of
+/// the statement is. The prepare-side tail check plus <c>sqlite3_stmt_readonly</c> still decide
+/// what runs; only the tokenizer's early, explicit rejection can be skipped.</item>
+/// </list>
+/// </remarks>
 internal sealed partial class DbRpcHandler
 {
     private const int QueryTimeoutSeconds = 2;
-    private const int FixedCellBytes = sizeof(long);
 
     private async Task Query(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -38,30 +50,48 @@ internal sealed partial class DbRpcHandler
         DbQueryResult result;
         using (lease)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
-            // sqlite3_step runs synchronously; only an interrupt of the native handle stops a
-            // runaway statement (an unbounded recursive CTE) mid-step. It surfaces as
-            // SQLITE_INTERRUPT from the step below.
-            await using var interrupt = timeout.Token.Register(static state =>
+            var outcome = RunInterruptible(lease.Connection, cancellationToken,
+                token => Execute(lease.Connection, query, parameters!, request.Id, token),
+                DbErrorMessages.QueryTimedOut, DbErrorMessages.QueryRejected);
+            if (outcome.Error is { } message)
             {
-                if (state is SqliteConnection c && c.Handle is { } handle)
-                    raw.sqlite3_interrupt(handle);
-            }, lease.Connection);
-
-            try
-            {
-                result = Execute(lease.Connection, query, parameters!, timeout.Token);
-            }
-            catch (Exception ex) when (ex is QueryLimitException or OperationCanceledException)
-            {
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    DbErrorMessages.QueryRejected, cancellationToken);
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, message, cancellationToken);
                 return;
             }
+            result = outcome.Value!;
         }
 
         await client.WriteResponseAsync(request.Id, result, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> under the query deadline. <c>sqlite3_step</c> runs
+    /// synchronously, so only an interrupt of the native handle stops a runaway statement (an
+    /// unbounded recursive CTE, a cross join of the schema) mid-step; it surfaces as
+    /// SQLITE_INTERRUPT. Every failure maps to one allowlisted message — never an exception's text.
+    /// </summary>
+    private static (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
+        CancellationToken cancellationToken, Func<CancellationToken, T> work, string timedOut, string rejected)
+        where T : class
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        using var interrupt = timeout.Token.Register(static state =>
+        {
+            if (state is SqliteConnection c && c.Handle is { } handle)
+                raw.sqlite3_interrupt(handle);
+        }, connection);
+
+        try
+        {
+            return (work(timeout.Token), null);
+        }
+        catch (Exception ex) when (ex is QueryLimitException or OperationCanceledException or SqliteException)
+        {
+            // A deadline gets its own message so a user can tell "too slow" from "not allowed".
+            var timedOutNow = timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
+            return (null, timedOutNow ? timedOut : (ex as QueryLimitException)?.ClientMessage ?? rejected);
+        }
     }
 
     /// <summary>
@@ -70,11 +100,16 @@ internal sealed partial class DbRpcHandler
     /// copying it: <c>GetString</c> decodes the whole value, and <c>GetBytes(i, 0, null, 0, 0)</c>
     /// — which looks like a length query — materializes the entire BLOB into a managed array
     /// unless the table's rowid is also in the result set. Here every TEXT/BLOB cell's length
-    /// comes from <c>sqlite3_column_bytes</c>, and only the capped prefix is copied out of
-    /// SQLite's buffer.
+    /// comes from SQLite's own buffer, and only the capped prefix is copied out of it.
+    ///
+    /// <para>
+    /// The reply is budgeted by its SERIALIZED size (<see cref="DbContractLimits.MaxResultBytes"/>),
+    /// measured cell by cell with the production serializer as each cell is read, so a row is
+    /// abandoned the moment it would not fit instead of being built and then measured.
+    /// </para>
     /// </summary>
     private static DbQueryResult Execute(SqliteConnection connection, DbQueryRequest query,
-        IReadOnlyList<(string Name, DbScalar Value)> parameters, CancellationToken cancellationToken)
+        IReadOnlyList<(string Name, DbScalar Value)> parameters, object? requestId, CancellationToken cancellationToken)
     {
         var db = connection.Handle ?? throw new QueryLimitException();
         var rc = raw.sqlite3_prepare_v2(db, query.Sql, out var statement, out var tail);
@@ -88,40 +123,50 @@ internal sealed partial class DbRpcHandler
 
             Bind(statement, parameters);
 
+            // Wider than the contract is refused, clearly, rather than silently cut: a result
+            // whose columns were dropped reads as the whole row. The browser's own table click
+            // names at most MaxColumns columns, so a wide table is still browsable.
             var fieldCount = raw.sqlite3_column_count(statement);
-            if (fieldCount > DbContractLimits.MaxColumns) throw new QueryLimitException();
+            if (fieldCount > DbContractLimits.MaxColumns) throw new QueryLimitException(DbErrorMessages.TooManyColumns);
+
+            var budget = new ReplyBudget(requestId, new DbQueryResult([], [], truncated: false));
             var columns = new DbColumn[fieldCount];
             for (var index = 0; index < fieldCount; index++)
             {
                 var declared = raw.sqlite3_column_decltype(statement, index).utf8_to_string();
                 columns[index] = new DbColumn(raw.sqlite3_column_name(statement, index).utf8_to_string() ?? "",
                     string.IsNullOrEmpty(declared) ? null : declared);
+                // Names count: a column named by a long expression is echoed in full.
+                if (!budget.TryAddItem(columns[index])) throw new QueryLimitException(DbErrorMessages.RowTooLarge);
             }
 
             var rows = new List<DbRow>(Math.Min(query.MaxRows, 128));
-            long budgetUsed = 0;
             var truncated = false;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 rc = raw.sqlite3_step(statement);
                 if (rc == raw.SQLITE_DONE) break;
-                if (rc != raw.SQLITE_ROW) throw new QueryLimitException();   // TOOBIG, INTERRUPT, ...
+                if (rc != raw.SQLITE_ROW) throw new QueryLimitException(StepFailureMessage(rc));
                 if (rows.Count == query.MaxRows) { truncated = true; break; }
 
                 var values = new DbScalar[fieldCount];
-                long rowBytes = 0;
-                for (var index = 0; index < fieldCount; index++)
-                    values[index] = ReadCell(statement, index, ref rowBytes);
-
-                // The row that would cross the budget is not returned. A first row always is —
-                // it is itself bounded by MaxColumns x the per-cell caps.
-                if (rows.Count > 0 && budgetUsed + rowBytes > DbContractLimits.MaxResultBytes)
+                var row = budget.BeginRow();
+                var fits = true;
+                for (var index = 0; index < fieldCount && fits; index++)
                 {
+                    values[index] = ReadCell(db, statement, index);
+                    fits = row.TryAddCell(values[index]);
+                }
+
+                if (!fits || !row.TryCommit())
+                {
+                    // The row that would cross the budget is not returned. A first row that
+                    // cannot fit on its own is not "truncated to nothing" — it is refused.
+                    if (rows.Count == 0) throw new QueryLimitException(DbErrorMessages.RowTooLarge);
                     truncated = true;
                     break;
                 }
-                budgetUsed += rowBytes;
                 rows.Add(new DbRow(values));
             }
 
@@ -129,17 +174,23 @@ internal sealed partial class DbRpcHandler
         }
     }
 
-    private static DbScalar ReadCell(sqlite3_stmt statement, int index, ref long rowBytes)
+    private static string StepFailureMessage(int rc) => (rc & 0xFF) switch
+    {
+        raw.SQLITE_TOOBIG => DbErrorMessages.ValueTooLarge,          // SQLITE_LIMIT_LENGTH
+        raw.SQLITE_NOMEM => DbErrorMessages.RowTooLarge,             // the process heap limit
+        _ => DbErrorMessages.QueryRejected                           // INTERRUPT is mapped by the caller
+    };
+
+    private static DbScalar ReadCell(sqlite3 db, sqlite3_stmt statement, int index)
     {
         switch (raw.sqlite3_column_type(statement, index))
         {
             case raw.SQLITE_NULL:
                 return DbScalar.Null();
             case raw.SQLITE_INTEGER:
-                rowBytes += FixedCellBytes;
                 return DbScalar.Integer(raw.sqlite3_column_int64(statement, index).ToString(CultureInfo.InvariantCulture));
             case raw.SQLITE_FLOAT:
-                rowBytes += FixedCellBytes;
+                // Infinity and NaN are carried as named literals (see DbScalar.RealValue).
                 return DbScalar.Real(raw.sqlite3_column_double(statement, index));
             case raw.SQLITE_TEXT:
             {
@@ -147,25 +198,37 @@ internal sealed partial class DbRpcHandler
                 // the span below is UTF-8 whatever the file's encoding. Neither call copies into
                 // managed memory; the span is SQLite's own buffer.
                 raw.sqlite3_column_text(statement, index);
-                var bytes = raw.sqlite3_column_blob(statement, index);
+                var bytes = MaterializedBytes(db, statement, index);
                 if (bytes.Length <= DbContractLimits.MaxTextBytes)
-                {
-                    rowBytes += bytes.Length;
                     return DbScalar.Text(Encoding.UTF8.GetString(bytes));
-                }
+                // textByteLength is the SOURCE length: for TEXT that is not valid UTF-8 the decoded
+                // prefix carries U+FFFD and re-encodes longer (see DbScalar's invariant).
                 var cut = Utf8Boundary(bytes, DbContractLimits.MaxTextBytes);
-                rowBytes += cut;
                 return DbScalar.TruncatedText(Encoding.UTF8.GetString(bytes[..cut]), bytes.Length);
             }
             default:
             {
-                var bytes = raw.sqlite3_column_blob(statement, index);
+                var bytes = MaterializedBytes(db, statement, index);
                 var captured = Math.Min(bytes.Length, DbContractLimits.MaxBlobBytes);
-                rowBytes += captured;
                 return DbScalar.Blob(Convert.ToBase64String(bytes[..captured]), bytes.Length,
                     bytes.Length > captured);
             }
         }
+    }
+
+    /// <summary>
+    /// The cell's bytes, or a <see cref="QueryLimitException"/> if SQLite could not build them.
+    /// A <c>zeroblob(n)</c> result is not allocated until a caller asks for its bytes, so this
+    /// is where the process heap limit bites for it — and the failure is a NULL pointer (an
+    /// empty span), which read naively is an empty value, not an error.
+    /// </summary>
+    private static ReadOnlySpan<byte> MaterializedBytes(sqlite3 db, sqlite3_stmt statement, int index)
+    {
+        var bytes = raw.sqlite3_column_blob(statement, index);
+        if (bytes.Length != raw.sqlite3_column_bytes(statement, index)
+            || (raw.sqlite3_errcode(db) & 0xFF) == raw.SQLITE_NOMEM)
+            throw new QueryLimitException(DbErrorMessages.RowTooLarge);
+        return bytes;
     }
 
     /// <summary>The largest prefix length ≤ <paramref name="max"/> that does not split a UTF-8 sequence.</summary>
@@ -266,22 +329,42 @@ internal sealed partial class DbRpcHandler
     };
 
     /// <summary>
-    /// The first gate: one statement, starting SELECT or WITH, naming no writing or
-    /// connection-altering keyword anywhere. SQLite's own <c>sqlite3_stmt_readonly</c> and the
-    /// read-only open back it up; this one exists so a rejection is immediate and explicit.
+    /// Words that are refused anywhere in a query unless used as a function call (<c>replace(</c>).
+    ///
+    /// <para>
+    /// The real guarantees are elsewhere: the connection is opened read-only, <c>prepare</c> must
+    /// consume the whole text as ONE statement, and <c>sqlite3_stmt_readonly</c> must agree it
+    /// cannot write. Since the first token must be SELECT or WITH, that one statement is a query
+    /// or a CTE-led INSERT/UPDATE/DELETE/REPLACE — SQLite's grammar puts every other statement
+    /// kind's keyword FIRST. So transaction control (BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE)
+    /// and ANALYZE can only be identifiers here, and refusing them only broke columns named
+    /// <c>begin</c> or <c>release</c>. Kept: the DML verbs (also caught by stmt_readonly, refused
+    /// early for a clear message), and the statement kinds stmt_readonly would NOT catch or that
+    /// act outside the file — ATTACH/DETACH (reported read-only by SQLite), PRAGMA, VACUUM
+    /// (<c>VACUUM INTO</c> writes a new file even on a read-only connection), and DDL.
+    /// </para>
+    /// </summary>
+    private static readonly HashSet<string> ForbiddenWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "PRAGMA", "ATTACH", "DETACH", "INSERT", "UPDATE", "DELETE", "REPLACE",
+        "CREATE", "ALTER", "DROP", "VACUUM", "REINDEX"
+    };
+
+    /// <summary>
+    /// The first gate: one statement, starting SELECT or WITH, naming no forbidden word except as
+    /// a function call. See <see cref="ForbiddenWords"/> for what backs it up.
     /// </summary>
     internal static bool IsSingleReadOnlySelect(string sql)
     {
         var tokens = Tokenize(sql);
         if (tokens is null || tokens.Count == 0) return false;
-        var first = tokens[0];
+        var first = tokens[0].Text;
         if (!first.Equals("SELECT", StringComparison.OrdinalIgnoreCase)
             && !first.Equals("WITH", StringComparison.OrdinalIgnoreCase)) return false;
-        string[] forbidden = ["PRAGMA", "ATTACH", "DETACH", "INSERT", "UPDATE", "DELETE", "REPLACE",
-            "CREATE", "ALTER", "DROP", "VACUUM", "REINDEX", "ANALYZE", "BEGIN", "COMMIT", "ROLLBACK",
-            "SAVEPOINT", "RELEASE"];
-        return !tokens.Any(token => forbidden.Contains(token, StringComparer.OrdinalIgnoreCase));
+        return !tokens.Any(token => !token.CallsFunction && ForbiddenWords.Contains(token.Text));
     }
+
+    private readonly record struct SqlToken(string Text, bool CallsFunction);
 
     /// <summary>
     /// Bare words of <paramref name="sql"/>, with every quoted span skipped whole: <c>'…'</c>
@@ -289,11 +372,12 @@ internal sealed partial class DbRpcHandler
     /// <c>[…]</c> identifiers (no escape; the first <c>]</c> ends it), and both comment forms.
     /// Skipping them is the point: a <c>'</c> inside <c>[it's]</c> must not open a string that
     /// swallows a following <c>; DELETE</c>. Null for anything unterminated, or for any token after
-    /// a statement-ending semicolon.
+    /// a statement-ending semicolon. A word directly followed (whitespace aside) by <c>(</c> is
+    /// flagged as a function call.
     /// </summary>
-    private static List<string>? Tokenize(string sql)
+    private static List<SqlToken>? Tokenize(string sql)
     {
-        var tokens = new List<string>();
+        var tokens = new List<SqlToken>();
         var token = new StringBuilder();
         var semicolonSeen = false;
         for (var index = 0; index < sql.Length; index++)
@@ -301,7 +385,7 @@ internal sealed partial class DbRpcHandler
             var c = sql[index];
             if (c is '\'' or '"' or '`' or '[')
             {
-                Flush();
+                Flush(index);
                 if (semicolonSeen) return null;
                 var close = c == '[' ? ']' : c;
                 var doubled = c != '[';
@@ -315,20 +399,20 @@ internal sealed partial class DbRpcHandler
             }
             else if (c == '-' && index + 1 < sql.Length && sql[index + 1] == '-')
             {
-                Flush();
+                Flush(index);
                 index += 2;
                 while (index < sql.Length && sql[index] is not '\r' and not '\n') index++;
             }
             else if (c == '/' && index + 1 < sql.Length && sql[index + 1] == '*')
             {
-                Flush();
+                Flush(index);
                 var end = sql.IndexOf("*/", index + 2, StringComparison.Ordinal);
                 if (end < 0) return null;
                 index = end + 1;
             }
             else if (c == ';')
             {
-                Flush();
+                Flush(index);
                 if (semicolonSeen) return null;
                 semicolonSeen = true;
             }
@@ -340,19 +424,65 @@ internal sealed partial class DbRpcHandler
             else
             {
                 if (semicolonSeen && !char.IsWhiteSpace(c)) return null;
-                Flush();
+                Flush(index);
             }
         }
-        Flush();
+        Flush(sql.Length);
         return tokens;
 
-        void Flush()
+        void Flush(int end)
         {
             if (token.Length == 0) return;
-            tokens.Add(token.ToString());
+            var next = end;
+            while (next < sql.Length && char.IsWhiteSpace(sql[next])) next++;
+            tokens.Add(new SqlToken(token.ToString(), next < sql.Length && sql[next] == '('));
             token.Clear();
         }
     }
 
-    private sealed class QueryLimitException : Exception;
+    /// <summary>
+    /// Running size of one reply, in bytes of the line the daemon will write: the serialized
+    /// empty envelope (<c>{"jsonrpc":"2.0","id":…,"result":{…,"columns":[],"rows":[]…}}</c> plus
+    /// the newline) and then each item exactly as the production serializer emits it, plus its
+    /// separating comma. Items are measured one by one so nothing is built past the budget.
+    /// </summary>
+    private sealed class ReplyBudget(object? requestId, object emptyResult)
+    {
+        private static readonly int RowEnvelopeBytes = JsonRpcProtocol.SerializedUtf8Length(new DbRow([]));
+        private long _used = Encoding.UTF8.GetByteCount(JsonRpcProtocol.SerializeResponse(requestId, emptyResult)) + 1;
+
+        /// <summary>Adds one top-level list item (a column, a table) and its comma, if it fits.</summary>
+        public bool TryAddItem<T>(T item) => TryReserve(JsonRpcProtocol.SerializedUtf8Length(item) + 1);
+
+        public Row BeginRow() => new(this);
+
+        private bool TryReserve(long bytes)
+        {
+            if (_used + bytes > DbContractLimits.MaxResultBytes) return false;
+            _used += bytes;
+            return true;
+        }
+
+        /// <summary>One row being read: cells are added as they come, the row is committed whole.</summary>
+        public sealed class Row(ReplyBudget budget)
+        {
+            // Envelope plus the comma separating it from its neighbour (counted for every row).
+            private long _bytes = RowEnvelopeBytes + 1;
+            private int _cells;
+
+            public bool TryAddCell(DbScalar cell)
+            {
+                _bytes += JsonRpcProtocol.SerializedUtf8Length(cell) + (_cells++ > 0 ? 1 : 0);
+                return budget._used + _bytes <= DbContractLimits.MaxResultBytes;
+            }
+
+            public bool TryCommit() => budget.TryReserve(_bytes);
+        }
+    }
+
+    /// <summary>A refusal carrying which allowlisted message explains it (never exception text).</summary>
+    private sealed class QueryLimitException(string clientMessage = DbErrorMessages.QueryRejected) : Exception
+    {
+        public string ClientMessage { get; } = clientMessage;
+    }
 }

@@ -131,6 +131,10 @@ public sealed class DbProxyTests
     [InlineData(DbErrorMessages.NotSingleSelect)]
     [InlineData(DbErrorMessages.ConnectionLimit)]
     [InlineData(DbErrorMessages.QueryRejected)]
+    [InlineData(DbErrorMessages.QueryTimedOut)]
+    [InlineData(DbErrorMessages.TooManyColumns)]
+    [InlineData(DbErrorMessages.ValueTooLarge)]
+    [InlineData(DbErrorMessages.RowTooLarge)]
     public async Task InvokeAsync_PassesTheDaemonsFixedMessagesThrough(string message)
     {
         var bridge = new FakeBridge();

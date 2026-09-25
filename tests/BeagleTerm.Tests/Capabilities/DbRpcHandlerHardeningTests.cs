@@ -30,8 +30,9 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
-        // 300 computed rows of one full-size blob cell each: 300 x 64 KiB is past the 16 MiB
-        // budget, so the reply must stop at exactly budget / cell size rows, flagged truncated.
+        // 300 computed rows of one full-size blob cell each: 300 x 64 KiB (x 4/3 as base64) is
+        // past the budget, so the reply stops early, flagged truncated, and the LINE the daemon
+        // wrote — not the raw payload — is within the budget.
         var response = await Dispatch(handler, client, output, DbCapabilityMethods.Query, new
         {
             connectionId = id,
@@ -41,8 +42,8 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
 
         var result = response.GetProperty("result");
         Assert.True(result.GetProperty("truncated").GetBoolean());
-        Assert.Equal(DbContractLimits.MaxResultBytes / DbContractLimits.MaxBlobBytes,
-            result.GetProperty("rows").GetArrayLength());
+        Assert.InRange(output.Length, DbContractLimits.MaxResultBytes - 100_000, DbContractLimits.MaxResultBytes);
+        Assert.InRange(result.GetProperty("rows").GetArrayLength(), 1, 299);
     }
 
     // ── (b) text measured before it is copied ───────────────────────────────────────────────
@@ -126,7 +127,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
 
         var error = response.GetProperty("error");
         Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
-        Assert.Equal(DbErrorMessages.QueryRejected, error.GetProperty("message").GetString());
+        Assert.Equal(DbErrorMessages.ValueTooLarge, error.GetProperty("message").GetString());
     }
 
     [Fact]
@@ -145,6 +146,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
             new { connectionId = id, sql = "SELECT length(payload) FROM t" });
 
         Assert.Equal(JsonRpcProtocol.InvalidParams, whole.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal(DbErrorMessages.ValueTooLarge, whole.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(size.ToString(), length.GetProperty("result").GetProperty("rows")[0]
             .GetProperty("values")[0].GetProperty("integerValue").GetString());
     }

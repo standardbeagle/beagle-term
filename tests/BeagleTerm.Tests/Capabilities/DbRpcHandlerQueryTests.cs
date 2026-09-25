@@ -152,6 +152,9 @@ public sealed class DbRpcHandlerQueryTests : IDisposable
         Assert.Equal(2, rows.GetProperty("result").GetProperty("rows").GetArrayLength());
         Assert.True(rows.GetProperty("result").GetProperty("truncated").GetBoolean());
         Assert.Equal(JsonRpcProtocol.InvalidParams, columns.GetProperty("error").GetProperty("code").GetInt32());
+        // Refused clearly, naming the limit, rather than silently cut.
+        Assert.Equal(DbErrorMessages.TooManyColumns, columns.GetProperty("error").GetProperty("message").GetString());
+        Assert.Contains(DbContractLimits.MaxColumns.ToString(), DbErrorMessages.TooManyColumns);
     }
 
     [Theory]
@@ -186,6 +189,8 @@ public sealed class DbRpcHandlerQueryTests : IDisposable
         });
 
         Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        // Its own message, so "too slow" is not confused with a refusal of the SQL itself.
+        Assert.Equal(DbErrorMessages.QueryTimedOut, response.GetProperty("error").GetProperty("message").GetString());
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);

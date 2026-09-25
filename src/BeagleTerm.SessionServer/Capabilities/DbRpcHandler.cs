@@ -29,7 +29,37 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     private static readonly byte[] SqliteHeader = "SQLite format 3\0"u8.ToArray();
     private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(1);
 
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, DbConnectionEntry>> _connections = new();
+    /// <summary>
+    /// Process-wide ceiling on SQLite's heap (<c>sqlite3_hard_heap_limit64</c>), set once before
+    /// the first db.* open. It is the one bound on a ROW: SQLite holds every value of the current
+    /// row natively at once, <c>SQLITE_LIMIT_LENGTH</c> bounds each value only, and
+    /// <c>sqlite3_interrupt</c> cannot stop a single-row SELECT that is already building its
+    /// values — <c>SELECT zeroblob(16e6), …</c> x 256 asked for 4 GiB. Past the limit an
+    /// allocation fails with SQLITE_NOMEM and the query is refused; the daemon lives.
+    ///
+    /// <para>
+    /// Why 128 MiB: comfortably above what browsing needs — <see cref="DbContractLimits.MaxResultBytes"/>
+    /// of reply plus a page cache per connection (<see cref="PageCacheKiB"/> x
+    /// <see cref="DbContractLimits.MaxConnectionsPerClient"/> = 8 MiB per client) plus sort space —
+    /// and small enough that a hostile query costs a remote host with 1 GiB of RAM an eighth of
+    /// it, briefly, instead of taking the daemon (and every PTY it owns) down with an OOM kill.
+    /// </para>
+    ///
+    /// <para>
+    /// Process-wide is safe here because the daemon has no other SQLite user: the layout store
+    /// (<c>SessionStore</c>) lives in the GUI process, and <c>TranscriptStore</c> is JSONL. If
+    /// that changes, a second SQLite user shares this ceiling. The test host shares it too, which
+    /// is why the tests that fill it run in a non-parallel collection.
+    /// </para>
+    /// </summary>
+    internal const long SqliteHeapLimitBytes = 128L * 1024 * 1024;
+
+    /// <summary>Page cache per db.* connection, in KiB (<c>PRAGMA cache_size = -N</c>): browsing is read-mostly.</summary>
+    private const int PageCacheKiB = 512;
+
+    private static int _heapLimitApplied;
+
+    private readonly ConcurrentDictionary<string, ClientConnections> _connections = new();
     private readonly Func<string, SqliteConnection> _open;
     private readonly TimeProvider _time;
     private readonly ITimer _sweepTimer;
@@ -86,12 +116,15 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
             return;
         }
 
-        // The cap is checked before opening, and after sweeping this client's idle connections
-        // so a forgotten handle does not cost a slot. Connects from one client share its default
-        // db.* chain (DispatchOrdering), so this check-then-add does not race another connect.
+        // The cap is claimed before opening, and after sweeping this client's idle connections
+        // so a forgotten handle does not cost a slot. The claim is a RESERVATION taken under the
+        // client's lock, not a count read now and acted on after the slow open: connects are
+        // ordered on one chain (DispatchOrdering), but the cap must not depend on that — a
+        // stray connectionId on db.connect once gave each connect its own chain, and N of them
+        // passed the check together.
         SweepIdleConnections(client.Id);
-        var owned = _connections.GetOrAdd(client.Id, _ => new ConcurrentDictionary<string, DbConnectionEntry>());
-        if (owned.Count >= DbContractLimits.MaxConnectionsPerClient)
+        var owned = _connections.GetOrAdd(client.Id, _ => new ClientConnections());
+        if (!owned.TryReserve())
         {
             await client.WriteErrorAsync(request.Id, DbErrorCodes.ConnectionLimit,
                 DbErrorMessages.ConnectionLimit, cancellationToken);
@@ -101,27 +134,40 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
         SqliteConnection connection;
         try
         {
+            ApplyProcessHeapLimit();
             connection = _open(Path.GetFullPath(parameters.Path));
-            LimitValueLength(connection);
+            ApplyConnectionLimits(connection);
         }
         catch (Exception ex) when (IsLoadFailure(ex))
         {
+            owned.CancelReservation();
             await WriteUnavailable(client, request.Id, cancellationToken);
             return;
         }
-        catch (SqliteException)
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
+            owned.CancelReservation();
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 DbErrorMessages.OpenFailed, cancellationToken);
             return;
         }
-
-        var connectionId = Guid.NewGuid().ToString("N");
-        if (!owned.TryAdd(connectionId, new DbConnectionEntry(connection, _time.GetUtcNow())))
+        catch
         {
-            connection.Dispose();
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                DbErrorMessages.ConnectFailed, cancellationToken);
+            owned.CancelReservation();
+            throw;
+        }
+
+        // The client may have gone while the file was opening: CleanupClient then closed this
+        // container, and adding to it would orphan the connection — held open, and on Windows
+        // holding the file's lock, until the daemon exits. A closed container refuses the add.
+        var connectionId = Guid.NewGuid().ToString("N");
+        if (!owned.TryCommit(connectionId, new DbConnectionEntry(connection, _time.GetUtcNow()))
+            || Volatile.Read(ref _disposed) != 0)
+        {
+            if (owned.TryRemove(connectionId, out var orphan)) orphan!.Retire();
+            else connection.Dispose();
+            await client.WriteErrorAsync(request.Id, DbErrorCodes.ConnectionUnavailable,
+                DbErrorMessages.ConnectionUnavailable, cancellationToken);
             return;
         }
 
@@ -150,7 +196,7 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
 
         var closed = _connections.TryGetValue(client.Id, out var owned)
             && owned.TryRemove(close.ConnectionId, out var entry)
-            && entry.Retire();
+            && entry!.Retire();
         await client.WriteResponseAsync(request.Id, new DbCloseResult(closed), cancellationToken);
     }
 
@@ -163,14 +209,18 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     {
         lease = default;
         if (!_connections.TryGetValue(clientId, out var owned)
-            || !owned.TryGetValue(connectionId, out var entry)
-            || !entry.TryLease()) return false;
+            || !owned.TryGet(connectionId, out var entry)
+            || !entry!.TryLease()) return false;
         lease = new DbConnectionLease(entry, _time);
         return true;
     }
 
     internal bool OwnsConnection(string clientId, string connectionId) =>
-        _connections.TryGetValue(clientId, out var owned) && owned.ContainsKey(connectionId);
+        _connections.TryGetValue(clientId, out var owned) && owned.TryGet(connectionId, out _);
+
+    /// <summary>How many connections a client holds (committed, not reserved). For tests.</summary>
+    internal int ConnectionCount(string clientId) =>
+        _connections.TryGetValue(clientId, out var owned) ? owned.Count : 0;
 
     /// <summary>Closes every connection (of one client, or of all) unused for the idle window.</summary>
     internal void SweepIdleConnections(string? clientId = null)
@@ -180,19 +230,14 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
         foreach (var (owner, owned) in _connections)
         {
             if (clientId is not null && owner != clientId) continue;
-            foreach (var (id, entry) in owned)
-            {
-                if (entry.RetireIfIdle(now, DbContractLimits.ConnectionIdleTimeout))
-                    owned.TryRemove(new KeyValuePair<string, DbConnectionEntry>(id, entry));
-            }
+            owned.SweepIdle(now, DbContractLimits.ConnectionIdleTimeout);
         }
     }
 
     internal void CleanupClient(string clientId)
     {
         if (!_connections.TryRemove(clientId, out var owned)) return;
-        foreach (var entry in owned.Values) entry.Retire();
-        owned.Clear();
+        foreach (var entry in owned.Close()) entry.Retire();
     }
 
     public void Dispose()
@@ -221,12 +266,30 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     /// <summary>
     /// SQLite materializes a whole column value natively before any caller can measure it, so a
     /// 1 GB cell — stored, or computed by <c>zeroblob(1e9)</c> — would be built in full.
-    /// <c>SQLITE_LIMIT_LENGTH</c> makes SQLite refuse such a value with SQLITE_TOOBIG instead.
+    /// <c>SQLITE_LIMIT_LENGTH</c> makes SQLite refuse such a value with SQLITE_TOOBIG instead
+    /// (<see cref="DbContractLimits.MaxValueBytes"/>). The page cache is kept small so that
+    /// <see cref="DbContractLimits.MaxConnectionsPerClient"/> idle connections do not eat the
+    /// process heap limit on their own.
     /// </summary>
-    private static void LimitValueLength(SqliteConnection connection)
+    private static void ApplyConnectionLimits(SqliteConnection connection)
     {
-        if (connection.Handle is { } handle)
-            SQLitePCL.raw.sqlite3_limit(handle, SQLitePCL.raw.SQLITE_LIMIT_LENGTH, DbContractLimits.MaxValueBytes);
+        if (connection.Handle is not { } handle) return;
+        SQLitePCL.raw.sqlite3_limit(handle, SQLitePCL.raw.SQLITE_LIMIT_LENGTH, DbContractLimits.MaxValueBytes);
+        SQLitePCL.raw.sqlite3_exec(handle, $"PRAGMA cache_size = -{PageCacheKiB}");
+    }
+
+    /// <summary>
+    /// Sets <see cref="SqliteHeapLimitBytes"/> once per process, before the first open. Never
+    /// raises a hard limit that is already lower (an argument of -1 reads it without changing it).
+    /// </summary>
+    internal static void ApplyProcessHeapLimit()
+    {
+        if (Volatile.Read(ref _heapLimitApplied) != 0) return;
+        SQLitePCL.Batteries_V2.Init();
+        var current = SQLitePCL.raw.sqlite3_hard_heap_limit64(-1);
+        if (current <= 0 || current > SqliteHeapLimitBytes)
+            SQLitePCL.raw.sqlite3_hard_heap_limit64(SqliteHeapLimitBytes);
+        Volatile.Write(ref _heapLimitApplied, 1);
     }
 
     private static bool HasSqliteHeader(string path)
@@ -268,6 +331,90 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     private static Task WriteConnectionUnavailable(ServerClient client, object? id, CancellationToken cancellationToken) =>
         client.WriteErrorAsync(id, DbErrorCodes.ConnectionUnavailable,
             DbErrorMessages.ConnectionUnavailable, cancellationToken);
+
+    /// <summary>
+    /// One client's connections, plus the reservations of connects still opening, under one lock.
+    /// Closing it (the client went) is final: a connect that finishes opening afterwards is
+    /// refused its add and disposes what it opened.
+    /// </summary>
+    private sealed class ClientConnections
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, DbConnectionEntry> _entries = new(StringComparer.Ordinal);
+        private int _reserved;
+        private bool _closed;
+
+        public int Count
+        {
+            get { lock (_gate) return _entries.Count; }
+        }
+
+        /// <summary>Claims a slot under the cap for a connect about to open. False when full or closed.</summary>
+        public bool TryReserve()
+        {
+            lock (_gate)
+            {
+                if (_closed || _entries.Count + _reserved >= DbContractLimits.MaxConnectionsPerClient) return false;
+                _reserved++;
+                return true;
+            }
+        }
+
+        public void CancelReservation()
+        {
+            lock (_gate) _reserved--;
+        }
+
+        /// <summary>Turns a reservation into a connection. False (the reservation is dropped) once closed.</summary>
+        public bool TryCommit(string id, DbConnectionEntry entry)
+        {
+            lock (_gate)
+            {
+                _reserved--;
+                if (_closed) return false;
+                _entries.Add(id, entry);
+                return true;
+            }
+        }
+
+        public bool TryGet(string id, out DbConnectionEntry? entry)
+        {
+            lock (_gate) return _entries.TryGetValue(id, out entry);
+        }
+
+        public bool TryRemove(string id, out DbConnectionEntry? entry)
+        {
+            lock (_gate) return _entries.Remove(id, out entry);
+        }
+
+        /// <summary>Closes every connection unused for <paramref name="idle"/>; disposal happens outside the lock.</summary>
+        public void SweepIdle(DateTimeOffset now, TimeSpan idle)
+        {
+            List<DbConnectionEntry> retired = [];
+            lock (_gate)
+            {
+                foreach (var (id, entry) in _entries.ToArray())
+                {
+                    if (!entry.TryRetireIfIdle(now, idle)) continue;
+                    _entries.Remove(id);
+                    retired.Add(entry);
+                }
+            }
+            foreach (var entry in retired) entry.DisposeRetired();
+        }
+
+        /// <summary>Marks the container closed and hands back every connection it held.</summary>
+        public List<DbConnectionEntry> Close()
+        {
+            lock (_gate)
+            {
+                _closed = true;
+                var all = _entries.Values.ToList();
+                _entries.Clear();
+                return all;
+            }
+        }
+    }
 
     /// <summary>One open connection and who may still touch it.</summary>
     private sealed class DbConnectionEntry(SqliteConnection connection, DateTimeOffset openedAt)
@@ -315,16 +462,18 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
             return true;
         }
 
-        public bool RetireIfIdle(DateTimeOffset now, TimeSpan idle)
+        /// <summary>Retires the entry if idle and unleased; the caller then calls <see cref="DisposeRetired"/>.</summary>
+        public bool TryRetireIfIdle(DateTimeOffset now, TimeSpan idle)
         {
             lock (_gate)
             {
                 if (_retired || _leases > 0 || now - _lastUsed < idle) return false;
                 _retired = true;
+                return true;
             }
-            connection.Dispose();
-            return true;
         }
+
+        public void DisposeRetired() => connection.Dispose();
     }
 
     private readonly struct DbConnectionLease(DbConnectionEntry entry, TimeProvider time) : IDisposable

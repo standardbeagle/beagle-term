@@ -93,6 +93,15 @@ public static class JsonRpcProtocol
     }
 
     /// <summary>
+    /// The UTF-8 byte length of <paramref name="value"/> exactly as this protocol would write it
+    /// (same options, same encoder and escaping). For handlers that must budget a reply by what
+    /// actually goes on the wire rather than by raw payload size.
+    /// </summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Budgeting serializes the same contract types the response does")]
+    public static int SerializedUtf8Length<T>(T value) =>
+        JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions).Length;
+
+    /// <summary>
     /// Serializes a JSON-RPC error response.
     /// </summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "JSON-RPC uses Dictionary<string, object?> with primitive values")]
