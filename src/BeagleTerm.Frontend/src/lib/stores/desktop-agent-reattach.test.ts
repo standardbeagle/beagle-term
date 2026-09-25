@@ -491,6 +491,55 @@ describe('agent chat reattach on restore', () => {
     });
   });
 
+  /**
+   * A record's owner is not guaranteed to be on the desktop. `LayoutService.RemoveProcess` keeps
+   * the attachment rows, so closing the tab a chat came from strands a running agent: no process
+   * matches `ownerProcessId`, the record is never queued, and it is unreachable on every reload.
+   * The record still names a live session, so restore must still bring it back.
+   */
+  describe('an owner that is not on the desktop', () => {
+    it('restores a chat whose owning process was removed, under the foreground process', async () => {
+      emit('desktop:restored', { desktops: [{
+        id: 'd1', name: 'Orphaned owner', isActive: true,
+        foregroundProcessId: 'proc-ps',
+        processes: [{
+          id: 'proc-ps', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'local'
+        }],
+        attachments: [{ id: 'chat', kind: 'acp', ownerProcessId: 'gone-proc', command: 'opencode' }]
+      }] });
+      await settle();
+
+      expect(sent('acp:list').map((p) => p.sessionManagerId)).toContain('sm-local');
+      emit('acp:sessions', { sessionManagerId: 'sm-local', sessions: [{ sessionId: 'chat', exited: false }] });
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
+        sessionId: 'chat', kind: 'acp', command: 'opencode',
+        sessionManagerId: 'sm-local', ownerProcessId: 'proc-ps'
+      }]);
+    });
+
+    it('restores a chat owned by a PTY tile through the tile\'s own session', async () => {
+      mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
+      emit('desktop:restored', { desktops: [{
+        id: 'd1', name: 'PTY owner', isActive: true,
+        foregroundProcessId: 'pty-1',
+        processes: [{
+          id: 'pty-1', name: 'Terminal', type: 'pty', state: 'running',
+          isForeground: true, daemonProcessId: 'daemon-pty', args: []
+        }],
+        attachments: [{ id: 'chat', kind: 'acp', ownerProcessId: 'pty-1', command: 'opencode' }]
+      }] });
+      await settle();
+
+      expect(sent('acp:list').map((p) => p.sessionManagerId)).toContain('sm-tile');
+      emit('acp:sessions', { sessionManagerId: 'sm-tile', sessions: [{ sessionId: 'chat', exited: false }] });
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([{
+        sessionId: 'chat', kind: 'acp', command: 'opencode',
+        sessionManagerId: 'sm-tile', ownerProcessId: 'pty-1'
+      }]);
+    });
+  });
+
   it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
     restoreDesktopWithAgents([
       { sessionId: 'a-1', kind: 'acp' },
