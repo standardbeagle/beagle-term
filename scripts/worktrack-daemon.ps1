@@ -59,7 +59,10 @@ function Test-DaemonLive {
 function Assert-SyncDisabled {
   # A running auto-sync against an unauthenticated endpoint crashes the daemon.
   # Guard the loop: refuse to start with sync on unless an auth token is present.
+  # `worktrack-mcp auth` stores its tokens in credentials.json beside the config, not as
+  # authToken inside it; either one means sync is authenticated.
   if (-not (Test-Path $cfg)) { return }
+  if (Test-Path (Join-Path (Split-Path $cfg) 'credentials.json')) { return }
   try { $j = Get-Content $cfg -Raw | ConvertFrom-Json } catch { return }
   if ($j.autoSync -eq $true -and [string]::IsNullOrEmpty($j.authToken)) {
     Write-Warning "config autoSync=true but authToken unset -> daemon will 401-crash. Disabling autoSync in $cfg."
@@ -87,7 +90,11 @@ function Start-DaemonDetached {
   # WMI-created processes inherit the WMI service environment (NOT this shell), so we
   # inject WORKTRACK_DB via `set` inside the cmd wrapper rather than relying on our env.
   # (The global config dbPath is the primary source; this is belt-and-suspenders.)
-  $cmd = 'cmd.exe /c "set "WORKTRACK_DB={0}" && "{1}" daemon >> "{2}" 2>&1"' -f $db, $exe, $daemonLog
+  # PATH likewise: the service environment carries the MACHINE path only, and the daemon
+  # spawns agents by bare name (`opencode acp`) from user-PATH dirs — without this every
+  # acp_agent step fails start_failed ("cannot find the file specified") in ~400ms.
+  $path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+  $cmd = 'cmd.exe /c "set "WORKTRACK_DB={0}" && set "PATH={1}" && "{2}" daemon >> "{3}" 2>&1"' -f $db, $path, $exe, $daemonLog
   $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }
   if ($res.ReturnValue -ne 0) { throw "Win32_Process.Create failed (ReturnValue=$($res.ReturnValue))" }
   Write-Output "spawned supervised daemon (launcher pid $($res.ProcessId)); waiting for ready..."
