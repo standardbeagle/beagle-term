@@ -642,7 +642,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private static async Task<object> CwdOutput(JsonElement? x,Func<string,CancellationToken,Task<GitCommandResult>> f,CancellationToken ct){var p=P<GitCwdRequest>(x);return OutputAlways(await f(p.Cwd,ct));}
     private static async Task<object> RefOutput(JsonElement? x,Func<string,string,CancellationToken,Task<GitCommandResult>> f,CancellationToken ct){var p=P<GitRefRequest>(x);return OutputAlways(await f(p.Cwd,p.Hash,ct));}
     private async Task<object> RebaseContinue(JsonElement? x,CancellationToken ct){var p=P<GitCwdRequest>(x);var r=await _git.RebaseContinue(p.Cwd,ct);var state=await _git.GetRebaseState(p.Cwd,ct);return new{success=r.ExitCode==0,output=r.ExitCode==0?r.Stdout:"",error=r.ExitCode==0?null:PublicGitError,rebaseComplete=state is null};}
-    private async Task<object> ResolveFile(JsonElement? x,CancellationToken ct){var p=P<GitResolveFileRequest>(x);if(p.Content is not null){ResolveContainedChild(p.Cwd,p.Path);var write=await _writeFile(p.Path,p.Cwd,p.Content,ct);if(!write.Success)return new {success=false,error=PublicWriteError};}return Basic(await _git.MarkResolved(p.Cwd,p.Path,ct));}
+    private async Task<object> ResolveFile(JsonElement? x,CancellationToken ct){var p=P<GitResolveFileRequest>(x);if(p.Content is not null){ResolveContainedChild(p.Cwd,p.Path);EnsureWritePathOutsideGitMetadata(p.Cwd,p.Path);var write=await _writeFile(p.Path,p.Cwd,p.Content,ct);if(!write.Success)return new {success=false,error=PublicWriteError};}return Basic(await _git.MarkResolved(p.Cwd,p.Path,ct));}
     private async Task<object> CheckoutConflict(JsonElement? x,CancellationToken ct){var p=P<GitConflictRequest>(x);if(p.Side is not ("--ours" or "--theirs"))throw new GitRequestValidationException("Side must be --ours or --theirs");return Basic(await _git.CheckoutConflict(p.Cwd,p.Path,p.Side,ct));}
     private async Task<object> EditTodo(JsonElement? x,CancellationToken ct)
     {
@@ -701,6 +701,75 @@ internal sealed class GitRpcHandler : CapabilityHandler
                 throw new GitRequestValidationException("Child path must not traverse a symbolic link or reparse point");
         }
         return fullPath;
+    }
+
+    /// <summary>
+    /// Refuses a caller-supplied write path that lands in the repository's Git metadata.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="ResolveFile"/> writes caller content before staging it, so a path under
+    /// <c>.git</c> would let the caller set <c>core.fsmonitor</c> (or plant a hook) and get code
+    /// execution on the next git invocation. This is deliberately NOT part of
+    /// <see cref="ResolveContainedChild"/>: <see cref="EditTodo"/> writes
+    /// <c>.git/rebase-merge/git-rebase-todo</c> through it on purpose, from its own fixed path
+    /// rather than from a request. The check therefore applies only at the request boundary.
+    /// <para>
+    /// Any <c>.git</c> segment is metadata; names are compared the way the host's filesystem
+    /// compares them, so <c>.GIT</c> is caught on Windows and left as an ordinary directory name
+    /// on a case-sensitive host, where git does not treat it as metadata either. The git dir is
+    /// then resolved from the worktree (<c>.git</c> directory, or the <c>gitdir:</c> pointer of a
+    /// linked worktree / submodule) so a path that reaches it without a <c>.git</c> segment is
+    /// refused too; this is the filesystem equivalent of <c>git rev-parse --git-dir</c>, without
+    /// a subprocess on every write.
+    /// </para>
+    /// </remarks>
+    private static void EnsureWritePathOutsideGitMetadata(string cwd, string path)
+    {
+        const string refusal = "Write path must not be inside the Git metadata directory";
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var fullPath = Path.GetFullPath(Path.Combine(root, path));
+
+        var relative = Path.GetRelativePath(root, fullPath);
+        foreach (var segment in relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+        {
+            if (string.Equals(segment, ".git", comparison))
+                throw new GitRequestValidationException(refusal);
+        }
+
+        string? gitDir = null;
+        var dotGit = Path.Combine(root, ".git");
+        try
+        {
+            if (Directory.Exists(dotGit)) gitDir = dotGit;
+            else if (File.Exists(dotGit))
+            {
+                foreach (var line in File.ReadLines(dotGit))
+                {
+                    var trimmed = line.Trim();
+                    if (!trimmed.StartsWith("gitdir:", StringComparison.OrdinalIgnoreCase)) continue;
+                    var target = trimmed["gitdir:".Length..].Trim();
+                    if (target.Length == 0) break;
+                    gitDir = Path.IsPathRooted(target) ? target : Path.Combine(root, target);
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // An unreadable marker is not proof the write is safe, but the segment check above
+            // already covers the normal repository layout; do not turn this into a new failure.
+            return;
+        }
+
+        if (gitDir is null) return;
+        try { gitDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gitDir)); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { return; }
+
+        if (string.Equals(fullPath, gitDir, comparison)
+            || fullPath.StartsWith(gitDir + Path.DirectorySeparatorChar, comparison))
+            throw new GitRequestValidationException(refusal);
     }
 
     private static async Task<string?> ReadContainedFile(string cwd, string path, CancellationToken ct)
