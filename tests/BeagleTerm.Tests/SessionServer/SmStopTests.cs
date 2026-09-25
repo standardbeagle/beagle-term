@@ -210,6 +210,70 @@ public sealed class SmStopTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task CancelledStop_DoesNotPoisonTheManager_AndARetrySucceeds()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "cancel-stop" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+
+        // A pipeline on the runspace holds the exec gate, so the stop cannot reach teardown.
+        var execGate = Field<SemaphoreSlim>(manager, "_execGate");
+        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            var stop = manager.StopAsync(cts.Token);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stop);
+
+            // The caller abandoned the stop; that is not a failed stop, so the manager must not
+            // refuse work as "stopping" for the rest of its life.
+            Assert.False(manager.IsStopping);
+            var reattach = await Call("sm.connect", new { connectionKind = "local", sessionKey = "cancel-stop" });
+            Assert.True(reattach.TryGetProperty("result", out _));
+        }
+        finally { execGate.Release(); }
+
+        // A retry, now that the pipeline is gone, succeeds and forgets the manager.
+        var retry = await Call("sm.stop", new { sessionKey = "cancel-stop" });
+        Assert.True(retry.GetProperty("result").GetProperty("stopped").GetBoolean());
+        Assert.False(_managers.ContainsKey(id));
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task StopHeldByAPipelineThatIgnoresCancel_FailsWithinABound_AndAnotherKeyStillConnects()
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "stuck-key-a" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+
+        // A pipeline that ignores _host.Cancel() keeps the runspace exec gate forever.
+        var execGate = Field<SemaphoreSlim>(manager, "_execGate");
+        Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var stop = Call("sm.stop", new { sessionKey = "stuck-key-a" });
+        var completed = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(20)));
+        var answered = ReferenceEquals(completed, stop);
+        execGate.Release();
+        if (!answered) await stop; // now unblocked; let teardown finish before asserting
+        Assert.True(answered, "sm.stop must answer within the exec-gate bound, not hang forever");
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => stop);
+        Assert.Contains("Timed out", error.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Another key is unaffected: its connect gate was never held by this stop.
+        var other = await Call("sm.connect", new { connectionKind = "local", sessionKey = "stuck-key-b" });
+        Assert.True(other.TryGetProperty("result", out _));
+
+        // Retry now that the pipeline released the gate succeeds and forgets the manager.
+        var retry = await Call("sm.stop", new { sessionKey = "stuck-key-a" });
+        Assert.True(retry.GetProperty("result").GetProperty("stopped").GetBoolean());
+        Assert.False(_managers.ContainsKey(id));
+    }
+
     private static T Field<T>(object value, string name) =>
         (T)value.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(value)!;
 
