@@ -473,16 +473,21 @@ function createDesktopStore() {
    *
    * The backend resolves persisted owners even after a reload. Keep both lists unchanged until
    * it confirms the stops and the layout deletion; a timeout is not proof that work has ended.
+   *
+   * `force` is the user-confirmed escape from that safety: an unreachable host or a legacy
+   * record whose daemon is gone fails every retry after the full connect deadline, so the caller
+   * asks the user and then tells the backend to forget the rows it could not verify. Returns
+   * whether the desktop was actually removed.
    */
-  async function shutdownDesktop(id: string) {
+  async function shutdownDesktop(id: string, force = false): Promise<boolean> {
     const desktop = desktops.find((d) => d.id === id);
     const bindings = desktop
       ? desktop.processes.map((p) => ({ id: p.id, sessionId: p.sessionId, sessionManagerId: p.sessionManagerId }))
       : restore.shutdownBindings(id);
-    const outcome = await tryRequest('desktop:shutdown', { id, bindings });
+    const outcome = await tryRequest('desktop:shutdown', force ? { id, bindings, force: true } : { id, bindings });
     if (!outcome.ok) {
       notificationStore.showToast('Could not shut down desktop', outcome.error.message, 'error');
-      return;
+      return false;
     }
     widgetPanelStore.closeDesktop(id);
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
@@ -490,6 +495,7 @@ function createDesktopStore() {
     attentionStore.forgetDesktop(id);
     restore.forgetDetached(id);
     core.forgetDesktop(id);
+    return true;
   }
 
   /** Drops an agent chat's desktop linkage — it exited, was closed, or failed to reattach. */

@@ -155,7 +155,7 @@ needs the backend's contents gets an explicit reply (`desktop:reattached`). The 
 | `desktop:create` | `{ name?: string, id?: string }` | Create and activate a desktop. An existing id is a no-op that activates it only if it is attached; a **detached** id is left detached and not activated (reattaching is `desktop:reattach`, a separate explicit act) |
 | `desktop:close` | `{ id: string }` | **Detach** — the desktop stops being a tab but keeps its processes, attachments and sessions |
 | `desktop:reattach` | `{ id: string, correlationId?: string }` | Bring a detached desktop back as a tab |
-| `desktop:shutdown` | `{ id: string }` | Forget a desktop; the client has already stopped its work |
+| `desktop:shutdown` | `{ id: string, bindings?: [{ id, sessionId?, sessionManagerId? }], force?: boolean }` | Stop the desktop's recorded work through its owning hosts, then forget it. A failed or unverifiable stop is answered on `desktop:shutdown:error` and the desktop is kept. `force: true` is the user-confirmed escape: forget the rows without re-attempting the stop, for an unreachable host or a legacy record whose daemon is gone |
 | `desktop:rename` | `{ id: string, name: string }` | Rename |
 | `desktop:reorder` | `{ fromIndex: number, toIndex: number }` | Reorder among the attached tabs |
 | `desktop:setActive` | `{ id: string }` | Make a desktop the active tab (per GUI process) |

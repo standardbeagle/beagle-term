@@ -183,6 +183,14 @@ internal sealed class LayoutHandler : IMessageHandler
     /// <summary>
     /// Stops the persisted work first, including detached desktops after GUI death.
     /// A failed or unverified stop retains the layout so the user can retry.
+    ///
+    /// <para>
+    /// With <c>force:true</c> the user has confirmed they want the desktop forgotten even though
+    /// its work could not be verified stopped. An unreachable host (a decommissioned VM) or a
+    /// legacy record whose owning daemon is gone makes every retry fail after the full connect
+    /// deadline; without this the desktop was retained forever, with no way to clear it. Force
+    /// deliberately skips the stop rather than timing out through it again, and forgets the rows.
+    /// </para>
     /// </summary>
     private async Task HandleShutdownAsync(JsonElement p)
     {
@@ -193,6 +201,7 @@ internal sealed class LayoutHandler : IMessageHandler
             _sender.ReplyError("desktop:shutdown", ids, "Desktop shutdown requires an id");
             return;
         }
+        var force = Bool(p, "force");
         lock (_shuttingDown)
         {
             if (!_shuttingDown.Add(id))
@@ -231,11 +240,21 @@ internal sealed class LayoutHandler : IMessageHandler
                         bindings.Add(new(processId, Str(binding, "sessionId"), Str(binding, "sessionManagerId")));
                     }
                 }
-                if (_stopDesktop is not null) await _stopDesktop(desktop, bindings);
-                else if (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
-                    a.Kind is not ("widget" or "editor" or "viewer")) == true)
-                    throw new InvalidOperationException("Desktop shutdown service is unavailable");
-                _layout.ShutdownDesktop(id, desktop);
+                if (force)
+                {
+                    // The user confirmed forgetting rows whose work could not be verified. Do not
+                    // pass an expected snapshot: there was no stop to race, and a row the layout
+                    // reports differently now is exactly the residue force exists to clear.
+                    _layout.ShutdownDesktop(id);
+                }
+                else
+                {
+                    if (_stopDesktop is not null) await _stopDesktop(desktop, bindings);
+                    else if (desktop.Processes.Count > 0 || desktop.Attachments?.Any(a =>
+                        a.Kind is not ("widget" or "editor" or "viewer")) == true)
+                        throw new InvalidOperationException("Desktop shutdown service is unavailable");
+                    _layout.ShutdownDesktop(id, desktop);
+                }
             }
             _sender.Reply("desktop:shutdown", ids, new Dictionary<string, object?> { ["id"] = id });
         }

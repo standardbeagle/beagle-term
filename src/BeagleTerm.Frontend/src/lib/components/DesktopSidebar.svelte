@@ -67,14 +67,26 @@
    * Shutting down ends work that is still running and cannot be undone, so it asks first — and
    * says how much is at stake, because "3 processes" is the difference between a stray shell and
    * an afternoon of work.
+   *
+   * When the stop cannot be verified — an unreachable host, or a record whose owning daemon is
+   * gone — the backend keeps the desktop and every retry costs the full connect deadline. Offer
+   * the deliberate escape: forget the rows anyway. Force is a second confirmation, never the
+   * default, because it can leave work running on a host we can no longer reach.
    */
-  function confirmShutdown(id: string, name: string, processCount: number) {
+  async function confirmShutdown(id: string, name: string, processCount: number) {
     const running = processCount === 1 ? '1 process' : `${processCount} processes`;
     const detail = processCount > 0
       ? `\n\nThis ends ${running} still running on it. It cannot be undone.`
       : '\n\nThis cannot be undone.';
     if (!confirm(`Shut down "${name}"?${detail}`)) return;
-    desktopStore.shutdownDesktop(id);
+    if (await desktopStore.shutdownDesktop(id)) return;
+    if (confirm(
+      `Could not stop everything on "${name}".\n\n`
+      + 'Forget it anyway? Its recorded work will be removed. Anything still running on a host '
+      + 'that cannot be reached keeps running, untracked. This cannot be undone.'
+    )) {
+      await desktopStore.shutdownDesktop(id, true);
+    }
   }
 
 

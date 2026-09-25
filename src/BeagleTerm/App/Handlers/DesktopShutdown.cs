@@ -84,8 +84,44 @@ internal sealed class DesktopShutdown(
                     if (health.GetProperty("instanceId").GetString() == attachment.DaemonInstanceId)
                         matches.Add(candidate);
                 }
-                if (matches.Count != 1) throw new InvalidOperationException("Cannot verify the recorded agent host");
-                bridge = matches[0];
+                if (matches.Count == 1)
+                {
+                    bridge = matches[0];
+                }
+                else if (attachment.Kind is "acp" or "copilot")
+                {
+                    // No exact instance match: the daemon that stamped the record has restarted,
+                    // which is not evidence the chat is still there. Ask the reachable hosts
+                    // whether they hold the session. Present on none is the daemon proving the
+                    // record's work is gone — not a failure to verify — so skip it and let the
+                    // rest of the desktop stop normally. This used to demand an exact instance
+                    // match and retained the desktop forever.
+                    // No candidate host means nothing was asked; that is not proof of absence.
+                    if (candidates.Count == 0)
+                        throw new InvalidOperationException("Cannot verify the recorded agent host");
+                    var holders = new List<ISessionBridge>();
+                    foreach (var candidate in candidates)
+                    {
+                        var listed = await Call(candidate, attachment.Kind + ".list", new { });
+                        if (listed.GetProperty("sessions").EnumerateArray().Any(s =>
+                            s.GetProperty("sessionId").GetString() == attachment.Id))
+                            holders.Add(candidate);
+                    }
+                    if (holders.Count == 0) continue;
+                    if (holders.Count > 1) throw new InvalidOperationException("Cannot verify the recorded agent host");
+                    bridge = holders[0];
+                    // The list query above already proved presence, so close directly rather than
+                    // re-listing on the bridge below.
+                    var closedDirect = await Call(bridge,
+                        attachment.Kind == "acp" ? "acp.close" : "copilot.kill", new { sessionId = attachment.Id });
+                    if (!closedDirect.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
+                        throw new InvalidOperationException("Agent did not confirm shutdown");
+                    continue;
+                }
+                else
+                {
+                    throw new InvalidOperationException("Cannot verify the recorded agent host");
+                }
             }
             if (attachment.Kind is "pty" or "claude")
             {
