@@ -23,7 +23,7 @@ public sealed class DbMessageHandlerTests
 
         handler.Register((name, route) => routes.Add(name, route));
 
-        Assert.Equal(new[] { "db:connect", "db:query", "db:schema" }, routes.Keys.Order());
+        Assert.Equal(new[] { "db:close", "db:connect", "db:query", "db:schema" }, routes.Keys.Order());
         // DbConnectRequest requires a fully-qualified path, and "C:\data\app.db" is only fully
         // qualified on Windows — hardcoding it made this pass locally and throw on Linux CI.
         var dbPath = Path.GetFullPath(Path.Combine("data", "app.db"));
@@ -36,6 +36,27 @@ public sealed class DbMessageHandlerTests
         Assert.Equal("opaque-handle", result.GetProperty("result").GetProperty("connectionId").GetString());
         Assert.Equal("session-7", result.GetProperty("sessionId").GetString());
         Assert.Equal("request-9", result.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task Close_RoutesToTheNamedSessionAndEchoesBothIds()
+    {
+        using var rpc = JsonDocument.Parse("""{"closed":true}""");
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, rpc.RootElement.Clone(), null));
+        var transport = new RecordingTransport();
+        string? resolved = null;
+        var routes = Register(CreateHandler(transport, id => { resolved = id; return Task.FromResult<ISessionBridge?>(bridge); }));
+        using var payload = JsonDocument.Parse(
+            """{"sessionManagerId":"sm-4","correlationId":"request-5","connectionId":"opaque-1"}""");
+
+        await routes["db:close"](payload.RootElement);
+
+        Assert.Equal("sm-4", resolved);
+        Assert.Equal(DbCapabilityMethods.Close, Assert.Single(bridge.SentRequests).Method);
+        var result = Payload(Assert.Single(transport.Messages));
+        Assert.True(result.GetProperty("result").GetProperty("closed").GetBoolean());
+        Assert.Equal("request-5", result.GetProperty("correlationId").GetString());
     }
 
     [Theory]

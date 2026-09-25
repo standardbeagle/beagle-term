@@ -42,6 +42,8 @@ internal sealed class DbMessageHandler : IMessageHandler
             "db:query", payload, (proxy, request) => proxy.QueryAsync(request)));
         register("db:schema", payload => ForwardAsync<DbSchemaRequest, DbSchemaResult>(
             "db:schema", payload, (proxy, request) => proxy.SchemaAsync(request)));
+        register("db:close", payload => ForwardAsync<DbCloseRequest, DbCloseResult>(
+            "db:close", payload, (proxy, request) => proxy.CloseAsync(request)));
     }
 
     private async Task ForwardAsync<TRequest, TResult>(string route, JsonElement payload,

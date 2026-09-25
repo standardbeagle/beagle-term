@@ -100,6 +100,50 @@ public sealed class DbProxyTests
     }
 
     [Fact]
+    public async Task CloseAsync_ForwardsTheConnectionIdAndReadsTheOutcome()
+    {
+        using var response = JsonDocument.Parse("""{"closed":true}""");
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, response.RootElement.Clone(), null));
+
+        var outcome = await new DbProxy(bridge).CloseAsync(new DbCloseRequest("opaque-3"));
+
+        Assert.True(outcome.Result?.Closed);
+        var sent = Assert.Single(bridge.SentRequests);
+        Assert.Equal(DbCapabilityMethods.Close, sent.Method);
+        Assert.Equal("opaque-3", Assert.IsType<DbCloseRequest>(sent.Params).ConnectionId);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_MapsALostConnectionToItsOwnKindSoTheCallerCanReconnect()
+    {
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
+            new JsonRpcError(DbErrorCodes.ConnectionUnavailable, DbErrorMessages.ConnectionUnavailable)));
+
+        var outcome = await new DbProxy(bridge).QueryAsync(new DbQueryRequest("gone", "select 1"));
+
+        Assert.Equal(DbProxyErrorKinds.ConnectionUnavailable, outcome.Error?.Kind);
+        Assert.Equal(DbErrorCodes.ConnectionUnavailable, outcome.Error?.RpcCode);
+    }
+
+    [Theory]
+    [InlineData(DbErrorMessages.NotSingleSelect)]
+    [InlineData(DbErrorMessages.ConnectionLimit)]
+    [InlineData(DbErrorMessages.QueryRejected)]
+    public async Task InvokeAsync_PassesTheDaemonsFixedMessagesThrough(string message)
+    {
+        var bridge = new FakeBridge();
+        bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
+            new JsonRpcError(JsonRpcProtocol.InvalidParams, message)));
+
+        var outcome = await new DbProxy(bridge).QueryAsync(new DbQueryRequest("opaque", "delete from t"));
+
+        Assert.Equal(DbProxyErrorKinds.RequestFailed, outcome.Error?.Kind);
+        Assert.Equal(message, outcome.Error?.Message);
+    }
+
+    [Fact]
     public async Task InvokeAsync_PreservesValidationErrorAsNonCapabilityError()
     {
         const string sensitiveMessage = "Invalid query near C:\\secret\\customer.db";
