@@ -1,14 +1,38 @@
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Capabilities;
 
 /// <summary>Thin GUI-side proxy for Git capability RPCs.</summary>
 internal sealed class GitProxy
 {
-    private readonly ISessionBridge _bridge;
+    /// <summary>
+    /// The bridge's own deadline is on SILENCE and the daemon heartbeats a long request, so a
+    /// <c>git fetch</c> to an unreachable remote never ends. This is a hard per-operation
+    /// deadline on the GUI side, independent of the heartbeat.
+    /// </summary>
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
+    private static readonly HashSet<string> NetworkMethods = new(StringComparer.Ordinal)
+    {
+        GitCapabilityMethods.Fetch, GitCapabilityMethods.Push, GitCapabilityMethods.Pull,
+    };
 
-    public GitProxy(ISessionBridge bridge) => _bridge = bridge;
+    private readonly ISessionBridge _bridge;
+    private readonly TimeSpan? _requestTimeout;
+
+    public GitProxy(ISessionBridge bridge) : this(bridge, null) { }
+
+    internal GitProxy(ISessionBridge bridge, TimeSpan? requestTimeout)
+    {
+        _bridge = bridge;
+        _requestTimeout = requestTimeout;
+    }
+
+    internal TimeSpan TimeoutFor(string method)
+        => _requestTimeout ?? (NetworkMethods.Contains(method) ? NetworkTimeout : DefaultTimeout);
 
     public async Task<GitProxyResult> InvokeAsync(
         string method,
@@ -28,8 +52,24 @@ internal sealed class GitProxy
         }
         parameters["cwd"] = cwd;
 
-        var response = await _bridge.SendRequestAsync(method, parameters, cancellationToken)
-            .ConfigureAwait(false);
+        var timeout = TimeoutFor(method);
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken, timeoutCts.Token);
+
+        JsonRpcResponse response;
+        try
+        {
+            response = await _bridge.SendRequestAsync(method, parameters, linkedCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+            when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return new GitProxyResult(null,
+                $"Git request timed out after {timeout.TotalSeconds:F0}s");
+        }
+
         if (response.IsError)
             return new GitProxyResult(null, response.Error?.Message ?? "Git request failed");
         if (response.Result is not { ValueKind: JsonValueKind.Object } result)

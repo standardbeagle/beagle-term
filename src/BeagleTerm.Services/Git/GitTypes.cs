@@ -8,6 +8,8 @@ public record GitCommandResult
     public required int ExitCode { get; init; }
     public required string Stdout { get; init; }
     public required string Stderr { get; init; }
+    /// <summary>Captured stdout hit the output cap; the tail was dropped.</summary>
+    public bool StdoutTruncated { get; init; }
 }
 
 /// <summary>
@@ -78,6 +80,8 @@ public record GitDiffResult
 {
     public List<GitFileDiff> Files { get; init; } = new();
     public required GitDiffStats Stats { get; init; }
+    /// <summary>Captured diff output hit the output cap; the tail was dropped.</summary>
+    public bool Truncated { get; init; }
 }
 
 /// <summary>

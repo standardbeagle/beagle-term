@@ -143,7 +143,7 @@ public sealed class GitDagService : GitServiceBase
             };
         }
 
-        return GitStatusService.ParseDiffOutput(result.Stdout);
+        return GitStatusService.ParseDiffOutput(result.Stdout, result.StdoutTruncated);
     }
 
     /// <summary>

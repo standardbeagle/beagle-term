@@ -592,9 +592,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
         output = r.ExitCode == 0 ? r.Stdout : "", error = r.ExitCode == 0 ? null : PublicGitError };
     private static string Error(GitCommandResult _) => PublicGitError;
     private async Task<object> Commit(JsonElement? x, CancellationToken ct) { var p=P<GitCommitRequest>(x); return OutputOnSuccess(await _git.Commit(p.Cwd,p.Message,p.Amend,ct)); }
-    private async Task<object> Diff(JsonElement? x,CancellationToken ct){var p=P<GitDiffRequest>(x);var r=await _git.GetDiff(p.Cwd,p.Staged,p.Path,ct);return new{files=r.Files,stats=r.Stats};}
+    private async Task<object> Diff(JsonElement? x,CancellationToken ct){var p=P<GitDiffRequest>(x);var r=await _git.GetDiff(p.Cwd,p.Staged,p.Path,ct);return new{files=r.Files,stats=r.Stats,truncated=r.Truncated};}
     private async Task<object> Blame(JsonElement? x,CancellationToken ct){var p=P<GitBlameRequest>(x);var r=await _git.GetBlame(p.Cwd,p.Path,p.StartLine,p.EndLine,ct);return new{path=r.Path,lines=r.Lines,authors=r.Authors};}
-    private async Task<object> StashShow(JsonElement? x,CancellationToken ct){var p=P<GitIndexRequest>(x);var r=await _git.ShowStash(p.Cwd,p.Index??0,ct);return new{files=r.Files,stats=r.Stats};}
+    private async Task<object> StashShow(JsonElement? x,CancellationToken ct){var p=P<GitIndexRequest>(x);var r=await _git.ShowStash(p.Cwd,p.Index??0,ct);return new{files=r.Files,stats=r.Stats,truncated=r.Truncated};}
     private async Task<object> StashPush(JsonElement? x,CancellationToken ct){var p=P<GitStashPushRequest>(x);return Basic(await _git.PushStash(p.Cwd,p.Message,p.IncludeUntracked,ct));}
     private async Task<object> StashCommand(JsonElement? x,Func<GitIndexRequest,int?,Task<GitCommandResult>> f){var p=P<GitIndexRequest>(x);return Basic(await f(p,p.Index));}
     private static async Task<List<T>> Count<T>(JsonElement? x,Func<string,int,CancellationToken,Task<List<T>>> f,CancellationToken ct){var p=P<GitCountRequest>(x);return await f(p.Cwd,p.Count,ct);}

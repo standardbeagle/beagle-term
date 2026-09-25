@@ -1,11 +1,18 @@
+using System.Diagnostics;
+using System.Text.Json;
+using BeagleTerm.App.Capabilities;
+using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell.Git;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Capabilities;
 
 /// <summary>
 /// Regression tests for the Git capability's output/editor bounds: unbounded stdout
-/// capture, and the interactive editor git otherwise blocks on.
+/// capture, an unbounded network wait, and the interactive editor git otherwise blocks on.
 /// </summary>
 public sealed class GitOutputBoundsTests
 {
@@ -29,13 +36,82 @@ public sealed class GitOutputBoundsTests
     [Fact]
     public async Task RunGitAsync_CapsCapturedStdout()
     {
-        const long cap = 8L * 1024 * 1024;
-        var huge = new string('x', (int)cap + 1024);
+        var huge = new string('x', (int)GitServiceBase.MaxCapturedOutputBytes + 1024);
         var sut = new GitStatusService((_, _, _, _) => Task.FromResult((huge, "", 0)));
 
         var result = await sut.RunGitAsync(["status"], Environment.CurrentDirectory);
 
-        Assert.True(result.Stdout.Length <= cap,
-            $"captured {result.Stdout.Length} chars, cap is {cap}");
+        Assert.True(result.StdoutTruncated);
+        Assert.Equal(GitServiceBase.MaxCapturedOutputBytes, result.Stdout.Length);
+    }
+
+    [Fact]
+    public async Task GetDiff_TruncatedOutput_IsFlagged()
+    {
+        var hunk = "diff --git a/f b/f\n@@ -1 +1 @@\n-old\n+new\n";
+        var huge = string.Concat(Enumerable.Repeat(hunk, 250_000));
+        var sut = new GitStatusService((_, _, _, _) => Task.FromResult((huge, "", 0)));
+
+        var diff = await sut.GetDiff(Environment.CurrentDirectory);
+
+        Assert.True(diff.Truncated);
+    }
+
+    [Fact]
+    public async Task RunCappedAsync_DeadlineKillsProcessAndReportsTimeout()
+    {
+        var outcome = await ProcessRunner.RunCappedAsync("pwsh",
+            ["-NoProfile", "-Command", "Start-Sleep -Seconds 30"], CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(2) });
+
+        Assert.True(outcome.TimedOut);
+        Assert.Equal(-1, outcome.ExitCode);
+    }
+
+    [Fact]
+    public async Task RunCappedAsync_NullStdinGivesChildEof()
+    {
+        var outcome = await ProcessRunner.RunCappedAsync("pwsh",
+            ["-NoProfile", "-Command", "[Console]::In.ReadToEnd() | Out-Null"], CancellationToken.None,
+            new ProcessRunner.Options
+            {
+                Timeout = TimeSpan.FromSeconds(30),
+                NullStandardInput = true,
+            });
+
+        Assert.False(outcome.TimedOut);
+        Assert.Equal(0, outcome.ExitCode);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_NetworkRequestFailsAtTheDeadline()
+    {
+        using var request = JsonDocument.Parse("{}");
+        var proxy = new GitProxy(new NeverRespondingBridge(),
+            TimeSpan.FromMilliseconds(100));
+
+        var result = await proxy.InvokeAsync(GitCapabilityMethods.Fetch, request.RootElement, "/repo");
+
+        Assert.Null(result.Payload);
+        Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class NeverRespondingBridge : ISessionBridge
+    {
+        public string Host => "fake";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+            CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            throw new UnreachableException();
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null,
+            CancellationToken ct = default) => Task.CompletedTask;
+
+        public void Dispose() { }
     }
 }

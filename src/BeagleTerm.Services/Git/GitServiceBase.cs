@@ -11,6 +11,39 @@ public abstract class GitServiceBase
     protected const string EndMarker = "---END---";
     protected const string FieldSep = "\x1f"; // Unit separator for custom formats
 
+    /// <summary>
+    /// Approximate cap on captured git output. A generated diff, a blame of a huge file, or a
+    /// tag/branch listing is unbounded; without this the whole thing lands in one string and is
+    /// serialized again. Mirrors <c>file.*</c>'s byte cap (security requirement 2).
+    /// </summary>
+    internal const long MaxCapturedOutputBytes = 8L * 1024 * 1024;
+
+    /// <summary>Network operations traverse a remote that may be unreachable; local reads do not.</summary>
+    internal static readonly TimeSpan LocalTimeout = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// Git must never wait on a human. An editor invoked by <c>rebase --continue</c> /
+    /// <c>cherry-pick --continue</c> blocks the request forever; a credential prompt does the
+    /// same. <c>GIT_ASKPASS=true</c> answers empty and fails auth fast rather than hanging.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, string> GitEnvironment =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["GIT_EDITOR"] = "true",
+            ["GIT_SEQUENCE_EDITOR"] = "true",
+            ["GIT_TERMINAL_PROMPT"] = "0",
+            ["GIT_ASKPASS"] = "true",
+        };
+
+    private static readonly HashSet<string> NetworkCommands = new(StringComparer.Ordinal)
+    {
+        "fetch", "pull", "push", "clone", "ls-remote", "submodule",
+    };
+
+    internal static TimeSpan TimeoutFor(IReadOnlyList<string> args)
+        => args.Count > 0 && NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
+
     private readonly ProcessRunnerDelegate? _processRunner;
 
     protected GitServiceBase() { }
@@ -24,23 +57,42 @@ public abstract class GitServiceBase
     public async Task<GitCommandResult> RunGitAsync(
         IReadOnlyList<string> args, string workDir, CancellationToken ct = default)
     {
+        var timeout = TimeoutFor(args);
         try
         {
-            string stdout;
-            string stderr;
-            int exitCode;
             if (_processRunner is not null)
             {
-                (stdout, stderr, exitCode) = await _processRunner("git", args, workDir, ct)
+                var (stdout, stderr, exitCode) = await _processRunner("git", args, workDir, ct)
                     .ConfigureAwait(false);
+                var (capped, truncated) = CapOutput(stdout);
+                return new GitCommandResult
+                {
+                    ExitCode = exitCode,
+                    Stdout = capped,
+                    Stderr = stderr,
+                    StdoutTruncated = truncated,
+                };
             }
-            else
+
+            var outcome = await ProcessRunner.RunCappedAsync("git", args, ct, new ProcessRunner.Options
             {
-                (stdout, stderr, exitCode) = await ProcessRunner.RunAsync(
-                    "git", args, ct, workingDirectory: workDir, outputEncoding: Encoding.UTF8)
-                    .ConfigureAwait(false);
-            }
-            return new GitCommandResult { ExitCode = exitCode, Stdout = stdout, Stderr = stderr };
+                WorkingDirectory = workDir,
+                Timeout = timeout,
+                OutputEncoding = Encoding.UTF8,
+                MaxOutputBytes = MaxCapturedOutputBytes,
+                Environment = GitEnvironment,
+                NullStandardInput = true,
+            }).ConfigureAwait(false);
+
+            return new GitCommandResult
+            {
+                ExitCode = outcome.TimedOut ? -1 : outcome.ExitCode,
+                Stdout = outcome.Stdout,
+                Stderr = outcome.TimedOut
+                    ? $"git command timed out after {timeout.TotalSeconds:F0}s"
+                    : outcome.Stderr,
+                StdoutTruncated = outcome.Truncated,
+            };
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -48,6 +100,11 @@ public abstract class GitServiceBase
                 Stderr = "git is not installed or not on PATH" };
         }
     }
+
+    private static (string Text, bool Truncated) CapOutput(string text)
+        => text.Length <= MaxCapturedOutputBytes
+            ? (text, false)
+            : (text[..(int)MaxCapturedOutputBytes], true);
 
     protected static void RequireNonOption(string value, string parameterName)
     {

@@ -218,7 +218,7 @@ public sealed class GitStatusService : GitServiceBase
             };
         }
 
-        return ParseDiffOutput(result.Stdout);
+        return ParseDiffOutput(result.Stdout, result.StdoutTruncated);
     }
 
     /// <summary>
@@ -239,7 +239,7 @@ public sealed class GitStatusService : GitServiceBase
             };
         }
 
-        return ParseDiffOutput(result.Stdout);
+        return ParseDiffOutput(result.Stdout, result.StdoutTruncated);
     }
 
     /// <summary>
@@ -343,7 +343,7 @@ public sealed class GitStatusService : GitServiceBase
         _ => GitFileState.Modified,
     };
 
-    internal static GitDiffResult ParseDiffOutput(string output)
+    internal static GitDiffResult ParseDiffOutput(string output, bool truncated = false)
     {
         var files = new List<GitFileDiff>();
         var totalInsertions = 0;
@@ -366,6 +366,7 @@ public sealed class GitStatusService : GitServiceBase
         return new GitDiffResult
         {
             Files = files,
+            Truncated = truncated,
             Stats = new GitDiffStats
             {
                 FilesChanged = files.Count,
