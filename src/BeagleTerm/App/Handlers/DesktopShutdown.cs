@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using BeagleTerm.Layout;
 using BeagleTerm.Pty;
@@ -58,9 +59,14 @@ internal sealed class DesktopShutdown(
             return await Bridge(process.SourceKind, process.SourceUri);
         }
 
-        foreach (var attachment in desktop.Attachments ?? [])
+        // A row that cannot be verified must not abort the whole desktop. Stop everything that
+        // can be reached first, then report; the layout is retained so the user can retry or
+        // force-forget, but the reachable sessions are already down and a later forget cannot
+        // orphan them.
+        var failures = new List<Exception>();
+
+        async Task StopAttachmentAsync(AttachmentSnapshot attachment)
         {
-            if (attachment.Kind is "widget" or "editor" or "viewer") continue;
             var owner = desktop.Processes.FirstOrDefault(p => p.Id == attachment.OwnerProcessId);
             ISessionBridge bridge;
             if (attachment.SourceKind is not null || attachment.SourceUri is not null)
@@ -107,7 +113,7 @@ internal sealed class DesktopShutdown(
                             s.GetProperty("sessionId").GetString() == attachment.Id))
                             holders.Add(candidate);
                     }
-                    if (holders.Count == 0) continue;
+                    if (holders.Count == 0) return;
                     if (holders.Count > 1) throw new InvalidOperationException("Cannot verify the recorded agent host");
                     bridge = holders[0];
                     // The list query above already proved presence, so close directly rather than
@@ -116,7 +122,7 @@ internal sealed class DesktopShutdown(
                         attachment.Kind == "acp" ? "acp.close" : "copilot.kill", new { sessionId = attachment.Id });
                     if (!closedDirect.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
                         throw new InvalidOperationException("Agent did not confirm shutdown");
-                    continue;
+                    return;
                 }
                 else
                 {
@@ -126,7 +132,7 @@ internal sealed class DesktopShutdown(
             if (attachment.Kind is "pty" or "claude")
             {
                 await Stop(bridge, new { processId = attachment.Id });
-                continue;
+                return;
             }
             var method = attachment.Kind switch
             {
@@ -138,21 +144,28 @@ internal sealed class DesktopShutdown(
             // not an error to suppress by interpreting an RPC error message.
             var list = await Call(bridge, attachment.Kind + ".list", new { });
             if (!list.GetProperty("sessions").EnumerateArray().Any(s =>
-                s.GetProperty("sessionId").GetString() == attachment.Id)) continue;
+                s.GetProperty("sessionId").GetString() == attachment.Id)) return;
             var closed = await Call(bridge, method, new { sessionId = attachment.Id });
             if (!closed.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
                 throw new InvalidOperationException("Agent did not confirm shutdown");
         }
 
-        foreach (var process in desktop.Processes)
+        foreach (var attachment in desktop.Attachments ?? [])
+        {
+            if (attachment.Kind is "widget" or "editor" or "viewer") continue;
+            try { await StopAttachmentAsync(attachment); }
+            catch (Exception ex) { failures.Add(ex); }
+        }
+
+        async Task StopProcessAsync(ProcessSnapshot process)
         {
             var live = bindings.FirstOrDefault(b => b.Id == process.Id);
             if (process.Type == "pty" && live?.SessionId is { } rawId
                 && stopRawPty is not null && await stopRawPty(rawId))
-                continue;
+                return;
             if (process.Type is not ("powershell" or "pty"))
             {
-                if (process.State == "exited") continue;
+                if (process.State == "exited") return;
                 throw new InvalidOperationException("Unknown desktop process kind");
             }
             var bridge = await ProcessBridge(process);
@@ -188,6 +201,16 @@ internal sealed class DesktopShutdown(
             // unreachable daemon or a genuine RPC error must retain; both already throw earlier
             // in this method, so there is nothing left to guard here.
         }
+
+        foreach (var process in desktop.Processes)
+        {
+            try { await StopProcessAsync(process); }
+            catch (Exception ex) { failures.Add(ex); }
+        }
+
+        if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
+        if (failures.Count > 1)
+            throw new AggregateException("Could not stop all desktop work", failures);
     }
 
     internal static async Task<bool> StopRawPtyAsync(PtySessionManager manager, string id)
