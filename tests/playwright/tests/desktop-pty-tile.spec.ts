@@ -31,7 +31,7 @@ import {
   xtermContainer,
   focusXterm,
   readXtermContent,
-  clickNewDesktop,
+  addDesktop,
   desktopSidebar,
 } from '../fixtures';
 
@@ -121,7 +121,9 @@ test.describe('desktop-level PTY tile', () => {
       // A second desktop shows none of the tile's output, and the tile keeps running.
       const tileDesktopName = (await tabs(page).nth(0).locator('.tab-name').textContent())?.trim() ?? '';
       expect(tileDesktopName).not.toBe('');
-      await clickNewDesktop(page);
+      // addDesktop, not clickNewDesktop: the latter only creates the desktop, it neither
+      // activates nor connects it, so no command box ever appears on it.
+      await addDesktop(page);
       await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
       await expect(page.locator(active)).not.toContainText(`tile-ready-${token}`);
