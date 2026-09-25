@@ -163,6 +163,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       const pid = processId ?? crypto.randomUUID();
       const src = options?.source;
       sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid).then((result) => {
+        // The desktop was closed (detached) or shut down while the connect was out. The tile was
+        // never added, so nothing will ever reach this session again: it is keyed on a pid no
+        // record holds. Stop it rather than leave its runspace running for nobody.
+        if (!ctx.getDesktops().some((d) => d.id === desktopId)) {
+          sessionManagerStore.disconnect(result.sessionManagerId);
+          return;
+        }
         createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed (PTY):', err.message);

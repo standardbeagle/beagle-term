@@ -398,6 +398,9 @@ describe('recording a desktop-level PTY', () => {
     handlers.clear();
     mockSend.mockClear();
     mockSpawnProcess.mockClear();
+    mockDisconnect.mockClear();
+    mockCreateSessionManager.mockClear();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
     mockGetSessionManager.mockReset();
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
     interruptions.reset();
@@ -547,5 +550,20 @@ describe('recording a desktop-level PTY', () => {
     emit('process:spawned', { correlationId: 'corr-other', processId: 'p-x', sessionManagerId: 'sm-tile' });
 
     expect(sent('desktop:updateProcess')).toHaveLength(0);
+  });
+
+  it('a new tile left pending on a closed desktop releases the session it just connected', async () => {
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const id = desktopStore.createPtyProcess('d1', 'htop', []);
+    desktopStore.closeDesktop('d1');
+    mockSend.mockClear();
+
+    resolve({ sessionManagerId: 'sm-orphan' });
+    await settle();
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-orphan');
+    expect(sent('desktop:addProcess')).toHaveLength(0);
+    expect(desktopStore.desktops.flatMap((d) => d.processes).some((p) => p.id === id)).toBe(false);
   });
 });
