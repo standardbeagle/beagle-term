@@ -73,6 +73,12 @@ internal sealed class FakeBridgeManager : ISessionBridgeManager
     /// <summary>How many times a bridge was acquired by the transport's bootstrap policy.</summary>
     public int GetOrCreateCalls { get; private set; }
 
+    /// <summary>
+    /// Failures to return from <see cref="GetOrCreateBridgeAsync"/>, in order, simulating an
+    /// unreachable host whose connect deadline cannot be met.
+    /// </summary>
+    public Queue<Exception> GetOrCreateFailures { get; } = new();
+
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
 
@@ -80,6 +86,8 @@ internal sealed class FakeBridgeManager : ISessionBridgeManager
         IProgress<ConnectionProgress>? progress = null)
     {
         GetOrCreateCalls++;
+        if (GetOrCreateFailures.Count > 0)
+            return Task.FromException<ISessionBridge>(GetOrCreateFailures.Dequeue());
         return Task.FromResult<ISessionBridge>(Bridge);
     }
 

@@ -224,6 +224,33 @@ public class DesktopShutdownTests
         Assert.Equal("healthy", Params(manager, 1).GetProperty("sessionKey").GetString());
     }
 
+    /// <summary>
+    /// A host that cannot be reached is paid for once, not once per recorded row on it. Two rows
+    /// on the same unreachable host must acquire the bridge once — GetOrCreateBridgeAsync is
+    /// where the 120-180s connect deadline lives, so a shutdown that re-attempted it per row
+    /// multiplied the wait by the number of rows. The later local row is still stopped, because
+    /// one failed host must not abort the rest of the desktop.
+    /// </summary>
+    [Fact]
+    public async Task Stop_RemembersAFailedBridgeAcquisitionForTheRestOfTheShutdown()
+    {
+        var local = new FakeBridgeManager();
+        var remote = new FakeBridgeManager();
+        remote.GetOrCreateFailures.Enqueue(new InvalidOperationException("host unreachable"));
+        Reply(local, """{"stopped":true,"found":true}""");
+
+        await Assert.ThrowsAsync<AggregateException>(() =>
+            new DesktopShutdown(local, new TransportResolver(remote, remote))
+                .StopAsync(Desktop(
+                    Process("r1", "wsl", "wsl://Ubuntu"),
+                    Process("r2", "wsl", "wsl://Ubuntu"),
+                    Process("local"))));
+
+        Assert.Equal(1, remote.GetOrCreateCalls);
+        Assert.Equal("sm.stop", Assert.Single(local.Bridge.SentRequests).Method);
+        Assert.Equal("local", Params(local, 0).GetProperty("sessionKey").GetString());
+    }
+
     [Fact]
     public async Task Stop_WaitsForAnAttachedRawPtyExitInsteadOfDeclaringItUnsupported()
     {
