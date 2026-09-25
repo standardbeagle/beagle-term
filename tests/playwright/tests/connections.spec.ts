@@ -366,6 +366,18 @@ test.describe('workspace session (SSH + server)', () => {
     await runCommand(page, 'cd /tmp; Get-Location');
     await assertTextOutput(page, '/tmp');
   });
+
+  test('cat reads file content from /tmp on the remote host', async () => {
+    // Bash mode (the default) transpiles `cat /tmp/x` to `Invoke-BashCat $env:TEMP\x`. The remote
+    // session server runs on Linux, where TEMP is unset, so the path used to collapse to /x.
+    await runCommand(page, "Set-Content /tmp/beagle-ssh-cat-test.txt 'hello-from-beagle-ssh'");
+    await expect(page.locator('.error-message')).toHaveCount(0);
+
+    await runCommand(page, 'cat /tmp/beagle-ssh-cat-test.txt');
+    await expect(activePty(page)).toBeHidden({ timeout: 2_000 });
+    await expect(page.locator('.error-message')).toHaveCount(0);
+    await assertTextOutput(page, 'hello-from-beagle-ssh');
+  });
 });
 
 // ── SSH connection timeout (regression test) ──────────────────────────────────
