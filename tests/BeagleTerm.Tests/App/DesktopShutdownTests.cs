@@ -199,6 +199,31 @@ public class DesktopShutdownTests
         Assert.Contains(remote.Bridge.SentRequests, r => r.Method == "sm.stop");
     }
 
+    /// <summary>
+    /// A row that cannot be verified (an unreachable host, or a legacy record whose daemon is
+    /// gone) must not abort the whole shutdown: the rest of the desktop's work on reachable
+    /// hosts is still stopped, then the failure is reported so the layout is retained. Otherwise
+    /// the later forced forget would drop the desktop's rows while those sessions keep running
+    /// with nothing pointing at them. The failing row is ordered first so the old
+    /// abort-on-first-failure path is what this test distinguishes.
+    /// </summary>
+    [Fact]
+    public async Task Stop_KeepsStoppingReachableWorkAfterOneRowFails()
+    {
+        var manager = new FakeBridgeManager();
+        manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(-32000, "unreachable")));
+        Reply(manager, """{"stopped":true,"found":true}""");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new DesktopShutdown(manager, new TransportResolver(manager, manager))
+                .StopAsync(Desktop(Process("broken"), Process("healthy"))));
+
+        Assert.Equal(new[] { "sm.stop", "sm.stop" }, manager.Bridge.SentRequests.Select(r => r.Method));
+        Assert.Equal("broken", Params(manager, 0).GetProperty("sessionKey").GetString());
+        Assert.Equal("healthy", Params(manager, 1).GetProperty("sessionKey").GetString());
+    }
+
     [Fact]
     public async Task Stop_WaitsForAnAttachedRawPtyExitInsteadOfDeclaringItUnsupported()
     {
