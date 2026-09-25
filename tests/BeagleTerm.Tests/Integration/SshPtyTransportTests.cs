@@ -15,6 +15,7 @@ namespace BeagleTerm.Tests.Integration;
 /// Skips fast when the fixture port is closed (run tests/playwright/fixtures/ssh/setup.sh).
 /// </summary>
 [Trait("Category", "SshIntegration")]
+[Collection("SshFixture")]
 public class SshPtyTransportTests : IDisposable
 {
     private const int FixturePort = 2232;

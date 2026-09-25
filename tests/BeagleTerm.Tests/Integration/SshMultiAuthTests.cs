@@ -17,6 +17,7 @@ namespace BeagleTerm.Tests.Integration;
 /// Run with: dotnet test --filter "Category=SshIntegration"
 /// </summary>
 [Trait("Category", "SshIntegration")]
+[Collection("SshFixture")]
 public class SshMultiAuthTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh-multiauth";
@@ -138,6 +139,7 @@ public class SshMultiAuthTests : IAsyncLifetime
 /// Run with: dotnet test --filter "Category=SshIntegration"
 /// </summary>
 [Trait("Category", "SshIntegration")]
+[Collection("SshFixture")]
 public class SshEcdsaAuthTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh-ecdsa";

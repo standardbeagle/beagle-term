@@ -19,6 +19,7 @@ namespace BeagleTerm.Tests.Integration;
 /// Run with: dotnet test --filter "Category=SshIntegration"
 /// </summary>
 [Trait("Category", "SshIntegration")]
+[Collection("SshFixture")]
 public class SshEd25519AuthTests : IAsyncLifetime
 {
     private const string SshAlias = "beagle-test-ssh-ed25519";

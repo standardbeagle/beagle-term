@@ -17,6 +17,7 @@ namespace BeagleTerm.Tests.Integration;
 /// Run with: dotnet test --filter "Category=SshIntegration"
 /// </summary>
 [Trait("Category", "SshIntegration")]
+[Collection("SshFixture")]
 public class SshClaudePathIntegrationTests : IAsyncLifetime
 {
     private const string SshAlias = "basebox";
