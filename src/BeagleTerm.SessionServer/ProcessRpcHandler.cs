@@ -78,7 +78,6 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var command = ResolveSpawnCommand(request.GetStringParam("command"));
         var cols = GetIntParam(request, "cols") ?? 80;
         var rows = GetIntParam(request, "rows") ?? 24;
 
@@ -96,6 +95,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         var usePty = request.GetParam("usePty") is { } ptyEl && ptyEl.ValueKind == JsonValueKind.False
             ? false
             : true;
+        var command = ResolveSpawnCommand(request.GetStringParam("command"), usePty);
 
         try
         {
@@ -726,9 +726,17 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     /// default shell": bare <c>/x</c> and bare <c>/tile</c> send an empty string rather than
     /// omitting the field, and only this host knows what its shell is (pwsh on Windows, the
     /// user's login shell on a WSL/SSH host).
+    ///
+    /// Blank-as-missing is a TERMINAL rule only. A pipes spawn (<c>usePty:false</c>, the
+    /// <c>/claude</c> line protocol) with a blank command is a caller bug, not a request for a
+    /// shell nobody will read: it is passed through unchanged and fails exactly as it always did.
+    /// A missing command still means the default shell on either, as it did before.
     /// </summary>
-    internal static string ResolveSpawnCommand(string? requested)
-        => string.IsNullOrWhiteSpace(requested) ? ShellResolver.GetDefaultShell() : requested;
+    internal static string ResolveSpawnCommand(string? requested, bool usePty)
+    {
+        if (requested is null) return ShellResolver.GetDefaultShell();
+        return usePty && string.IsNullOrWhiteSpace(requested) ? ShellResolver.GetDefaultShell() : requested;
+    }
 
     // --- Existing process.run (standalone, non-PTY) ---
 
