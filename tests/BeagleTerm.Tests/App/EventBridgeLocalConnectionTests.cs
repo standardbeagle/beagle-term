@@ -90,6 +90,51 @@ public class EventBridgeLocalConnectionTests
     }
 
     [Fact]
+    public async Task LocalBridgeDrop_EmitsALossState_ForTheLocalKey()
+    {
+        // The local reconnect tracker in the frontend only rebinds when a key is marked LOST
+        // before the `connected` that follows (`createReconnectTracker`). EventBridge emitted
+        // `connected` for local reconnects but nothing at the drop, so `observe('local','connected')`
+        // was the key's first-ever connected and `rebindAfterReconnect('local')` never ran: after
+        // the daemon respawned, processes kept dead session-manager ids until a typed command
+        // recovered them through the session-manager-gone retry.
+        using var sm = new SessionManager();
+        using var container = new ServiceContainer(sm, TempStore.Create());
+        var transport = new RecordingTransport();
+        var bridge = new EventBridge(
+            new MessageSender(transport, new JsonSerializerOptions()), container);
+        bridge.WireAll();
+
+        var manager = container.LocalBridgeManager;
+        var first = new NullBridge();
+        var built = 0;
+        // A long backoff keeps the reconnect loop out of the window under test: the drop's own
+        // state change is what must land, and it must land before any reconnect's `connected`.
+        manager.BackoffMs = [60_000, 60_000, 60_000];
+        manager.BridgeFactory = _ => Task.FromResult<ISessionBridge?>(
+            Interlocked.Increment(ref built) == 1 ? first : new NullBridge());
+
+        try
+        {
+            Assert.True(await manager.TryInitializeAsync());
+
+            first.RaiseDisconnected();
+
+            var localStates = transport.PayloadsOfType("connection:stateChanged")
+                .Where(p => p.GetProperty("connectionKey").GetString() == "local")
+                .Select(p => p.GetProperty("state").GetString())
+                .ToList();
+
+            var state = Assert.Single(localStates);
+            Assert.Contains(state, new[] { "reconnecting", "disconnected" });
+        }
+        finally
+        {
+            bridge.Dispose();
+        }
+    }
+
+    [Fact]
     public void LocalBridgeReconnect_EmitsConnected_ForTheLocalKey()
     {
         using var sm = new SessionManager();
@@ -147,6 +192,9 @@ public class EventBridgeLocalConnectionTests
             CancellationToken ct = default) => Task.CompletedTask;
 
         public void Dispose() { }
+
+        public void RaiseDisconnected(string reason = "socket closed")
+            => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs(reason));
 
         public void Touch()
         {
