@@ -168,6 +168,64 @@ public sealed class GitRpcHandlerTests
         Assert.Equal(0, fileCalls);
     }
 
+    [Theory]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"branch\":\":main\"}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"branch\":\"+main\"}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"branch\":\"https://attacker.invalid/x\"}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"branch\":\"a..b\"}")]
+    [InlineData(GitCapabilityMethods.Push, "{\"cwd\":\"/repo\",\"branch\":\"evil\\u0007\"}")]
+    [InlineData(GitCapabilityMethods.Pull, "{\"cwd\":\"/repo\",\"branch\":\":main\"}")]
+    [InlineData(GitCapabilityMethods.Pull, "{\"cwd\":\"/repo\",\"branch\":\"+main\"}")]
+    [InlineData(GitCapabilityMethods.Pull, "{\"cwd\":\"/repo\",\"branch\":\"https://attacker.invalid/x\"}")]
+    [InlineData(GitCapabilityMethods.Pull, "{\"cwd\":\"/repo\",\"branch\":\"a..b\"}")]
+    public async Task RefspecInjectionInBranch_IsRejectedBeforeGitRuns(string method, string rawParameters)
+    {
+        var processCalls = 0;
+        var authorityCalls = 0;
+        var handler = new GitRpcHandler(
+            new GitService((_, _, _, _) =>
+            {
+                processCalls++;
+                return Task.FromResult(("", "", 0));
+            }),
+            (_, _, _, _) =>
+            {
+                processCalls++;
+                return Task.FromResult((true, (string?)null));
+            },
+            (_, _) =>
+            {
+                authorityCalls++;
+                return Task.FromResult("/repo");
+            });
+
+        var response = await DispatchRawAsync(handler, method, rawParameters, CancellationToken.None);
+
+        Assert.Equal(JsonRpcProtocol.InvalidParams,
+            response.GetProperty("error").GetProperty("code").GetInt32());
+        Assert.Equal("'branch' is not a valid branch name",
+            response.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(0, authorityCalls);
+        Assert.Equal(0, processCalls);
+    }
+
+    [Fact]
+    public async Task NormalBranchName_IsPassedToGitAsAnOpaqueRefspecToken()
+    {
+        IReadOnlyList<string>? observed = null;
+        var handler = new GitRpcHandler(new GitService((_, args, _, _) =>
+        {
+            observed = args;
+            return Task.FromResult(("", "", 0));
+        }));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Push,
+            new GitPushRequest("/repo", "origin", "feature/foo.Bar", true));
+
+        Assert.True(result.GetProperty("success").GetBoolean());
+        Assert.Equal(["push", "-u", "--", "origin", "feature/foo.Bar"], observed);
+    }
+
     [Fact]
     public async Task HostileLookingPathsAndCommitMessage_RemainSingleOpaqueArgumentTokens()
     {
