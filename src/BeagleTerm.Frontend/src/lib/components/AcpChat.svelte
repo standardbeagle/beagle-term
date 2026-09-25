@@ -36,6 +36,13 @@
      */
     desktopId?: string;
     /**
+     * The desktop process this chat was opened from or restored against — the chat slot's owner.
+     * Recorded with the session as the chat's owner, so a reload reattaches it to the same pane's
+     * host. Undefined means the owner is unknown; the record is ownerless and restore adopts it
+     * under the desktop's foreground process rather than guessing from the session manager.
+     */
+    ownerProcessId?: string;
+    /**
      * A surviving server-side session to REATTACH to instead of starting a new agent. Set by the
      * restore path; the agent is already running and mid-conversation, and the host replays what
      * it produced while the GUI was away.
@@ -53,8 +60,8 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, attachSessionId,
-        resumeAgentSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
+  let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
+        attachSessionId, resumeAgentSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -297,7 +304,7 @@
       // daemon it then reaches: without it a daemon restart is indistinguishable from the agent
       // having exited, and the record is deleted instead of reported.
       if (desktopId) {
-        recordAgentAttachment(desktopId, payload.sessionId, 'acp', command ?? '', sessionManagerId);
+        recordAgentAttachment(desktopId, payload.sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
       }
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.

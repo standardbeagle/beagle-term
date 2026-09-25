@@ -589,8 +589,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
           p.id, result.sessionManagerId, recorded.ptys, ownsUnattributed, desktopId);
       }
       if (queueAgents) {
-        queueAgentRestores(desktopId, p.id, recorded?.agents.filter(r =>
-          r.ownerProcessId ? r.ownerProcessId === p.id : ownsUnattributed), result.sessionManagerId);
+        queueAgentRestores(desktopId, p.id,
+          agentsForProcess(desktopId, p.id, ownsUnattributed, recorded?.agents),
+          result.sessionManagerId);
       }
       if (!transcriptClaimed.has(result.sessionManagerId)) {
         transcriptClaimed.add(result.sessionManagerId);
@@ -846,6 +847,60 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   // --- Agent chat reattach across reloads ---
+
+  /**
+   * Whether a process will itself bring its recorded agents back. Every non-PTY process connects
+   * through {@link connectProcess}; a PTY tile only when its record carries a daemon process to
+   * verify or args to spawn — a legacy pre-linkage tile has no session to ask.
+   */
+  function processRestoresAgents(p: DesktopProcess): boolean {
+    return p.type !== 'pty' || !!p.daemonProcessId || Array.isArray(p.args);
+  }
+
+  /**
+   * The recorded agents one process is responsible for: the ones it owns, plus — for the desktop's
+   * anchor (its foreground process) — every record whose owner cannot restore itself.
+   *
+   * `LayoutService.RemoveProcess` keeps the desktop's attachment rows, so closing the tab a chat
+   * came from strands a running agent whose `ownerProcessId` no longer names any process. The
+   * record used to match nothing and be dropped on the floor: unreachable on every reload, never
+   * reported. It is adopted by the anchor instead, and its owner rewritten so the reopened chat
+   * binds to a process that actually exists. An owner that is present but inert (a legacy PTY
+   * tile) is handled the same way. Exactly one process claims any record — only the anchor takes
+   * unowned ones — so two processes cannot resurrect the same chat.
+   */
+  function agentsForProcess(
+    desktopId: string, processId: string, anchor: boolean,
+    recorded: RecordedAgentSession[] | undefined
+  ): RecordedAgentSession[] {
+    if (!recorded || recorded.length === 0) return [];
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    let claimed = (r: RecordedAgentSession): boolean => {
+      if (r.ownerProcessId === processId) return true;
+      if (!anchor) return false;
+      const owner = r.ownerProcessId
+        ? desktop?.processes.find((p) => p.id === r.ownerProcessId)
+        : undefined;
+      return !owner || !processRestoresAgents(owner);
+    };
+    return recorded.filter(claimed).map((r) =>
+      r.ownerProcessId === processId ? r : { ...r, ownerProcessId: processId });
+  }
+
+  /**
+   * Queues a PTY tile's own recorded agents once its session is up — the same job
+   * {@link connectProcess} does for a PowerShell tab. Without this a chat owned by a terminal
+   * tile was never verified at all: the tile branch calls {@link bringBackDesktopPty} and moves
+   * on, so the record sat in the layout, reachable by nothing.
+   */
+  function queueAgentsForProcess(desktopId: string, processId: string, sessionManagerId: string) {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return;
+    queueAgentRestores(desktopId, processId,
+      agentsForProcess(desktopId, processId, desktop.foregroundProcessId === processId,
+        recordedByDesktop.get(desktopId)?.agents),
+      sessionManagerId);
+  }
 
   /**
    * A surviving agent chat the backend recorded against a desktop, waiting for its overlay.
@@ -1429,6 +1484,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         sessionKey: pr.sessionKey ?? conn.key
       }));
       exec.createDesktopPtyTerminal(processId, { command: current.command, args: current.args }, { sessionManagerId });
+      queueAgentsForProcess(desktopId, processId, sessionManagerId);
       flushSync();
     }).catch((err: Error) => {
       // Could not reach the session. Not a verdict: the tile stays, with a retry.
@@ -1481,6 +1537,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const sessionManagerId = result.sessionManagerId;
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
       flushSync();
+      // A chat recorded against this tile is verified on this tile's host before the tile's own
+      // liveness is known, so a tile that turns out dead on the same daemon cannot strand it.
+      queueAgentsForProcess(desktopId, processId, sessionManagerId);
 
       listRequest<{
         processes: Array<{ id: string; state: string }> | null;

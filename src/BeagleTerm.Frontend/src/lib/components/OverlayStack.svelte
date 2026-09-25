@@ -429,6 +429,7 @@
             terminalSessionId={desktopStore.activeSessionId}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
             {desktopId}
+            ownerProcessId={slot.ownerProcessId ?? undefined}
             attachProcessId={slot.session.init?.attachProcessId as string | undefined}
             recovered={slot.session.init?.recovered as boolean | undefined}
             resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
@@ -459,6 +460,7 @@
             model={slot.session.init?.model as string | undefined}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
             {desktopId}
+            ownerProcessId={slot.ownerProcessId ?? undefined}
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeSessionId={slot.session.init?.resumeSessionId as string | undefined}
             onRestart={(init) => void overlay.restartChat('copilot', slot.id, {
@@ -488,6 +490,7 @@
             initialPrompt={slot.session.init?.initialPrompt}
             sessionManagerId={slot.session.init?.sessionManagerId as string | undefined}
             {desktopId}
+            ownerProcessId={slot.ownerProcessId ?? undefined}
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {

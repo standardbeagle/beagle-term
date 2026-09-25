@@ -197,8 +197,10 @@ notifications buffer into a byte-capped ring while nobody is attached, and `*.li
 running agent while the PTY sessions beside it survived by design.
 
 Survival is server-wide; **restore covers all three agent chats.** The GUI records the desktop
-linkage when a chat binds (`kind: 'acp'` / `'copilot'` / `'claude'`) and on desktop restore
-verifies each surface against what actually owns it: ACP and Copilot against their own journals
+linkage when a chat binds (`kind: 'acp'` / `'copilot'` / `'claude'`), owned by the chat slot's own
+`ownerProcessId` — never resolved from the session manager, which matched an unconnected tile and
+attributed the chat to the wrong pane. On desktop restore it verifies each surface against what
+actually owns it: ACP and Copilot against their own journals
 (`acp:list`/`acp:attach`, `copilot:list`/`copilot:attach` — one list/verify/queue pass per kind,
 `queueKindRestores`), then reattach with the transcript replayed behind a synthesized `*.created`
 carrying the attach's correlationId (order is load bearing: the frontend binds on created and
@@ -208,7 +210,10 @@ a pipe is the ring itself: a pipes `ManagedProcess` has no screen, its ring is a
 transcript (session-scale budget, delivery advances a watermark instead of consuming), and every
 attach replays it from the top — the wire client is the GUI backend's bridge, a multiplexer whose
 identity survives a page reload, so "same client" can never mean "same reader"; only a fresh,
-empty panel sends `process:attach` for a pipe, which is what makes the replay safe. `ai.*` has no
+empty panel sends `process:attach` for a pipe, which is what makes the replay safe. A chat whose
+recorded owner is no longer on the desktop — `LayoutService.RemoveProcess` keeps attachment rows —
+is adopted by the desktop's foreground process instead of dropped, and a PTY tile queues its own
+recorded chats once its session is up, so no recorded agent is silently skipped. `ai.*` has no
 production caller so nothing restores it, and nothing calls `*.detach` — a client disconnect is
 what detaches.
 

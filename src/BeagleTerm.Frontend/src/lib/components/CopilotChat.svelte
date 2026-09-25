@@ -34,6 +34,13 @@
      */
     desktopId?: string;
     /**
+     * The desktop process this chat was opened from or restored against — the chat slot's owner.
+     * Recorded with the session as the chat's owner, so a reload reattaches it to the same pane's
+     * host. Undefined means the owner is unknown; the record is ownerless and restore adopts it
+     * under the desktop's foreground process rather than guessing from the session manager.
+     */
+    ownerProcessId?: string;
+    /**
      * A surviving server-side session to REATTACH to instead of starting a new one. Set by the
      * restore path; the agent is already running and mid-conversation, and the host replays what
      * it produced while the GUI was away — same contract as AcpChat's attachSessionId.
@@ -48,7 +55,7 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, initialPrompt, model, sessionManagerId, desktopId, attachSessionId,
+  let { session, initialPrompt, model, sessionManagerId, desktopId, ownerProcessId, attachSessionId,
         resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   const providerConfig: AiChatProviderConfig = {
@@ -147,7 +154,7 @@
       // Preserve the actual owner and host for restore and shutdown.
       // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
-        recordAgentAttachment(desktopId, payload.sessionId, 'copilot', selectedModel || model || '', sessionManagerId);
+        recordAgentAttachment(desktopId, payload.sessionId, 'copilot', selectedModel || model || '', ownerProcessId, sessionManagerId);
       }
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.

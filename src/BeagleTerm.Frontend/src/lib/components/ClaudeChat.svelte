@@ -39,6 +39,13 @@
      */
     desktopId?: string;
     /**
+     * The desktop process this chat was opened from or restored against — the chat slot's owner.
+     * Recorded with the process as the chat's owner, so a reload reattaches it to the same pane's
+     * host. Undefined means the owner is unknown; the record is ownerless and restore adopts it
+     * under the desktop's foreground process rather than guessing from the session manager.
+     */
+    ownerProcessId?: string;
+    /**
      * A surviving pipes process to REATTACH to instead of spawning a new CLI. Set by the restore
      * path. Unlike ACP/Copilot there is no agent journal behind this: the daemon replays the
      * process's output ring, which for a pipes process is the JSONL stream itself, and the
@@ -67,7 +74,7 @@
     onInsertCommand?: (command: string) => void;
   }
 
-  let { session, args = [], initialPrompt, sessionManagerId, desktopId, attachProcessId,
+  let { session, args = [], initialPrompt, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
         recovered = false, resumeSessionId, onRestart, onClose, onBackground, onInsertCommand }: Props = $props();
 
   /** See AcpChat: set once a recovered transcript has been read back. */
@@ -364,7 +371,7 @@
       // verifies it against the session manager's process list.
       // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
-        recordAgentAttachment(desktopId, pid, 'claude', 'claude', sessionManagerId);
+        recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId);
       }
 
       unsubProcessOutput = processStore.onOutput(pid, (data) => {
