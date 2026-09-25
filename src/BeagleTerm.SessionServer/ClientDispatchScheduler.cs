@@ -430,6 +430,14 @@ internal static class DispatchOrdering
         // query on an unnamed connection delays a new db.connect from the same client until it
         // finishes. Safe (nothing races a SqliteConnection), and bounded by the query timeout.
         // A client that wants connects to overtake queries names its connections.
+        //
+        // db.connect is ALWAYS the default chain, whatever it carries: it opens a connection,
+        // it does not use one, so a connectionId on it is noise — and honouring that noise gave
+        // each such connect its own chain, running N connects in parallel against the
+        // per-client cap. (DbRpcHandler reserves the cap slot atomically as well, so the cap
+        // holds either way; this keeps connects ordered, as documented above.)
+        if (method == BeagleTerm.Capabilities.DbCapabilityMethods.Connect)
+            return Scoped(method, null);
         if (method.StartsWith("db.", StringComparison.Ordinal))
             return Scoped(method, request.GetStringParam("connectionId"));
 

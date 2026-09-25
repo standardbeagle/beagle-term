@@ -514,6 +514,19 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void ADatabaseConnectIgnoresAStrayConnectionIdAndStaysOnTheDefaultChain()
+    {
+        // A connectionId on db.connect used to give each connect its own chain, so N connects
+        // ran in parallel against DbRpcHandler's per-client cap check.
+        var plain = DispatchOrdering.KeyFor(Request("db.connect", """{"path":"/x.db"}"""), true);
+        var strayA = DispatchOrdering.KeyFor(Request("db.connect", """{"path":"/x.db","connectionId":"a"}"""), true);
+        var strayB = DispatchOrdering.KeyFor(Request("db.connect", """{"path":"/x.db","connectionId":"b"}"""), true);
+
+        Assert.Equal(plain, strayA);
+        Assert.Equal(plain, strayB);
+    }
+
+    [Fact]
     public void ADatabaseConnectionDoesNotShareAChainWithASessionOfTheSameId()
     {
         // Different id-spaces: a db connection id colliding with a session id must not
