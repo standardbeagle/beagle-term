@@ -7,7 +7,9 @@
     switch (scalarKind(value)) {
       case 'null': return 'NULL';
       case 'integer': return value.integerValue ?? 'NULL';
-      case 'real': return String(value.realValue);
+      // A finite double is a JSON number; a non-finite one arrives as "Infinity" / "-Infinity" /
+      // "NaN" (AllowNamedFloatingPointLiterals), which String() renders as itself either way.
+      case 'real': return value.realValue == null ? 'NULL' : String(value.realValue);
       case 'text': return value.textTruncated
         ? `${value.textValue ?? ''}… [TEXT ${value.textByteLength ?? '?'} bytes, server truncated]`
         : value.textValue ?? '';

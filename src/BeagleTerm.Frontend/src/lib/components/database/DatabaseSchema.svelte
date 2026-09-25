@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DatabaseSchema } from '$lib/types/database';
+  import { DATABASE_MAX_COLUMNS, type DatabaseSchema } from '$lib/types/database';
   let { schema, loading = false, error = null, onSelectTable }: {
     schema?: DatabaseSchema | null;
     loading?: boolean;
@@ -27,6 +27,7 @@
           <tbody>{#each table.columns as column}<tr><th scope="row">{column.name}</th><td>{column.declaredType ?? ''}</td><td>{column.nullable ? 'Yes' : 'No'}</td><td>{column.primaryKey ? 'Primary' : ''}</td></tr>{/each}</tbody>
         </table>
       </div>
+      {#if table.columnsTruncated}<p role="status" class="db-columns-truncated">Showing the first {DATABASE_MAX_COLUMNS} columns.</p>{/if}
     </section>
   {/each}
   {#if schema.truncated}<p role="status">Schema truncated.</p>{/if}

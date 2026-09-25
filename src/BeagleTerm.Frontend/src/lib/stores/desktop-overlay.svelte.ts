@@ -37,12 +37,24 @@ export interface ViewerCache {
   expandedPaths: Set<string>;
 }
 
-/** What an open database browser is bound to: a file on the host of one session. */
+/**
+ * What an open database browser is bound to: a file on the host of one session.
+ *
+ * The durable half of the binding is `ownerProcessId`, as for widget panels: a session-manager id
+ * is minted per connect, while the desktop process's `sessionManagerId` is re-pointed when its
+ * session reconnects. The browser resolves the current id through the owner at every request
+ * (`databaseSessionResolver`); `sessionManagerId` is only the id captured at open, the fallback
+ * when no owner process can be found.
+ */
 export interface DatabaseOverlayTarget {
   /** Absolute path on that session's host. */
   path: string;
-  /** The owning session-manager id; null routes to the GUI's local session. */
+  /** The session-manager id captured at open; null routes to the GUI's local session. */
   sessionManagerId: string | null;
+  /** The desktop process whose session this browses; null when none could be identified. */
+  ownerProcessId: string | null;
+  /** The desktop the overlay belongs to, to find the owner process first where it lives. */
+  desktopId: string | null;
 }
 
 export interface DesktopOverlayState {

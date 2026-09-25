@@ -18,6 +18,10 @@ function fakeDaemon() {
   const open = new Set<string>();
   let next = 1;
   let failNextQueriesWithLostConnection = 0;
+  /** Session-manager ids the GUI no longer resolves (their session reconnected under a new id). */
+  const staleSessions = new Set<string>();
+  let onStaleHit: (() => void) | undefined;
+  let tables: unknown[] = [{ name: 'parity', columns: [{ name: 'id', nullable: false, primaryKey: true }] }];
 
   const reply = (result: unknown, error: unknown = null) =>
     Promise.resolve({ ok: true, value: { result, error, sessionId: 'sm-1', correlationId: 'c' } });
@@ -26,6 +30,10 @@ function fakeDaemon() {
   tryRequest.mockImplementation((method: string, payload: Record<string, unknown>, options: Record<string, unknown>) => {
     calls.push({ method, payload, options });
     const id = payload.connectionId as string | undefined;
+    if (staleSessions.has(payload.sessionId as string)) {
+      onStaleHit?.();
+      return reply(null, { kind: 'invalidSession', message: 'The session is no longer available.' });
+    }
     switch (method) {
       case 'db:connect': {
         const connectionId = `conn-${next++}`;
@@ -34,7 +42,7 @@ function fakeDaemon() {
       }
       case 'db:schema':
         if (!open.has(id!)) return lost();
-        return reply({ tables: [{ name: 'parity', columns: [{ name: 'id', nullable: false, primaryKey: true }] }], truncated: false });
+        return reply({ tables, truncated: false });
       case 'db:query': {
         if (failNextQueriesWithLostConnection > 0) {
           failNextQueriesWithLostConnection--;
@@ -58,7 +66,13 @@ function fakeDaemon() {
     open,
     methods: () => calls.map((c) => c.method),
     restart: () => open.clear(),
-    loseNextQueries: (count: number) => { failNextQueriesWithLostConnection = count; }
+    loseNextQueries: (count: number) => { failNextQueriesWithLostConnection = count; },
+    /** `onHit` runs when a request names the stale id — e.g. the store re-pointing mid-flight. */
+    staleSession: (sessionManagerId: string, onHit?: () => void) => {
+      staleSessions.add(sessionManagerId);
+      onStaleHit = onHit;
+    },
+    setTables: (next: unknown[]) => { tables = next; }
   };
 }
 
@@ -156,6 +170,81 @@ describe('DatabaseBrowserModel', () => {
     expect(model.queryError).toBe('Database connection is unavailable.');
   });
 
+  it('reads the session at every request, so a reconnect re-routes the browser', async () => {
+    const daemon = fakeDaemon();
+    let current = 'sm-1';
+    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => current);
+    await model.open();
+
+    current = 'sm-2';   // the owner process's session reconnected under a new id
+    await model.run('SELECT 1');
+    model.dispose();
+    await Promise.resolve();
+
+    expect(daemon.calls.map((c) => [c.method, c.payload.sessionId])).toEqual([
+      ['db:connect', 'sm-1'], ['db:schema', 'sm-1'], ['db:query', 'sm-2'], ['db:close', 'sm-2']
+    ]);
+    expect(model.sessionManagerId).toBe('sm-2');
+    expect(model.queryError).toBeNull();
+  });
+
+  it('reconnects on invalidSession against the re-resolved session and retries once', async () => {
+    const daemon = fakeDaemon();
+    let current = 'sm-1';
+    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => current);
+    await model.open();
+    // The GUI already dropped sm-1; the store re-points the owner while the query is in flight.
+    daemon.staleSession('sm-1', () => { current = 'sm-2'; });
+
+    await model.run('SELECT 1');
+
+    expect(daemon.calls.slice(2).map((c) => [c.method, c.payload.sessionId])).toEqual([
+      ['db:query', 'sm-1'], ['db:connect', 'sm-2'], ['db:query', 'sm-2']
+    ]);
+    expect(daemon.calls.at(-1)!.payload.connectionId).toBe('conn-2');
+    expect(model.connectionId).toBe('conn-2');
+    expect(model.queryError).toBeNull();
+    expect(model.result).not.toBeNull();
+  });
+
+  it('shows a second consecutive invalidSession instead of retrying again', async () => {
+    const daemon = fakeDaemon();
+    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => 'sm-1');
+    await model.open();
+    daemon.staleSession('sm-1');   // nothing re-points it: no owner to resolve through
+
+    await model.run('SELECT 1');
+
+    expect(daemon.methods().slice(2)).toEqual(['db:query', 'db:connect']);
+    expect(model.queryError).toBe('The session is no longer available.');
+    expect(model.result).toBeNull();
+  });
+
+  it('browses a table wider than the column cap by the columns the schema described', async () => {
+    const daemon = fakeDaemon();
+    daemon.setTables([{
+      name: 'wi"de',
+      columns: [{ name: 'a', nullable: true, primaryKey: false }, { name: 'b"c', nullable: true, primaryKey: false }],
+      columnsTruncated: true
+    }]);
+    const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
+    await model.open();
+
+    await model.selectTable('wi"de');
+
+    expect(daemon.calls.at(-1)!.payload.sql).toBe('SELECT "a", "b""c" FROM "wi""de" LIMIT 100');
+  });
+
+  it('hands back the connection to close on page unload, and forgets it', async () => {
+    fakeDaemon();
+    const model = new DatabaseBrowserModel('/tmp/app.sqlite', () => 'sm-3');
+    await model.open();
+
+    expect(model.abandonConnection()).toEqual({ connectionId: 'conn-1', sessionManagerId: 'sm-3' });
+    expect(model.connectionId).toBeNull();
+    expect(model.abandonConnection()).toBeNull();
+  });
+
   it('closes the daemon connection on dispose, once', async () => {
     const daemon = fakeDaemon();
     const model = new DatabaseBrowserModel('/tmp/app.sqlite', 'sm-1');
@@ -219,5 +308,18 @@ describe('createDatabaseClient', () => {
   it('builds the table query with an escaped identifier', () => {
     expect(selectAllSql('plain')).toBe('SELECT * FROM "plain" LIMIT 100');
     expect(selectAllSql('a"b', 5)).toBe('SELECT * FROM "a""b" LIMIT 5');
+  });
+
+  it('builds an explicit, quoted column list when given columns', () => {
+    expect(selectAllSql('t', 100, ['x', 'y"z'])).toBe('SELECT "x", "y""z" FROM "t" LIMIT 100');
+    expect(selectAllSql('t', 100, [])).toBe('SELECT * FROM "t" LIMIT 100');
+  });
+
+  it('classifies invalidSession as retryable, like a lost connection', () => {
+    const stale = new DatabaseError('invalidSession', 'gone');
+    expect(stale.sessionLost).toBe(true);
+    expect(stale.retryable).toBe(true);
+    expect(new DatabaseError('connectionUnavailable', 'gone').retryable).toBe(true);
+    expect(new DatabaseError('requestFailed', 'no').retryable).toBe(false);
   });
 });

@@ -8,7 +8,7 @@
 import { getContext, setContext, tick } from 'svelte';
 import {
   AGENT_CHAT_KINDS, createDesktopOverlayState,
-  type AgentChatKind, type AgentChatSlot, type DesktopOverlayState
+  type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState
 } from './desktop-overlay.svelte';
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
@@ -90,8 +90,13 @@ export interface OverlayManager {
   /**
    * Open the read-only SQLite browser on `path` (absolute on the owning session's host).
    * `sessionManagerId` names that session; omitted, the desktop's foreground process's.
+   * `ownerProcessId` names the desktop process that holds it; omitted, it is derived.
    */
-  openDatabase(overlay: DesktopOverlayState, path: string, opts?: { sessionManagerId?: string | null }): void;
+  openDatabase(
+    overlay: DesktopOverlayState,
+    path: string,
+    opts?: { sessionManagerId?: string | null; ownerProcessId?: string | null }
+  ): void;
 
   /** Close the database browser (its component closes the daemon connection on unmount). */
   closeDatabase(overlay: DesktopOverlayState): void;
@@ -408,16 +413,32 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
    * does too. Revisit if a browser grows state worth keeping (query history, a draft).
    *
    * The session is the owning SESSION-MANAGER id — `db:*` routes on
-   * `RequestIds.RoutingSessionId` — never the PTY-space sessionId; null means local.
+   * `RequestIds.RoutingSessionId` — never the PTY-space sessionId; null means local. It is bound
+   * through the owning desktop PROCESS (`ownerProcessId`), which survives a reconnect that mints
+   * a new session-manager id; see `databaseSessionResolver`. The owner is the one given, else the
+   * process holding the given session-manager id (this desktop first), else — when no session was
+   * named at all — the foreground process. An explicit null (local) session has no owner.
    */
   function openDatabase(
-    overlay: DesktopOverlayState, path: string, opts: { sessionManagerId?: string | null } = {}
+    overlay: DesktopOverlayState,
+    path: string,
+    opts: { sessionManagerId?: string | null; ownerProcessId?: string | null } = {}
   ): void {
-    const desktop = desktopStore.desktops.find((d) => d.id === desktopIdFor(overlay));
+    const desktopId = desktopIdFor(overlay) ?? null;
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const foreground = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
     const sessionManagerId = opts.sessionManagerId !== undefined
       ? opts.sessionManagerId : foreground?.sessionManagerId ?? null;
-    overlay.database = { path, sessionManagerId };
+    let ownerProcessId = opts.ownerProcessId ?? null;
+    if (!ownerProcessId && sessionManagerId) {
+      const holds = (p: { sessionManagerId?: string }) => p.sessionManagerId === sessionManagerId;
+      ownerProcessId = desktop?.processes.find(holds)?.id
+        ?? desktopStore.desktops.flatMap((d) => d.processes).find(holds)?.id
+        ?? null;
+    } else if (!ownerProcessId && opts.sessionManagerId === undefined) {
+      ownerProcessId = foreground?.id ?? null;
+    }
+    overlay.database = { path, sessionManagerId, ownerProcessId, desktopId };
   }
 
   function closeDatabase(overlay: DesktopOverlayState): void {
@@ -482,6 +503,25 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   setContext(OVERLAY_MANAGER_KEY, manager);
   return manager;
+}
+
+/**
+ * The current session-manager id of a database browser's binding, read at call time: the owner
+ * process's `sessionManagerId` (re-pointed by a reconnect), looked up on its own desktop first,
+ * else the id captured at open. Capture the TARGET, not the overlay — the browser's `db:close`
+ * runs on unmount, after `overlay.database` has already been cleared.
+ */
+export function databaseSessionResolver(target: DatabaseOverlayTarget): () => string | null {
+  return () => {
+    const owner = target.ownerProcessId;
+    if (owner) {
+      const own = desktopStore.desktops.find((d) => d.id === target.desktopId);
+      const process = own?.processes.find((p) => p.id === owner)
+        ?? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === owner);
+      if (process?.sessionManagerId) return process.sessionManagerId;
+    }
+    return target.sessionManagerId;
+  };
 }
 
 /**

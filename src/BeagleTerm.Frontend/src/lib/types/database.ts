@@ -34,7 +34,12 @@ export interface DatabaseBlob {
 export interface DatabaseScalar {
   kind: string;
   textValue?: string | null;
-  realValue?: number | null;
+  /**
+   * A REAL cell. JSON has no spelling for the non-finite doubles SQLite can hold, so the daemon
+   * serializes them as the strings `"Infinity"`, `"-Infinity"` and `"NaN"`
+   * (`JsonNumberHandling.AllowNamedFloatingPointLiterals`); every finite value is a JSON number.
+   */
+  realValue?: DatabaseRealValue | null;
   integerValue?: string | null;
   blobValue?: DatabaseBlob | null;
   /**
@@ -42,9 +47,16 @@ export interface DatabaseScalar {
    * most `DbContractLimits.MaxTextBytes` UTF-8 bytes of a cell, cut on a character boundary.
    */
   textTruncated?: boolean;
-  /** The full value's UTF-8 byte length; present only with `textTruncated`. */
+  /**
+   * The full value's SOURCE byte length as SQLite stores it; present only with `textTruncated`.
+   * When the stored bytes are not valid UTF-8 the decoded `textValue` prefix carries U+FFFD
+   * replacements, so re-encoding it gives a length that is not comparable to this one.
+   */
   textByteLength?: number | null;
 }
+
+/** A REAL cell's value: a JSON number, or the named literal for a non-finite double. */
+export type DatabaseRealValue = number | 'Infinity' | '-Infinity' | 'NaN';
 
 export type DatabaseScalarKind = 'null' | 'text' | 'real' | 'integer' | 'blob';
 
@@ -92,10 +104,22 @@ export interface DatabaseColumnSchema {
   defaultValue?: string | null;
 }
 
+/**
+ * `DbContractLimits.MaxColumns`: the most columns the daemon describes for one table, and the most
+ * a query may return (a wider query is refused, not truncated).
+ */
+export const DATABASE_MAX_COLUMNS = 256;
+
 /** Mirrors `DbTable`. */
 export interface DatabaseTableSchema {
   name: string;
+  /** At most {@link DATABASE_MAX_COLUMNS}; see `columnsTruncated`. */
   columns: DatabaseColumnSchema[];
+  /**
+   * Present (true) only when the table has more than {@link DATABASE_MAX_COLUMNS} columns and
+   * `columns` holds just the first of them.
+   */
+  columnsTruncated?: boolean;
 }
 
 /** Mirrors `DbSchemaResult`. */
@@ -119,6 +143,13 @@ export interface DatabaseCloseResult {
  * was lost with a daemon restart. A caller that still has the path reconnects.
  */
 export const DATABASE_CONNECTION_UNAVAILABLE = 'connectionUnavailable';
+
+/**
+ * `DbProxyErrorKinds.InvalidSession`: the GUI could not resolve the request's session-manager id,
+ * typically a stale one after that session reconnected under a new id. A caller that can
+ * re-resolve its session reconnects against the current id.
+ */
+export const DATABASE_INVALID_SESSION = 'invalidSession';
 
 /**
  * Mirrors `DbProxyError`. `kind` is one of the `DbProxyErrorKinds` constants; it is deliberately

@@ -5,30 +5,40 @@
  * DOM (vitest renders components with the server build, where `onMount` never runs); the
  * component is a view over one instance and calls `open()` / `dispose()` from its lifecycle.
  *
+ * The session is NOT fixed at open. A session-manager id is minted per connect, so the one in
+ * hand when `/db` ran goes stale the moment its session reconnects. The model takes a resolver
+ * (`DatabaseSessionSource`) that the overlay binds to the durable owner — the desktop process,
+ * whose `sessionManagerId` is re-pointed on reconnect — and every request reads it afresh.
+ *
  * The connection is the daemon's and it is DESTROYED, not released, when the browser goes away
  * — a db connection is in the tmux rule's "watcher, db connection, file watch" class, so
  * `dispose()` sends `db:close` whatever the reason for the unmount. Nothing here survives a page
- * reload, by design for now: the daemon's idle sweep reclaims a connection a reload could not
- * close.
+ * reload, by design for now: the component sends a best-effort `db:close` on page unload
+ * (`abandonConnection`), and the daemon's 10-minute idle sweep remains the backstop when unload
+ * could not send.
  *
- * `connectionUnavailable` from any request means the daemon no longer holds the id (a daemon
- * restart wipes them all; the idle sweep takes one after 10 minutes). The browser still has the
- * path, so it reconnects and retries that request ONCE, transparently. A second failure is shown.
+ * Two error kinds mean "the path is still good, the handle is not": `connectionUnavailable` (the
+ * daemon no longer holds the id — a daemon restart wipes them all; the idle sweep takes one after
+ * 10 minutes) and `invalidSession` (the GUI could not resolve the session-manager id, i.e. it
+ * reconnected under a new one). Either way the browser drops the connection id, reconnects
+ * against the CURRENT session and retries that request ONCE, transparently. A second failure is
+ * shown.
  */
 
 import { flushSync } from 'svelte';
 import {
   createDatabaseClient,
   DatabaseError,
+  resolveDatabaseSession,
   selectAllSql,
-  type DatabaseClient
+  type DatabaseClient,
+  type DatabaseSessionSource
 } from '$lib/stores/database-client';
 import type { DatabaseQueryResult, DatabaseSchema } from '$lib/types/database';
 
 export class DatabaseBrowserModel {
   readonly path: string;
-  /** The owning session-manager id, or null for the GUI's local session. */
-  readonly sessionManagerId: string | null;
+  readonly #session: DatabaseSessionSource;
 
   connectionId = $state<string | null>(null);
   schema = $state<DatabaseSchema | null>(null);
@@ -45,10 +55,15 @@ export class DatabaseBrowserModel {
   #disposed = false;
   #connecting: Promise<string> | null = null;
 
-  constructor(path: string, sessionManagerId: string | null, client?: DatabaseClient) {
+  constructor(path: string, session: DatabaseSessionSource, client?: DatabaseClient) {
     this.path = path;
-    this.sessionManagerId = sessionManagerId;
-    this.#client = client ?? createDatabaseClient(sessionManagerId);
+    this.#session = session;
+    this.#client = client ?? createDatabaseClient(session);
+  }
+
+  /** The owning session-manager id as of NOW, or null for the GUI's local session. */
+  get sessionManagerId(): string | null {
+    return resolveDatabaseSession(this.#session);
   }
 
   get disposed(): boolean {
@@ -92,9 +107,27 @@ export class DatabaseBrowserModel {
     }
   }
 
-  /** A click on a table or view in the schema: show its first rows. */
+  /**
+   * A click on a table or view in the schema: show its first rows. A table wider than the
+   * daemon's column cap (`columnsTruncated`) is selected by the columns the schema did describe —
+   * `SELECT *` over it would be refused.
+   */
   selectTable(name: string): Promise<void> {
-    return this.run(selectAllSql(name));
+    const table = this.schema?.tables.find((t) => t.name === name);
+    const columns = table?.columnsTruncated ? table.columns.map((c) => c.name) : undefined;
+    return this.run(selectAllSql(name, 100, columns));
+  }
+
+  /**
+   * Page unload: hand back what a fire-and-forget `db:close` needs, and forget the id so a page
+   * that turns out not to unload reconnects transparently on its next request. Null when there is
+   * nothing to close.
+   */
+  abandonConnection(): { connectionId: string; sessionManagerId: string | null } | null {
+    const id = this.connectionId;
+    if (!id) return null;
+    this.connectionId = null;
+    return { connectionId: id, sessionManagerId: this.sessionManagerId };
   }
 
   /** Close the daemon's connection. Idempotent; a connect still in flight is closed on arrival. */
@@ -127,8 +160,9 @@ export class DatabaseBrowserModel {
     try {
       return await operation(first);
     } catch (error) {
-      if (this.#disposed || !(error instanceof DatabaseError) || !error.connectionLost) throw error;
-      // Another request may already have reconnected; reuse that rather than open a second.
+      if (this.#disposed || !(error instanceof DatabaseError) || !error.retryable) throw error;
+      // Another request may already have reconnected; reuse that rather than open a second. The
+      // reconnect re-reads the session, so an invalidSession retry lands on the current one.
       if (this.connectionId === first) this.connectionId = null;
       return operation(this.connectionId ?? await this.#connect());
     }

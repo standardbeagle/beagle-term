@@ -4,18 +4,24 @@
    * right. Opened by `/db <path>` or a listing's "Database" action through
    * `overlayManager.openDatabase`; the flow itself is `DatabaseBrowserModel`.
    *
-   * The parent keys this component by (session, path), so the props are read once.
+   * The parent keys this component by (owner process, path), so the props are read once; the
+   * session is a resolver the model re-reads per request, which is what survives a reconnect.
    */
   import { onMount, untrack } from 'svelte';
   import DatabaseSchema from './DatabaseSchema.svelte';
   import DatabaseResult from './DatabaseResult.svelte';
   import { DatabaseBrowserModel } from '$lib/stores/database-browser.svelte';
+  import type { DatabaseSessionSource } from '$lib/stores/database-client';
+  import { send } from '$lib/stores/messages';
 
   interface Props {
     /** Absolute path on the host of the owning session. */
     path: string;
-    /** Owning session-manager id; null routes to the GUI's local session. */
-    sessionManagerId?: string | null;
+    /**
+     * Owning session-manager id, or a function yielding the current one; null routes to the GUI's
+     * local session.
+     */
+    sessionManagerId?: DatabaseSessionSource;
     onClose?: () => void;
   }
 
@@ -26,9 +32,24 @@
 
   onMount(() => {
     void model.open();
+    // A page unload never runs the unmount below. Send db:close fire-and-forget — no reply can be
+    // awaited while the page goes away — and let the daemon's idle sweep catch what this misses.
+    const closeOnUnload = () => {
+      const abandoned = model.abandonConnection();
+      if (!abandoned) return;
+      send('db:close', abandoned.sessionManagerId
+        ? { connectionId: abandoned.connectionId, sessionId: abandoned.sessionManagerId }
+        : { connectionId: abandoned.connectionId });
+    };
+    window.addEventListener('beforeunload', closeOnUnload);
+    window.addEventListener('pagehide', closeOnUnload);
     // Whatever unmounts this — Close, a desktop shut down, the tab closed — the daemon's
     // connection goes with it: a db connection is destroyed, not released.
-    return () => model.dispose();
+    return () => {
+      window.removeEventListener('beforeunload', closeOnUnload);
+      window.removeEventListener('pagehide', closeOnUnload);
+      model.dispose();
+    };
   });
 
   function onEditorKeydown(event: KeyboardEvent) {

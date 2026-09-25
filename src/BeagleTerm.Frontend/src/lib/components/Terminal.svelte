@@ -415,7 +415,7 @@
           desktopStore.addSystemError(command, `Cannot resolve "${rest}": the session's working directory is not known yet. Use an absolute path.`);
           return true;
         }
-        onDatabaseRequest?.(path, ctx.sessionManagerId ?? null);
+        onDatabaseRequest?.(path, ctx.sessionManagerId ?? null, ctx.process?.id ?? null);
         return true;
       }
 
@@ -781,8 +781,11 @@
     onPtyRequest?: (event: PtyRequestEvent) => void;
     /** Callback when /view command requests file viewer */
     onViewRequest?: (filePath: string) => void;
-    /** Callback when /db opens the database browser: an absolute host path and its session. */
-    onDatabaseRequest?: (path: string, sessionManagerId: string | null) => void;
+    /**
+     * Callback when /db opens the database browser: an absolute host path, its session, and the
+     * desktop process holding that session (the binding that survives a reconnect).
+     */
+    onDatabaseRequest?: (path: string, sessionManagerId: string | null, ownerProcessId: string | null) => void;
   }
 
   let { desktopId, onPtyRequest, onViewRequest, onDatabaseRequest }: Props = $props();

@@ -22,7 +22,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { provideDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
+  import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
   import { connectionKeyFromUri, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
@@ -339,8 +339,8 @@
       {desktopId}
       onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
       onViewRequest={(filePath) => overlayManager.openViewer(overlay, filePath)}
-      onDatabaseRequest={(path, sessionManagerId) =>
-        overlayManager.openDatabase(overlay, path, { sessionManagerId })}
+      onDatabaseRequest={(path, sessionManagerId, ownerProcessId) =>
+        overlayManager.openDatabase(overlay, path, { sessionManagerId, ownerProcessId })}
     />
 
     <!--
@@ -395,11 +395,13 @@
 <!-- Database browser overlay (for /db, or a listing's "Database" action) -->
 {#if overlay.database}
   <div class="overlay-layer database-layer">
-    <!-- Keyed by its binding: a different file or session is a new connection, not a prop change. -->
-    {#key `${overlay.database.sessionManagerId ?? 'local'}:${overlay.database.path}`}
+    <!-- Keyed by its DURABLE binding: a different file or owner is a new connection, not a prop
+         change. Not by session-manager id — a reconnect re-mints that, and remounting would throw
+         away the user's SQL and result; the browser re-resolves the session per request instead. -->
+    {#key `${overlay.database.ownerProcessId ?? overlay.database.sessionManagerId ?? 'local'}:${overlay.database.path}`}
     <DatabaseBrowser
       path={overlay.database.path}
-      sessionManagerId={overlay.database.sessionManagerId}
+      sessionManagerId={databaseSessionResolver(overlay.database)}
       onClose={() => overlayManager.closeDatabase(overlay)}
     />
     {/key}

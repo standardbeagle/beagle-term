@@ -108,6 +108,46 @@ describe('database rendering', () => {
     expect(body).toContain('prefix… [TEXT 200000 bytes, server truncated]');
   });
 
+  /** JSON cannot spell a non-finite double; the daemon sends the named literal as a string. */
+  it('renders non-finite REAL values the daemon sends as named literals', () => {
+    const { body } = render(DatabaseResult, {
+      props: {
+        result: {
+          columns: [{ name: 'a' }, { name: 'b' }, { name: 'c' }, { name: 'd' }],
+          rows: [{
+            values: [
+              { kind: 'Real', realValue: 'Infinity' },
+              { kind: 'Real', realValue: '-Infinity' },
+              { kind: 'Real', realValue: 'NaN' },
+              { kind: 'Real', realValue: -0.5 }
+            ]
+          }],
+          truncated: false
+        }
+      }
+    });
+    const html = body.replace(/<!--[\s\S]*?-->/g, '');   // SSR hydration markers
+    const cells = [...html.matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((m) => m[1]);
+    expect(cells).toEqual(['Infinity', '-Infinity', 'NaN', '-0.5']);
+  });
+
+  it('says when a table has more columns than the daemon describes', () => {
+    const columns = [{ name: 'c0', declaredType: 'TEXT', nullable: true, primaryKey: false }];
+    const { body } = render(DatabaseSchema, {
+      props: {
+        schema: {
+          tables: [
+            { name: 'wide', columns, columnsTruncated: true },
+            { name: 'narrow', columns }
+          ],
+          truncated: false
+        }
+      }
+    });
+    expect(body.match(/Showing the first 256 columns\./g)).toHaveLength(1);
+    expect(body).toMatch(/<p role="status"[^>]*>Showing the first 256 columns\.<\/p>/);
+  });
+
   it('makes table names browsable only when asked to', () => {
     const schema = { tables: [{ name: 'people', columns: [] }], truncated: false };
     const plain = render(DatabaseSchema, { props: { schema } }).body;

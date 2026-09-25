@@ -21,7 +21,7 @@ vi.mock('svelte', async () => ({
   ...await vi.importActual<typeof import('svelte')>('svelte'), setContext: vi.fn()
 }));
 
-import { createOverlayManager } from './overlay-manager.svelte';
+import { createOverlayManager, databaseSessionResolver } from './overlay-manager.svelte';
 
 beforeEach(() => {
   send.mockClear();
@@ -76,5 +76,45 @@ describe('editor owner binding', () => {
     manager.openEditor(overlay, '/same.txt', { ownerProcessId: 'pb' });
     expect(overlay.editorContent).toBeNull();
     expect(overlay.editorDirty).toBe(false);
+  });
+});
+
+describe('database browser owner binding', () => {
+  it('binds to the process holding the session and follows it across a reconnect', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    manager.openDatabase(overlay, '/data/app.db', { sessionManagerId: 'host-b' });
+    const target = overlay.database!;
+    expect(target).toMatchObject({ ownerProcessId: 'pb', desktopId: 'a', sessionManagerId: 'host-b' });
+
+    const resolve = databaseSessionResolver(target);
+    const pb = desktopStore.desktops[0].processes[1];
+    pb.sessionManagerId = 'host-b-reconnected';
+    try {
+      expect(resolve()).toBe('host-b-reconnected');
+      // Still answers after the overlay is closed: db:close runs on unmount, after this clears.
+      manager.closeDatabase(overlay);
+      expect(resolve()).toBe('host-b-reconnected');
+    } finally {
+      pb.sessionManagerId = 'host-b';
+    }
+  });
+
+  it('takes the foreground process when no session is named, and none for an explicit local one', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('a');
+    manager.openDatabase(overlay, '/data/app.db');
+    expect(overlay.database).toMatchObject({ ownerProcessId: 'pa', sessionManagerId: 'host-a' });
+
+    manager.openDatabase(overlay, 'C:\\app.db', { sessionManagerId: null });
+    expect(overlay.database).toMatchObject({ ownerProcessId: null, sessionManagerId: null });
+    expect(databaseSessionResolver(overlay.database!)()).toBeNull();
+  });
+
+  it('falls back to the captured id when the owner process is gone', () => {
+    const resolve = databaseSessionResolver({
+      path: '/x.db', sessionManagerId: 'captured', ownerProcessId: 'no-such-process', desktopId: 'a'
+    });
+    expect(resolve()).toBe('captured');
   });
 });
