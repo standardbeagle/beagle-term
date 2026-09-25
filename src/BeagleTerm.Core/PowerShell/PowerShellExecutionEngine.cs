@@ -18,9 +18,17 @@ internal sealed class PowerShellExecutionEngine
     private readonly object _lock = new();
 
     private readonly ScreenObjectStore _screenObjects = new();
-    private readonly List<ObjectData[]> _resultHistory = new();
+    private readonly Queue<ObjectData[]> _resultHistory = new();
     private readonly object _historyLock = new();
+    private long _resultHistoryBytes;
     private const int MaxHistoryEntries = 10;
+
+    /// <summary>
+    /// Total estimated bytes retained across every entry in <c>$__History</c>. The entry count
+    /// alone is not a memory bound: ten entries each holding the window's full byte budget would
+    /// still pin tens of megabytes for ten commands.
+    /// </summary>
+    private const long MaxHistoryBytes = 8L * 1024 * 1024;
 
     private volatile string _cachedCwd;
 
@@ -54,22 +62,44 @@ internal sealed class PowerShellExecutionEngine
             _currentPipeline.AddScript(effectiveCommand);
 
             var outputCollection = new PSDataCollection<PSObject>();
-            var errorCollection = new PSDataCollection<ErrorRecord>();
 
-            var collectedPSObjects = new List<PSObject>();
-            var collectedObjectData = new List<ObjectData>();
+            var lastObjects = new ResultObjectWindow();
             var formatRecords = new List<PSObject>();
             var collectLock = new object();
+            PSObject? lastPSObject = null;
+            ObjectData? lastWidget = null;
 
             outputCollection.DataAdded += (sender, e) =>
             {
                 var collection = (PSDataCollection<PSObject>)sender!;
                 var item = collection[e.Index];
+
+                // Stream and release. The collection would otherwise retain every PSObject the
+                // pipeline produced until it is disposed, a third copy of a large result behind
+                // collectedObjectData and the runspace's $__LastObjects.
+                collection.RemoveAt(e.Index);
+
                 lock (collectLock)
                 {
-                    collectedPSObjects.Add(item);
+                    lastPSObject = item;
                 }
-                ProcessOutput(item, onOutput, onObject, collectedObjectData, collectLock, formatRecords);
+
+                var objectData = ProcessOutput(item, onOutput, onObject, collectLock, formatRecords);
+                if (objectData is null)
+                    return;
+
+                lastObjects.Add(objectData);
+
+                if (objectData.Widget != null)
+                {
+                    // Widgets belong to $__Screen as they are produced; retaining them only in the
+                    // result window would silently drop ones the window later evicts.
+                    _screenObjects.Add(objectData);
+                    lock (collectLock)
+                    {
+                        lastWidget = objectData;
+                    }
+                }
             };
 
             _currentPipeline.Streams.Error.DataAdded += (sender, e) =>
@@ -139,7 +169,7 @@ internal sealed class PowerShellExecutionEngine
 
             FlushFormatRecords(formatRecords, onOutput);
 
-            UpdateResultVariables(collectedPSObjects, collectedObjectData);
+            UpdateResultVariables(lastPSObject, lastObjects, lastWidget);
         }
         finally
         {
@@ -326,55 +356,34 @@ internal sealed class PowerShellExecutionEngine
         }
     }
 
-    private void UpdateResultVariables(List<PSObject> psObjects, List<ObjectData> objectData)
+    private void UpdateResultVariables(PSObject? lastPSObject, ResultObjectWindow lastObjects, ObjectData? lastWidget)
     {
         var proxy = _runspace.SessionStateProxy;
 
-        if (psObjects.Count > 0)
-        {
-            var lastObj = psObjects[^1];
-            proxy.SetVariable("__LastResult", lastObj?.BaseObject);
-        }
-        else
-        {
-            proxy.SetVariable("__LastResult", null);
-        }
+        proxy.SetVariable("__LastResult", lastPSObject?.BaseObject);
 
-        var objectDataArray = objectData.ToArray();
+        var objectDataArray = lastObjects.Snapshot();
         proxy.SetVariable("__LastObjects", objectDataArray);
 
-        ObjectData? lastWidget = null;
-        for (int i = objectData.Count - 1; i >= 0; i--)
-        {
-            if (objectData[i].Widget != null)
-            {
-                lastWidget = objectData[i];
-                break;
-            }
-        }
         proxy.SetVariable("__LastWidget", lastWidget);
-
-        foreach (var obj in objectData)
-        {
-            if (obj.Widget != null)
-            {
-                _screenObjects.Add(obj);
-            }
-        }
-
         proxy.SetVariable("__Screen", _screenObjects.Snapshot());
 
-        if (objectDataArray.Length > 0)
+        if (objectDataArray.Length == 0)
+            return;
+
+        lock (_historyLock)
         {
-            lock (_historyLock)
+            _resultHistory.Enqueue(objectDataArray);
+            _resultHistoryBytes += ResultObjectWindow.EstimateSize(objectDataArray);
+
+            while (_resultHistory.Count > 1 &&
+                   (_resultHistory.Count > MaxHistoryEntries || _resultHistoryBytes > MaxHistoryBytes))
             {
-                _resultHistory.Add(objectDataArray);
-                while (_resultHistory.Count > MaxHistoryEntries)
-                {
-                    _resultHistory.RemoveAt(0);
-                }
-                proxy.SetVariable("__History", _resultHistory.ToArray());
+                var evicted = _resultHistory.Dequeue();
+                _resultHistoryBytes -= ResultObjectWindow.EstimateSize(evicted);
             }
+
+            proxy.SetVariable("__History", _resultHistory.ToArray());
         }
     }
 
@@ -426,9 +435,8 @@ internal sealed class PowerShellExecutionEngine
         }
     }
 
-    private void ProcessOutput(PSObject? psObject, Action<OutputBlock> onOutput, Action<ObjectData> onObject,
-        List<ObjectData>? collectedObjectData = null, object? collectLock = null,
-        List<PSObject>? formatRecords = null)
+    private ObjectData? ProcessOutput(PSObject? psObject, Action<OutputBlock> onOutput, Action<ObjectData> onObject,
+        object collectLock, List<PSObject> formatRecords)
     {
         // A `$null` pipeline element (`$null`, `Write-Output $null`, or the very common
         // `... | ForEach-Object { $_.SomeNullableProp }`) arrives as a null entry in
@@ -439,40 +447,26 @@ internal sealed class PowerShellExecutionEngine
         // output processing for the REST of the pipeline — `@(1, $null, 3)` used to render
         // `1`, then an NRE, and silently drop the `3`.
         if (psObject is null)
-            return;
+            return null;
 
         // Buffer Format-* records instead of rendering them as objects — on their own they
         // surface to the user as bare "FormatEntryData"/"GroupStartData" rows. They are
         // replayed through Out-String once the pipeline completes (FlushFormatRecords),
         // because they only mean anything as a complete Start/Entry/End sequence.
-        if (formatRecords is not null && IsFormatRecord(psObject))
+        if (IsFormatRecord(psObject))
         {
-            if (collectLock is not null)
-            {
-                lock (collectLock)
-                {
-                    formatRecords.Add(psObject);
-                }
-            }
-            else
+            lock (collectLock)
             {
                 formatRecords.Add(psObject);
             }
-            return;
+            return null;
         }
 
         var objectData = TryConvertToObjectData(psObject);
         if (objectData != null)
         {
-            if (collectedObjectData != null && collectLock != null)
-            {
-                lock (collectLock)
-                {
-                    collectedObjectData.Add(objectData);
-                }
-            }
             onObject(objectData);
-            return;
+            return objectData;
         }
 
         var text = psObject.ToString();
@@ -484,6 +478,8 @@ internal sealed class PowerShellExecutionEngine
                 Stream = OutputStream.Stdout
             });
         }
+
+        return null;
     }
 
     private ObjectData? TryConvertToObjectData(PSObject? psObject)

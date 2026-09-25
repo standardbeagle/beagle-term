@@ -153,6 +153,39 @@ public class PowerShellHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteAsync_History_KeepsRecentSmallResults()
+    {
+        for (int i = 0; i < 12; i++)
+        {
+            await _host.ExecuteAsync(
+                $"1..{i + 1} | ForEach-Object {{ [pscustomobject]@{{ n = $_ }} }}",
+                _ => { }, _ => { }, _ => { });
+        }
+
+        var history = _host.GetVariable("__History") as ObjectData[][];
+        Assert.NotNull(history);
+        Assert.Equal(10, history.Length);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_History_IsByteBounded()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            await _host.ExecuteAsync(
+                "1..1000 | ForEach-Object { [pscustomobject]@{ payload = ('x' * 2000); n = $_ } }",
+                _ => { }, _ => { }, _ => { });
+        }
+
+        var history = _host.GetVariable("__History") as ObjectData[][];
+        Assert.NotNull(history);
+        Assert.True(history.Length < 3,
+            $"history retained {history.Length} large entries; expected byte-bounded eviction");
+        Assert.True(ResultObjectWindow.EstimateSize(history.SelectMany(entry => entry)) <= 8L * 1024 * 1024,
+            "history exceeded its byte budget");
+    }
+
+    [Fact]
     public async Task ExecuteAsync_LastResultPersistsAcrossCommands()
     {
         await _host.ExecuteAsync(

@@ -130,10 +130,11 @@ protocol "beagle-control" version="1.0" {
 
 // Result variables set after each PowerShell command execution:
 //   $__LastResult   — Last PSObject's BaseObject (or null)
-//   $__LastObjects  — ObjectData[] from this execution
+//   $__LastObjects  — ObjectData[] from this execution, bounded to the newest
+//                     objects that fit its count + byte budget (ResultObjectWindow)
 //   $__LastWidget   — Last ObjectData with a Widget property (or null)
 //   $__Screen       — Dictionary<string, ObjectData> snapshot of screen registry
-//   $__History      — ObjectData[][] ring buffer (max 10 entries)
+//   $__History      — ObjectData[][] ring buffer (max 10 entries, also byte-bounded)
 
 // Discovery info file format (JSON):
 //   {
