@@ -540,6 +540,43 @@ describe('agent chat reattach on restore', () => {
     });
   });
 
+  /**
+   * When no process can connect, nothing can verify or reattach a recorded chat. `RemoveProcess`
+   * keeps the attachment rows, so a desktop can be left with none at all, and a legacy PTY tile
+   * (no daemon process to verify, no args to spawn) is an inert anchor rather than an owner. The
+   * record still names a session that may well be running on the daemon; dropping it silently is
+   * the one outcome restore must never produce, so it is reported to interruptions instead.
+   */
+  describe('a desktop with no process that can restore agents', () => {
+    it('reports a chat stranded on a desktop with no processes', async () => {
+      emit('desktop:restored', { desktops: [{
+        id: 'd1', name: 'Empty', isActive: true, foregroundProcessId: null,
+        processes: [],
+        attachments: [{ id: 'chat', kind: 'acp', ownerProcessId: 'gone-proc', command: 'opencode' }]
+      }] });
+      await settle();
+
+      expect(sent('acp:list')).toHaveLength(0);
+      expect(interruptions.interruptions).toHaveLength(1);
+      expect(interruptions.interruptions[0].sessionIds).toEqual(['chat']);
+    });
+
+    it('reports a chat whose legacy PTY-tile anchor cannot restore agents', async () => {
+      emit('desktop:restored', { desktops: [{
+        id: 'd1', name: 'Legacy tile', isActive: true, foregroundProcessId: 'tile',
+        processes: [{
+          id: 'tile', name: 'Terminal', type: 'pty', state: 'detached',
+          isForeground: true, command: 'bash', args: null
+        }],
+        attachments: [{ id: 'chat', kind: 'acp', ownerProcessId: 'tile', command: 'opencode' }]
+      }] });
+      await settle();
+
+      expect(interruptions.interruptions).toHaveLength(1);
+      expect(interruptions.interruptions[0].sessionIds).toEqual(['chat']);
+    });
+  });
+
   it('forgets a dead Copilot chat without touching the live ACP one beside it', async () => {
     restoreDesktopWithAgents([
       { sessionId: 'a-1', kind: 'acp' },
