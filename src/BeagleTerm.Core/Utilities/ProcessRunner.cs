@@ -152,8 +152,8 @@ public static class ProcessRunner
         // reader has not observed EOF when the drain deadline passes.
         var stdoutCapture = new CappedCapture(options.MaxOutputBytes);
         var stderrCapture = new CappedCapture(options.MaxOutputBytes);
-        var stdoutTask = ReadAsync(process.StandardOutput, stdoutCapture);
-        var stderrTask = ReadAsync(process.StandardError, stderrCapture);
+        var stdoutTask = StartReader(process.StandardOutput, stdoutCapture);
+        var stderrTask = StartReader(process.StandardError, stderrCapture);
 
         var timedOut = false;
         try
@@ -207,23 +207,33 @@ public static class ProcessRunner
     internal static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// Starts the blocking read loop on a dedicated thread. The read must not depend on a
+    /// ThreadPool continuation: the pool is shared with every other in-flight operation, and a
+    /// continuation delayed past <see cref="ReaderGrace"/> returns an empty capture for a process
+    /// that had already written all of its output — a git read that answered ExitCode 0 with no
+    /// stdout, so its caller parsed an empty commit list from a valid repository.
+    /// </summary>
+    private static Task StartReader(StreamReader reader, CappedCapture capture)
+        => Task.Factory.StartNew(
+            () => Read(reader, capture),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+    /// <summary>
     /// Reads to end, feeding <paramref name="capture"/>. Once the cap is reached the remainder is
     /// still read and discarded, never accumulated: the pipe must keep draining or a process
     /// producing more output than the buffer would block forever. A stream torn down when the
     /// process is killed ends the read with an exception, which is the normal stop path.
     /// </summary>
-    private static async Task ReadAsync(StreamReader reader, CappedCapture capture)
+    private static void Read(StreamReader reader, CappedCapture capture)
     {
         var buffer = new char[16 * 1024];
         try
         {
-            while (true)
-            {
-                var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
-                if (read == 0)
-                    break;
+            int read;
+            while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
                 capture.Append(buffer, read);
-            }
         }
         catch (Exception)
         {
