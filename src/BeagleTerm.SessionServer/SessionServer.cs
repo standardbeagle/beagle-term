@@ -740,8 +740,16 @@ public sealed class SessionServer : IAsyncDisposable
         // Lambda, not a method group: ServerLog.Log's [CallerMemberName] parameter makes it a
         // two-arg method that no Action<string> can bind to.
         var scheduler = new ClientDispatchScheduler(msg => ServerLog.Log(msg), _dispatchCapacity);
-        using var connection = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cancellationToken = connection.Token;
+        // Two tokens, two meanings, and the split is the tmux contract:
+        //  * cancellationToken is the SERVER lifetime. Handlers receive it, so a client
+        //    disconnect never cancels work a session already owns — an acp.create released from a
+        //    mid-handshake, a file.write in File.WriteAllBytesAsync, an sm.stop halfway through.
+        //    Cancelling a handler here is how a chat the user launched got rolled back instead of
+        //    detached (73e2476).
+        //  * disconnect is the CONNECTION gate. The scheduler uses it, so a request that was
+        //    admitted but never STARTED (still queued behind another on its chain, or waiting for
+        //    a slot) is dropped when the client goes away.
+        using var disconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -775,9 +783,10 @@ public sealed class SessionServer : IAsyncDisposable
                 // deadline fails a request on a perfectly healthy daemon. That is the very bug
                 // RequestProgress exists to prevent, relocated from per-client to per-chain when
                 // ClientDispatchScheduler landed. "Deadlines are on silence, not duration" only
-                // holds if the daemon is never silent while it owes an answer.
-                var progress = RequestProgress.Begin(client, request, cancellationToken);
-                var ct = cancellationToken;
+                // holds if the daemon is never silent while it owes an answer. The heartbeat dies
+                // with the connection (disconnect token): nobody is listening after a disconnect.
+                var progress = RequestProgress.Begin(client, request, disconnect.Token);
+                var handlerToken = cancellationToken;
                 try
                 {
                     // A request the scheduler has no room for is ANSWERED (a scrubbed busy error
@@ -785,9 +794,9 @@ public sealed class SessionServer : IAsyncDisposable
                     // exception that ended this loop, which disconnected the client — and with it
                     // released every session it held — because one stream was backed up.
                     await scheduler.RunAsync(orderingKey,
-                        () => DispatchAsync(client, request, ct, progress), ct,
+                        () => DispatchAsync(client, request, handlerToken, progress), disconnect.Token,
                         progress is null ? null : () => progress.DisposeAsync(), line.Length,
-                        onBusy: () => ReplyBusyAsync(client, request, ct));
+                        onBusy: () => ReplyBusyAsync(client, request, disconnect.Token));
                 }
                 catch
                 {
@@ -798,15 +807,16 @@ public sealed class SessionServer : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
-            // Connection or server teardown; the finally does the rest.
+            // Server teardown; the finally does the rest.
         }
         finally
         {
-            await connection.CancelAsync();
+            // Release, do not cancel. Cancelling the disconnect token drops queued-not-started
+            // requests; the handlers already running hold the server token and finish here. The
+            // drain is how cleanup waits for them before it tears their sessions down — bounded,
+            // so one wedged handler delays the cleanup rather than preventing it.
+            await disconnect.CancelAsync();
             ClientDisconnectObservedForTest?.Invoke();
-            // The read loop ending no longer means the client is quiescent. Let in-flight
-            // handlers finish before cleanup tears their sessions down — bounded, so one wedged
-            // handler delays the cleanup rather than preventing it.
             await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
             await CleanupDisconnectedClientAsync(client);
         }
