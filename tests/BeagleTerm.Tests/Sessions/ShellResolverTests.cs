@@ -90,6 +90,38 @@ public class ShellResolverTests
         Assert.Contains(".local/bin", path!);
     }
 
+    [SkippableFact]
+    public void GetLoginShellPath_WhenLoginShellNeverExits_ReturnsWithinTimeout()
+    {
+        Skip.If(RuntimeInformation.IsOSPlatform(OSPlatform.Windows), "Linux-only test");
+
+        // Models a login shell stopped by the tty (SIGTTIN): it never reaches EOF on
+        // stdout, so the pre-fix synchronous ReadToEnd() blocked forever and the 5s
+        // WaitForExit behind it was unreachable.
+        var script = Path.Combine(Path.GetTempPath(), $"beagle-slow-shell-{Guid.NewGuid():N}.sh");
+        File.WriteAllText(script, "#!/bin/sh\nsleep 30\n");
+        File.SetUnixFileMode(script,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var originalShell = Environment.GetEnvironmentVariable("SHELL");
+        try
+        {
+            Environment.SetEnvironmentVariable("SHELL", script);
+
+            var call = Task.Run(() => ShellResolver.GetLoginShellPath());
+            var completed = call.Wait(TimeSpan.FromSeconds(12));
+
+            Assert.True(completed,
+                "GetLoginShellPath did not return; it blocked on a shell that never produced EOF");
+            Assert.Null(call.Result);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SHELL", originalShell);
+            try { File.Delete(script); } catch { /* best effort */ }
+        }
+    }
+
     [Fact]
     public void GetLoginShellPath_OnWindows_ReturnsNull()
     {
