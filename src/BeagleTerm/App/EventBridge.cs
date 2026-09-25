@@ -358,10 +358,50 @@ internal sealed class EventBridge : IDisposable
     /// previous local session gone. Emitted through the same <c>connection:stateChanged</c> +
     /// <c>sm:state-changed</c> path SSH and WSL use, under connectionKey "local", so the existing
     /// interruption/toast/reattach machinery covers it with no new frontend concept.
+    ///
+    /// <para>The DROP is emitted too (<c>BridgeDropped</c> → <c>reconnecting</c>), matching the
+    /// remote managers' vocabulary. Without it the frontend's reconnect tracker never saw the
+    /// local key lost, so the <c>connected</c> that followed read as a first connect and
+    /// <c>rebindAfterReconnect("local")</c> never ran after the daemon respawned.</para>
     /// </summary>
     private void WireLocalBridgeEvents()
     {
         var local = _services.LocalBridgeManager;
+
+        // A live local bridge dropping is the state remote managers report as `reconnecting`.
+        // Without it the frontend's reconnect tracker sees local's first-ever `connected` on the
+        // reconnect (never a loss), so `rebindAfterReconnect("local")` does not run and the tabs
+        // keep dead session-manager ids after the daemon respawns.
+        EventHandler<SessionBridgeDroppedEventArgs> onLocalDropped = (_, e) =>
+        {
+            try
+            {
+                var state = new ConnectionStateChangedEventArgs(
+                    e.Key, ConnectionStateKind.Reconnecting,
+                    // Allowlisted text only: the raw exception stays in the log, as for SSH/WSL.
+                    error: e.Cause is null ? null : ErrorSanitizer.ForClient(e.Cause));
+
+                _sender.Send("connection:stateChanged", new
+                {
+                    connectionKey = state.ConnectionKey,
+                    state = state.State.ToString().ToLowerInvariant(),
+                    attempt = state.Attempt,
+                    maxAttempts = state.MaxAttempts,
+                    error = state.Error,
+                    failureReason = state.FailureReason?.ToString().ToLowerInvariant(),
+                    stage = state.Stage,
+                    stageMessage = state.StageMessage
+                });
+                EmitSmStateChanged(state);
+            }
+            catch (Exception ex)
+            {
+                DiagnosticLog.Log($"Failed to send connection:stateChanged (local drop): {ex.Message}");
+            }
+        };
+        _tracker.Track(
+            () => local.BridgeDropped += onLocalDropped,
+            () => local.BridgeDropped -= onLocalDropped);
 
         EventHandler<SessionBridgeReconnectFailedEventArgs> onLocalFailed = (_, e) =>
         {

@@ -73,6 +73,13 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
 
     /// <summary>
+    /// Fired when a LIVE bridge is dropped, before the reconnect loop starts. The remote managers
+    /// report this as their <c>reconnecting</c> connection state; local must too, or the frontend's
+    /// reconnect tracker never sees the key lost and never rebinds it after the daemon respawns.
+    /// </summary>
+    public event EventHandler<SessionBridgeDroppedEventArgs>? BridgeDropped;
+
+    /// <summary>
     /// True when a local bridge has been successfully created and is available.
     /// </summary>
     public bool IsAvailable => Volatile.Read(ref _bridge) is not null;
@@ -222,6 +229,10 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
         }
 
         if (Volatile.Read(ref _disposed) == 1) return;
+
+        // A live bridge is gone and recovery is starting: mark the key lost BEFORE any successful
+        // reconnect, so a listener can tell that reconnect from a first connect.
+        BridgeDropped?.Invoke(this, new SessionBridgeDroppedEventArgs(LocalKey, e.Exception));
 
         StartReconnect(LocalKey, e.Exception ?? new IOException("Local bridge disconnected"));
     }

@@ -102,3 +102,20 @@ public sealed class SessionBridgeReconnectFailedEventArgs : EventArgs
         LastException = lastException;
     }
 }
+
+/// <summary>
+/// Event args for a live bridge being LOST, before any reconnect is attempted. Distinct from
+/// <see cref="SessionBridgeReconnectFailedEventArgs"/>: a drop is the start of recovery, not its
+/// verdict, and the frontend needs it to tell a reconnect from a first connect.
+/// </summary>
+public sealed class SessionBridgeDroppedEventArgs : EventArgs
+{
+    public string Key { get; }
+    public Exception? Cause { get; }
+
+    public SessionBridgeDroppedEventArgs(string key, Exception? cause)
+    {
+        Key = key;
+        Cause = cause;
+    }
+}
