@@ -328,6 +328,28 @@ describe('desktop-level PTY restore', () => {
     expect(tile()?.sessionManagerId).toBeUndefined();
   });
 
+  it('a tile created but never spawned (args recorded, no daemon process) spawns on restore', async () => {
+    restoreDesktopWithPtyTile({ sessionKey: 'tile', command: 'htop', args: [] });
+    await settle();
+
+    // Its own session, under the key it was created with.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, 'tile');
+    expect(tile()).toMatchObject({ state: 'running', sessionManagerId: 'sm-tile' });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('tile');
+
+    // One spawn block — no attachSessionId, so its InlinePtyTerminal spawns on mount.
+    const blocks = ptyBlocks();
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].outputs[0]).toMatchObject({ type: 'pty', command: 'htop', args: [], sessionManagerId: 'sm-tile' });
+    expect((blocks[0].outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+    expect(sent('desktop:removeProcess')).toHaveLength(0);
+
+    // And a reconnect before the spawn lands does not add a second.
+    reconnectLink('local');
+    await settle();
+    expect(ptyBlocks()).toHaveLength(1);
+  });
+
   it('keeps the tile when the list cannot be answered (could not verify is not gone)', async () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
@@ -440,6 +462,12 @@ describe('recording a desktop-level PTY', () => {
       process: { id: 'tile', type: 'pty', command: 'pwsh', args: ['-NoLogo', '-NoProfile'], sessionKey: 'tile' }
     });
     expect(tile()?.args).toEqual(['-NoLogo', '-NoProfile']);
+  });
+
+  it('a bare tile persists an EMPTY args array — null is reserved for legacy rows', () => {
+    desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-tile', undefined, 'tile', 'tile');
+
+    expect(sent('desktop:addProcess')[0].process.args).toEqual([]);
   });
 
   it('connects a new session keyed on the tile, on the host it was given', async () => {

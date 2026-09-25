@@ -28,7 +28,7 @@ import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
-import type { Desktop } from '$lib/types/desktop';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type {
   DesktopAttachmentWire, DesktopContext, PendingAgentRestore, PendingOverlayRestore,
@@ -344,9 +344,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
             // reload was a failed reattach deleting state. The user's close removes that row.
             const isPty = p.type === 'pty';
             // A PTY tile the daemon can be asked about keeps the foreground it had: it is about
-            // to be verified and, if alive, reattached in place. Only an inert legacy tile
-            // yields the foreground to a process that will actually connect.
-            if (p.isForeground && (!isPty || p.daemonProcessId)) foregroundId = p.id;
+            // to be verified and, if alive, reattached in place. So does one created but never
+            // spawned (args recorded, no daemon process yet): it is about to be spawned. Only an
+            // inert legacy tile yields the foreground to a process that will actually connect.
+            if (p.isForeground && (!isPty || p.daemonProcessId || Array.isArray(p.args))) foregroundId = p.id;
             return {
               id: p.id, sessionId: undefined, type: p.type,
               name: p.name, command: p.command, state: 'detached' as const,
@@ -357,12 +358,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
                 : undefined,
               startedAt: new Date().toISOString(), pid: undefined,
               // The argv the tile was started with — a restart relaunches exactly this.
+              // Its presence (even `[]`) is also what marks a tile created by this build: a legacy
+              // pre-linkage row has null args, and nothing to spawn or verify.
               ...(isPty && Array.isArray(p.args) ? { args: p.args as string[] } : {}),
+              ...(isPty && p.sessionKey ? { sessionKey: p.sessionKey as string } : {}),
               ...(isPty && p.daemonProcessId
                 ? {
                     daemonProcessId: p.daemonProcessId as string,
-                    daemonInstanceId: (p.daemonInstanceId ?? undefined) as string | undefined,
-                    sessionKey: (p.sessionKey ?? undefined) as string | undefined
+                    daemonInstanceId: (p.daemonInstanceId ?? undefined) as string | undefined
                   }
                 : {})
             };
@@ -505,9 +508,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
         ctx.initProcessState(p.id);
         if (p.state !== 'detached') continue;
         // See the render above: a desktop-level PTY is verified against its own daemon process
-        // when its record names one, and otherwise has nothing to connect to.
+        // when its record names one, spawned when it was created and never started, and
+        // otherwise (a legacy record) has nothing to connect to.
         if (p.type === 'pty') {
-          if (p.daemonProcessId) verifyDesktopPty(desktop.id, p.id);
+          bringBackDesktopPty(desktop.id, p.id);
           continue;
         }
         // Through the context, inside a flushSync, like every other write here. Mutating the
@@ -785,9 +789,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
       for (const p of desktop.processes) {
         if (connectionKey !== null && processConnectionKey(p.source) !== connectionKey) continue;
         // A desktop-level PTY is re-verified against its daemon process (idempotent: a live one
-        // is rebound, not doubled); one restored from a legacy record has nothing behind it.
+        // is rebound, not doubled), an unspawned one keeps the spawn block it already has, and
+        // one restored from a legacy record has nothing behind it.
         if (p.type === 'pty') {
-          if (p.daemonProcessId) verifyDesktopPty(desktop.id, p.id);
+          bringBackDesktopPty(desktop.id, p.id);
           continue;
         }
         connectProcess(desktop.id, p.id, transcriptClaimed, { queueAgents: false });
@@ -1360,6 +1365,88 @@ export function createDesktopRestore(deps: RestoreDeps) {
       d.processes.some((x) => x.id !== excludeProcessId && x.sessionManagerId === sessionManagerId));
   }
 
+  /** The session a desktop-level PTY tile lives on: its recorded host, else local. */
+  function tileConnection(p: DesktopProcess): { kind: ConnectionKind; uri: string | null; key: string } {
+    const src = p.source;
+    const isRemote = !!(src && src.kind !== 'local' && src.uri);
+    return {
+      kind: (isRemote ? src!.kind : 'local') as ConnectionKind,
+      uri: isRemote ? src!.uri! : null,
+      // The key the tile was created under (createPtyProcess keys it on the tile's own id).
+      key: p.sessionKey ?? p.id
+    };
+  }
+
+  /**
+   * Brings a restored desktop-level PTY tile back, by what its record can prove:
+   *   - a daemon process id      -> verified against that daemon (verifyDesktopPty);
+   *   - args but no daemon id    -> created and never spawned: spawned now (spawnUnstartedDesktopPty);
+   *   - neither (null args)      -> a legacy pre-linkage row: an inert detached tile, as before.
+   */
+  function bringBackDesktopPty(desktopId: string, processId: string) {
+    const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
+    if (!p || p.type !== 'pty') return;
+    if (p.daemonProcessId) verifyDesktopPty(desktopId, processId);
+    else if (Array.isArray(p.args)) spawnUnstartedDesktopPty(desktopId, processId);
+  }
+
+  /** A tile's terminal block that is (or will be) a live PTY — not a tombstone. */
+  function hasTileTerminal(processId: string): boolean {
+    return !!ctx.getProcessState(processId)?.executions.some((e) =>
+      !e.lostSessionId && e.outputs.some((o) => o.type === 'pty'));
+  }
+
+  /**
+   * A tile that was created but whose terminal never spawned before the page went away — its
+   * desktop was hidden through the cold connect, or the reload came first. Its record has args
+   * (every tile this build creates persists them, `[]` included) and no daemon process, so there
+   * is nothing to verify and nothing was lost: it is given what creation would have given it, a
+   * spawn block on its own session. Treating it as a legacy row left a permanently inert tab.
+   *
+   * Idempotent: a tile that already holds its spawn block (a reconnect before the spawn landed)
+   * is left alone, and the spawn's `process:spawned` records the daemon linkage as usual.
+   */
+  function spawnUnstartedDesktopPty(desktopId: string, processId: string) {
+    const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
+    if (!p || p.type !== 'pty' || p.daemonProcessId || !Array.isArray(p.args)) return;
+    if (hasTileTerminal(processId)) return;
+    const conn = tileConnection(p);
+
+    restoreStatus.clearConnectFailure(processId);
+
+    sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
+      const sessionManagerId = result.sessionManagerId;
+      const current = ctx.getDesktops().find((d) => d.id === desktopId)
+        ?.processes.find((x) => x.id === processId);
+      if (!current) {
+        // Closed while the connect was out: nothing will ever use this session.
+        if (isLastUserOf(sessionManagerId, processId)) sessionManagerStore.disconnect(sessionManagerId);
+        return;
+      }
+      if (current.daemonProcessId || hasTileTerminal(processId)) return;
+      ctx.updateProcess(desktopId, processId, (pr) => ({
+        ...pr, sessionManagerId, state: 'running', connectionStatus: undefined,
+        // Known now, so the spawn's linkage can be recorded (bindDesktopPtyDaemon needs it).
+        sessionKey: pr.sessionKey ?? conn.key
+      }));
+      exec.createDesktopPtyTerminal(processId, { command: current.command, args: current.args }, { sessionManagerId });
+      flushSync();
+    }).catch((err: Error) => {
+      // Could not reach the session. Not a verdict: the tile stays, with a retry.
+      ctx.updateProcess(desktopId, processId, (pr) => ({
+        ...pr,
+        connectionStatus: `Connection failed: ${err.message}`
+      }));
+      restoreStatus.reportConnectFailure({
+        processId,
+        desktopId,
+        message: err.message,
+        retry: () => spawnUnstartedDesktopPty(desktopId, processId)
+      });
+      flushSync();
+    });
+  }
+
   /**
    * Verifies a desktop-level PTY tile against the daemon that owns it, and brings it back.
    *
@@ -1387,14 +1474,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // (exec.createDesktopPtyTerminal), so the three cannot disagree about the argv.
     const tileCommand = { command: p.command, args: p.args };
 
-    const src = p.source;
-    const isRemote = !!(src && src.kind !== 'local' && src.uri);
-    const smKind = (isRemote ? src!.kind : 'local') as ConnectionKind;
-    const smUri = isRemote ? src!.uri! : null;
+    const conn = tileConnection(p);
 
     restoreStatus.clearConnectFailure(processId);
 
-    sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.sessionKey ?? p.id).then((result) => {
+    sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
       const sessionManagerId = result.sessionManagerId;
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
       flushSync();
