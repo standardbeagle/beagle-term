@@ -803,6 +803,7 @@ public sealed class SessionServer : IAsyncDisposable
         finally
         {
             await connection.CancelAsync();
+            ClientDisconnectObservedForTest?.Invoke();
             // The read loop ending no longer means the client is quiescent. Let in-flight
             // handlers finish before cleanup tears their sessions down — bounded, so one wedged
             // handler delays the cleanup rather than preventing it.
@@ -911,6 +912,14 @@ public sealed class SessionServer : IAsyncDisposable
     /// this null (a single null-check on the dispatch path).
     /// </summary>
     internal Func<JsonRpcRequest, Task>? DispatchFaultHookForTest { get; set; }
+
+    /// <summary>
+    /// Test seam: invoked in the client teardown <c>finally</c> just before the disconnect token
+    /// is cancelled. A test uses it to know the daemon has observed EOF — and therefore that any
+    /// in-flight handler is about to have its connection-scoped cancellation raised — without
+    /// racing the read loop. Production leaves this null.
+    /// </summary>
+    internal Action? ClientDisconnectObservedForTest { get; set; }
 
     /// <summary>
     /// Server-wide dispatch capacity (execution slots + retained request text), shared by this

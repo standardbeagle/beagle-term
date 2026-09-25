@@ -43,6 +43,13 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     private readonly ByteBudget _budget;
     internal TimeSpan BudgetWait { get; }
 
+    /// <summary>
+    /// Test seam: awaited with the resolved path immediately before the bytes are written, so a
+    /// test can hold a <c>file.write</c> in flight and drop the client mid-write. Production
+    /// leaves this null.
+    /// </summary>
+    internal Func<string, Task>? BeforeWriteForTest { get; set; }
+
     public FileRpcHandler() : this(null, null) { }
 
     /// <param name="budget">Shared in-flight budget; null for a private one of the default size.</param>
@@ -234,6 +241,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                 Directory.CreateDirectory(directory);
 
+            if (BeforeWriteForTest is { } beforeWrite) await beforeWrite(resolved);
             await File.WriteAllBytesAsync(resolved, bytes, cancellationToken);
             await client.WriteResponseAsync(request.Id,
                 new { success = true, path = resolved }, cancellationToken);

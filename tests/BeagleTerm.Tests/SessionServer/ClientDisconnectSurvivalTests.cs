@@ -1,0 +1,315 @@
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// A client disconnect RELEASES: it must not cancel the work a handler is already doing, because
+/// that work belongs to the session (the tmux contract), not to the connection that asked for it.
+///
+/// <para>
+/// 73e2476 added <c>await connection.CancelAsync()</c> to the client teardown <c>finally</c>, so
+/// every handler — dispatched with the connection's token — was cancelled the moment its client
+/// went away. The concrete damage: an in-flight <c>acp.create</c> threw
+/// <see cref="OperationCanceledException"/> mid-handshake and rolled the chat back instead of
+/// leaving it detached, and <c>file.write</c> could be cut inside
+/// <c>File.WriteAllBytesAsync</c>, leaving a truncated file. A disconnect must drain started work
+/// and drop only what has not started.
+/// </para>
+/// <para>
+/// The agent is the same <c>Fixtures/mock-acp.js</c> the reconnect tests use, so node is required
+/// and the test skips rather than lying when it is absent.
+/// </para>
+/// </summary>
+[Trait("Category", "Integration")]
+[Collection("IntegrationServer")]
+public class ClientDisconnectSurvivalTests : IAsyncLifetime
+{
+    private BeagleTerm.SessionServer.SessionServer _server = null!;
+    private int _requestId;
+
+    public async Task InitializeAsync()
+    {
+        _server = new BeagleTerm.SessionServer.SessionServer(port: 9110);
+        await _server.StartLocalAsync();
+    }
+
+    public Task DisposeAsync() => _server.DisposeAsync().AsTask();
+
+    private sealed class Conn : IAsyncDisposable
+    {
+        public required NetworkStream Stream { get; init; }
+        public required StreamReader Reader { get; init; }
+        public required StreamWriter Writer { get; init; }
+
+        public ValueTask DisposeAsync()
+        {
+            Writer.Dispose();
+            Reader.Dispose();
+            Stream.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private async Task<Conn> ConnectAsync()
+    {
+        var stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
+        return new Conn
+        {
+            Stream = stream,
+            Reader = new StreamReader(stream, leaveOpen: true),
+            Writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true },
+        };
+    }
+
+    [SkippableFact]
+    public async Task AcpCreateInFlight_SurvivesDisconnectAsDetachedAndAttachable()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or a space-free mock-acp.js path is unavailable");
+
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var service = GetPrivate<BeagleTerm.Acp.AcpService>(handler, "_acp");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.CreateReservedForTest = async () =>
+        {
+            entered.TrySetResult();
+            await release.Task;
+        };
+        try
+        {
+            var first = await ConnectAsync();
+            _ = SendRawAsync(first, "acp.create", new
+            {
+                sessionId = "client-drop", correlationId = "corr-drop",
+                command, cwd = AppContext.BaseDirectory,
+            });
+
+            // Mid-handshake: reserved, not yet committed. The handshake itself is held here.
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            var observed = BeforeDisconnect(async () =>
+            {
+                await first.DisposeAsync();
+                await _disconnected.Task;
+            });
+            await observed;
+
+            // Release the handshake AFTER the daemon has observed EOF and raised the
+            // connection-scoped cancellation. Pre-fix, that cancellation reaches the handler and
+            // acp.create throws, rolls back and the chat is gone.
+            release.TrySetResult();
+
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            while (!service.HasSession("client-drop") && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+
+            Assert.True(service.HasSession("client-drop"),
+                "the agent must finish being created even though its launching client went away");
+            Assert.True(journal.TryGet("client-drop", out var entry));
+            Assert.Null(entry.ExitedAt);
+
+            // Cleanup runs after the drain, so the detached chat may not have been released the
+            // instant the session appeared. Poll for the detach rather than race it.
+            while (journal.OwnerOf("client-drop") is not null && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+
+            var second = await ConnectAsync();
+            await using var secondLifetime = second;
+            var listed = await RequestAsync(second, "acp.list");
+            var session = Assert.Single(
+                listed.GetProperty("result").GetProperty("sessions").EnumerateArray().ToList(),
+                s => s.GetProperty("sessionId").GetString() == "client-drop");
+            Assert.False(session.GetProperty("exited").GetBoolean(), "the agent must still be running");
+
+            var attached = await RequestAsync(second, "acp.attach",
+                new { sessionId = "client-drop", correlationId = "corr-reattach" });
+            Assert.False(attached.TryGetProperty("error", out _), "the detached chat must be attachable");
+        }
+        finally
+        {
+            handler.CreateReservedForTest = null;
+            release.TrySetResult();
+            _disconnected.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task FileWriteInFlight_CompletesAcrossDisconnect()
+    {
+        var handler = GetPrivate<FileRpcHandler>(_server, "_fileHandler");
+        var dir = Path.Combine(Path.GetTempPath(), "beagle-disconnect-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var target = Path.Combine(dir, "payload.bin");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.BeforeWriteForTest = _ =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        };
+        try
+        {
+            var client = await ConnectAsync();
+            _ = SendRawAsync(client, "file.write",
+                new { path = target, content = "keep-me-intact", cwd = dir });
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await BeforeDisconnect(async () =>
+            {
+                await client.DisposeAsync();
+                await _disconnected.Task;
+            });
+
+            release.TrySetResult();
+
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!File.Exists(target) && DateTime.UtcNow < deadline)
+                await Task.Delay(50);
+
+            Assert.True(File.Exists(target), "the write must not be cancelled by the disconnect");
+            Assert.Equal("keep-me-intact", await File.ReadAllTextAsync(target));
+        }
+        finally
+        {
+            handler.BeforeWriteForTest = null;
+            release.TrySetResult();
+            _disconnected.TrySetResult();
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task QueuedRequestThatNeverStarted_IsDroppedOnDisconnect()
+    {
+        var hookStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        _server.DispatchFaultHookForTest = async request =>
+        {
+            if (request.Method != "session.input") return;
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                hookStarted.TrySetResult();
+                await releaseFirst.Task;
+            }
+        };
+        try
+        {
+            var client = await ConnectAsync();
+
+            // Authenticate first: ordering keys for unauthenticated requests all collapse to
+            // "auth", and the first request would otherwise flip the flag so the second landed on
+            // a different chain and never queued behind it.
+            await RequestAsync(client, "health");
+
+            // First request owns the chain and is held inside the handler. The second is admitted
+            // behind it on the same ordering key and has not started.
+            _ = SendRawAsync(client, "session.input", new { sessionId = "chain", data = "first" });
+            await hookStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            _ = SendRawAsync(client, "session.input", new { sessionId = "chain", data = "second" });
+            await Task.Delay(200);
+
+            await BeforeDisconnect(async () =>
+            {
+                await client.DisposeAsync();
+                await _disconnected.Task;
+            });
+
+            releaseFirst.TrySetResult();
+            await Task.Delay(500);
+
+            Assert.Equal(1, calls);
+        }
+        finally
+        {
+            _server.DispatchFaultHookForTest = null;
+            releaseFirst.TrySetResult();
+            _disconnected.TrySetResult();
+        }
+    }
+
+    private TaskCompletionSource _disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// Installs a one-shot hook that completes when the daemon reaches its teardown <c>finally</c>
+    /// (just before it cancels the connection token), so a test can drop a client and know the
+    /// cancellation has been raised before releasing a held handler — no timing race.
+    /// </summary>
+    private Task BeforeDisconnect(Func<Task> dropClient)
+    {
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _server.ClientDisconnectObservedForTest = () =>
+        {
+            _server.ClientDisconnectObservedForTest = null;
+            _disconnected.TrySetResult();
+            observed.TrySetResult();
+        };
+        return DropAndWait(dropClient, observed);
+    }
+
+    private static async Task DropAndWait(Func<Task> dropClient, TaskCompletionSource observed)
+    {
+        // Run the drop concurrently: the teardown finally runs on the daemon's read-loop task.
+        _ = Task.Run(dropClient);
+        await observed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private async Task<JsonElement> RequestAsync(Conn conn, string method, object? parameters = null)
+    {
+        var id = Interlocked.Increment(ref _requestId);
+        await SendRawAsync(conn, method, parameters, id);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (true)
+        {
+            var line = await conn.Reader.ReadLineAsync(timeout.Token);
+            Assert.NotNull(line);
+            var el = JsonDocument.Parse(line!).RootElement.Clone();
+            if (el.TryGetProperty("id", out var replyId) && replyId.GetInt32() == id) return el;
+        }
+    }
+
+    private async Task SendRawAsync(Conn conn, string method, object? parameters, int? id = null)
+    {
+        var requestId = id ?? Interlocked.Increment(ref _requestId);
+        await conn.Writer.WriteLineAsync(parameters is null
+            ? JsonRpcProtocol.SerializeRequest(requestId, method)
+            : JsonRpcProtocol.SerializeRequest(requestId, method, parameters));
+    }
+
+    private static T GetPrivate<T>(object target, string name) =>
+        (T)target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)!;
+
+    private static string? MockAcpCommand()
+    {
+        var script = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "Fixtures", "mock-acp.js"));
+        if (!File.Exists(script) || script.Contains(' ')) return null;
+
+        try
+        {
+            using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "node",
+                Arguments = "--version",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            if (p is null) return null;
+            p.WaitForExit(5000);
+            if (!p.HasExited || p.ExitCode != 0) return null;
+        }
+        catch { return null; }
+
+        return $"node {script}";
+    }
+}
