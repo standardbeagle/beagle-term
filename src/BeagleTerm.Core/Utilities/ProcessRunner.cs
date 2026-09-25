@@ -148,9 +148,12 @@ public static class ProcessRunner
         var effectiveCt = linkedCts?.Token ?? ct;
 
         // Readers are NOT given the deadline token: on a timeout we still want whatever the
-        // process already wrote. The kill closes the pipes and the reads hit EOF.
-        var stdoutTask = ReadCappedAsync(process.StandardOutput, options.MaxOutputBytes);
-        var stderrTask = ReadCappedAsync(process.StandardError, options.MaxOutputBytes);
+        // process already wrote. They fill a shared capture so partial output exists even if the
+        // reader has not observed EOF when the drain deadline passes.
+        var stdoutCapture = new CappedCapture(options.MaxOutputBytes);
+        var stderrCapture = new CappedCapture(options.MaxOutputBytes);
+        var stdoutTask = ReadAsync(process.StandardOutput, stdoutCapture);
+        var stderrTask = ReadAsync(process.StandardError, stderrCapture);
 
         var timedOut = false;
         try
@@ -164,7 +167,7 @@ public static class ProcessRunner
         catch (OperationCanceledException)
         {
             try { process.Kill(entireProcessTree: true); } catch { /* best effort; preserve cancellation */ }
-            try { await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false); } catch { /* drained */ }
+            await DrainAsync(stdoutTask, stderrTask, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
 
@@ -174,48 +177,108 @@ public static class ProcessRunner
             catch { /* best effort */ }
         }
 
-        var (stdout, truncated) = await stdoutTask.ConfigureAwait(false);
-        var (stderr, _) = await stderrTask.ConfigureAwait(false);
+        // A killed tree does not guarantee EOF. A descendant that escaped the kill — or an
+        // orphan that inherited the pipe and outlived its parent — keeps the write end open, so
+        // awaiting the readers unconditionally would hang the caller past its own deadline.
+        await DrainAsync(stdoutTask, stderrTask, ct).ConfigureAwait(false);
 
-        return new BoundedResult(stdout, stderr, timedOut ? -1 : process.ExitCode, truncated, timedOut);
+        return new BoundedResult(
+            stdoutCapture.Text, stderrCapture.Text, timedOut ? -1 : process.ExitCode,
+            stdoutCapture.Truncated, timedOut);
     }
 
     /// <summary>
-    /// Reads to end, keeping at most <paramref name="maxChars"/> characters. Once the cap is
-    /// reached the remainder is still read and discarded, never accumulated: the pipe must keep
-    /// draining or a process producing more output than the buffer would block forever.
+    /// Waits for the readers only up to <see cref="ReaderGrace"/>. The wait is additionally ended
+    /// by caller cancellation; whatever the captures hold at that point is the result.
     /// </summary>
-    private static async Task<(string Text, bool Truncated)> ReadCappedAsync(
-        StreamReader reader, long? maxChars)
+    private static async Task DrainAsync(Task stdoutTask, Task stderrTask, CancellationToken ct)
     {
-        if (maxChars is null)
-            return (await reader.ReadToEndAsync().ConfigureAwait(false), false);
+        var readers = Task.WhenAll(stdoutTask, stderrTask);
+        var completed = await Task.WhenAny(readers, Task.Delay(ReaderGrace, ct)).ConfigureAwait(false);
+        if (completed == readers)
+            await readers.ConfigureAwait(false);
+    }
 
-        var cap = maxChars.Value;
-        var builder = new StringBuilder((int)Math.Min(cap, 256 * 1024));
+    /// <summary>
+    /// How long past the process deadline to wait for the output readers to observe EOF before
+    /// returning whatever they captured. A descendant that outlived the kill can hold the pipe
+    /// open indefinitely, so this wait must be finite.
+    /// </summary>
+    internal static readonly TimeSpan ReaderGrace = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Reads to end, feeding <paramref name="capture"/>. Once the cap is reached the remainder is
+    /// still read and discarded, never accumulated: the pipe must keep draining or a process
+    /// producing more output than the buffer would block forever. A stream torn down when the
+    /// process is killed ends the read with an exception, which is the normal stop path.
+    /// </summary>
+    private static async Task ReadAsync(StreamReader reader, CappedCapture capture)
+    {
         var buffer = new char[16 * 1024];
-        long kept = 0;
-        var truncated = false;
-
-        while (true)
+        try
         {
-            var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
-            if (read == 0)
-                break;
-
-            if (kept >= cap)
+            while (true)
             {
-                truncated = true;
-                continue;
+                var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                capture.Append(buffer, read);
             }
+        }
+        catch (Exception)
+        {
+            // The process was killed and its stream disposed under us; whatever was captured stands.
+        }
+    }
 
-            var take = (int)Math.Min(read, cap - kept);
-            builder.Append(buffer, 0, take);
-            kept += take;
-            if (take < read)
-                truncated = true;
+    /// <summary>
+    /// Bounded character accumulator shared with a reader task, so partial output is readable
+    /// even when the reader has not reached EOF.
+    /// </summary>
+    private sealed class CappedCapture
+    {
+        private readonly StringBuilder _builder;
+        private readonly long? _cap;
+        private readonly object _gate = new();
+        private bool _truncated;
+
+        public CappedCapture(long? cap)
+        {
+            _cap = cap;
+            _builder = new StringBuilder(cap is { } value ? (int)Math.Min(value, 256 * 1024) : 256);
         }
 
-        return (builder.ToString(), truncated);
+        public void Append(char[] buffer, int count)
+        {
+            lock (_gate)
+            {
+                if (_cap is not { } cap)
+                {
+                    _builder.Append(buffer, 0, count);
+                    return;
+                }
+
+                if (_builder.Length >= cap)
+                {
+                    _truncated = true;
+                    return;
+                }
+
+                var take = (int)Math.Min(count, cap - _builder.Length);
+                _builder.Append(buffer, 0, take);
+                if (take < count)
+                    _truncated = true;
+            }
+        }
+
+        public string Text
+        {
+            get { lock (_gate) return _builder.ToString(); }
+        }
+
+        public bool Truncated
+        {
+            get { lock (_gate) return _truncated; }
+        }
     }
 }

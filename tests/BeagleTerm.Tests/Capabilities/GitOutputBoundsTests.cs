@@ -84,6 +84,25 @@ public sealed class GitOutputBoundsTests
     }
 
     [Fact]
+    public async Task RunCappedAsync_TruncatesOversizedOutputAndStillDrains()
+    {
+        const long cap = 4096;
+        var outcome = await ProcessRunner.RunCappedAsync("pwsh",
+            ["-NoProfile", "-Command", "[Console]::Out.Write('x' * 100000)"], CancellationToken.None,
+            new ProcessRunner.Options
+            {
+                Timeout = TimeSpan.FromSeconds(30),
+                MaxOutputBytes = cap,
+            });
+
+        Assert.False(outcome.TimedOut);
+        Assert.Equal(0, outcome.ExitCode);
+        Assert.True(outcome.Truncated);
+        Assert.True(outcome.Stdout.Length <= cap,
+            $"captured {outcome.Stdout.Length} chars over the {cap} cap");
+    }
+
+    [Fact]
     public async Task InvokeAsync_NetworkRequestFailsAtTheDeadline()
     {
         using var request = JsonDocument.Parse("{}");
