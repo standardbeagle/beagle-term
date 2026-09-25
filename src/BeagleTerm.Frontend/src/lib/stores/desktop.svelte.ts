@@ -421,8 +421,9 @@ function createDesktopStore() {
 
   const core = createDesktopCore(ctx);
   ctx.persistDesktops = core.persistDesktops;
-  const proc = createProcessState(ctx);
   const exec = createExecutionActions(ctx);
+  // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
+  const proc = createProcessState(ctx, { createDesktopPtyTerminal: exec.createDesktopPtyTerminal });
   const hist = createHistoryStore(ctx);
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
@@ -573,16 +574,10 @@ function createDesktopStore() {
         for (const [executionId, correlationId] of pendingInlineSpawns) {
           if (correlationId !== payload.correlationId) continue;
           pendingInlineSpawns.delete(executionId);
+          // A desktop-level PTY tile's terminal is one of these blocks too (createPtyProcess →
+          // createDesktopPtyTerminal), so this is also how a new tile learns its daemon process:
+          // recordInlinePtySession binds it onto the tile's desktop process record.
           recordInlinePtySession(executionId, payload.processId);
-          return;
-        }
-        // A desktop-level PTY spawned by createPtyProcess carries its spawn's correlation id
-        // until the daemon names the process. Matched exactly — never "the first pending PTY".
-        for (const desktop of desktops) {
-          const proc = desktop.processes.find((p) =>
-            p.type === 'pty' && p.correlationId === payload.correlationId);
-          if (!proc) continue;
-          bindDesktopPtyDaemon(desktop.id, proc.id, payload.processId, payload.sessionManagerId);
           flushSync();
           return;
         }

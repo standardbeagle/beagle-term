@@ -6,6 +6,7 @@
  * re-starts the tile's terminal reads it through {@link tileArgv}, so creation, reattach and a
  * restart after a daemon restart cannot disagree about what the tile runs.
  */
+import { parseCommandLine } from './command-line';
 
 /** The fields of a desktop process that say what a tile runs. */
 export interface TileCommandSource {
@@ -39,4 +40,18 @@ export function tileArgv(tile: TileCommandSource): TileArgv {
 /** A readable label for a tile's terminal block: the command line as the user would type it. */
 export function tileLabel(argv: TileArgv): string {
   return [argv.command, ...argv.args].filter((p) => p && p.length > 0).join(' ') || '(shell)';
+}
+
+/**
+ * Parses `/tile [command] [args...]`, the producer of desktop-level PTY tiles.
+ *
+ * Tokenized exactly as `/x` is (the shared {@link parseCommandLine}), so quoting means the same
+ * thing in both. A bare `/tile` leaves the command undefined — the host's default shell, as bare
+ * `/x`. Returns null for anything that is not `/tile`.
+ */
+export function parseTileCommand(input: string): TileArgv | null {
+  const trimmed = input.trim();
+  if (trimmed !== '/tile' && !/^\/tile\s/.test(trimmed)) return null;
+  const parts = parseCommandLine(trimmed.slice('/tile'.length).trim());
+  return { command: parts[0], args: parts.slice(1) };
 }

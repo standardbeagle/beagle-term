@@ -17,6 +17,8 @@
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
+  import { parseCommandLine } from '$lib/utils/command-line';
+  import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
 
   // Connection doctor state
   let doctorHost = $state<string | null>(null);
@@ -165,66 +167,6 @@
   }
 
   /**
-   * Parse a command line string into an array of arguments,
-   * handling quoted strings and backslash escapes properly.
-   */
-  function parseCommandLine(input: string): string[] {
-    const result: string[] = [];
-    let current = '';
-    let inQuote = false;
-    let quoteChar = '';
-    let i = 0;
-
-    while (i < input.length) {
-      const char = input[i];
-
-      if (inQuote) {
-        if (char === '\\' && i + 1 < input.length) {
-          const next = input[i + 1];
-          if (next === quoteChar || next === '\\') {
-            current += next;
-            i += 2;
-            continue;
-          }
-        }
-        if (char === quoteChar) {
-          inQuote = false;
-          quoteChar = '';
-        } else {
-          current += char;
-        }
-      } else if (char === '\\' && i + 1 < input.length) {
-        // Only escape quotes, backslash, space, and tab outside of quotes.
-        // This preserves Windows path backslashes (C:\Users\...).
-        const next = input[i + 1];
-        if (next === '"' || next === "'" || next === '\\' || next === ' ' || next === '\t') {
-          current += next;
-          i += 2;
-          continue;
-        }
-        current += char;
-      } else if (char === '"' || char === "'") {
-        inQuote = true;
-        quoteChar = char;
-      } else if (char === ' ' || char === '\t') {
-        if (current) {
-          result.push(current);
-          current = '';
-        }
-      } else {
-        current += char;
-      }
-      i++;
-    }
-
-    if (current) {
-      result.push(current);
-    }
-
-    return result;
-  }
-
-  /**
    * Resolve a session target string to a PTY process.
    * Resolution order: exact sessionId match -> case-insensitive name match -> unique prefix match.
    * Returns the process or null with a reason string.
@@ -273,6 +215,7 @@
         const helpText = [
           'Commands:',
           '  /x [cmd]        Open shell (PTY) session',
+          '  /tile [cmd]     Open a command in its own tab (survives reload)',
           '  /claude [prompt] Open Claude CLI chat',
           '  /pilot [prompt]  Open Copilot chat',
           '  /edit <file>    Edit file in terminal editor',
@@ -693,10 +636,39 @@
   }
 
   /**
+   * `/tile <command> [args...]`: opens the command as a desktop-level PTY tile — its own process
+   * tab on this desktop, which survives a reload and is ended by shutting the desktop down.
+   *
+   * The tile lands on the host the current tab is connected to: a WSL or SSH tab's session
+   * manager supplies the connection, so `/tile htop` from a WSL tab runs htop on that distro.
+   */
+  function openPtyTile(command: string, tile: TileArgv): void {
+    const desktopId = desktopStore.activeDesktopId;
+    if (!desktopId) {
+      desktopStore.addSystemError(command, 'No desktop to open the tile on');
+      return;
+    }
+    const { sessionManagerId } = getActiveContext();
+    const sm = sessionManagerId ? sessionManagerStore.getSessionManager(sessionManagerId) : undefined;
+    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri
+      ? { kind: sm.connectionKind, uri: sm.connectionUri }
+      : undefined;
+    desktopStore.createPtyProcess(desktopId, tile.command, tile.args, undefined, {
+      ...(source ? { source } : {})
+    });
+  }
+
+  /**
    * Handle explicit PTY slash commands (/x, /claude, /edit, /ssh, /docker).
    * Returns true if the command was handled.
    */
   function handlePtySlashCommand(command: string): boolean {
+    const tile = parseTileCommand(command);
+    if (tile) {
+      openPtyTile(command, tile);
+      return true;
+    }
+
     const parsed = parsePtyCommand(command);
     if (parsed === null) {
       // /ssh and /docker require a target; parsePtyCommand returns null for the

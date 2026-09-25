@@ -18,6 +18,7 @@ import type { OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { appendExecution } from './desktop-shared';
+import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -370,6 +371,33 @@ export function createExecutionActions(ctx: DesktopContext) {
     ctx.setExecutionProcess(executionId, foregroundProcessId);
 
     return executionId;
+  }
+
+  /**
+   * The terminal of a desktop-level PTY tile: a PTY block on the tile's own process tab.
+   *
+   * The ONE way a tile's terminal is made, for every path that shows one — creation (`/tile`,
+   * createPtyProcess), a restore that finds the PTY alive (attach), and a restart after a daemon
+   * restart (spawn). Each used to build its own block with its own idea of the argv, and they
+   * drifted: restore attached with `args: []` and restart re-split a joined command line.
+   *
+   * With `attachSessionId` the block attaches to that daemon process. Without it the block's
+   * InlinePtyTerminal spawns the tile's argv on mount — the only spawn a new tile gets — and the
+   * spawn's `process:spawned` records the daemon linkage on the tile's desktop process
+   * (desktopStore.recordInlinePtySession → bindDesktopPtyDaemon).
+   */
+  function createDesktopPtyTerminal(
+    processId: string,
+    tile: TileCommandSource,
+    opts: { sessionManagerId: string; attachSessionId?: string }
+  ): string | null {
+    const argv = tileArgv(tile);
+    return createPtyExecutionForProcess(processId, tileLabel(argv), {
+      command: argv.command,
+      args: argv.args,
+      sessionManagerId: opts.sessionManagerId,
+      ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
+    });
   }
 
   /**
@@ -908,6 +936,7 @@ export function createExecutionActions(ctx: DesktopContext) {
     getExecutionRenderState,
     createPtyExecution,
     createPtyExecutionForProcess,
+    createDesktopPtyTerminal,
     createLostSessionExecution,
     dismissLostSession,
     completePtyExecution,

@@ -78,7 +78,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var command = request.GetStringParam("command") ?? ShellResolver.GetDefaultShell();
+        var command = ResolveSpawnCommand(request.GetStringParam("command"));
         var cols = GetIntParam(request, "cols") ?? 80;
         var rows = GetIntParam(request, "rows") ?? 24;
 
@@ -720,6 +720,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
         return pruned;
     }
+
+    /// <summary>
+    /// The executable <c>process.spawn</c> runs. A missing OR blank command means "this host's
+    /// default shell": bare <c>/x</c> and bare <c>/tile</c> send an empty string rather than
+    /// omitting the field, and only this host knows what its shell is (pwsh on Windows, the
+    /// user's login shell on a WSL/SSH host).
+    /// </summary>
+    internal static string ResolveSpawnCommand(string? requested)
+        => string.IsNullOrWhiteSpace(requested) ? ShellResolver.GetDefaultShell() : requested;
 
     // --- Existing process.run (standalone, non-PTY) ---
 

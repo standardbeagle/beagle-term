@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { tileArgv, tileLabel } from './desktop-pty-tile';
+import { tileArgv, tileLabel, parseTileCommand } from './desktop-pty-tile';
+import { getAllSlashCommandNames, classifyUnknownSlashCommand, getSlashCommandCompletions } from './ai-commands';
 
 describe('tileArgv', () => {
   it('uses recorded args verbatim, including ones with spaces', () => {
@@ -26,5 +27,30 @@ describe('tileLabel', () => {
   it('joins command and args, or names the default shell', () => {
     expect(tileLabel({ command: 'pwsh', args: ['-NoLogo'] })).toBe('pwsh -NoLogo');
     expect(tileLabel({ command: undefined, args: [] })).toBe('(shell)');
+  });
+});
+
+describe('/tile', () => {
+  it('parses command and args exactly like /x, quotes included', () => {
+    expect(parseTileCommand('/tile pwsh -NoLogo -Command "Write-Output \'a b\'"')).toEqual({
+      command: 'pwsh', args: ['-NoLogo', '-Command', "Write-Output 'a b'"]
+    });
+    expect(parseTileCommand('  /tile htop  ')).toEqual({ command: 'htop', args: [] });
+  });
+
+  it('bare /tile is the host default shell (no command), as bare /x', () => {
+    expect(parseTileCommand('/tile')).toEqual({ command: undefined, args: [] });
+  });
+
+  it('claims only /tile', () => {
+    expect(parseTileCommand('/tiles')).toBeNull();
+    expect(parseTileCommand('/x htop')).toBeNull();
+    expect(parseTileCommand('tile htop')).toBeNull();
+  });
+
+  it('is a registered slash command, so it completes and is never "unknown"', () => {
+    expect(getAllSlashCommandNames()).toContain('/tile');
+    expect(classifyUnknownSlashCommand('/tile htop')).toBeNull();
+    expect(getSlashCommandCompletions('/ti').map((c) => c.name)).toContain('/tile');
   });
 });

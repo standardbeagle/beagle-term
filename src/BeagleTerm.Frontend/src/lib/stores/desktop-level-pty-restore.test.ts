@@ -311,9 +311,67 @@ describe('recording a desktop-level PTY', () => {
     });
   });
 
-  it('stamps the daemon process, daemon instance and session key once process:spawned names it', () => {
+  /** The one PTY block a new tile gets, and its execution id. */
+  function tileBlock() {
+    const executions = desktopStore.executionsForDesktop('d1');
+    const ptyExecutions = executions.filter((e) => e.outputs.some((o) => o.type === 'pty'));
+    return { ptyExecutions, first: ptyExecutions[0] };
+  }
+
+  /** What InlinePtyTerminal does on mount for a block with no attachSessionId. */
+  function mountSpawns(executionId: string, correlationId = 'corr-spawn') {
+    desktopStore.registerInlineSpawn(executionId, correlationId);
+  }
+
+  it('creates exactly one terminal block and sends no spawn of its own (the block spawns once)', () => {
+    const id = desktopStore.createPtyProcess('d1', 'pwsh', ['-NoLogo', '-Command', "Write-Output 'a b'"],
+      'sm-tile', undefined, 'tile', 'tile');
+
+    expect(id).toBe('tile');
+    // The tile is the desktop's foreground process, so its terminal is what is on screen.
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('tile');
+    // Nothing here spawns: the block's InlinePtyTerminal does, once, on mount. A second spawn
+    // here would leave one of the two processes running unseen.
+    expect(mockSpawnProcess).not.toHaveBeenCalled();
+    expect(sent('process:spawn')).toHaveLength(0);
+
+    const { ptyExecutions, first } = tileBlock();
+    expect(ptyExecutions).toHaveLength(1);
+    expect(first.outputs[0]).toMatchObject({
+      type: 'pty', command: 'pwsh', args: ['-NoLogo', '-Command', "Write-Output 'a b'"],
+      sessionManagerId: 'sm-tile'
+    });
+    expect((first.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+  });
+
+  it('a created tile and a restored one render through the same block shape', async () => {
+    desktopStore.createPtyProcess('d1', 'pwsh', ['-NoLogo'], 'sm-tile', undefined, 'tile', 'tile');
+    const created = tileBlock().first;
+
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-pwsh', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: 'pwsh', args: ['-NoLogo']
+    });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A',
+      processes: [{ id: 'p-pwsh', kind: 'pty', state: 'running' }]
+    });
+    const restored = tileBlock().first;
+
+    expect(restored.command).toBe(created.command);
+    const { attachSessionId, ...restoredRest } = restored.outputs[0] as any;
+    expect(attachSessionId).toBe('p-pwsh');
+    expect(restoredRest).toEqual(
+      Object.fromEntries(Object.entries(created.outputs[0]).filter(([k]) => k !== 'attachSessionId')));
+  });
+
+  it('stamps the daemon process, daemon instance and session key once the block\'s spawn is named', () => {
     desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
-    expect(mockSpawnProcess).toHaveBeenCalled();
+    mountSpawns(tileBlock().first.id);
 
     emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
 
@@ -321,6 +379,8 @@ describe('recording a desktop-level PTY', () => {
       processId: 'tile', daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile'
     });
     expect(tile()).toMatchObject({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A' });
+    // The tile's own terminal is the tile's PTY — not a second, inline attachment row.
+    expect(sent('desktop:recordAttachment')).toHaveLength(0);
   });
 
   it('persists the args with the tile, so a reload can restart it with them', () => {
@@ -333,8 +393,23 @@ describe('recording a desktop-level PTY', () => {
     expect(tile()?.args).toEqual(['-NoLogo', '-NoProfile']);
   });
 
+  it('connects a new session keyed on the tile, on the host it was given', async () => {
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-wsl' });
+    const id = desktopStore.createPtyProcess('d1', 'htop', [], undefined, {
+      source: { kind: 'wsl', uri: 'wsl://Ubuntu' }
+    });
+    expect(id).not.toBe('');
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('wsl', 'wsl://Ubuntu', undefined, id);
+
+    await settle();
+    const created = desktopStore.desktops[0].processes.find((p) => p.id === id);
+    expect(created).toMatchObject({ type: 'pty', sessionManagerId: 'sm-wsl', sessionKey: id });
+    expect(tileBlock().ptyExecutions).toHaveLength(1);
+  });
+
   it('records nothing when the session key is unknown (a wrong session would read it as exited)', () => {
     desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile');
+    mountSpawns(tileBlock().first.id);
     emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
 
     expect(sent('desktop:updateProcess')).toHaveLength(0);
@@ -342,6 +417,7 @@ describe('recording a desktop-level PTY', () => {
 
   it('ignores a spawn reply for someone else\'s correlation id', () => {
     desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    mountSpawns(tileBlock().first.id);
     emit('process:spawned', { correlationId: 'corr-other', processId: 'p-x', sessionManagerId: 'sm-tile' });
 
     expect(sent('desktop:updateProcess')).toHaveLength(0);

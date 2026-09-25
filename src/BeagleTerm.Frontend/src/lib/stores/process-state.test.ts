@@ -343,6 +343,13 @@ describe('killProcess kills the server-side PTY', () => {
       .find((d) => d.id === 'd1')!
       .processes.find((p) => p.type === 'pty')!;
 
+    // The tile's terminal block spawns on mount (createPtyProcess itself sends no spawn), so do
+    // what its InlinePtyTerminal does: spawn the block's argv through processStore.
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.outputs.some((o) => o.type === 'pty'))!;
+    const out = block.outputs[0] as { command?: string; args?: string[] };
+    const corr = processStore.spawnProcess('sm-pty', out.command ?? '', 80, 24, out.args);
+    desktopStore.registerInlineSpawn(block.id, corr);
+
     // The server answers the spawn with an id of its own choosing.
     const spawnCall = mockSend.mock.calls.find((c) => c[0] === 'process:spawn');
     expect(spawnCall, 'no process:spawn was sent').toBeDefined();

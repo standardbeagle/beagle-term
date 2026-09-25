@@ -66,6 +66,7 @@ export function parseAiCommand(input: string): { command: AiCommand; text: strin
  */
 const BUILTIN_SLASH_COMMANDS: { name: string; description: string }[] = [
 	{ name: '/x', description: 'Open shell (PTY) session' },
+	{ name: '/tile', description: 'Open a command in its own desktop tab (PTY tile)' },
 	{ name: '/claude', description: 'Open Claude CLI chat' },
 	{ name: '/pilot', description: 'Open Copilot chat' },
 	{ name: '/acp', description: 'Open ACP agent chat (BEAGLE_ACP_COMMAND)' },

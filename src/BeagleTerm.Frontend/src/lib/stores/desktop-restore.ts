@@ -27,7 +27,7 @@ import { interruptions, describeLostSession } from '$lib/stores/interruptions.sv
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
-import { tileArgv } from '$lib/utils/desktop-pty-tile';
+import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import type { Desktop } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type {
@@ -151,6 +151,12 @@ export interface RestoreDeps {
       processId: string,
       command: string,
       ptyInfo: { command?: string; args: string[]; attachSessionId?: string; sessionManagerId?: string }
+    ): string | null;
+    /** A desktop-level PTY tile's terminal — the renderer tile creation uses too. */
+    createDesktopPtyTerminal(
+      processId: string,
+      tile: TileCommandSource,
+      opts: { sessionManagerId: string; attachSessionId?: string }
     ): string | null;
     createLostSessionExecution(
       processId: string,
@@ -1377,9 +1383,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     if (!p || p.type !== 'pty' || !p.daemonProcessId) return;
     const daemonProcessId = p.daemonProcessId;
     const command = p.command || '';
-    // What the tile runs, as argv: the persisted args, or — for a record written before args were
-    // kept — the legacy command line. Reattach and restart both use it, so they cannot disagree.
-    const argv = tileArgv(p);
+    // What the tile runs. Reattach and restart both hand it to the same renderer creation uses
+    // (exec.createDesktopPtyTerminal), so the three cannot disagree about the argv.
+    const tileCommand = { command: p.command, args: p.args };
 
     const src = p.source;
     const isRemote = !!(src && src.kind !== 'local' && src.uri);
@@ -1426,9 +1432,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           processStore.adoptProcess(daemonProcessId, sessionManagerId, command);
           ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
           // Idempotent on attachSessionId, so a re-verify after a reconnect rebinds, never doubles.
-          const executionId = exec.createPtyExecutionForProcess(processId, command || '(reattached)', {
-            command: argv.command,
-            args: argv.args,
+          const executionId = exec.createDesktopPtyTerminal(processId, tileCommand, {
             attachSessionId: daemonProcessId,
             sessionManagerId
           });
@@ -1485,11 +1489,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           restart: () => {
             restarted = true;
             ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
-            exec.createPtyExecutionForProcess(processId, command || '(shell)', {
-              command: argv.command,
-              args: argv.args,
-              sessionManagerId
-            });
+            exec.createDesktopPtyTerminal(processId, tileCommand, { sessionManagerId });
             flushSync();
           }
         });

@@ -13,8 +13,22 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
+import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
-export function createProcessState(ctx: DesktopContext) {
+export interface ProcessStateDeps {
+  /**
+   * Makes a desktop-level PTY tile's terminal — the renderer restore also uses
+   * (execution-actions `createDesktopPtyTerminal`), so a created tile and a restored one are the
+   * same thing on screen.
+   */
+  createDesktopPtyTerminal(
+    processId: string,
+    tile: TileCommandSource,
+    opts: { sessionManagerId: string; attachSessionId?: string }
+  ): string | null;
+}
+
+export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
 
   function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
@@ -112,12 +126,28 @@ export function createProcessState(ctx: DesktopContext) {
     });
   }
 
+  /**
+   * Creates a desktop-level PTY tile: a desktop process whose content is one terminal running
+   * `command` + `args`, in its own session (keyed by the tile's id, so a reload reattaches it).
+   *
+   * Exactly one spawn. The tile's terminal is a PTY block made by the renderer restore uses
+   * (`deps.createDesktopPtyTerminal`), and that block's InlinePtyTerminal spawns the argv on
+   * mount — sized to the pane it actually has. Nothing here sends `process:spawn`: a second spawn
+   * would leave one of the two running unseen. The spawn's `process:spawned` records the daemon
+   * linkage on this tile (recordInlinePtySession → bindDesktopPtyDaemon), which is what restore
+   * verifies after a reload.
+   *
+   * `options.source` places the tile on a host: a WSL or SSH source connects the tile's session
+   * there, so a tile opened from a remote tab runs on that host, not locally.
+   *
+   * Returns the tile's process id.
+   */
   function createPtyProcess(
     desktopId: string,
     command?: string,
     args?: string[],
     sessionManagerId?: string,
-    options?: { name?: string; cols?: number; rows?: number; cwd?: string; environment?: Record<string, string> },
+    options?: { name?: string; source?: { kind: ConnectionKind; uri: string } },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
     sessionKey?: string
@@ -131,7 +161,8 @@ export function createProcessState(ctx: DesktopContext) {
       // local connects a random key, so the PTY's daemon runspace is unreattachable
       // AND never disconnected on kill — one orphaned runspace leaks per PTY.
       const pid = processId ?? crypto.randomUUID();
-      sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
+      const src = options?.source;
+      sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid).then((result) => {
         createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed (PTY):', err.message);
@@ -142,32 +173,22 @@ export function createProcessState(ctx: DesktopContext) {
           // problem, not one per host.
           { demand: 'Decide', groupKey: 'connection:failed' });
       });
-      return '';
+      return pid;
     }
 
     const resolvedProcessId = processId ?? crypto.randomUUID();
-    const correlationId = processStore.spawnProcess(
-      sessionManagerId,
-      command ?? 'shell',
-      options?.cols ?? 80,
-      options?.rows ?? 24,
-      args
-    );
-
     const sm = sessionManagerStore.getSessionManager(sessionManagerId);
     const process: DesktopProcess = {
       id: resolvedProcessId,
       sessionManagerId,
       type: 'pty',
       name: options?.name ?? command ?? 'shell',
-      command: command ?? 'shell',
+      // Empty when omitted: the host's default shell, exactly as bare `/x` (see tileArgv).
+      command: command ?? '',
       // Persisted with the record, so a restart relaunches the same argv (see tileArgv).
       args: args ?? [],
       state: 'running',
       startedAt: new Date().toISOString(),
-      // Held until `process:spawned` names the daemon process, which is then recorded on this
-      // tile (desktopStore's bindDesktopPtyDaemon) so a reload can verify it.
-      correlationId,
       // Only when this call chose the key. A caller-supplied session manager's key is unknown
       // here, and restore asking the wrong session for the PTY would read it as exited.
       ...(sessionKey ? { sessionKey } : {}),
@@ -177,9 +198,11 @@ export function createProcessState(ctx: DesktopContext) {
         : {})
     };
 
+    // addProcess makes the tile the desktop's foreground process, so its terminal is on screen.
     ctx.addProcess(desktopId, process);
+    deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, { sessionManagerId });
 
-    return correlationId;
+    return resolvedProcessId;
   }
 
   function backgroundProcess(desktopId: string, processId: string): void {
