@@ -338,6 +338,45 @@ test.describe('restore robustness', () => {
       }
     });
 
+    test('tabs rebind in place after the daemon respawns — no reload, no typing', async ({ browser }) => {
+      // The local bridge's drop now emits connection:stateChanged `reconnecting` before its
+      // `connected`, so the frontend's reconnect tracker marks `local` lost and
+      // rebindAfterReconnect('local') re-verifies every recorded session. Before that the
+      // tracker saw the respawn's connected as local's first connect and nothing rebound until a
+      // typed command hit the session-manager-gone retry. This case never reloads and never types
+      // after the restart, so neither path can mask a missing rebind.
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const marker = `restart-inplace-${Date.now()}`;
+
+      try {
+        await setupSession(page);
+        await openPtyWithMarker(page, marker);
+        await waitForLayoutSave(page);
+        await expect(ptyBlocks(page)).toHaveCount(1);
+
+        const killed = await restartSessionDaemon();
+        expect(killed.length, 'no E2E session daemon was recorded — nothing to restart').toBeGreaterThan(0);
+
+        // No page.goto, no keyboard: the daemon the PTY was recorded against is gone, and the
+        // rebind must reach that verdict on its own (report it as a restart casualty) and render
+        // the tombstone.
+        await expect(tombstones(page), 'the daemon restart was not re-verified without a reload')
+          .toHaveCount(1, { timeout: 90_000 });
+
+        // The tab is usable again under the new daemon: a command typed now runs, with no reload.
+        // (The session-manager-gone retry would also recover this, so the tombstone above is the
+        // discriminating assertion; this pins that rebind left a working tab behind.)
+        const followUp = `rebound-${marker}`;
+        await textarea(page).fill(`Write-Output "${followUp}"`);
+        await textarea(page).press('Enter');
+        await expect(page.locator(`${active}.execution-block`).filter({ hasText: followUp }))
+          .toHaveCount(1, { timeout: 30_000 });
+      } finally {
+        await context.close();
+      }
+    });
+
   });
 
   // ── 4. A second window on the same instance ──────────────────────────────────────────────
