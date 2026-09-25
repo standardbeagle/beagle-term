@@ -63,15 +63,23 @@ public class BashTranspileTests : IDisposable
             Assert.Contains("Invoke-BashCat", transpiled);
 
             var outputs = new List<OutputBlock>();
+            var objects = new List<ObjectData>();
             var errors = new List<string>();
             await _host.ExecuteAsync(
                 transpiled!,
                 o => outputs.Add(o),
-                _ => { },
+                obj => objects.Add(obj),
                 e => errors.Add(e));
 
             Assert.Empty(errors);
-            Assert.Contains(outputs, o => o.Content.Contains(expected));
+
+            // ps-bash renders cat as typed PsBash.CatLine objects (BashText), which arrive on
+            // the object channel; accept either channel so the assertion is about the path read.
+            var text = string.Join("\n",
+                outputs.Select(o => o.Content)
+                    .Concat(objects.Select(o => o.DisplayName))
+                    .Concat(objects.SelectMany(o => o.ColumnValues)));
+            Assert.Contains(expected, text);
         }
         finally
         {

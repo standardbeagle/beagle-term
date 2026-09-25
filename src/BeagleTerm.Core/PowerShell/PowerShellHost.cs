@@ -23,6 +23,26 @@ public sealed class PowerShellHost : IDisposable
     private bool _psBashModuleLoaded;
     private string? _psBashLoadError;
 
+    /// <summary>
+    /// ps-bash transpiles a bash <c>/tmp/x</c> path to <c>$env:TEMP\x</c>. On Unix hosts (the
+    /// WSL and SSH session servers) <c>TEMP</c> is not part of the environment — <c>TMPDIR</c>
+    /// is the convention — so an unset TEMP collapsed the transpiled argument to <c>\x</c> and
+    /// every bash <c>/tmp</c> path read the wrong file. Give the process a Unix TEMP before any
+    /// transpiled command can run. Idempotent, and a no-op on Windows, which already defines it.
+    /// </summary>
+    static PowerShellHost()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEMP")))
+            return;
+
+        // Path.GetTempPath() is TMPDIR when set, else /tmp — exactly the mapping the transpiled
+        // path needs, since Invoke-Bash* normalizes the backslash to the host separator.
+        var temp = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, '/');
+        Environment.SetEnvironmentVariable("TEMP", temp.Length == 0 ? "/" : temp);
+    }
+
     // PsBash module path (extracted once per process, shared across all runspaces)
     private static readonly Lazy<string?> _psBashModulePath = new(() =>
     {
