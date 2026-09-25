@@ -469,6 +469,129 @@ public sealed class GitRpcHandlerTests
     }
 
     [Theory]
+    [InlineData(".git/config")]
+    [InlineData(".git/hooks/pre-commit")]
+    public async Task ResolveFile_RejectsWritesInsideGitMetadata(string path)
+    {
+        // ResolveFile writes caller-supplied content before `git add`. A path under .git would let
+        // the caller set core.fsmonitor (or plant a hook) and get code execution on the next git
+        // invocation, so the write must be refused and nothing may touch the filesystem.
+        var root = Directory.CreateTempSubdirectory("git-resolve-gitdir-").FullName;
+        var gitDir = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
+        var config = Path.Combine(gitDir, "config");
+        var hook = Path.Combine(gitDir, "hooks", "pre-commit");
+        await File.WriteAllTextAsync(config, "original-config");
+        try
+        {
+            var gitCalls = 0;
+            var writeCalls = 0;
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) =>
+                {
+                    gitCalls++;
+                    return Task.FromResult(("", "", 0));
+                }),
+                (_, _, _, _) =>
+                {
+                    writeCalls++;
+                    return Task.FromResult((true, (string?)null));
+                });
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, path, "core.fsmonitor=calc"), CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.Equal(0, writeCalls);
+            Assert.Equal(0, gitCalls);
+            Assert.Equal("original-config", await File.ReadAllTextAsync(config));
+            Assert.False(File.Exists(hook));
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [SkippableFact]
+    public async Task ResolveFile_RejectsCaseFoldedGitMetadataOnCaseInsensitiveHosts()
+    {
+        // `.GIT` names the same metadata directory on a case-folding host (Windows) but is an
+        // ordinary directory name on a case-sensitive one, where git itself does not treat it as
+        // metadata. Compare names the way the host's filesystem does.
+        Skip.IfNot(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS(),
+            "Case-folded metadata names only resolve to the git dir on case-insensitive hosts");
+        var root = Directory.CreateTempSubdirectory("git-resolve-gitdir-case-").FullName;
+        var gitDir = Directory.CreateDirectory(Path.Combine(root, ".git")).FullName;
+        var config = Path.Combine(gitDir, "config");
+        await File.WriteAllTextAsync(config, "original-config");
+        try
+        {
+            var writeCalls = 0;
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))),
+                (_, _, _, _) =>
+                {
+                    writeCalls++;
+                    return Task.FromResult((true, (string?)null));
+                });
+
+            var response = await DispatchAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, ".GIT/config", "core.fsmonitor=calc"),
+                CancellationToken.None);
+
+            Assert.Equal(JsonRpcProtocol.InvalidParams,
+                response.GetProperty("error").GetProperty("code").GetInt32());
+            Assert.Equal(0, writeCalls);
+            Assert.Equal("original-config", await File.ReadAllTextAsync(config));
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [Fact]
+    public async Task ResolveFile_WritesANormalConflictedWorktreeFile()
+    {
+        // The metadata rejection must not widen into a blanket refusal of worktree edits.
+        var root = Directory.CreateTempSubdirectory("git-resolve-normal-").FullName;
+        var file = Path.Combine(root, "conflicted.txt");
+        await File.WriteAllTextAsync(file, "<<<<<<< ours\n");
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.ResolveFile,
+                new GitResolveFileRequest(root, "conflicted.txt", "resolved"));
+
+            Assert.True(result.GetProperty("success").GetBoolean());
+            Assert.Equal("resolved", await File.ReadAllTextAsync(file));
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [Fact]
+    public async Task RebaseEditTodo_WritesTodoInsideGitMetadata()
+    {
+        // The deliberate carve-out: EditTodo writes .git/rebase-merge/git-rebase-todo through the
+        // same contained writer and must keep working after the caller-path rejection lands.
+        var root = Directory.CreateTempSubdirectory("git-todo-write-").FullName;
+        var stateDir = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
+        var todo = Path.Combine(stateDir, "git-rebase-todo");
+        await File.WriteAllTextAsync(todo, "pick old old-subject\n");
+        try
+        {
+            var handler = new GitRpcHandler(
+                new GitService((_, _, _, _) => Task.FromResult(("", "", 0))));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo,
+                new GitRebaseTodoRequest(root,
+                    [new GitRebaseTodoItem("drop", "abc123", "replacement")]));
+
+            Assert.True(result.GetProperty("success").GetBoolean());
+            Assert.Equal("drop abc123 replacement",
+                (await File.ReadAllTextAsync(todo)).TrimEnd('\r', '\n'));
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [Theory]
     [InlineData(GitCapabilityMethods.Diff, "{\"cwd\":\"/repo\",\"path\":{}}")]
     [InlineData(GitCapabilityMethods.Blame, "{\"cwd\":\"/repo\",\"path\":null}")]
     [InlineData(GitCapabilityMethods.Blame, "{\"cwd\":\"/repo\",\"path\":\"\"}")]
