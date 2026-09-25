@@ -680,7 +680,7 @@ public class SessionBridgeTests
         Func<CancellationToken, Task<string?>> readLine = async ct => await lines.Reader.ReadAsync(ct);
         Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
 
-        var timeout = TimeSpan.FromMilliseconds(300);
+        var timeout = TimeSpan.FromSeconds(1);
         var bridge = new SessionBridge(readLine, writeLine, "slow-but-alive")
         {
             RequestTimeout = timeout
@@ -691,14 +691,17 @@ public class SessionBridgeTests
         {
             var request = bridge.SendRequestAsync("sm.connect");
 
-            // Five ticks at roughly half the deadline: total elapsed comfortably exceeds a fixed
-            // 300ms deadline, but no single gap does.
-            for (var i = 0; i < 5; i++)
+            // Many ticks, each far inside the deadline, for twice its total: 40x headroom per gap
+            // and 2x in total. The old shape (five ticks at half the deadline, 2x per gap) let an
+            // ordinary loaded-suite scheduling delay starve one tick past the deadline and report
+            // a live-but-slow daemon as dead -- the confusion this deadline exists to prevent.
+            var gap = timeout / 40; // 25ms
+            for (var i = 0; i < 80; i++)
             {
-                await Task.Delay(timeout / 2);
+                await Task.Delay(gap);
                 Assert.False(request.IsCompleted, $"request died at tick {i} despite heartbeats");
                 await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
-                    "$/progress", new { id = 1L, method = "sm.connect", elapsedMs = 150 * (i + 1) }));
+                    "$/progress", new { id = 1L, method = "sm.connect", elapsedMs = 25 * (i + 1) }));
             }
 
             await lines.Writer.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
