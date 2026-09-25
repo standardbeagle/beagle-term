@@ -27,6 +27,7 @@ import { interruptions, describeLostSession } from '$lib/stores/interruptions.sv
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
+import { tileArgv } from '$lib/utils/desktop-pty-tile';
 import type { Desktop } from '$lib/types/desktop';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type {
@@ -336,7 +337,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
             // inert detached tile — "could not verify" is not "gone", and deleting it on every
             // reload was a failed reattach deleting state. The user's close removes that row.
             const isPty = p.type === 'pty';
-            if (p.isForeground && !isPty) foregroundId = p.id;
+            // A PTY tile the daemon can be asked about keeps the foreground it had: it is about
+            // to be verified and, if alive, reattached in place. Only an inert legacy tile
+            // yields the foreground to a process that will actually connect.
+            if (p.isForeground && (!isPty || p.daemonProcessId)) foregroundId = p.id;
             return {
               id: p.id, sessionId: undefined, type: p.type,
               name: p.name, command: p.command, state: 'detached' as const,
@@ -346,6 +350,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
                 ? { kind: p.sourceKind, uri: p.sourceUri ?? undefined, cwd: p.cwd ?? undefined }
                 : undefined,
               startedAt: new Date().toISOString(), pid: undefined,
+              // The argv the tile was started with — a restart relaunches exactly this.
+              ...(isPty && Array.isArray(p.args) ? { args: p.args as string[] } : {}),
               ...(isPty && p.daemonProcessId
                 ? {
                     daemonProcessId: p.daemonProcessId as string,
@@ -1371,6 +1377,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     if (!p || p.type !== 'pty' || !p.daemonProcessId) return;
     const daemonProcessId = p.daemonProcessId;
     const command = p.command || '';
+    // What the tile runs, as argv: the persisted args, or — for a record written before args were
+    // kept — the legacy command line. Reattach and restart both use it, so they cannot disagree.
+    const argv = tileArgv(p);
 
     const src = p.source;
     const isRemote = !!(src && src.kind !== 'local' && src.uri);
@@ -1418,7 +1427,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
           // Idempotent on attachSessionId, so a re-verify after a reconnect rebinds, never doubles.
           const executionId = exec.createPtyExecutionForProcess(processId, command || '(reattached)', {
-            args: [],
+            command: argv.command,
+            args: argv.args,
             attachSessionId: daemonProcessId,
             sessionManagerId
           });
@@ -1468,17 +1478,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
             if (isLastUserOf(sessionManagerId, processId)) sessionManagerStore.disconnect(sessionManagerId);
             flushSync();
           },
-          // A fresh PTY in the same tile, same session, from the recorded command line. Its
-          // spawn rebinds the tile's daemon linkage (recordInlinePtySession → the desktop
-          // process record), so the next reload verifies the new process, not the lost one.
+          // A fresh PTY in the same tile, same session, from the recorded command and args —
+          // never a whitespace split of a joined line, which loses a quoted argument. Its spawn
+          // rebinds the tile's daemon linkage (recordInlinePtySession → the desktop process
+          // record), so the next reload verifies the new process, not the lost one.
           restart: () => {
             restarted = true;
-            const line = command.replace(/^\/x\s*/, '').trim();
-            const parts = line.length > 0 ? line.split(/\s+/) : [];
             ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
             exec.createPtyExecutionForProcess(processId, command || '(shell)', {
-              command: parts[0],
-              args: parts.slice(1),
+              command: argv.command,
+              args: argv.args,
               sessionManagerId
             });
             flushSync();

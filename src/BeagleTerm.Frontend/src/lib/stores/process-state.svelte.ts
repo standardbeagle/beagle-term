@@ -161,6 +161,8 @@ export function createProcessState(ctx: DesktopContext) {
       type: 'pty',
       name: options?.name ?? command ?? 'shell',
       command: command ?? 'shell',
+      // Persisted with the record, so a restart relaunches the same argv (see tileArgv).
+      args: args ?? [],
       state: 'running',
       startedAt: new Date().toISOString(),
       // Held until `process:spawned` names the daemon process, which is then recorded on this

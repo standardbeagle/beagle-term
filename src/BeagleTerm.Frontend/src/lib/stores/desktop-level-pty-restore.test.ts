@@ -84,6 +84,8 @@ function restoreDesktopWithPtyTile(linkage: {
   daemonProcessId?: string;
   daemonInstanceId?: string;
   sessionKey?: string;
+  command?: string;
+  args?: string[];
 } = {}) {
   emit('desktop:restored', {
     desktops: [{
@@ -138,6 +140,29 @@ describe('desktop-level PTY restore', () => {
       .find((o: any) => o.type === 'pty') as any;
     expect(pty).toMatchObject({ attachSessionId: 'p-htop', sessionManagerId: 'sm-tile' });
     expect(sent('desktop:removeProcess')).toHaveLength(0);
+  });
+
+  it('reattaches with the persisted args, and keeps the tile in the foreground', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-pwsh', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: 'pwsh', args: ['-NoLogo', '-Command', "Write-Output 'a b'"]
+    });
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A',
+      processes: [{ id: 'p-pwsh', kind: 'pty', state: 'running' }]
+    });
+
+    expect(tile()?.args).toEqual(['-NoLogo', '-Command', "Write-Output 'a b'"]);
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('tile');
+    const pty = desktopStore.executionsForDesktop('d1').flatMap((e) => e.outputs)
+      .find((o: any) => o.type === 'pty') as any;
+    expect(pty).toMatchObject({
+      command: 'pwsh',
+      args: ['-NoLogo', '-Command', "Write-Output 'a b'"],
+      attachSessionId: 'p-pwsh'
+    });
   });
 
   it('forgets a PTY that exited on the SAME daemon, and releases its session', async () => {
@@ -195,6 +220,40 @@ describe('desktop-level PTY restore', () => {
     expect(sent('desktop:updateProcess')).toContainEqual({
       processId: 'tile', daemonProcessId: 'p-htop-2', daemonInstanceId: 'daemon-B', sessionKey: 'tile'
     });
+  });
+
+  it('a restart relaunches the persisted command with its args verbatim, never re-split', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-pwsh', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: 'pwsh', args: ['-NoLogo', '-Command', "Write-Output 'a b'"]
+    });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    interruptions.entryFor('p-pwsh')?.restart?.('p-pwsh');
+
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({
+      type: 'pty', command: 'pwsh', args: ['-NoLogo', '-Command', "Write-Output 'a b'"],
+      sessionManagerId: 'sm-tile'
+    });
+    expect((spawned?.outputs[0] as { attachSessionId?: string }).attachSessionId).toBeUndefined();
+  });
+
+  it('a legacy record with no args restarts from its command line (the /x prefix stripped)', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({
+      daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile',
+      command: '/x htop -d 5'
+    });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    interruptions.entryFor('p-htop')?.restart?.('p-htop');
+
+    const spawned = desktopStore.executionsForDesktop('d1').find((e) => !e.lostSessionId);
+    expect(spawned?.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', args: ['-d', '5'] });
   });
 
   it('dismissing a casualty without restarting forgets the tile', async () => {
@@ -262,6 +321,16 @@ describe('recording a desktop-level PTY', () => {
       processId: 'tile', daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile'
     });
     expect(tile()).toMatchObject({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A' });
+  });
+
+  it('persists the args with the tile, so a reload can restart it with them', () => {
+    desktopStore.createPtyProcess('d1', 'pwsh', ['-NoLogo', '-NoProfile'], 'sm-tile', undefined, 'tile', 'tile');
+
+    expect(sent('desktop:addProcess')[0]).toMatchObject({
+      desktopId: 'd1',
+      process: { id: 'tile', type: 'pty', command: 'pwsh', args: ['-NoLogo', '-NoProfile'], sessionKey: 'tile' }
+    });
+    expect(tile()?.args).toEqual(['-NoLogo', '-NoProfile']);
   });
 
   it('records nothing when the session key is unknown (a wrong session would read it as exited)', () => {

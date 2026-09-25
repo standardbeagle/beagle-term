@@ -205,7 +205,9 @@ function createDesktopStore() {
       // never erase what the backend already holds — LayoutService.AddProcess keeps the prior.
       daemonProcessId: p.daemonProcessId,
       daemonInstanceId: p.daemonInstanceId,
-      sessionKey: p.sessionKey
+      sessionKey: p.sessionKey,
+      // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
+      args: p.args
     };
   }
 

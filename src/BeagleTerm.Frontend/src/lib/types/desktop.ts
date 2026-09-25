@@ -40,6 +40,12 @@ export interface DesktopProcess {
   daemonInstanceId?: string;
   /** The session-manager key the PTY was spawned under; absent means the process id. */
   sessionKey?: string;
+  /**
+   * Desktop-level PTY only: the argv `command` was started with. Persisted as a list (never a
+   * joined string) so a restart relaunches exactly what ran; absent on records written before it
+   * existed, which restart from `command` alone (see `tileArgv`).
+   */
+  args?: string[];
 }
 
 export type OutputBlockType = 'rich' | 'xterm-snapshot' | 'system';
