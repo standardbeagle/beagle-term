@@ -221,7 +221,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             var el = JsonDocument.Parse(line!).RootElement.Clone();
             if (el.TryGetProperty("id", out var replyId) && replyId.GetInt32() == id)
                 return el;
-            if (el.TryGetProperty("method", out _)) conn.Notifications.Add(el);
+            if (el.TryGetProperty("method", out _) && !IsProgress(el)) conn.Notifications.Add(el);
         }
     }
 
@@ -377,6 +377,9 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     /// Every notification seen on this connection up to and including <paramref name="method"/>,
     /// drawing on what earlier reads already buffered before going back to the socket.
     /// </summary>
+    private static bool IsProgress(JsonElement e)
+        => e.TryGetProperty("method", out var m) && m.GetString() == "$/progress";
+
     private static async Task<List<JsonElement>> ReadUntilAsync(
         Conn conn, string method, int timeoutSeconds = 30)
     {
@@ -393,6 +396,9 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             Assert.NotNull(line);
             var el = JsonDocument.Parse(line!).RootElement.Clone();
             if (!el.TryGetProperty("method", out _)) continue;
+            // $/progress heartbeats are emitted for every in-flight request; they are protocol
+            // noise here and must not displace the ordering assertions on real notifications.
+            if (IsProgress(el)) continue;
             conn.Notifications.Add(el);
             if (Is(el, method)) return conn.Notifications;
         }
