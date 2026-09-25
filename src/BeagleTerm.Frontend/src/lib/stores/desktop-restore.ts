@@ -522,6 +522,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
         });
         connectProcess(desktop.id, p.id, transcriptClaimed);
       }
+
+      // Every process has now claimed what it can. Anything left is a record no one can bring
+      // back this reload: report it rather than let it vanish.
+      reportUnrestorableAgents(desktop, recordedAgents.get(desktop.id));
     }
   }
 
@@ -885,6 +889,53 @@ export function createDesktopRestore(deps: RestoreDeps) {
     };
     return recorded.filter(claimed).map((r) =>
       r.ownerProcessId === processId ? r : { ...r, ownerProcessId: processId });
+  }
+
+  /**
+   * The recorded agents no process on this desktop will bring back.
+   *
+   * A process restores agents only if it will itself connect ({@link processRestoresAgents}): a
+   * legacy PTY tile is an inert row with no daemon to verify and no args to spawn, and a desktop
+   * with no processes has nothing at all. Every other record is claimed by {@link agentsForProcess}
+   * — its owner, or the anchor adopting an absent/inert owner's record — so what remains here is
+   * exactly the set that would otherwise be dropped on the floor.
+   */
+  function agentsNoProcessRestores(
+    desktop: Desktop, recorded: RecordedAgentSession[] | undefined
+  ): RecordedAgentSession[] {
+    if (!recorded || recorded.length === 0) return [];
+    const anchor = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
+    const anchorRestores = !!anchor && processRestoresAgents(anchor);
+    return recorded.filter((r) => {
+      const owner = r.ownerProcessId
+        ? desktop.processes.find((p) => p.id === r.ownerProcessId)
+        : undefined;
+      // Its own owner will claim it; otherwise only the anchor could, and it cannot.
+      if (owner && processRestoresAgents(owner)) return false;
+      return !anchorRestores;
+    });
+  }
+
+  /**
+   * Reports every recorded agent an unrestorable desktop would otherwise drop on the floor.
+   *
+   * The desktop cannot verify or reattach its chats — but the daemon that owns them may still be
+   * running them, so this is "could not verify", not "gone". The records are kept; only the
+   * user's dismiss retires them, so a reload does not report the same loss forever.
+   */
+  function reportUnrestorableAgents(desktop: Desktop, recorded: RecordedAgentSession[] | undefined) {
+    const stranded = agentsNoProcessRestores(desktop, recorded);
+    if (stranded.length === 0) return;
+    interruptions.report({
+      sessionManagerId: desktop.id,
+      sessionIds: stranded.map((r) => r.sessionId),
+      reason: 'unverified',
+      what: 'agent chat',
+      detail: 'no process on this desktop can reattach it',
+      retire: (sessionId) => deps.forgetAgentSession(sessionId)
+    });
+    // A WS reply callback: the banner paints now (flush-sync rule).
+    flushSync();
   }
 
   /**

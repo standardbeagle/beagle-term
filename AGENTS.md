@@ -213,7 +213,9 @@ identity survives a page reload, so "same client" can never mean "same reader"; 
 empty panel sends `process:attach` for a pipe, which is what makes the replay safe. A chat whose
 recorded owner is no longer on the desktop — `LayoutService.RemoveProcess` keeps attachment rows —
 is adopted by the desktop's foreground process instead of dropped, and a PTY tile queues its own
-recorded chats once its session is up, so no recorded agent is silently skipped. `ai.*` has no
+recorded chats once its session is up. A desktop left with no process able to connect — none at
+all, or only an inert legacy PTY tile — cannot verify them, so its recorded chats are reported to
+interruptions rather than dropped; no recorded agent is silently skipped. `ai.*` has no
 production caller so nothing restores it, and nothing calls `*.detach` — a client disconnect is
 what detaches.
 
