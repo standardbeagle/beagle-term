@@ -1138,3 +1138,23 @@ describe('removing executions ends the inline PTYs they hold', () => {
     });
   }
 });
+
+describe('createPtyExecutionForProcess is idempotent on the process a block runs', () => {
+  it('an attach for a process a block already holds live returns that block, even unstamped', () => {
+    handlers.clear();
+    const ctx = createMockContext();
+    ctx.processStates.set('tile', createDefaultTabState());
+    const actions = createExecutionActions(ctx);
+
+    // A spawn block: no attachSessionId. Its spawn landed and bound it to p-htop.
+    const spawned = actions.createPtyExecutionForProcess('tile', 'htop', { command: 'htop', args: [] })!;
+    ctx.liveInlinePtys.set(spawned, 'p-htop');
+
+    const again = actions.createPtyExecutionForProcess('tile', 'htop', {
+      command: 'htop', args: [], attachSessionId: 'p-htop'
+    });
+
+    expect(again).toBe(spawned);
+    expect(ctx.processStates.get('tile')!.executions).toHaveLength(1);
+  });
+});

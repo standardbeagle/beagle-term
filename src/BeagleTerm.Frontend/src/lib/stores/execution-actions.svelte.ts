@@ -336,9 +336,16 @@ export function createExecutionActions(ctx: DesktopContext) {
     // and it verifies more than once — a reload, then every reconnect that re-establishes the
     // session. Without this each pass appended a SECOND block bound to the same process, and the
     // newer one took the pipe over from the one the user was looking at.
+    //
+    // A block that SPAWNED its process carries no attachSessionId of its own until its
+    // `process:spawned` stamps one, but it is already that process's terminal from the moment the
+    // spawn is bound (the live inline session). Both count: matching only the stamp let a new
+    // tile's first reconnect append a second block that stole the pipe from the first.
     if (ptyInfo.attachSessionId) {
+      const target = ptyInfo.attachSessionId;
       const existing = ownerState.executions.find((e) =>
-        e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === ptyInfo.attachSessionId));
+        ctx.getLiveInlinePtySession(e.id) === target
+        || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === target));
       if (existing) return existing.id;
     }
 

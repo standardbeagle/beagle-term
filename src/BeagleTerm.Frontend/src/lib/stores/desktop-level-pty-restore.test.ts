@@ -76,6 +76,18 @@ async function settle() {
   await Promise.resolve();
 }
 
+/** One host's bridge drops and comes back — what drives `rebindAfterReconnect`. */
+function reconnectLink(connectionKey: string) {
+  emit('connection:stateChanged', { connectionKey, state: 'disconnected' });
+  emit('connection:stateChanged', { connectionKey, state: 'connected' });
+}
+
+/** Every PTY block (not tombstone) on d1's foreground process. */
+function ptyBlocks() {
+  return desktopStore.executionsForDesktop('d1')
+    .filter((e) => !e.lostSessionId && e.outputs.some((o) => o.type === 'pty'));
+}
+
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
 
@@ -256,6 +268,43 @@ describe('desktop-level PTY restore', () => {
     expect(spawned?.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', args: ['-d', '5'] });
   });
 
+  it('a restarted tile that reconnects keeps ONE terminal', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    interruptions.entryFor('p-htop')?.restart?.('p-htop');
+    const [spawned] = ptyBlocks();
+    // What the block's InlinePtyTerminal does on mount, then the daemon naming the new process.
+    desktopStore.registerInlineSpawn(spawned.id, 'corr-restart');
+    emit('process:spawned', { correlationId: 'corr-restart', processId: 'p-htop-2', sessionManagerId: 'sm-tile' });
+    expect(ptyBlocks()[0].outputs[0]).toMatchObject({ attachSessionId: 'p-htop-2' });
+
+    mockSend.mockClear();
+    reconnectLink('local');
+    await settle();
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B',
+      processes: [{ id: 'p-htop-2', kind: 'pty', state: 'running' }]
+    });
+
+    expect(ptyBlocks()).toHaveLength(1);
+  });
+
+  it('a second restart of the same casualty is a no-op', async () => {
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [] });
+
+    const restart = interruptions.entryFor('p-htop')?.restart;
+    restart?.('p-htop');
+    restart?.('p-htop');
+
+    expect(ptyBlocks()).toHaveLength(1);
+  });
+
   it('dismissing a casualty without restarting forgets the tile', async () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
@@ -413,6 +462,26 @@ describe('recording a desktop-level PTY', () => {
     emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
 
     expect(sent('desktop:updateProcess')).toHaveLength(0);
+  });
+
+  it('a new tile that reconnects keeps ONE terminal: its spawn stamps the block, the rebind finds it', async () => {
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile', 'tile');
+    mountSpawns(tileBlock().first.id);
+    emit('process:spawned', { correlationId: 'corr-spawn', processId: 'p-htop', sessionManagerId: 'sm-tile' });
+
+    // The block now names the process it runs, like a block restore made to attach.
+    expect(tileBlock().first.outputs[0]).toMatchObject({ type: 'pty', attachSessionId: 'p-htop' });
+
+    reconnectLink('local');
+    await settle();
+    expect(sent('sm:list-processes').map((p) => p.sessionManagerId)).toContain('sm-tile');
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A',
+      processes: [{ id: 'p-htop', kind: 'pty', state: 'running' }]
+    });
+
+    // Rebound, not doubled: a second block's process:attach would take the pipe.
+    expect(tileBlock().ptyExecutions).toHaveLength(1);
   });
 
   it('ignores a spawn reply for someone else\'s correlation id', () => {

@@ -1486,7 +1486,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // never a whitespace split of a joined line, which loses a quoted argument. Its spawn
           // rebinds the tile's daemon linkage (recordInlinePtySession → the desktop process
           // record), so the next reload verifies the new process, not the lost one.
+          // Once only: a second invocation (a double click, the marker and the dock card both
+          // offering it) would append a second spawn block, and two processes would run in the
+          // tile with only one of them ever recorded.
           restart: () => {
+            if (restarted) return;
             restarted = true;
             ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, state: 'running' }));
             exec.createDesktopPtyTerminal(processId, tileCommand, { sessionManagerId });

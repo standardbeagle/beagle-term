@@ -519,7 +519,17 @@ function createDesktopStore() {
     // it there; a restart respawns it there). Its linkage belongs on the desktop process record,
     // not in a second attachment row that nothing restores — an attachment owned by a PTY tile is
     // never claimed, because only PowerShell processes run the inline-PTY verification.
+    //
+    // The block is stamped with the process it now runs, exactly as a block restore made to
+    // attach is. A spawn block otherwise carried no attachSessionId, so the next verify of this
+    // tile (a reconnect's rebind, or a reload) did not recognise it as the process's terminal and
+    // appended a second block whose `process:attach` took the pipe. InlinePtyTerminal reads the
+    // prop only on mount, so stamping a mounted block does not re-attach it.
     if (owner?.type === 'pty') {
+      ctx.updateProcessState(processId, (s) => {
+        const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
+        if (pty && pty.type === 'pty' && pty.attachSessionId !== sessionId) pty.attachSessionId = sessionId;
+      });
       bindDesktopPtyDaemon(desktopId, processId, sessionId);
       return;
     }
