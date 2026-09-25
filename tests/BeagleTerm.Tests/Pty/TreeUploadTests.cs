@@ -58,8 +58,8 @@ public sealed class TreeUploadTests : IDisposable
         {
             var (files, bytes, skippedLinks) = LocalTreeInventory.Measure([src]);
 
-            // The four real files from MakeTree(), never the symlink or what it points to.
-            Assert.Equal(4, files);
+            // The three real files from MakeTree(), never the symlink or what it points to.
+            Assert.Equal(3, files);
             Assert.Equal(5 + 11 + 3000, bytes);
             Assert.Contains(linkedFile, skippedLinks);
         }
@@ -170,7 +170,7 @@ public sealed class TreeUploadTests : IDisposable
             Assert.False(Directory.Exists(Path.Combine(dst, "src", "loop")),
                 "a symlinked directory must never be followed or copied");
             Assert.Contains(loop, result.SkippedLinks);
-            Assert.Equal(4, result.FilesTransferred);
+            Assert.Equal(3, result.FilesTransferred);
             Assert.Equal("alpha", File.ReadAllText(Path.Combine(dst, "src", "a.txt")));
         }
         finally { Directory.Delete(loop); }
@@ -241,7 +241,7 @@ public sealed class TreeUploadTests : IDisposable
         {
             var result = await TarTreeStreamer.WriteAsync([src], buffer, null, CancellationToken.None);
 
-            Assert.Equal(4, result.FilesTransferred);
+            Assert.Equal(3, result.FilesTransferred);
             Assert.Contains(loop, result.SkippedLinks);
 
             buffer.Position = 0;
