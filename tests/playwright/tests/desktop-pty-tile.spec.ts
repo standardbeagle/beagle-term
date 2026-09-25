@@ -1,0 +1,165 @@
+/**
+ * A desktop-level PTY tile, end to end: created from the UI, alive across a reload, and ended by
+ * shutting its desktop down.
+ *
+ * A tile is a desktop PROCESS whose whole content is one terminal (`/tile <command> [args...]`),
+ * not a block inside a PowerShell tab. Each seam has unit tests (args persistence, the shared
+ * create/restore renderer, the exact-process shutdown); this is the round trip a user makes, and
+ * the only layer that proves the recorded state, the restore verdict and the DOM agree
+ * (`.claude/rules/e2e-test-requirements.md`).
+ *
+ * The tile runs `pwsh -NoLogo -NoProfile -NoExit -EncodedCommand <script>`. The script writes the
+ * shell's own $PID to a temp file and prints a ready marker, so:
+ *   - the args are observable (the marker only appears if -EncodedCommand reached pwsh);
+ *   - "still the same process after the reload" is provable ($PID typed after the reload must
+ *     equal the recorded one — a respawn would print a different pid);
+ *   - "shutdown stopped it" is checked against the OS, not the UI.
+ *
+ * Fresh BrowserContext per test, as persistence-reload.spec.ts: a worker-scoped page cannot be
+ * reloaded independently.
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  closeAllSessions,
+  textarea,
+  tabs,
+  xtermContainer,
+  focusXterm,
+  readXtermContent,
+  clickNewDesktop,
+  desktopSidebar,
+} from '../fixtures';
+
+const active = '.desktop-content:not(.hidden)';
+const processTabs = (page: Page) => page.locator('.process-taskbar .process-tab');
+const psQuote = (value: string) => `'${value.replace(/'/g, "''")}'`;
+
+/** The debounced layout save (500ms) plus margin — the desktop-persistence convention. */
+const waitForLayoutSave = (page: Page) => page.waitForTimeout(800);
+
+/** True while the OS still has the process. `kill(pid, 0)` probes without signalling. */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: it exists but belongs to someone we may not signal — still alive.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function typeInTile(page: Page, line: string): Promise<void> {
+  await focusXterm(page);
+  await page.keyboard.type(line);
+  await page.keyboard.press('Enter');
+}
+
+test.describe('desktop-level PTY tile', () => {
+  test.setTimeout(180_000);
+
+  test('/tile creates a live tile that survives reload and is stopped by desktop shutdown', async ({ browser }) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(tmpdir(), 'beagle-tile-'));
+    const pidPath = join(dir, 'tile.pid');
+    const script = `[IO.File]::WriteAllText(${psQuote(pidPath)}, [string]$PID); Write-Output 'tile-ready-${token}'`;
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let pid: number | undefined;
+
+    try {
+      await closeAllSessions();
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+
+      // ---- create -------------------------------------------------------------------------
+      await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encoded}`);
+      await textarea(page).press('Enter');
+
+      // The tile is its own process tab on this desktop, and it is in front.
+      await expect(processTabs(page), 'the tile did not become a desktop process').toHaveCount(2, { timeout: 30_000 });
+      await expect(processTabs(page).last()).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(xtermContainer(page), 'the tile has no terminal').toBeVisible({ timeout: 30_000 });
+
+      // The args reached pwsh: only -EncodedCommand prints the marker.
+      await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain(`tile-ready-${token}`);
+      await expect.poll(() => existsSync(pidPath), { timeout: 10_000 }).toBe(true);
+      pid = Number(readFileSync(pidPath, 'utf8').trim());
+      expect(pid, 'the tile wrote no pid').toBeGreaterThan(0);
+      expect(isAlive(pid)).toBe(true);
+
+      // Live: typing in the tile runs in it.
+      await typeInTile(page, `Write-Output "typed-$PID-${token}"`);
+      await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain(`typed-${pid}-${token}`);
+
+      await waitForLayoutSave(page);
+
+      // ---- reload -------------------------------------------------------------------------
+      await page.goto('/');
+      await expect(tabs(page)).toHaveCount(1, { timeout: 30_000 });
+      await expect(processTabs(page), 'the tile was not restored').toHaveCount(2, { timeout: 30_000 });
+      const tileTab = processTabs(page).filter({ hasText: 'pwsh' }).last();
+      await tileTab.click();
+      await expect(tileTab).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(xtermContainer(page), 'the restored tile has no terminal').toBeVisible({ timeout: 30_000 });
+
+      // The SAME shell, reattached — not a respawn: $PID is the recorded pid.
+      await typeInTile(page, `Write-Output "after-reload-$PID-${token}"`);
+      await expect.poll(() => readXtermContent(page), {
+        timeout: 30_000,
+        message: 'the restored tile is not live, or is a different process than the one created',
+      }).toContain(`after-reload-${pid}-${token}`);
+      expect(isAlive(pid)).toBe(true);
+
+      // ---- isolation ----------------------------------------------------------------------
+      // A second desktop shows none of the tile's output, and the tile keeps running.
+      const tileDesktopName = (await tabs(page).nth(0).locator('.tab-name').textContent())?.trim() ?? '';
+      expect(tileDesktopName).not.toBe('');
+      await clickNewDesktop(page);
+      await expect(tabs(page)).toHaveCount(2, { timeout: 10_000 });
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      await expect(page.locator(active)).not.toContainText(`tile-ready-${token}`);
+      await expect(page.locator(active)).not.toContainText(`after-reload-${pid}-${token}`);
+      expect(isAlive(pid)).toBe(true);
+
+      // ---- shutdown -----------------------------------------------------------------------
+      // Detach first (the tab close), which must keep the tile running; then Shut down, which
+      // must end it. The same two-step act review-regressions.spec.ts drives.
+      const tileDesktopTab = tabs(page).filter({ hasText: tileDesktopName }).first();
+      await tileDesktopTab.hover();
+      await tileDesktopTab.locator('.tab-close').click({ force: true });
+      await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
+
+      const detachedHeader = desktopSidebar(page).locator('.detached-header');
+      await expect(detachedHeader).toBeVisible({ timeout: 10_000 });
+      if (await detachedHeader.getAttribute('aria-expanded') === 'false') await detachedHeader.click();
+      const detached = desktopSidebar(page).locator('.detached-item').filter({ hasText: tileDesktopName });
+      await expect(detached).toHaveCount(1, { timeout: 10_000 });
+      expect(isAlive(pid), 'detaching the desktop ended the tile — detach is not shutdown').toBe(true);
+
+      page.once('dialog', (dialog) => dialog.accept());
+      await detached.getByRole('button', { name: /^Shut down / }).click();
+      await expect(detached, 'shutdown did not complete (a failed stop retains the desktop)')
+        .toHaveCount(0, { timeout: 30_000 });
+
+      // Verified against the OS, not the UI: the tile's shell is gone.
+      const stoppedPid = pid;
+      await expect.poll(() => isAlive(stoppedPid), {
+        timeout: 20_000,
+        message: 'desktop:shutdown left the tile process running',
+      }).toBe(false);
+    } finally {
+      if (pid !== undefined && isAlive(pid)) {
+        try { process.kill(pid); } catch { /* already gone */ }
+      }
+      await context.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
