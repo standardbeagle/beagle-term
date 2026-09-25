@@ -51,7 +51,6 @@ internal sealed class DbMessageHandler : IMessageHandler
         where TResult : class
     {
         var ids = RequestIds.From(payload);
-        var correlationId = ids.CorrelationId;
         var sessionId = ids.RoutingSessionId;
         DbProxyResult<TResult> outcome;
 
@@ -91,12 +90,14 @@ internal sealed class DbMessageHandler : IMessageHandler
                 DbProxyErrorKinds.BridgeFailure, "Database bridge request failed"));
         }
 
-        _sender.Send($"{route}:result", new
+        // One envelope for success and failure alike, on {route}:result — the frontend reads the
+        // error's KIND (errorField: false in rpc.ts), so it is a field here rather than a
+        // {route}:error reply. Reply echoes EVERY id the request carried (correlationId and its
+        // legacy requestId spelling, sessionId / sessionManagerId as sent), per correlation-ids.
+        _sender.Reply(route, ids, new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            result = outcome.Result,
-            error = outcome.Error,
-            sessionId,
-            correlationId
+            ["result"] = outcome.Result,
+            ["error"] = outcome.Error
         });
     }
 

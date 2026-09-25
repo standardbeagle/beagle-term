@@ -57,6 +57,10 @@ public sealed class DbMessageHandlerTests
         var result = Payload(Assert.Single(transport.Messages));
         Assert.True(result.GetProperty("result").GetProperty("closed").GetBoolean());
         Assert.Equal("request-5", result.GetProperty("correlationId").GetString());
+        // Every id the request carried comes back (correlation-ids rule): the legacy requestId
+        // spelling and the sessionManagerId it was routed by, not just the correlationId.
+        Assert.Equal("request-5", result.GetProperty("requestId").GetString());
+        Assert.Equal("sm-4", result.GetProperty("sessionManagerId").GetString());
     }
 
     [Theory]
