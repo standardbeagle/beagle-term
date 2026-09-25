@@ -8,6 +8,41 @@ namespace BeagleTerm.Tests.Services;
 public sealed class ProcessRunnerSecurityTests
 {
     [Fact]
+    public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
+    {
+        var (command, arguments) = OrphanHoldingStdout();
+        var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TimeSpan.FromSeconds(2) });
+
+        var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.True(completed == run,
+            "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
+        var outcome = await run;
+        Assert.NotNull(outcome.Stdout);
+    }
+
+    [Fact]
+    public async Task RunAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
+    {
+        var (command, arguments) = OrphanHoldingStdout();
+        var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
+            timeout: TimeSpan.FromSeconds(2));
+
+        var completed = await Task.WhenAny(run, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        Assert.True(completed == run,
+            "RunAsync never returned: the legacy readers awaited EOF on a pipe an orphan still holds");
+        var (stdout, _, _) = await run;
+        Assert.NotNull(stdout);
+    }
+
+    private static (string Command, IReadOnlyList<string> Arguments) OrphanHoldingStdout()
+        => OperatingSystem.IsWindows()
+            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", "Start-Sleep -Seconds 30" })
+            : ("sh", new[] { "-c", "sleep 30 &" });
+
+    [Fact]
     public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
     {
         var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
