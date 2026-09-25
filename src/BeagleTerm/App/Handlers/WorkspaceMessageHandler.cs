@@ -180,28 +180,47 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     /// <summary>
     /// Runs <paramref name="connect"/> under a SILENCE deadline on <paramref name="cts"/>: every
-    /// progress report re-arms it (the caller does that in its reporter), and so does every
-    /// second in which the manager says a person is being asked (<see
-    /// cref="ISessionBridgeManager.IsAwaitingUser"/>). The manager's own connect budget is
-    /// suspended for exactly those waits; this deadline used to keep running, and cancelled
-    /// workspace:connect at 30s while a 3-minute password prompt or a 60s replace-server
-    /// question was still on screen.
+    /// progress report re-arms it (the caller does that in its reporter), and while the manager
+    /// says a person is being asked (<see cref="ISessionBridgeManager.IsAwaitingUser"/>) the
+    /// deadline is SUSPENDED. The manager's own connect budget is suspended for exactly those
+    /// waits; this deadline used to keep running, and cancelled workspace:connect at 30s while a
+    /// 3-minute password prompt or a 60s replace-server question was still on screen.
+    ///
+    /// <para>
+    /// Suspension is armed BEFORE the first poll and set to <see cref="Timeout.InfiniteTimeSpan"/>,
+    /// rather than re-scheduled on each poll. A poll that a loaded run starves past the whole
+    /// budget otherwise let the timer fire mid-dialog and cancel the connect the prompt was
+    /// waiting on. A late poll can only resume too late, never cancel too early.
+    /// </para>
     /// </summary>
     internal static async Task<T> RunConnectWithSilenceDeadlineAsync<T>(
         ISessionBridgeManager manager, TransportConfig transport, CancellationTokenSource cts,
         TimeSpan silence, TimeSpan pollInterval, Func<CancellationToken, Task<T>> connect)
     {
-        cts.CancelAfter(silence);
+        var awaiting = manager.IsAwaitingUser(transport);
+        cts.CancelAfter(awaiting ? Timeout.InfiniteTimeSpan : silence);
+
         using var stop = new CancellationTokenSource();
         var watcher = Task.Run(async () =>
         {
+            var suspended = awaiting;
             try
             {
                 while (!stop.IsCancellationRequested && !cts.IsCancellationRequested)
                 {
                     await Task.Delay(pollInterval, stop.Token).ConfigureAwait(false);
-                    if (manager.IsAwaitingUser(transport))
-                        cts.CancelAfter(silence); // a person is answering: not silence
+
+                    var nowAwaiting = manager.IsAwaitingUser(transport);
+                    if (nowAwaiting && !suspended)
+                    {
+                        suspended = true;
+                        cts.CancelAfter(Timeout.InfiniteTimeSpan); // a person is answering: not silence
+                    }
+                    else if (!nowAwaiting && suspended)
+                    {
+                        suspended = false;
+                        cts.CancelAfter(silence); // answered; the host then goes quiet
+                    }
                 }
             }
             catch (OperationCanceledException) { /* connect finished */ }
