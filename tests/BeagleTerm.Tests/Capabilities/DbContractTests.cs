@@ -102,6 +102,47 @@ public class DbContractTests
     }
 
     [Fact]
+    public void TruncatedText_RoundTrips_AndPlainTextOmitsTheTruncationFields()
+    {
+        var truncated = RoundTrip(DbScalar.TruncatedText("abc", byteLength: 70_000));
+        var plain = JsonSerializer.Serialize(DbScalar.Text("abc"), Options);
+
+        Assert.True(truncated.TextTruncated);
+        Assert.Equal(70_000, truncated.TextByteLength);
+        Assert.Equal("abc", truncated.TextValue);
+        Assert.DoesNotContain("textTruncated", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("textByteLength", plain, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TruncatedText_RequiresTextKindAndALongerRealLength()
+    {
+        Assert.Throws<ArgumentException>(() => DbScalar.TruncatedText("abc", byteLength: 3));
+        Assert.Throws<ArgumentException>(() =>
+            new DbScalar(DbScalarKind.Integer, null, null, "1", null, textTruncated: true, textByteLength: 9));
+        Assert.Throws<ArgumentException>(() =>
+            new DbScalar(DbScalarKind.Text, "abc", null, null, null, textTruncated: false, textByteLength: 9));
+        Assert.Throws<ArgumentException>(() =>
+            new DbScalar(DbScalarKind.Text, "abc", null, null, null, textTruncated: true, textByteLength: null));
+    }
+
+    [Fact]
+    public void Close_RoundTrips_AndRequiresAConnectionId()
+    {
+        AssertJsonRoundTrip(new DbCloseRequest("connection-1"));
+        AssertJsonRoundTrip(new DbCloseResult(true));
+        Assert.Throws<ArgumentException>(() => new DbCloseRequest(" "));
+    }
+
+    [Fact]
+    public void ErrorMessages_AreAClosedAllowlist()
+    {
+        Assert.True(DbErrorMessages.IsAllowlisted(DbErrorMessages.NotSingleSelect));
+        Assert.False(DbErrorMessages.IsAllowlisted("SQLite Error 1: no such table: secret"));
+        Assert.False(DbErrorMessages.IsAllowlisted(null));
+    }
+
+    [Fact]
     public void Schema_RoundTrips_BoundedTypedShape()
     {
         var result = new DbSchemaResult(new[]

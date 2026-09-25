@@ -9,14 +9,21 @@ internal sealed partial class DbRpcHandler
 {
     private async Task Schema(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
-        if (!TryParseSchema(request.Params, out var schema)
-            || !TryGetOwnedConnection(client.Id, schema!.ConnectionId, out var connection))
+        if (!TryParseSchema(request.Params, out var schema))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                "Database connection or schema parameters are unavailable.", cancellationToken);
+                DbErrorMessages.RequestInvalid, cancellationToken);
             return;
         }
 
+        if (!TryLeaseConnection(client.Id, schema!.ConnectionId, out var lease))
+        {
+            await WriteConnectionUnavailable(client, request.Id, cancellationToken);
+            return;
+        }
+
+        using var held = lease;
+        var connection = lease.Connection;
         try
         {
             var names = new List<string>();
@@ -45,7 +52,7 @@ internal sealed partial class DbRpcHandler
         catch (Exception ex) when (ex is SqliteException or SchemaLimitException or OperationCanceledException)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                "The database schema was rejected or exceeded its limits.", cancellationToken);
+                DbErrorMessages.SchemaRejected, cancellationToken);
         }
     }
 

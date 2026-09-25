@@ -109,7 +109,8 @@ public sealed class DbRpcHandlerQueryTests : IDisposable
         var response = await Dispatch(handler, client, output, DbCapabilityMethods.Query,
             new { connectionId = id, sql = "SELECT 1" });
 
-        Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
+        // Its own code, so a client holding the path can tell "reconnect" from "bad request".
+        Assert.Equal(DbErrorCodes.ConnectionUnavailable, response.GetProperty("error").GetProperty("code").GetInt32());
         Assert.DoesNotContain(id, response.GetProperty("error").GetRawText(), StringComparison.Ordinal);
     }
 

@@ -486,6 +486,20 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void CloseQueuesBehindTheQueriesOfItsOwnConnection()
+    {
+        // db.close disposes the SqliteConnection; running it beside a query on the same id would
+        // pull the handle out from under a statement mid-step.
+        var query = DispatchOrdering.KeyFor(Request("db.query", """{"connectionId":"c1","sql":"select 1"}"""), true);
+        var close = DispatchOrdering.KeyFor(Request("db.close", """{"connectionId":"c1"}"""), true);
+        var otherClose = DispatchOrdering.KeyFor(Request("db.close", """{"connectionId":"c2"}"""), true);
+
+        Assert.NotNull(close);
+        Assert.Equal(query, close);
+        Assert.NotEqual(close, otherClose);
+    }
+
+    [Fact]
     public void ADatabaseRequestWithoutAConnectionIdIsStillOrdered()
     {
         // db.connect names no connection yet; it falls onto the client's default db chain

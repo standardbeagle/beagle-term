@@ -32,6 +32,7 @@ public static class DbCapabilityMethods
     public const string Connect = "db.connect";
     public const string Query = "db.query";
     public const string Schema = "db.schema";
+    public const string Close = "db.close";
 }
 
 /// <summary>JSON-RPC methods exposed by the Git capability.</summary>
