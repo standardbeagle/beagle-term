@@ -533,8 +533,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             case GitRefRequest p: Required(p.Cwd, "cwd"); Revision(p.Hash, "hash"); break;
             case GitBisectStartRequest p:
                 Required(p.Cwd, "cwd"); Revision(p.Bad, "bad"); Revision(p.Good, "good"); break;
-            case GitPushRequest p: Required(p.Cwd, "cwd"); Remote(p.Remote); OptionalRevision(p.Branch, "branch"); break;
-            case GitPullRequest p: Required(p.Cwd, "cwd"); Remote(p.Remote); OptionalRevision(p.Branch, "branch"); break;
+            case GitPushRequest p: Required(p.Cwd, "cwd"); Remote(p.Remote); OptionalBranchName(p.Branch, "branch"); break;
+            case GitPullRequest p: Required(p.Cwd, "cwd"); Remote(p.Remote); OptionalBranchName(p.Branch, "branch"); break;
             case GitFetchRequest p: Required(p.Cwd, "cwd"); Remote(p.Remote); break;
             case GitMergeRequest p: Required(p.Cwd, "cwd"); Revision(p.Branch, "branch"); break;
             case GitRebaseRequest p: Required(p.Cwd, "cwd"); Revision(p.Onto, "onto"); break;
@@ -571,6 +571,31 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private static void OptionalRevision(string? value, string name)
     {
         if (value is not null) Revision(value, name);
+    }
+    // Push/Pull put `branch` after `--` as a refspec, so it must be a plain branch name and never a
+    // refspec operator: ':' (delete/rename), a leading '+' (force), './..' (range), '://' (a URL as
+    // the repository) or any ref-invalid character. Revision() is too permissive here — it only
+    // rejects a leading '-' and control chars, which is right for a commit-ish but not for a refspec.
+    private static void OptionalBranchName(string? value, string name)
+    {
+        if (value is null) return;
+        Required(value, name);
+        if (!IsValidBranchName(value!))
+            throw new GitRequestValidationException($"'{name}' is not a valid branch name");
+    }
+    private static bool IsValidBranchName(string value)
+    {
+        // git check-ref-format --branch: reject refspec syntax and the characters a ref name cannot hold.
+        if (value.Length == 0 || value[0] == '+') return false;
+        if (value.StartsWith('/') || value.EndsWith('/') || value.EndsWith('.')) return false;
+        if (value.Contains("..") || value.Contains("//") || value.Contains("@{") || value.Contains('\\'))
+            return false;
+        foreach (var c in value)
+        {
+            if (char.IsControl(c) || c is ':' or ' ' or '~' or '^' or '?' or '*' or '[')
+                return false;
+        }
+        return true;
     }
     private static void Remote(string? value)
     {
