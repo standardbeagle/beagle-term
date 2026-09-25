@@ -40,16 +40,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $WorkTrackDir 'mcp/WorkTrack.Mcp.exe'
+# WorkTrack.Mcp.exe now serves only daemon/acp-run/db-doctor/sync-repair/migrate; the
+# CLI entry point owns `doctor`, so the liveness probe goes through it.
+$cli = Join-Path $WorkTrackDir 'mcp/WorkTrack.Cli.exe'
 $db  = Join-Path $WorkTrackDir 'worktrack-mcp.db'
 $daemonLog = Join-Path $WorkTrackDir 'daemon-supervised.log'
 $cfg = Join-Path $env:USERPROFILE '.config/worktrack/mcp.json'
 
 if (-not (Test-Path $exe)) { throw "WorkTrack.Mcp.exe not found at $exe" }
+if (-not (Test-Path $cli)) { throw "WorkTrack.Cli.exe not found at $cli" }
 
 $env:WORKTRACK_DB = $db
 
 function Test-DaemonLive {
-  $line = (& $exe doctor 2>&1 | Select-String 'daemon singleton')
+  $line = (& $cli doctor 2>&1 | Select-String 'daemon singleton')
   return @{
     Live = ($line -match 'one live daemon')
     Line = ($line | Out-String).Trim()
