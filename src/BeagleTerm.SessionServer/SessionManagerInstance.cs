@@ -35,9 +35,18 @@ internal sealed class SessionManagerInstance : IDisposable
     private readonly List<IPtyConnection> _unpublishedConnections = new();
     /// <summary>Fixed, allowlisted text for work refused by a stopping manager (see PsRpcHandler.DescribeExecFault).</summary>
     internal const string StoppingMessage = "The session manager is stopping";
+    /// <summary>Fixed text for a stop that could not reach the runspace in time.</summary>
+    internal const string StopTimeoutMessage =
+        "Timed out waiting for the session's running command to stop";
     private bool _stopping;
     private bool _workStopped;
-    private Exception? _stopFailure;
+    /// <summary>
+    /// Upper bound on waiting for the runspace exec gate during stop. A command that ignores
+    /// <see cref="PowerShellHost.Cancel"/> must not hold <c>sm.stop</c> — and, through it, the
+    /// key's connect gate — forever. Matches the child-stop budget in
+    /// <see cref="ManagedProcess.StopConnectionAsync"/>.
+    /// </summary>
+    private static readonly TimeSpan StopExecGateTimeout = TimeSpan.FromSeconds(10);
     public bool IsStopping { get { lock (_processAdmission) return _stopping; } }
     internal Func<PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
         = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
@@ -839,30 +848,45 @@ internal sealed class SessionManagerInstance : IDisposable
     public async Task StopAsync(CancellationToken ct)
     {
         lock (_processAdmission) _stopping = true;
-        await _processGate.WaitAsync(ct);
         try
         {
-            if (_workStopped) return;
-            if (_stopFailure is not null) throw new InvalidOperationException("Runspace shutdown did not complete", _stopFailure);
-            _host.Cancel();
-            await _execGate.WaitAsync(ct);
+            await _processGate.WaitAsync(ct);
             try
             {
-                foreach (var child in _processes.Values.Concat(_unpublishedProcesses))
-                    await child.StopAsync(ct);
-                foreach (var connection in _unpublishedConnections)
-                    await ManagedProcess.StopConnectionAsync(connection, ct);
+                if (_workStopped) return;
+                _host.Cancel();
+                // Bound the wait: a pipeline that ignores _host.Cancel() used to pin the stop
+                // forever, and with it the key's connect gate. Failing here lets the caller retry
+                // (StopAndForgetAsync runs teardown again) without wedging every sm.connect.
+                if (!await _execGate.WaitAsync(StopExecGateTimeout, ct))
+                    throw new TimeoutException(StopTimeoutMessage);
                 try
                 {
+                    foreach (var child in _processes.Values.Concat(_unpublishedProcesses))
+                        await child.StopAsync(ct);
+                    foreach (var connection in _unpublishedConnections)
+                        await ManagedProcess.StopConnectionAsync(connection, ct);
                     _host.Dispose();
                     _jobManager.Dispose();
+                    _workStopped = true;
                 }
-                catch (Exception ex) { _stopFailure = ex; throw; }
-                _workStopped = true;
+                finally { _execGate.Release(); }
             }
-            finally { _execGate.Release(); }
+            finally { _processGate.Release(); }
         }
-        finally { _processGate.Release(); }
+        catch (OperationCanceledException)
+        {
+            // The caller abandoned the stop (request cancelled, client gone); that is not a
+            // failed stop. Reopen admission so the manager is usable and retryable instead of
+            // refusing work as "stopping" for the rest of its life. A genuine failure keeps
+            // _stopping set — admission stays closed across a half-torn-down manager — but has
+            // no stored failure to block a retry, which re-runs the whole teardown.
+            lock (_processAdmission)
+            {
+                if (!_workStopped) _stopping = false;
+            }
+            throw;
+        }
     }
 
     internal void DeleteProcessTranscripts()

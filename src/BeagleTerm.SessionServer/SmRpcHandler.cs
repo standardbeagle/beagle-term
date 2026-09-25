@@ -826,7 +826,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             {
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, ct)) return;
-                await StopAndForgetAsync(sm, indexKey, ct);
+                await StopAndForgetAsync(sm, indexKey, ct, releaseConnectGate: () =>
+                {
+                    gate?.Release();
+                    gate = null;
+                });
                 stoppedId = sm.Id;
             }
             else if (key is not null) _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey!);
@@ -844,11 +848,17 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
     }
 
-    private async Task StopAndForgetAsync(SessionManagerInstance sm, string? indexKey, CancellationToken ct)
+    private async Task StopAndForgetAsync(SessionManagerInstance sm, string? indexKey, CancellationToken ct,
+        Action? releaseConnectGate = null)
     {
         if (_failedStops.ContainsKey(sm.Id))
             ServerLog.Log($"sm stop: retrying a stop whose dispose failed earlier: {sm.Id[..Math.Min(8, sm.Id.Length)]}");
-        await sm.StopAsync(ct);
+        // Start the stop so admission closes (_stopping) synchronously, then let the caller drop
+        // the key's connect gate. A pipeline that ignores cancellation waits out the bounded
+        // exec-gate timeout; holding the gate across that would refuse connects for the key.
+        var stopTask = sm.StopAsync(ct);
+        releaseConnectGate?.Invoke();
+        await stopTask;
         // Stopped-but-delete-pending stays indexed and rejects new work. Queue rejection can
         // therefore be retried without deleting history for a process whose stop failed.
         sm.DeleteProcessTranscripts();
@@ -905,7 +915,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 // Checked under the connect gate so a reattach cannot slip in between.
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
-                await StopAndForgetAsync(sm, indexKey, cancellationToken);
+                await StopAndForgetAsync(sm, indexKey, cancellationToken, releaseConnectGate: () =>
+                {
+                    gate?.Release();
+                    gate = null;
+                });
                 stopped = true;
             }
             await client.WriteResponseAsync(request.Id, new { disconnected = true }, cancellationToken);
