@@ -46,8 +46,11 @@ export async function installDbSocketCapture(page: Page): Promise<void> {
  * Returns the absolute host path, or null when sqlite3 is not installed on that host (the test
  * then skips visibly rather than silently passing).
  */
-export async function seedSqliteDatabase(page: Page, channel: DbChannel): Promise<string | null> {
-  const name = `beagle-db-e2e-${channel}.sqlite`;
+export async function seedSqliteDatabase(
+  page: Page,
+  channel: DbChannel,
+  name = `beagle-db-e2e-${channel}.sqlite`,
+): Promise<string | null> {
   const sql = [
     'CREATE TABLE parity(id INTEGER PRIMARY KEY, label TEXT NOT NULL, note TEXT, payload BLOB);',
     'CREATE VIEW parity_view AS SELECT id, label FROM parity;',
@@ -71,8 +74,11 @@ export async function seedSqliteDatabase(page: Page, channel: DbChannel): Promis
   return marker[1].trim();
 }
 
-export async function cleanupSqliteDatabase(page: Page, channel: DbChannel): Promise<void> {
-  const name = `beagle-db-e2e-${channel}.sqlite`;
+export async function cleanupSqliteDatabase(
+  page: Page,
+  channel: DbChannel,
+  name = `beagle-db-e2e-${channel}.sqlite`,
+): Promise<void> {
   await runCommand(page, [
     `$db = Join-Path ([IO.Path]::GetTempPath()) '${name}'`,
     `if (Test-Path -LiteralPath $db) { Remove-Item -LiteralPath $db -Force }`,
