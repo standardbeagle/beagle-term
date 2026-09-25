@@ -49,41 +49,49 @@ public class PtySessionIntegrationTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Helper: waits for at least one notification matching <paramref name="predicate"/>
-    /// within the given timeout, returning all collected notifications.
+    /// Creates a session and waits for its first output, subscribing <b>before</b> the create
+    /// request is sent.
+    ///
+    /// <para>
+    /// The daemon calls <c>StartReading()</c> on the PTY before it writes the create reply
+    /// (<c>SessionRpcHandler.HandleSessionCreate</c>), and the bridge fans notifications out to
+    /// whoever is subscribed at that instant — no subscriber means the notification is dropped.
+    /// A handler subscribed only after <see cref="CreateSessionAsync"/> returns can therefore
+    /// miss the shell's first (and often only) prompt, then wait out the full timeout for output
+    /// that already arrived: the recorded failure was "Timed out waiting for notification.
+    /// Received (0)". Subscribe first and filter once the reply names the session, exactly as the
+    /// fast-exit test does; before the id is known nothing else exists on this server, so early
+    /// frames are ours.
+    /// </para>
     /// </summary>
-    private async Task<List<(string method, JsonElement? parms)>> WaitForNotificationAsync(
-        Func<string, JsonElement?, bool> predicate,
-        TimeSpan? timeout = null)
+    private async Task<(string sessionId, JsonElement result)> CreateSessionAndWaitForOutputAsync(
+        int cols = 80, int rows = 24)
     {
-        timeout ??= TimeSpan.FromSeconds(10);
-        var collected = new List<(string method, JsonElement? parms)>();
-        var matchTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? sessionId = null;
+        var firstOutput = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
         {
-            collected.Add((e.Method, e.Params));
-            if (predicate(e.Method, e.Params))
-                matchTcs.TrySetResult();
+            if (e.Method != "output" || e.Params is not { } p) return;
+            if (sessionId is not null &&
+                (!p.TryGetProperty("sessionId", out var sid) || sid.GetString() != sessionId)) return;
+            firstOutput.TrySetResult();
         }
 
         _bridge.NotificationReceived += OnNotification;
         try
         {
+            var created = await CreateSessionAsync(cols, rows);
+            sessionId = created.sessionId;
             try
             {
-                await matchTcs.Task.WaitAsync(timeout.Value);
+                await firstOutput.Task.WaitAsync(TimeSpan.FromSeconds(20));
             }
             catch (TimeoutException)
             {
-                var diag = collected.Count > 0
-                    ? string.Join("\n", collected.Select(n =>
-                        $"  {n.method}: {(n.parms?.GetRawText() is { } raw ? raw[..Math.Min(200, raw.Length)] : "null")}"))
-                    : "  (none)";
-                Assert.Fail($"Timed out waiting for notification. Received ({collected.Count}):\n{diag}");
+                Assert.Fail($"No initial output for session {sessionId} within 20s");
             }
-
-            return collected;
+            return created;
         }
         finally
         {
@@ -170,10 +178,9 @@ public class PtySessionIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task SessionInput_WritesToPty()
     {
-        var (sessionId, _) = await CreateSessionAsync();
-
-        // Wait for shell to be ready (initial prompt output)
-        await WaitForNotificationAsync((m, _) => m == "output");
+        // Shell readiness is observed, not inferred: subscribe before create so the first prompt
+        // cannot be lost to the reply race (see CreateSessionAndWaitForOutputAsync).
+        var (sessionId, _) = await CreateSessionAndWaitForOutputAsync();
 
         // Subscribe for echo output
         var echoReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -340,10 +347,8 @@ public class PtySessionIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task SessionAttach_ReattachesToExisting()
     {
-        var (sessionId, _) = await CreateSessionAsync();
-
-        // Wait for initial output
-        await WaitForNotificationAsync((m, _) => m == "output");
+        // Subscribe before create so the first prompt cannot be lost to the reply race.
+        var (sessionId, _) = await CreateSessionAndWaitForOutputAsync();
 
         // Detach
         var detachResponse = await _bridge.SendRequestAsync("session.detach", new
@@ -450,10 +455,8 @@ public class PtySessionIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task SessionExited_NotifiesOnProcessExit()
     {
-        var (sessionId, _) = await CreateSessionAsync();
-
-        // Wait for shell to start (initial output)
-        await WaitForNotificationAsync((m, _) => m == "output");
+        // Subscribe before create so the shell's first output cannot be lost to the reply race.
+        var (sessionId, _) = await CreateSessionAndWaitForOutputAsync();
 
         // Subscribe for session.exited notification
         var exitedTcs = new TaskCompletionSource<JsonElement>(
