@@ -15,6 +15,7 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
   import { parseCommandLine } from '$lib/utils/command-line';
@@ -220,6 +221,7 @@
           '  /pilot [prompt]  Open Copilot chat',
           '  /edit <file>    Edit file in terminal editor',
           '  /view <file>    View file inline (text, image, media, PDF)',
+          '  /db <file>      Browse a SQLite database (read-only)',
           '  /ssh <host>     SSH into remote host',
           '  /docker <ctr>   Exec into Docker container',
           '  /wsl [distro]   Open WSL session',
@@ -396,6 +398,24 @@
         if (onViewRequest) {
           onViewRequest(rest);
         }
+        return true;
+      }
+
+      case '/db': {
+        if (!rest) {
+          desktopStore.addSystemInfo(command, 'Usage: /db <path-to-sqlite-file>');
+          return true;
+        }
+        // Routed to the foreground session — the one this prompt runs commands on — so a WSL/SSH
+        // tab browses a database on ITS host. The path is made absolute here because db:connect
+        // requires one (the file:* verbs behind /edit resolve on the daemon instead).
+        const ctx = getActiveContext();
+        const path = resolveHostPath(rest, sessionManagerStore.getCwd(ctx.sessionManagerId));
+        if (!path) {
+          desktopStore.addSystemError(command, `Cannot resolve "${rest}": the session's working directory is not known yet. Use an absolute path.`);
+          return true;
+        }
+        onDatabaseRequest?.(path, ctx.sessionManagerId ?? null);
         return true;
       }
 
@@ -761,9 +781,11 @@
     onPtyRequest?: (event: PtyRequestEvent) => void;
     /** Callback when /view command requests file viewer */
     onViewRequest?: (filePath: string) => void;
+    /** Callback when /db opens the database browser: an absolute host path and its session. */
+    onDatabaseRequest?: (path: string, sessionManagerId: string | null) => void;
   }
 
-  let { desktopId, onPtyRequest, onViewRequest }: Props = $props();
+  let { desktopId, onPtyRequest, onViewRequest, onDatabaseRequest }: Props = $props();
 
   // Execution list scoped to this Terminal's own desktop (stable across other
   // desktops' switches). See desktopStore.executionsForDesktop for why this

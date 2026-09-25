@@ -261,6 +261,12 @@ describe('getSlashCommandCompletions', () => {
 		expect(results.some(r => r.name === '/help')).toBe(true);
 	});
 
+	it('registers /db, so it completes and is never reported as an unknown command', () => {
+		expect(getSlashCommandCompletions('/d').some(r => r.name === '/db')).toBe(true);
+		expect(getAllSlashCommandNames()).toContain('/db');
+		expect(classifyUnknownSlashCommand('/db /tmp/app.sqlite')).toBeNull();
+	});
+
 	it('includes AI commands', () => {
 		const results = getSlashCommandCompletions('/summ');
 		expect(results.some(r => r.name === '/summarize')).toBe(true);

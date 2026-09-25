@@ -8,7 +8,9 @@
       case 'null': return 'NULL';
       case 'integer': return value.integerValue ?? 'NULL';
       case 'real': return String(value.realValue);
-      case 'text': return value.textValue ?? '';
+      case 'text': return value.textTruncated
+        ? `${value.textValue ?? ''}… [TEXT ${value.textByteLength ?? '?'} bytes, server truncated]`
+        : value.textValue ?? '';
       case 'blob': {
         const blob = value.blobValue;
         if (!blob) return 'NULL';

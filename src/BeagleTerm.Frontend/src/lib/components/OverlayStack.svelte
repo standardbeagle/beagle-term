@@ -2,6 +2,7 @@
   import Terminal from '$lib/components/Terminal.svelte';
   import FileEditor from '$lib/components/FileEditor.svelte';
   import ViewerOverlay from '$lib/components/viewers/ViewerOverlay.svelte';
+  import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import CopilotChat from '$lib/components/CopilotChat.svelte';
   import AcpChat from '$lib/components/AcpChat.svelte';
@@ -133,6 +134,7 @@
   const hasOverlay = $derived(
     overlay.editingFilePath != null ||
     overlay.viewerFilePath != null ||
+    overlay.database != null ||
     overlay.anyChatShown ||
     overlay.iframeState != null
   );
@@ -337,6 +339,8 @@
       {desktopId}
       onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
       onViewRequest={(filePath) => overlayManager.openViewer(overlay, filePath)}
+      onDatabaseRequest={(path, sessionManagerId) =>
+        overlayManager.openDatabase(overlay, path, { sessionManagerId })}
     />
 
     <!--
@@ -385,6 +389,20 @@
       onCacheChange={(cache) => { overlay.viewerCache = cache; }}
       onClose={() => overlayManager.closeViewer(overlay)}
     />
+  </div>
+{/if}
+
+<!-- Database browser overlay (for /db, or a listing's "Database" action) -->
+{#if overlay.database}
+  <div class="overlay-layer database-layer">
+    <!-- Keyed by its binding: a different file or session is a new connection, not a prop change. -->
+    {#key `${overlay.database.sessionManagerId ?? 'local'}:${overlay.database.path}`}
+    <DatabaseBrowser
+      path={overlay.database.path}
+      sessionManagerId={overlay.database.sessionManagerId}
+      onClose={() => overlayManager.closeDatabase(overlay)}
+    />
+    {/key}
   </div>
 {/if}
 
@@ -610,6 +628,10 @@
   }
 
   .viewer-layer {
+    z-index: 2;
+  }
+
+  .database-layer {
     z-index: 2;
   }
 

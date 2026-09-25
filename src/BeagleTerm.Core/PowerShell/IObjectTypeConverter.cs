@@ -112,6 +112,32 @@ internal static class ObjectTypeConverterHelpers
     };
 
     internal static List<ObjectAction> FileActions => [OpenFileAction, ViewFileAction, EditFileAction, CopyPathAction];
+
+    /// <summary>File extensions offered the "Database" (read-only SQLite browser) row action.</summary>
+    private static readonly string[] DatabaseExtensions = [".sqlite", ".sqlite3", ".db"];
+
+    /// <summary>
+    /// Whether a file row should offer the database browser. By extension only: a listing must not
+    /// open files to sniff headers, and db.connect checks the header itself before opening.
+    /// </summary>
+    internal static bool IsDatabaseFile(string? path) =>
+        !string.IsNullOrEmpty(path)
+        && DatabaseExtensions.Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Opens the database browser on the row's path (ObjectTable → overlayManager.openDatabase).
+    /// <paramref name="pathProperty"/> is the row's path property: FullName for FileInfo,
+    /// FullPath for BeagleFileEntry / PsBash rows.
+    /// </summary>
+    internal static ObjectAction DatabaseAction(string pathProperty) => new()
+    {
+        Icon = "🗄", Label = "Database", Title = "Browse database (read-only)",
+        ActionType = "database", Value = $"{{{pathProperty}}}"
+    };
+
+    /// <summary><see cref="FileActions"/>, plus the database browser for a SQLite file.</summary>
+    internal static List<ObjectAction> FileActionsFor(string? path) =>
+        IsDatabaseFile(path) ? [.. FileActions, DatabaseAction("FullName")] : FileActions;
     internal static List<ObjectAction> DirectoryActions => [CdAction, OpenFolderAction, CopyPathAction];
 
     /// <summary>

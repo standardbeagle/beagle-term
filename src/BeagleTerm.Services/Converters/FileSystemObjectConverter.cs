@@ -19,7 +19,7 @@ internal sealed class FileSystemObjectConverter : IObjectTypeConverter
         var fullPath = GetPsProperty(psObject, "FullPath");
 
         // FileEntry uses FullPath, remap to FullName for action templates
-        var actions = BuildFileEntryActions(isDir);
+        var actions = BuildFileEntryActions(isDir, fullPath ?? GetPsProperty(psObject, "Name"));
 
         return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues,
             path: isDir ? fullPath : null,
@@ -50,7 +50,7 @@ internal sealed class FileSystemObjectConverter : IObjectTypeConverter
         };
     }
 
-    private static List<ObjectAction> BuildFileEntryActions(bool isDir)
+    private static List<ObjectAction> BuildFileEntryActions(bool isDir, string? fullPath)
     {
         // FileEntry objects use FullPath (not FullName like FileInfo/DirectoryInfo)
         if (isDir)
@@ -60,12 +60,16 @@ internal sealed class FileSystemObjectConverter : IObjectTypeConverter
                 new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
             ];
 
-        return [
+        List<ObjectAction> actions = [
             new() { Icon = "▶", Label = "Open", Title = "Open file", ActionType = "execute", Value = "Invoke-Item \"{FullPath}\"" },
             new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "execute", Value = "/view \"{FullPath}\"" },
             new() { Icon = "✎", Label = "Edit", Title = "Edit file", ActionType = "edit", Value = "{FullPath}" },
             new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
         ];
+        // .sqlite / .sqlite3 / .db rows open the read-only database browser.
+        if (ObjectTypeConverterHelpers.IsDatabaseFile(fullPath))
+            actions.Add(ObjectTypeConverterHelpers.DatabaseAction("FullPath"));
+        return actions;
     }
 
     private static (List<ColumnDef> columns, List<string> values) GetTableColumns(

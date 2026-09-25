@@ -1,4 +1,5 @@
 using System.Management.Automation;
+using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.PowerShell.Converters;
 using Xunit;
@@ -77,6 +78,41 @@ public class FileSystemObjectConverterTests
         var result = _sut.TryConvert(psObject);
 
         Assert.Null(result);
+    }
+
+    // ---- Database action ----
+
+    [Theory]
+    [InlineData("/data/app.sqlite", true)]
+    [InlineData("/data/app.SQLITE3", true)]
+    [InlineData("C:\\data\\cache.db", true)]
+    [InlineData("/data/notes.txt", false)]
+    [InlineData("/data/db", false)]
+    public void TryConvert_FileEntry_OffersTheDatabaseBrowserForSqliteExtensionsOnly(string fullPath, bool offered)
+    {
+        var psObject = CreatePsObject("BeagleFileEntry", new
+        {
+            Name = Path.GetFileName(fullPath),
+            FullPath = fullPath,
+            IsDirectory = false
+        });
+
+        var result = _sut.TryConvert(psObject);
+
+        var database = result!.Actions.SingleOrDefault(a => a.ActionType == "database");
+        Assert.Equal(offered, database is not null);
+        if (database is not null) Assert.Equal("{FullPath}", database.Value);
+    }
+
+    [Fact]
+    public void FileInfoActions_OfferTheDatabaseBrowserForASqliteFile()
+    {
+        var database = Assert.Single(ObjectTypeConverterHelpers.FileActionsFor("/tmp/app.sqlite"),
+            a => a.ActionType == "database");
+
+        Assert.Equal("{FullName}", database.Value);
+        Assert.DoesNotContain(ObjectTypeConverterHelpers.FileActionsFor("/tmp/app.txt"),
+            a => a.ActionType == "database");
     }
 
     // ---- Display Names ----

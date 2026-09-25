@@ -1,12 +1,14 @@
 /**
  * Wire types for the `db:*` capability.
  *
- * These mirror `BeagleTerm.Capabilities/DbContracts.cs` field for field. Their consumers are the
- * database widgets under `components/database/*`, which issue `db:connect` / `db:query` /
- * `db:schema` through `$lib/stores/rpc` and read the `{ result, error, sessionId, correlationId }`
- * reply, and the message type maps in `stores/messages.ts`, which key these payloads by type.
+ * These mirror `BeagleTerm.Capabilities/DbContracts.cs` field for field. The one caller is
+ * `stores/database-client.ts`, which issues `db:connect` / `db:schema` / `db:query` / `db:close`
+ * through `$lib/stores/rpc` and reads the `{ result, error, sessionId, correlationId }` reply; the
+ * `DatabaseBrowser` overlay (`/db <path>`, or a directory listing's "Database" action) drives it.
+ * `components/database/DatabaseResult` / `DatabaseSchema` only render what it returns. The message
+ * type maps in `stores/messages.ts` key these payloads by type.
  *
- * There is deliberately no store in between. The one that used to sit here
+ * There is deliberately no protocol-inventing store in between. The one that used to sit here
  * (`stores/database.svelte.ts`) described a protocol — `db:connected`, `db:result`,
  * `db:detached`, `db:error`, a `connection` string, a `handle`, `columns: string[]` — that no
  * backend has ever spoken, and nothing caught it because its only consumer was a unit test that
@@ -35,6 +37,13 @@ export interface DatabaseScalar {
   realValue?: number | null;
   integerValue?: string | null;
   blobValue?: DatabaseBlob | null;
+  /**
+   * Present (true) only when `textValue` is a prefix of a longer TEXT value: the daemon returns at
+   * most `DbContractLimits.MaxTextBytes` UTF-8 bytes of a cell, cut on a character boundary.
+   */
+  textTruncated?: boolean;
+  /** The full value's UTF-8 byte length; present only with `textTruncated`. */
+  textByteLength?: number | null;
 }
 
 export type DatabaseScalarKind = 'null' | 'text' | 'real' | 'integer' | 'blob';
@@ -100,6 +109,17 @@ export interface DatabaseConnectResult {
   connectionId: string;
 }
 
+/** Mirrors `DbCloseResult`. False for an id this client does not hold (closing twice is harmless). */
+export interface DatabaseCloseResult {
+  closed: boolean;
+}
+
+/**
+ * `DbProxyErrorKinds.ConnectionUnavailable`: the connection id is closed, idle-swept (10 min), or
+ * was lost with a daemon restart. A caller that still has the path reconnects.
+ */
+export const DATABASE_CONNECTION_UNAVAILABLE = 'connectionUnavailable';
+
 /**
  * Mirrors `DbProxyError`. `kind` is one of the `DbProxyErrorKinds` constants; it is deliberately
  * typed as a string rather than a union so a new server-side kind degrades to "some failure"
@@ -115,16 +135,21 @@ export interface DatabaseFailure {
 export const DATABASE_DRIVER_SQLITE = 'sqlite';
 export const DATABASE_ACCESS_READ_ONLY = 'readOnly';
 
+/**
+ * `sessionId` is a SESSION-MANAGER id (the `db:*` / `git:*` / `file:*` naming quirk —
+ * `RequestIds.RoutingSessionId`). Omitted, the GUI routes to its local session.
+ */
 export interface DatabaseRequestMap {
   'db:connect': {
-    sessionId: string;
+    sessionId?: string;
     /** Absolute host path. `DbConnectRequest` rejects a relative one. */
     path: string;
     driver?: string;
     accessMode?: string;
   };
-  'db:query': { sessionId: string; connectionId: string; sql: string; maxRows?: number };
-  'db:schema': { sessionId: string; connectionId: string };
+  'db:query': { sessionId?: string; connectionId: string; sql: string; maxRows?: number };
+  'db:schema': { sessionId?: string; connectionId: string };
+  'db:close': { sessionId?: string; connectionId: string };
 }
 
 /** Every reply shares this envelope; `result` is null exactly when `error` is set. */
@@ -139,6 +164,7 @@ export interface DatabaseResponseMap {
   'db:connect:result': DatabaseReply<DatabaseConnectResult>;
   'db:query:result': DatabaseReply<DatabaseQueryResult>;
   'db:schema:result': DatabaseReply<DatabaseSchema>;
+  'db:close:result': DatabaseReply<DatabaseCloseResult>;
 }
 
 export type DatabaseRequestType = keyof DatabaseRequestMap;

@@ -132,6 +132,15 @@
           if (overlay) overlayManager.openEditor(overlay, resolved);
         }
         break;
+      case 'database':
+        // The row's full path on the host of the session that produced this listing — the same
+        // route as `edit`, pinned to the listing's own session rather than whatever is in front.
+        if (resolved) {
+          const overlay = overlayManager.activeOverlay;
+          const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId ?? null;
+          if (overlay) overlayManager.openDatabase(overlay, resolved, { sessionManagerId: smId });
+        }
+        break;
       case 'download':
         requestDownload(obj);
         break;

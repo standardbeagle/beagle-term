@@ -95,6 +95,29 @@ describe('database rendering', () => {
     expect(body).toContain('scope="row"');
   });
 
+  it('says when a TEXT cell was truncated by the daemon, and how long it really is', () => {
+    const { body } = render(DatabaseResult, {
+      props: {
+        result: {
+          columns: [{ name: 'body' }],
+          rows: [{ values: [{ kind: 'Text', textValue: 'prefix', textTruncated: true, textByteLength: 200000 }] }],
+          truncated: false
+        }
+      }
+    });
+    expect(body).toContain('prefix… [TEXT 200000 bytes, server truncated]');
+  });
+
+  it('makes table names browsable only when asked to', () => {
+    const schema = { tables: [{ name: 'people', columns: [] }], truncated: false };
+    const plain = render(DatabaseSchema, { props: { schema } }).body;
+    const browsable = render(DatabaseSchema, { props: { schema, onSelectTable: () => {} } }).body;
+
+    expect(plain).not.toContain('db-table-button');
+    expect(browsable).toContain('db-table-button');
+    expect(browsable).toContain('Browse people');
+  });
+
   it('renders empty, loading, error, and unavailable states', () => {
     expect(render(DatabaseResult, { props: { loading: true } }).body).toContain('role="status"');
     const unavailable = render(DatabaseResult, {

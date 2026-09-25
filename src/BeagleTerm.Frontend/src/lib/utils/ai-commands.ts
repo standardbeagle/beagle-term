@@ -72,6 +72,7 @@ const BUILTIN_SLASH_COMMANDS: { name: string; description: string }[] = [
 	{ name: '/acp', description: 'Open ACP agent chat (BEAGLE_ACP_COMMAND)' },
 	{ name: '/edit', description: 'Edit file in terminal editor' },
 	{ name: '/view', description: 'View file inline' },
+	{ name: '/db', description: 'Browse a SQLite database (read-only)' },
 	{ name: '/ssh', description: 'SSH into remote host' },
 	{ name: '/docker', description: 'Exec into Docker container' },
 	{ name: '/wsl', description: 'Open WSL session' },

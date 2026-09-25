@@ -347,6 +347,7 @@
       const overlayActive =
         o?.editingFilePath != null ||
         o?.viewerFilePath != null ||
+        o?.database != null ||
         // Any kind's chat layer on screen (this missed /acp, so a click on an ACP chat's
         // background handed the keyboard to the hidden terminal).
         o?.anyChatShown ||

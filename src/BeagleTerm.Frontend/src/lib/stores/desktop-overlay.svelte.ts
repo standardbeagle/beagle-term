@@ -37,6 +37,14 @@ export interface ViewerCache {
   expandedPaths: Set<string>;
 }
 
+/** What an open database browser is bound to: a file on the host of one session. */
+export interface DatabaseOverlayTarget {
+  /** Absolute path on that session's host. */
+  path: string;
+  /** The owning session-manager id; null routes to the GUI's local session. */
+  sessionManagerId: string | null;
+}
+
 export interface DesktopOverlayState {
   // Input mode toggle (bash transpilation on/off)
   bashMode: boolean;
@@ -50,6 +58,8 @@ export interface DesktopOverlayState {
   viewerFilePath: string | null;
   // Viewer cached state (survives component remounts)
   viewerCache: ViewerCache | null;
+  // Database browser overlay (/db command, a listing's "Database" action)
+  database: DatabaseOverlayTarget | null;
   // Iframe overlay
   iframeState: IframeRequestPayload | null;
   // Terminal ref for focus management
@@ -181,6 +191,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _editorDirty = $state(false);
   let _viewerFilePath = $state<string | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
+  let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
   let _terminalRef = $state<{ focusInput: () => void } | undefined>(undefined);
 
@@ -322,6 +333,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set viewerFilePath(v) { _viewerFilePath = v; },
     get viewerCache() { return _viewerCache; },
     set viewerCache(v) { _viewerCache = v; },
+    get database() { return _database; },
+    set database(v) { _database = v; },
     get iframeState() { return _iframeState; },
     set iframeState(v) { _iframeState = v; },
     get terminalRef() { return _terminalRef; },

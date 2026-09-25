@@ -258,11 +258,14 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
                 new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
             ];
 
-        return
+        List<ObjectAction> actions =
         [
             new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "execute", Value = "/view \"{FullPath}\"" },
             new() { Icon = "✎", Label = "Edit", Title = "Edit file", ActionType = "edit", Value = "{FullPath}" },
             new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
         ];
+        if (ObjectTypeConverterHelpers.IsDatabaseFile(fullPath))
+            actions.Add(ObjectTypeConverterHelpers.DatabaseAction("FullPath"));
+        return actions;
     }
 }

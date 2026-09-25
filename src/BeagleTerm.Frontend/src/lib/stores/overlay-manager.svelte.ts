@@ -87,6 +87,15 @@ export interface OverlayManager {
   /** Open a viewer for a file path. */
   openViewer(overlay: DesktopOverlayState, filePath: string): void;
 
+  /**
+   * Open the read-only SQLite browser on `path` (absolute on the owning session's host).
+   * `sessionManagerId` names that session; omitted, the desktop's foreground process's.
+   */
+  openDatabase(overlay: DesktopOverlayState, path: string, opts?: { sessionManagerId?: string | null }): void;
+
+  /** Close the database browser (its component closes the daemon connection on unmount). */
+  closeDatabase(overlay: DesktopOverlayState): void;
+
   /** Release an iframe overlay. */
   releaseIframe(overlay: DesktopOverlayState): void;
 
@@ -389,6 +398,33 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     if (desktopId) recordOverlay(desktopId, 'viewer', filePath);
   }
 
+  /**
+   * The database browser mirrors openEditor: one per desktop, bound to (session, path).
+   *
+   * NOT persisted across a reload, unlike the editor and viewer: nothing is recorded in
+   * desktop_attachments for it. Its whole state is a daemon connection that dies with the page
+   * anyway (closed on unmount, or reclaimed by the daemon's idle sweep when a reload could not
+   * send db:close), and a restored browser would only re-run connect → schema, which one `/db`
+   * does too. Revisit if a browser grows state worth keeping (query history, a draft).
+   *
+   * The session is the owning SESSION-MANAGER id — `db:*` routes on
+   * `RequestIds.RoutingSessionId` — never the PTY-space sessionId; null means local.
+   */
+  function openDatabase(
+    overlay: DesktopOverlayState, path: string, opts: { sessionManagerId?: string | null } = {}
+  ): void {
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopIdFor(overlay));
+    const foreground = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
+    const sessionManagerId = opts.sessionManagerId !== undefined
+      ? opts.sessionManagerId : foreground?.sessionManagerId ?? null;
+    overlay.database = { path, sessionManagerId };
+  }
+
+  function closeDatabase(overlay: DesktopOverlayState): void {
+    overlay.database = null;
+    tick().then(() => overlay.terminalRef?.focusInput());
+  }
+
   function releaseIframe(overlay: DesktopOverlayState): void {
     overlay.iframeState = null;
   }
@@ -438,6 +474,8 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     closeViewer,
     openEditor,
     openViewer,
+    openDatabase,
+    closeDatabase,
     releaseIframe,
     updateEditorBuffer
   };

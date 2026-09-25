@@ -503,7 +503,7 @@ internal sealed class PowerShellExecutionEngine
         var (kind, displayName, path, isExpandable, actions) = baseObject switch
         {
             System.IO.FileInfo fi => (ObjectKind.FileInfo, fi.Name, fi.FullName, false,
-                ObjectTypeConverterHelpers.FileActions),
+                ObjectTypeConverterHelpers.FileActionsFor(fi.FullName)),
             System.IO.DirectoryInfo di => (ObjectKind.DirectoryInfo, di.Name, di.FullName, true,
                 ObjectTypeConverterHelpers.DirectoryActions),
             System.Diagnostics.Process p => (ObjectKind.Process, $"{p.ProcessName} ({p.Id})", null as string, false,
