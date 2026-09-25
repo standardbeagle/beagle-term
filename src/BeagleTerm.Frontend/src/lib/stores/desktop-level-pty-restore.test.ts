@@ -362,6 +362,35 @@ describe('desktop-level PTY restore', () => {
     expect(sent('desktop:removeProcess')).toHaveLength(0);
     expect(tile()).toBeDefined();
   });
+
+  it('a tile found exited hands the foreground to the PowerShell process beside it', async () => {
+    mockGetSessionManager.mockImplementation((id: string) =>
+      id === 'sm-tile' ? { id: 'sm-tile', daemonInstanceId: 'daemon-A' } : undefined);
+    mockCreateSessionManager.mockImplementation((_k: unknown, _u: unknown, _p: unknown, key: string) =>
+      Promise.resolve({ sessionManagerId: key === 'tile' ? 'sm-tile' : 'sm-ps' }));
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: 'tile',
+        processes: [
+          { id: 'ps', name: 'PowerShell', type: 'powershell', command: 'pwsh', state: 'running', isForeground: false },
+          {
+            id: 'tile', name: 'htop', type: 'pty', command: 'htop', state: 'running', isForeground: true,
+            daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile'
+          }
+        ],
+        attachments: []
+      }]
+    });
+    await settle();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('tile');
+
+    emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [] });
+
+    expect(tile()).toBeUndefined();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('ps');
+    expect(sent('desktop:setForeground')).toContainEqual({ desktopId: 'd1', processId: 'ps' });
+  });
 });
 
 describe('recording a desktop-level PTY', () => {

@@ -19,7 +19,8 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
-  type PendingOverlayRestore, type DetachedDesktop, type TabState } from './desktop-shared';
+  type PendingOverlayRestore, type DetachedDesktop, type TabState,
+  fallbackForegroundProcessId } from './desktop-shared';
 import { createDesktopCore } from './desktop-core.svelte';
 import { createProcessState } from './process-state.svelte';
 import { createExecutionActions } from './execution-actions.svelte';
@@ -178,14 +179,23 @@ function createDesktopStore() {
     }));
   }
 
+  /**
+   * Removes a process. Removing the FOREGROUND one hands the foreground to the fallback restore
+   * uses (fallbackForegroundProcessId — a PowerShell process first): a desktop left with
+   * processes but no foreground silently drops every command typed into it.
+   */
   function removeProcess(desktopId: string, processId: string) {
-    updateDesktop(desktopId, (d) => ({
-      ...d,
-      processes: d.processes.filter((p) => p.id !== processId),
-      foregroundProcessId: d.foregroundProcessId === processId ? null : d.foregroundProcessId
-    }));
+    let fallback: string | null = null;
+    updateDesktop(desktopId, (d) => {
+      const processes = d.processes.filter((p) => p.id !== processId);
+      if (d.foregroundProcessId !== processId) return { ...d, processes };
+      fallback = fallbackForegroundProcessId(processes);
+      return { ...d, processes, foregroundProcessId: fallback };
+    });
     processStates.delete(processId);
     send('desktop:removeProcess', { processId });
+    // The backend picks its own fallback on removal (the first process); tell it ours.
+    if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */

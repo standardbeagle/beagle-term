@@ -34,6 +34,7 @@ import type {
   DesktopAttachmentWire, DesktopContext, PendingAgentRestore, PendingOverlayRestore,
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
+import { fallbackForegroundProcessId } from './desktop-shared';
 import {
   rebuildExecutionsFromHistory,
   type HistoryEntryWire,
@@ -377,9 +378,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (foregroundId && !processIds.has(foregroundId)) foregroundId = null;
         // Prefer a process that will actually connect; an unverifiable PTY tile is foreground
         // only when it is all the desktop has.
-        if (!foregroundId && live.length > 0) {
-          foregroundId = (live.find((p: any) => p.type !== 'pty') ?? live[0]).id;
-        }
+        if (!foregroundId) foregroundId = fallbackForegroundProcessId(live);
 
         return {
           id: d.id, name: d.name,

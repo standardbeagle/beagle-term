@@ -66,6 +66,20 @@ export function appendExecution(
 }
 
 /**
+ * The process a desktop falls back to when it has no foreground: a PowerShell process first,
+ * because it is the one that takes typed commands, else whatever the desktop has.
+ *
+ * The ONE rule, for restore (a persisted foreground that did not come back) and for removing the
+ * foreground process (a tile found exited, a killed process). Leaving a desktop with processes but
+ * no foreground drops every typed command silently — `execute` has nowhere to send it.
+ */
+export function fallbackForegroundProcessId(
+  processes: readonly Pick<DesktopProcess, 'id' | 'type'>[]
+): string | null {
+  return (processes.find((p) => p.type !== 'pty') ?? processes[0])?.id ?? null;
+}
+
+/**
  * One desktop attachment as it arrives in `desktop:restored` / `desktop:layout`.
  *
  * The backend sends a single list per desktop and restore partitions it by `kind` — see the
