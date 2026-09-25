@@ -44,6 +44,41 @@ public class BashTranspileTests : IDisposable
         Assert.Contains("Invoke-BashHead", result);
     }
 
+    [SkippableFact]
+    public async Task TranspiledCat_OfTmpPath_ReadsThatFile_OnUnix()
+    {
+        // Regression: ps-bash maps a bash /tmp path to $env:TEMP\... . On Unix hosts (WSL, SSH
+        // session servers) TEMP is not set — TMPDIR is the convention — so a transpiled
+        // `cat /tmp/x` collapsed to "\x" and read /x instead. PowerShellHost must give the host
+        // the Unix temp environment before a transpiled command can run.
+        Skip.IfNot(OperatingSystem.IsLinux(), "TEMP is absent only on Unix hosts");
+
+        var path = "/tmp/beagle-cat-tmp-regression.txt";
+        const string expected = "hello-from-beagle-tmp";
+        await File.WriteAllTextAsync(path, expected);
+        try
+        {
+            var transpiled = PowerShellHost.TranspileBashStatic($"cat {path}");
+            Assert.NotNull(transpiled);
+            Assert.Contains("Invoke-BashCat", transpiled);
+
+            var outputs = new List<OutputBlock>();
+            var errors = new List<string>();
+            await _host.ExecuteAsync(
+                transpiled!,
+                o => outputs.Add(o),
+                _ => { },
+                e => errors.Add(e));
+
+            Assert.Empty(errors);
+            Assert.Contains(outputs, o => o.Content.Contains(expected));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public void PsBashModuleLoaded_ReportsStatus()
     {
