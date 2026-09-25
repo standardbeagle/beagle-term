@@ -127,6 +127,32 @@ public class PowerShellHostTests : IDisposable
     }
 
     [Fact]
+    public async Task ExecuteAsync_LargeResult_BoundsLastObjects()
+    {
+        await _host.ExecuteAsync(
+            "1..5000 | ForEach-Object { [pscustomobject]@{ n = $_ } }",
+            _ => { }, _ => { }, _ => { });
+
+        var lastObjects = _host.GetVariable("__LastObjects") as ObjectData[];
+        Assert.NotNull(lastObjects);
+        Assert.NotEmpty(lastObjects);
+        Assert.True(lastObjects.Length <= 1000,
+            $"__LastObjects retained {lastObjects.Length} objects; expected a bounded window");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_SmallResult_KeepsAllLastObjects()
+    {
+        await _host.ExecuteAsync(
+            "1..3 | ForEach-Object { [pscustomobject]@{ n = $_ } }",
+            _ => { }, _ => { }, _ => { });
+
+        var lastObjects = _host.GetVariable("__LastObjects") as ObjectData[];
+        Assert.NotNull(lastObjects);
+        Assert.Equal(3, lastObjects.Length);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_LastResultPersistsAcrossCommands()
     {
         await _host.ExecuteAsync(
