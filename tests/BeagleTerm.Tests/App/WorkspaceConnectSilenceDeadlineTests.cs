@@ -35,6 +35,30 @@ public class WorkspaceConnectSilenceDeadlineTests
     }
 
     [Fact]
+    public async Task StarvedPoll_WhileAPersonIsAnswering_DoesNotCancelTheConnect()
+    {
+        // The suspension is discovered by a poll, but a loaded full-suite run can delay that poll
+        // past the entire silence budget. The old shape armed `silence` first and only re-armed it
+        // once a poll returned, so the timer fired mid-dialog and cancelled the connect the prompt
+        // was still waiting on. Reproduced deterministically with a poll far longer than the
+        // budget: the answer takes 400ms, the budget is 200ms, the first poll is 30s away.
+        var manager = new PromptingManager { AwaitingUser = true };
+        using var cts = new CancellationTokenSource();
+
+        var result = await WorkspaceMessageHandler.RunConnectWithSilenceDeadlineAsync(
+            manager, new WslTransportConfig { Distro = "Ubuntu" }, cts,
+            TimeSpan.FromMilliseconds(200), TimeSpan.FromSeconds(30),
+            async token =>
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(400), token);
+                return "connected";
+            }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("connected", result);
+        Assert.False(cts.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task RealSilence_StillCancelsTheConnect()
     {
         var manager = new PromptingManager { AwaitingUser = false };
