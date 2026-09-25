@@ -45,6 +45,18 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     /// <summary>Set once another client took this session; no reattach is attempted after that.</summary>
     private int _displaced;
 
+    /// <summary>
+    /// Notifications that arrived between subscribing to the bridge and learning this transport's
+    /// session id from the create/attach reply. The daemon starts reading the PTY before it writes
+    /// that reply, so a fast process's output can be enqueued on the connection ahead of the reply
+    /// that names its session; until the id is known the filter below cannot tell ours from a
+    /// foreign session's. Held and replayed by <see cref="PublishSessionId"/>, bounded so a chatty
+    /// host during a slow round trip cannot grow it without limit.
+    /// </summary>
+    private readonly List<(string Method, JsonElement Params)> _preSessionNotifications = new();
+    private readonly object _sessionIdLock = new();
+    private const int MaxPreSessionNotifications = 4096;
+
     public int Pid => _pid;
 
     /// <summary>Fires ProcessExited at most once — HandleExited, the reattach exited-while-gone
@@ -129,13 +141,14 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
                 $"{rpcMethod} failed: {response.Error!.Message} (code {response.Error.Code})");
 
         var result = response.Result!.Value;
-        _sessionId = result.GetProperty("sessionId").GetString()
+        var sessionId = result.GetProperty("sessionId").GetString()
             ?? throw new InvalidOperationException($"{rpcMethod} response missing sessionId");
+        PublishSessionId(sessionId);
 
         if (result.TryGetProperty("pid", out var pidElement) && pidElement.ValueKind == JsonValueKind.Number)
             _pid = pidElement.GetInt32();
 
-        _writeStream = new WorkspaceWriteStream(_connection, _sessionId);
+        _writeStream = new WorkspaceWriteStream(_connection, sessionId);
         _readerStream = _outputPipe.Reader.AsStream();
     }
 
@@ -302,12 +315,54 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     {
         if (e.Params is not { } p) return;
 
+        string? sessionId;
+        lock (_sessionIdLock)
+        {
+            sessionId = _sessionId;
+            if (sessionId is null)
+            {
+                // We cannot tell our output from a foreign session's until the reply names ours,
+                // and the daemon may emit ours first. Hold it rather than drop it.
+                if (_preSessionNotifications.Count < MaxPreSessionNotifications)
+                    _preSessionNotifications.Add((e.Method, p.Clone()));
+                return;
+            }
+        }
+
+        ProcessNotification(sender, e.Method, p, sessionId);
+    }
+
+    /// <summary>
+    /// Assigns the session id learned from the create/attach reply and replays any notification
+    /// that arrived before it, in arrival order — so output the daemon delivered ahead of the reply
+    /// still reaches the reader first instead of being lost with an empty terminal.
+    /// </summary>
+    private void PublishSessionId(string sessionId)
+    {
+        List<(string Method, JsonElement Params)>? pending = null;
+        lock (_sessionIdLock)
+        {
+            _sessionId = sessionId;
+            if (_preSessionNotifications.Count > 0)
+            {
+                pending = _preSessionNotifications.ToList();
+                _preSessionNotifications.Clear();
+            }
+        }
+
+        if (pending is null) return;
+        foreach (var (method, p) in pending)
+            ProcessNotification(null, method, p, sessionId);
+    }
+
+    private void ProcessNotification(object? sender, string method, JsonElement p, string sessionId)
+    {
         // Filter by sessionId
         if (!p.TryGetProperty("sessionId", out var sidElement) ||
-            sidElement.GetString() != _sessionId)
+            sidElement.GetString() != sessionId)
             return;
 
-        switch (e.Method)
+        switch (method)
         {
             case "output":
                 _outputCount++;
