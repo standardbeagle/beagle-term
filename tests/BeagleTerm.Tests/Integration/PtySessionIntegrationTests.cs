@@ -191,6 +191,20 @@ public class PtySessionIntegrationTests : IAsyncLifetime
     private static readonly System.Text.RegularExpressions.Regex AnsiCsi =
         new("\\[[0-9;?]*[A-Za-z]", System.Text.RegularExpressions.RegexOptions.Compiled);
 
+    // Shell prompt terminators across everything session.create can spawn: pwsh ends '>',
+    // bash/sh '$' (or '#' as root), zsh '%'. Readiness is the last visible character of the
+    // ANSI-stripped output, which makes the wait portable — the old bare '>' scan only ever
+    // matched PowerShell, so this test could not be readiness-correct on a Linux host.
+    private static readonly char[] PromptTerminators = { '>', '$', '#', '%' };
+
+    private static bool HasShellPrompt(string stripped)
+    {
+        // Drop the trailing whitespace PSReadLine parks after the prompt and a dangling ESC
+        // that can survive the CSI strip, then inspect the last visible character.
+        var trimmed = stripped.TrimEnd(' ', '\t', '\r', '\n', '\x1b');
+        return trimmed.Length > 0 && PromptTerminators.Contains(trimmed[^1]);
+    }
+
     [Fact]
     public async Task SessionInput_WritesToPty()
     {
@@ -431,7 +445,7 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             // The old fixed 200ms raced that paint under load and could send the echo before the
             // client was wired; the echo was then lost and the test waited out its timeout.
             var ready = await WaitUntilAsync(
-                () => Stripped().Contains('>'), TimeSpan.FromSeconds(20));
+                () => HasShellPrompt(Stripped()), TimeSpan.FromSeconds(20));
             Assert.True(ready,
                 $"No prompt after re-attach. Collected ({collectedData.Length} chars): {Preview()}");
 
