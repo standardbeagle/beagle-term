@@ -53,6 +53,21 @@ finally {
         [System.IO.File]::WriteAllBytes($entry.Key, $entry.Value)
     }
     if (Test-Path -LiteralPath $verificationRoot) {
-        Remove-Item -LiteralPath $verificationRoot -Recurse -Force
+        # Compiler/build servers outlive the commands above holding the isolated bin/obj
+        # directories open; shut them down before deleting. Then absorb the transient hold
+        # that outlives them (Defender/indexer scanning the freshly written DLLs releases
+        # in well under half a minute) rather than failing the whole run at the broom
+        # closet — the verification itself already passed.
+        dotnet build-server shutdown | Out-Null
+        foreach ($attempt in 1..6) {
+            try {
+                Remove-Item -LiteralPath $verificationRoot -Recurse -Force -ErrorAction Stop
+                break
+            }
+            catch {
+                if ($attempt -eq 6) { throw }
+                Start-Sleep -Seconds 5
+            }
+        }
     }
 }
