@@ -206,24 +206,33 @@ function createWidgetPanelStore() {
     // `sessionManagerId: ''` (see `restore`) — it can never again match `sameGitTarget` against a
     // live session, so every later spawn for the same repository stacked a duplicate panel beside
     // it instead of thawing the one already there. Adopt it: rebind to the new owner/session
-    // rather than duplicating.
-    const frozenUnowned = panelsFor(desktopId).find(
+    // rather than duplicating — but only an OWNERLESS panel or one owned by this same process. A
+    // panel whose owner simply has not reconnected yet also sits at sessionManagerId '', and a
+    // spawn from another process (or another host whose repoPath string happens to match, ~/app
+    // on WSL and on SSH) taking it over is a theft, not a thaw. Nor does adoption revive the
+    // connection: a panel the user froze stays frozen on its new binding.
+    const adoptable = panelsFor(desktopId).find(
       (p) => p.kind === kind && p.target.repoPath === target.repoPath && !p.target.sessionManagerId
+        && (p.ownerProcessId == null || p.ownerProcessId === ownerProcessId)
     );
-    if (frozenUnowned) {
-      frozenUnowned.client.dispose();
+    if (adoptable) {
+      adoptable.client.dispose();
       const client = createGitClient(target);
+      if (!adoptable.wantsConnection) client.disconnect();
       flushSync(() => {
-        frozenUnowned.ownerProcessId = ownerProcessId;
-        frozenUnowned.target = target;
-        frozenUnowned.client = client;
-        frozenUnowned.data = data;
-        frozenUnowned.connected = true;
-        frozenUnowned.wantsConnection = true;
-        frozenUnowned.stale = false;
+        adoptable.ownerProcessId = ownerProcessId ?? adoptable.ownerProcessId;
+        adoptable.target = target;
+        adoptable.client = client;
+        adoptable.connected = adoptable.wantsConnection;
+        if (adoptable.connected) {
+          adoptable.data = data;
+          adoptable.stale = false;
+        } else {
+          adoptable.stale = true;
+        }
       });
-      persist(desktopId, frozenUnowned);
-      return frozenUnowned;
+      persist(desktopId, adoptable);
+      return adoptable;
     }
 
     const panel: WidgetPanel = $state({

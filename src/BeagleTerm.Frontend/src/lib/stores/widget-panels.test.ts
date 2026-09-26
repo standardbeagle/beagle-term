@@ -394,7 +394,7 @@ describe('restore', () => {
    * second panel for the same repository instead of thawing the one already there.
    */
   it('adopts a frozen unowned panel from a later spawnOrRefresh instead of duplicating it', () => {
-    widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
+    widgetPanelStore.restore(DESKTOP, [attachment({ ownerProcessId: null })], () => undefined);
     const frozen = widgetPanelStore.panelsFor(DESKTOP)[0];
     expect(frozen.target.sessionManagerId).toBe('');
     mockSend.mockClear();
@@ -411,6 +411,60 @@ describe('restore', () => {
     expect(adopted.connected).toBe(true);
     expect(adopted.data.Branch).toBe('main');
     expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(true);
+  });
+
+  /**
+   * A panel whose owner has simply not reconnected yet also sits at sessionManagerId ''. A spawn
+   * from a DIFFERENT process (or another host whose repoPath string happens to match — ~/app on
+   * WSL and on SSH) must not take it over: that is a theft, not a thaw, and when the real owner
+   * connects, `bindSession` is what revives it.
+   */
+  it('does not adopt a panel whose owner has not reconnected yet, from another process', () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => undefined);
+    const frozen = widgetPanelStore.panelsFor(DESKTOP)[0];
+    mockSend.mockClear();
+
+    const spawned = widgetPanelStore.spawnOrRefresh(
+      DESKTOP, 'gitStatus', { sessionManagerId: 'sm-other', repoPath: '/src/app' },
+      { Branch: 'main' }, 'proc-2'
+    );
+
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(2);
+    expect(spawned.id).not.toBe(frozen.id);
+    expect(frozen.ownerProcessId).toBe('proc-1');
+    expect(frozen.target.sessionManagerId).toBe('');
+
+    // And the frozen panel still thaws through its own owner when it connects.
+    widgetPanelStore.bindSession(DESKTOP, 'proc-1', 'sm-late');
+    expect(frozen.target.sessionManagerId).toBe('sm-late');
+    expect(frozen.connected).toBe(true);
+  });
+
+  /**
+   * Adoption is a rebinding, not a revival. A spawn that adopts a panel the USER froze must not
+   * flip it back to live — Disconnect would mean nothing if any later `git status` undid it.
+   */
+  it('adopting a user-frozen panel keeps it disconnected and records the refresh as staleness', () => {
+    widgetPanelStore.restore(
+      DESKTOP,
+      [attachment({ ownerProcessId: null, payload: { widgetKind: 'gitStatus', repoPath: '/src/app', connected: false } })],
+      () => undefined
+    );
+    const frozen = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(frozen.wantsConnection).toBe(false);
+    mockSend.mockClear();
+
+    const adopted = widgetPanelStore.spawnOrRefresh(
+      DESKTOP, 'gitStatus', { sessionManagerId: 'sm-fresh', repoPath: '/src/app' },
+      { Branch: 'main' }, 'proc-2'
+    );
+
+    expect(adopted.id).toBe(frozen.id);
+    expect(adopted.wantsConnection).toBe(false);
+    expect(adopted.connected).toBe(false);
+    expect(adopted.stale).toBe(true);
+    expect(mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh')).toHaveLength(0);
+    expect((lastSent('desktop:recordAttachment').payload as { connected: boolean }).connected).toBe(false);
   });
 
   it('persists the user\'s decision, not the momentary resolvability', () => {
