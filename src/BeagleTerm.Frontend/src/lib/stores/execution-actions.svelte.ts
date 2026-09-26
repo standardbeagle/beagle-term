@@ -76,6 +76,8 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     for (const execution of state.executions) {
       if (keep(execution)) continue;
+      // A cleared block never starts, so its retry request must go with it.
+      pendingExecRequests.delete(execution.id);
       const sessionId = ctx.takeLiveInlinePtySession(execution.id);
       if (!sessionId) continue;
       processStore.killProcess(sessionId);
@@ -592,9 +594,10 @@ export function createExecutionActions(ctx: DesktopContext) {
     }
 
     function flushOutputBuffers() {
-      flushScheduled = false;
-      flushHandle = null;
-      flushTimer = null;
+      // Whichever of the two arms fired, the sibling is now moot — cancel it so a late
+      // timer does not run an empty flush (and a rAF that fires while hidden does not
+      // leave the fallback armed).
+      clearPendingFlush();
       if (outputBuffers.size === 0) return;
       const buffers = [...outputBuffers.entries()];
       outputBuffers.clear();
@@ -606,11 +609,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     function scheduleFlush() {
       if (flushScheduled) return;
       flushScheduled = true;
-      if (typeof document !== 'undefined' && document.hidden) {
-        flushTimer = setTimeout(flushOutputBuffers, HIDDEN_FLUSH_INTERVAL_MS);
-      } else {
-        flushHandle = requestAnimationFrame(flushOutputBuffers);
-      }
+      // Arm BOTH. A rAF scheduled while visible never fires if the window hides before the
+      // frame — and with nothing else armed, output then waited for the 500-item force
+      // threshold or completion. The timer is the fallback for exactly that case; the rAF
+      // keeps the visible path frame-aligned, and whichever fires first cancels the other.
+      flushHandle = requestAnimationFrame(flushOutputBuffers);
+      flushTimer = setTimeout(flushOutputBuffers, HIDDEN_FLUSH_INTERVAL_MS);
     }
 
     function bufferOutput(processId: string, executionId: string, items: TerminalOutput[]) {
@@ -805,6 +809,10 @@ export function createExecutionActions(ctx: DesktopContext) {
               const queueIdx = state.pendingCommandQueue.indexOf(pendingId);
               const pendingExec = state.executions.find((e) => e.id === pendingId);
               if (pendingExec && queueIdx >= 0) {
+                // A backend that does not echo clientExecutionId reaches the remap through
+                // the queue instead — the retry request is just as answered, so clear it
+                // here too or the entry leaks for the rest of the page's life.
+                pendingExecRequests.delete(pendingId);
                 state.pendingCommandQueue.splice(queueIdx, 1);
                 ctx.deleteExecutionProcess(pendingId);
                 ctx.setExecutionProcess(executionId, processId!);
@@ -875,6 +883,10 @@ export function createExecutionActions(ctx: DesktopContext) {
     unsubs.push(
       on<SmCompletePayload>('sm:complete', (payload) => {
         perfCommandComplete(payload.executionId);
+        // A dropped exec:started (or a backend that answered nothing at all) would
+        // otherwise leak the retry entry for good; completion settles the request
+        // whatever id it was filed under.
+        pendingExecRequests.delete(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return;
 
@@ -948,6 +960,10 @@ export function createExecutionActions(ctx: DesktopContext) {
     dismissLostSession,
     completePtyExecution,
     createXtermSnapshot,
-    subscribeTerminalEvents
+    subscribeTerminalEvents,
+    /** Test seam: the retry map is private, and its leaks are inert to every public flow
+     *  until the map has grown for the page's whole life. Same contract as the daemon's
+     *  ClientDisconnectObservedForTest. */
+    pendingExecRequestCountForTest: () => pendingExecRequests.size
   };
 }

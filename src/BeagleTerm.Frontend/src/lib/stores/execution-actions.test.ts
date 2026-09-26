@@ -340,8 +340,46 @@ describe('sm:* execution pipeline handlers', () => {
     ]);
   });
 
-  it('flushes buffered output before completing an execution', () => {
-    const executionId = 'exec-flush-complete';
+  /**
+   * A rAF scheduled while visible never fires if the window hides before the frame — a
+   * hidden window runs no animation frames. With only the rAF armed, a long streaming
+   * command in a backgrounded window accumulated its output until 500 items or completion.
+   * The 250ms fallback is armed alongside every rAF; whichever fires first flushes.
+   */
+  it('flushes on the 250ms fallback when the window hides after the frame was scheduled', () => {
+    vi.useFakeTimers();
+    const executionId = 'exec-hidden-window';
+    wireExecution(executionId);
+
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'streamed while hidden', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+
+    // The window hides: the frame never fires (nobody pumps it) — the timer must flush.
+    vi.advanceTimersByTime(250);
+    expect(getExecution(executionId)!.outputs).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
+  it('the frame that wins the race cancels the timer, so nothing flushes twice', () => {
+    vi.useFakeTimers();
+    const executionId = 'exec-race';
+    wireExecution(executionId);
+    const append = vi.spyOn(ctx, 'appendOutputToExecution');
+
+    emit('sm:output', {
+      sessionId: 'sm-1', executionId,
+      output: { content: 'one', stream: 'stdout', timestamp: new Date().toISOString() }
+    });
+    pumpAnimationFrame();
+    vi.advanceTimersByTime(1000);
+
+    expect(append).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('flushes buffered output before completing an execution', () => {    const executionId = 'exec-flush-complete';
     wireExecution(executionId);
 
     emit('sm:output', {
@@ -535,6 +573,42 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
 
     expect(ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId)!.outputs)
       .toEqual([expect.objectContaining({ type: 'error', message: 'Session manager not found' })]);
+  });
+
+  /**
+   * pendingExecRequests existed to answer "what did this in-flight sm:exec ask for". Its entries
+   * were removed only by an exec:started echoing clientExecutionId or by an error — a dropped
+   * reply, or an older backend that never echoes the id, leaked the entry for the page's life.
+   */
+  it('settles the retry request when exec:started arrives without clientExecutionId', () => {
+    const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    actions.execute('Get-Process');
+    expect(actions.pendingExecRequestCountForTest()).toBe(1);
+
+    ctx.findProcessBySessionManagerId = () => ({ desktopId, processId });
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'exec-server-1' });
+
+    expect(actions.pendingExecRequestCountForTest()).toBe(0);
+  });
+
+  it('settles the retry request on completion when exec:started never arrived', () => {
+    const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    actions.execute('Get-Process');
+    const pendingId = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec')![1].executionId;
+
+    emit('sm:complete', { sessionId: 'sm-1', executionId: pendingId, exitCode: 0 });
+
+    expect(actions.pendingExecRequestCountForTest()).toBe(0);
+  });
+
+  it('settles the retry request when the execution is removed before it starts', () => {
+    const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    actions.execute('Get-Process');
+    expect(actions.pendingExecRequestCountForTest()).toBe(1);
+
+    emit('terminal:clear', { sessionId: 'sess-1' });
+
+    expect(actions.pendingExecRequestCountForTest()).toBe(0);
   });
 });
 
