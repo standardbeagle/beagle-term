@@ -43,6 +43,14 @@ internal sealed class SessionBridge : ISessionBridge
     private int _readLoopEnding;
     private int _outputNotificationCount;
 
+    /// <summary>
+    /// True once the read loop has ended (or the bridge was disposed) and no further request can
+    /// be answered. A connection hands this to its manager so a bridge that closed a moment before
+    /// the transport's own <c>Disconnected</c>/state transition is evicted rather than handed to a
+    /// caller — see <c>RemoteConnectionManagerBase</c>'s hand-out predicate.
+    /// </summary>
+    public bool IsClosed => Volatile.Read(ref _pendingClosed) == 1;
+
     /// <summary>Fired when a notification arrives from the remote server.</summary>
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
 

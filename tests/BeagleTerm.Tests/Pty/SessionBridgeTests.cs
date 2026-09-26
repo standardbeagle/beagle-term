@@ -161,6 +161,43 @@ public class SessionBridgeTests
     }
 
     [Fact]
+    public async Task IsClosed_FlipsBeforeDisconnectedRuns_AndRequestsThenFailFast()
+    {
+        // The deterministic repro of the WSL flake at the bridge layer. A daemon kill (or a
+        // reconnect that replaces it) ends the bridge's read loop; from that instant no request can
+        // be answered, but the transport's own Connected state does not flip until the Disconnected
+        // event runs the manager's OnDisconnecting. A manager that checks only state in that window
+        // hands out this bridge and the caller's next request throws
+        // "Session bridge disconnected (<host>)". This pins the flag/ordering the manager's hand-out
+        // predicate relies on: IsClosed is already true by the time Disconnected is observed, and a
+        // request after that fails fast with the exact recorded message.
+        var (bridge, remoteWriter, remoteReader) = CreateTestBridge();
+        var disconnectedTcs = new TaskCompletionSource<TransportDisconnectedEventArgs>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        bridge.Disconnected += (_, e) => disconnectedTcs.TrySetResult(e);
+        bridge.StartReading();
+
+        try
+        {
+            Assert.False(bridge.IsClosed);
+
+            remoteWriter.Close();
+            await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Set BEFORE Disconnected is raised (SessionBridge read loop), so a manager consulting
+            // this hook never sees Connected-but-answerless.
+            Assert.True(bridge.IsClosed);
+
+            var ex = await Assert.ThrowsAsync<IOException>(() => bridge.SendRequestAsync("session.list"));
+            Assert.Contains("Session bridge disconnected (test)", ex.Message);
+        }
+        finally
+        {
+            bridge.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task CancelAllPending_CancelsOutstandingRequests()
     {
         var (bridge, remoteWriter, remoteReader) = CreateTestBridge();

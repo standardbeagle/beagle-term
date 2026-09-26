@@ -120,6 +120,21 @@ public abstract class RemoteConnectionBase : ISessionBridge
     protected virtual bool IsPresumedDead(int consecutiveFailedProbes) =>
         consecutiveFailedProbes >= HealthWatchdogDeadThreshold;
 
+    /// <summary>
+    /// True when the live bridge's read loop has already ended (its fail-fast flag is set) even
+    /// though <see cref="IsConnected"/> has not yet been transitioned to a disconnected state.
+    ///
+    /// <para>
+    /// The window is real and load-bearing: <see cref="SessionBridge"/>'s read loop sets its
+    /// <c>_pendingClosed</c> flag and fails every in-flight request BEFORE it raises
+    /// <c>Disconnected</c> — and <c>Disconnected</c> is what runs <see cref="OnDisconnecting"/> and
+    /// transitions the transport's state. A manager reading only the state in that window hands
+    /// out a bridge whose next request throws immediately. Consulting this closes the window: the
+    /// connection is treated as not connected and rebuilt.
+    /// </para>
+    /// </summary>
+    internal virtual bool IsBridgeClosed => _bridge?.IsClosed ?? false;
+
     // --- Bridge wiring ------------------------------------------------------
 
     /// <summary>

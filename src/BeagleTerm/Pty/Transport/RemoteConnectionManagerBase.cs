@@ -272,6 +272,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         => TryReconnectAttemptAsync(key, config, attempt: 1, ct);
 
     /// <summary>
+    /// A connection is only handed out when its transport says it is connected AND its live bridge
+    /// has not already closed. The second half is what makes a kill that lands between a bridge's
+    /// read-loop exit and the transport's state transition safe: without it the fast path returns
+    /// the closed connection and its very next request throws "Session bridge disconnected"
+    /// instead of the manager rebuilding.
+    /// </summary>
+    private bool IsUsable(TConn connection) => IsConnected(connection) && !connection.IsBridgeClosed;
+
+    /// <summary>
     /// Gets or creates the connection for <paramref name="config"/>. Connections are shared per
     /// key. Thread-safe: the slow path serializes on the per-key connect lock and re-checks.
     /// </summary>
@@ -283,7 +292,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         var key = BuildKey(config);
 
         // Fast path: already connected.
-        if (Connections.TryGetValue(key, out var existing) && IsConnected(existing))
+        if (Connections.TryGetValue(key, out var existing) && IsUsable(existing))
             return existing;
 
         // Slow path: need to connect (one at a time per key).
@@ -293,7 +302,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         try
         {
             // Double-check after acquiring the lock.
-            if (Connections.TryGetValue(key, out existing) && IsConnected(existing))
+            if (Connections.TryGetValue(key, out existing) && IsUsable(existing))
                 return existing;
 
             // Remove stale connection if any — by VALUE, and unsubscribed before disposal, exactly
@@ -484,7 +493,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     public ISessionBridge? TryGetConnectedBridge(TransportConfig config)
         => config is TConfig typed
            && Connections.TryGetValue(BuildKey(typed), out var existing)
-           && IsConnected(existing)
+           && IsUsable(existing)
             ? existing
             : null;
 

@@ -27,10 +27,18 @@ public class RemoteConnectionManagerLifetimeTests
         public int DisposeCount;
         public bool Connected { get; set; } = true;
 
+        /// <summary>
+        /// Models the window the manager must not hand out: the bridge's read loop has ended (its
+        /// fail-fast flag set) while <see cref="Connected"/> has not yet been transitioned to
+        /// false. Set directly because that ordering cannot be paused from outside a real bridge.
+        /// </summary>
+        public bool BridgeClosed { get; set; }
+
         public override string Host => _host;
         public override void Dispose() => Interlocked.Increment(ref DisposeCount);
 
         protected override bool IsConnected => Connected;
+        internal override bool IsBridgeClosed => BridgeClosed;
         protected override string NotConnectedMessage => "not connected";
         protected override int BridgeVerifyTimeoutMs => 1000;
         protected override void LogBridge(string message) { }
@@ -223,6 +231,40 @@ public class RemoteConnectionManagerLifetimeTests
         Assert.True(manager.Holds("distro", fresh));
         Assert.Equal(0, Volatile.Read(ref fresh.DisposeCount));
         Assert.Equal(1, SubscriberCount(fresh, "Disconnected"));
+    }
+
+    [Fact]
+    public async Task GetOrCreate_DoesNotHandOutAConnectionWhoseBridgeHasAlreadyClosed()
+    {
+        // The flake: a WSL sibling test's teardown kills the shared daemon. The kill's EOF reaches
+        // the shared manager's bridge, whose read loop sets its fail-fast flag BEFORE the connection
+        // transitions out of Connected. GetOrCreateAsync's old state-only check passed in that
+        // window, the closed bridge was handed to the next test, and its first request threw
+        // "Session bridge disconnected (WSL)" instead of a fresh connection being built.
+        using var manager = new FakeManager();
+        var stale = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        stale.BridgeClosed = true; // Connected is still true: the read loop closed first
+
+        var fresh = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+
+        Assert.NotSame(stale, fresh);
+        Assert.Equal(1, Volatile.Read(ref stale.DisposeCount));
+        Assert.Equal(0, SubscriberCount(stale, "Disconnected"));
+        Assert.False(manager.Holds("distro", stale));
+        Assert.True(manager.Holds("distro", fresh));
+        Assert.Equal(0, Volatile.Read(ref fresh.DisposeCount));
+    }
+
+    [Fact]
+    public async Task TryGetConnectedBridge_RefusesAConnectionWhoseBridgeHasAlreadyClosed()
+    {
+        // The same window on the non-bootstrapping accessor: a caller that asks only for an
+        // existing bridge must not be handed a closed one. Null sends it to GetOrCreateAsync.
+        using var manager = new FakeManager();
+        var stale = await manager.GetOrCreateAsync(new FakeConfig("distro"));
+        stale.BridgeClosed = true;
+
+        Assert.Null(manager.TryGetConnectedBridge(new FakeConfig("distro")));
     }
 
     [Fact]
