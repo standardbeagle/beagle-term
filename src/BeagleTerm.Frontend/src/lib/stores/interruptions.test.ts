@@ -126,6 +126,30 @@ describe('deduping repeat reports of the same casualty', () => {
 
     expect(interruptions.interruptions).toHaveLength(1);
   });
+
+  /**
+   * Two reports for one owner with different lost sets are different casualties. Keying on the
+   * owner alone let the second replace the first — the first entry's tombstones lost their
+   * Dismiss/Restart while `lostSessions` still marked them.
+   */
+  it('keeps both entries when one owner reports two different lost sets', () => {
+    const restartOne = vi.fn();
+    const restartTwo = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-a', restart: restartOne
+    });
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['p-2'], reason: 'daemon-restarted',
+      ownerProcessId: 'proc-a', restart: restartTwo
+    });
+
+    expect(interruptions.interruptions).toHaveLength(2);
+    interruptions.entryFor('p-1')?.restart?.('p-1');
+    interruptions.entryFor('p-2')?.restart?.('p-2');
+    expect(restartOne).toHaveBeenCalledWith('p-1');
+    expect(restartTwo).toHaveBeenCalledWith('p-2');
+  });
 });
 
 describe('dismissing one session', () => {

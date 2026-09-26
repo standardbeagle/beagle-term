@@ -240,13 +240,16 @@ function createInterruptionStore() {
       for (const id of entry.sessionIds) nextLost.set(id, entry.reason);
       lostSessions = nextLost;
 
-      // Dedupe on (owner/sessions + reason): a reconnect re-reports the SAME casualty every time
-      // it retries, and without this every retry stacked a fresh entry — up to the 50-entry cap —
-      // each with its own toast, and `entryFor` kept answering with the OLDEST one's closures
-      // (retry/retire/restart), which a later reporter may have already superseded or replaced
-      // with a fresh function bound to a fresh attempt.
+      // Dedupe on (owner + sessions + reason): a reconnect re-reports the SAME casualty every
+      // time it retries, and without this every retry stacked a fresh entry — up to the 50-entry
+      // cap — each with its own toast, and `entryFor` kept answering with the OLDEST one's
+      // closures (retry/retire/restart), which a later reporter may have already superseded.
+      // The owner is part of the key but never the WHOLE key: two reports for one owner with
+      // different lost sets are different casualties — keying on the owner alone let the second
+      // replace the first, and the first entry's tombstones lost their Dismiss/Restart while
+      // `lostSessions` still marked them.
       const dedupeKey = (i: { ownerProcessId?: string; sessionIds: string[] }) =>
-        i.ownerProcessId ?? [...i.sessionIds].sort().join(',');
+        `${i.ownerProcessId ?? ''}|${[...i.sessionIds].sort().join(',')}`;
       const key = dedupeKey(entry);
       const existingIndex = interruptions.findIndex(
         (i) => i.reason === entry.reason && dedupeKey(i) === key

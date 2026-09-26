@@ -439,6 +439,35 @@ describe('a link that comes back re-runs the connects', () => {
   });
 
   /**
+   * The two "link is back" triggers — the GUI WebSocket reconnect and one host's bridge — can
+   * fire together, and an in-flight exec's session-manager-gone retry rebinds the same process
+   * too. Each used to run its own connect: two session managers minted, and the process's
+   * sessionManagerId/sessionId came from different connects depending on reply order. One
+   * in-flight rebind per process is shared by every overlapping trigger.
+   */
+  it('shares one in-flight rebind between concurrent reconnect triggers', async () => {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+    const connectsBefore = mockCreateSessionManager.mock.calls.length;
+
+    let resolveConnect: (v: { sessionManagerId: string }) => void = () => {};
+    mockCreateSessionManager.mockImplementation(
+      () => new Promise((resolve) => { resolveConnect = resolve; })
+    );
+
+    // Both triggers land while the first connect is still unanswered.
+    connectionListeners.forEach((h) => h({ status: 'connected', reconnected: true }));
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'disconnected' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+
+    expect(mockCreateSessionManager.mock.calls.length).toBe(connectsBefore + 1);
+
+    resolveConnect({ sessionManagerId: 'sm-shared' });
+    await settle();
+  });
+
+  /**
    * A casualty is reported once. Reconnects re-verify the recorded terminals, and re-running the
    * verdict on a record already reported lost raised the same banner again on every reconnect.
    */

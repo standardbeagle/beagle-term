@@ -625,6 +625,28 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   /**
+   * One in-flight rebind per process. The reconnect sweep and an in-flight exec's
+   * session-manager-gone retry can both reach a rebind for the same process at once; two
+   * concurrent connects mint two session managers, and the process's sessionManagerId/sessionId
+   * then came from different connects depending on reply order. The first caller's promise is
+   * shared with every overlapping one.
+   */
+  const inFlightRebinds = new Map<string, Promise<string | null>>();
+
+  function rebindProcessOnce(
+    desktopId: string, processId: string, transcriptClaimed: Set<string>
+  ): Promise<string | null> {
+    const inFlight = inFlightRebinds.get(processId);
+    if (inFlight) return inFlight;
+    const promise = connectProcess(desktopId, processId, transcriptClaimed, { queueAgents: false })
+      .finally(() => {
+        if (inFlightRebinds.get(processId) === promise) inFlightRebinds.delete(processId);
+      });
+    inFlightRebinds.set(processId, promise);
+    return promise;
+  }
+
+  /**
    * Reconnects ONE process under its own session key after its daemon forgot the session manager
    * it was bound to — the daemon restarted while this page stayed up, and the first thing to
    * notice was a command answered "Session manager not found". Resolves to the new manager id,
@@ -633,7 +655,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
   function rebindProcess(processId: string): Promise<string | null> {
     const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
     if (!desktop) return Promise.resolve(null);
-    return connectProcess(desktop.id, processId, new Set<string>(), { queueAgents: false });
+    return rebindProcessOnce(desktop.id, processId, new Set<string>());
   }
 
   // --- Bootstrap (contract C1) ---
@@ -799,7 +821,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           bringBackDesktopPty(desktop.id, p.id);
           continue;
         }
-        connectProcess(desktop.id, p.id, transcriptClaimed, { queueAgents: false });
+        // Shared with an exec retry's rebind for the same process — see rebindProcessOnce.
+        void rebindProcessOnce(desktop.id, p.id, transcriptClaimed);
       }
     }
   }
