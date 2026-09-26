@@ -1,6 +1,7 @@
 <script lang="ts">
   import { send, on } from '$lib/stores/messages';
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
+  import { focusTrap } from '$lib/utils/focus-trap';
 
   type Connection = ConnectionEntry;
 
@@ -104,7 +105,7 @@
 </div>
 {:else}
 <div class="popup-backdrop" onclick={onClose} onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} role="presentation">
-  <div class="popup-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()} role="dialog" tabindex="-1">
+  <div class="popup-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Connection picker" tabindex="-1" use:focusTrap>
     <input
       class="autocomplete-input"
       bind:this={inputRef}

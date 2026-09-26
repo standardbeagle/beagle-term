@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ServerReplacePrompt } from '$lib/stores/server-replace-prompt.svelte';
+  import { focusTrap } from '$lib/utils/focus-trap';
 
   interface Props {
     prompt: ServerReplacePrompt;
@@ -82,6 +83,7 @@
   aria-modal="true"
   aria-label="Replace session server"
   tabindex="-1"
+  use:focusTrap
 >
   <div class="confirm-card">
     <h2>Replace the session server?</h2>

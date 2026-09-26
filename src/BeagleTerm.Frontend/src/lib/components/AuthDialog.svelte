@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { focusTrap } from '$lib/utils/focus-trap';
 
   interface Props {
     prompt: string;
@@ -35,7 +36,7 @@
   });
 </script>
 
-<div class="overlay" onkeydown={handleKeyDown} role="dialog" aria-label="Authentication required" tabindex="-1">
+<div class="overlay" onkeydown={handleKeyDown} role="dialog" aria-modal="true" aria-label="Authentication required" tabindex="-1" use:focusTrap>
   <form class="auth-card" onsubmit={handleSubmit}>
     <h2>Authentication Required</h2>
     <p class="prompt">{prompt}</p>
