@@ -30,6 +30,24 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
     private bool _available;
     private string? _distro;
 
+    // Set only once the opt-in survival flow has actually killed the daemon. The class shares the
+    // process-wide WSL daemon with three sibling classes, so its teardown must never kill a daemon
+    // it did not touch.
+    //
+    // ROOT CAUSE of the recorded "Session bridge disconnected (WSL)" flake: DisposeAsync used to
+    // be gated on `_available`, which InitializeAsync sets true whenever WSL and the deployed
+    // server are present. That made every test in this class — including the two source-guard
+    // Facts that never touch WSL — SIGTERM the shared daemon in teardown, while
+    // WslConnectionManager.Default still held a live connection to it. The kill is asynchronous:
+    // the next sibling test's probe (GetOrCreateBridgeAsync in
+    // WslConnectionIntegrationTests.ProbeWslAsync) could attach to the half-dead daemon and its
+    // first ps.execute died when the daemon finished exiting, surfacing at
+    // SessionBridge.SendRequestAsync (src/BeagleTerm/Pty/Transport/SessionBridge.cs:180) as
+    // "Session bridge disconnected (WSL)". The default run is now kill-free; KillDaemonAsync
+    // additionally evicts the manager's registration so the opt-in flow never leaves a bridge
+    // whose read loop is about to end.
+    private bool _daemonTouched;
+
     public WslDaemonSurvivalTests(ITestOutputHelper output)
     {
         _output = output;
@@ -73,7 +91,10 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        if (_available && _distro is not null)
+        // Only reap the daemon when this class actually ran the opt-in survival flow. The two
+        // source-guard Facts and the default-skipped survival test never touch WSL, and killing
+        // the shared daemon for them is what disconnected sibling WslIntegration tests.
+        if (_daemonTouched && _distro is not null)
         {
             try { await KillDaemonAsync(); }
             catch { /* best effort */ }
@@ -98,6 +119,23 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             _distro);
 
         _output.WriteLine($"KillDaemon: {killOut.Trim()}");
+
+        // The daemon killed here is the one the process-wide shared manager attaches to: this
+        // class addresses it by distro NAME while the siblings address it as "default", but they
+        // are the same physical daemon. Evict both registrations so a sibling never reuses the
+        // bridge whose read loop is about to end. Getting this wrong is the recorded flake:
+        // WslMultiSessionIsolationTests.TwoWslSessions_HaveIsolatedVariablesAndSurviveReattach
+        // failed at its first command with "Session bridge disconnected (WSL)".
+        try
+        {
+            WslConnectionManager.Default.Remove(new WslTransportConfig());
+            if (_distro is not null)
+                WslConnectionManager.Default.Remove(new WslTransportConfig { Distro = _distro });
+        }
+        catch (Exception ex)
+        {
+            _output.WriteLine($"KillDaemon: manager eviction failed: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -141,6 +179,7 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             "with the env var set.");
 
         // Clean slate — no daemon running
+        _daemonTouched = true;
         await KillDaemonAsync();
 
         var config = _distro is not null
