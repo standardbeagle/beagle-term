@@ -62,6 +62,12 @@ $startedAt = Get-Date
 # a focused run in parallel), and a collision would have one overwrite the other's evidence.
 $runId = '{0}-{1}' -f $startedAt.ToString('yyyyMMdd-HHmmss'), (Get-Random -Maximum 0xFFFF).ToString('x4')
 
+# Print it as the run starts. A green run deletes its TRX below, so its id was previously
+# unobservable anywhere — the one case where a reader needs to cite "which run passed" had no
+# id to cite. Failures keep theirs, but the passing half of a flake investigation is exactly the
+# evidence that was missing.
+Write-Host "runId: $runId" -ForegroundColor DarkGray
+
 # --- run ---------------------------------------------------------------------------------
 
 $artifacts = @()
