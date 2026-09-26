@@ -244,60 +244,96 @@ public sealed class FileTreeWatchTests : IDisposable
         var client = new CapturingClient();
         await WatchAsync(client, _root);
 
-        using var firstInstalled = new ManualResetEventSlim();
-        using var releaseFirst = new ManualResetEventSlim();
-        using var secondInstalled = new ManualResetEventSlim();
-        using var releaseSecond = new ManualResetEventSlim();
-        using var disposeStarted = new ManualResetEventSlim();
-        using var releaseDispose = new ManualResetEventSlim();
+        // These gates coordinate the test's own threads and are deliberately NOT disposed. A hook
+        // still parked in Wait when an assert unwinds would otherwise touch a disposed
+        // ManualResetEventSlim on a background thread; that ObjectDisposedException joined the
+        // assert failure in an AggregateException and buried the real signature.
+        var firstInstalled = new ManualResetEventSlim();
+        var releaseFirst = new ManualResetEventSlim();
+        var secondInstalled = new ManualResetEventSlim();
+        var releaseSecond = new ManualResetEventSlim();
+        var disposeStarted = new ManualResetEventSlim();
+        var releaseDispose = new ManualResetEventSlim();
         var installNumber = 0;
+
+        // Cross-thread handshakes, not assertions about speed: generous so a busy scheduler
+        // delays the signal rather than failing the test. The ordering, not the latency, is
+        // what these tests pin.
+        var signalBudget = TimeSpan.FromSeconds(20);
 
         _handler.WatchInstalledForTest = () =>
         {
             if (Interlocked.Increment(ref installNumber) == 1)
             {
                 firstInstalled.Set();
-                Assert.True(releaseFirst.Wait(TimeSpan.FromSeconds(3)));
+                releaseFirst.Wait();
             }
             else
             {
                 secondInstalled.Set();
-                Assert.True(releaseSecond.Wait(TimeSpan.FromSeconds(3)));
+                releaseSecond.Wait();
             }
         };
         _handler.DisposeStartedForTest = () =>
         {
             disposeStarted.Set();
-            Assert.True(releaseDispose.Wait(TimeSpan.FromSeconds(3)));
+            releaseDispose.Wait();
         };
 
-        var first = Task.Run(() => DispatchWatchOnlyAsync(client, requestId: 2));
-        Assert.True(firstInstalled.Wait(TimeSpan.FromSeconds(3)));
+        // LongRunning, not Task.Run: this test measures the handler's OWN concurrency ordering, so
+        // its actors must not queue behind the shared thread pool the rest of the suite starves.
+        // The recorded flake was exactly that — a queued Task.Run that never got scheduled, a
+        // timed-out 3s wait, and an unwind that disposed the gates under the parked hooks.
+        var first = RunOffPool(() => DispatchWatchOnlyAsync(client, requestId: 2));
+        try
+        {
+            Assert.True(firstInstalled.Wait(signalBudget), "first watch did not install");
 
-        var dispose = Task.Run(_handler.Dispose);
-        Assert.True(disposeStarted.Wait(TimeSpan.FromSeconds(3)));
+            var dispose = RunOffPool(_handler.Dispose);
+            Assert.True(disposeStarted.Wait(signalBudget), "dispose did not start");
 
-        var second = Task.Run(() => DispatchWatchOnlyAsync(client, requestId: 3));
-        Assert.True(secondInstalled.Wait(TimeSpan.FromSeconds(3)));
+            var second = RunOffPool(() => DispatchWatchOnlyAsync(client, requestId: 3));
+            Assert.True(secondInstalled.Wait(signalBudget), "second watch did not install");
 
-        // The first request observes shutdown after a newer re-watch displaced it. Its conditional
-        // removal must leave that newer registration intact.
-        releaseFirst.Set();
-        await first;
-        Assert.Equal(1, _handler.WatchCount);
+            // The first request observes shutdown after a newer re-watch displaced it. Its
+            // conditional removal must leave that newer registration intact.
+            releaseFirst.Set();
+            await first;
+            Assert.Equal(1, _handler.WatchCount);
 
-        // The newer request then removes its own exact registration; the paused Dispose sweep has
-        // nothing left to clean up.
-        releaseSecond.Set();
-        await second;
-        Assert.Equal(0, _handler.WatchCount);
+            // The newer request then removes its own exact registration; the paused Dispose sweep
+            // has nothing left to clean up.
+            releaseSecond.Set();
+            await second;
+            Assert.Equal(0, _handler.WatchCount);
 
-        releaseDispose.Set();
-        await dispose;
-        Assert.Equal(0, _handler.WatchCount);
-        _handler.WatchInstalledForTest = null;
-        _handler.DisposeStartedForTest = null;
+            releaseDispose.Set();
+            await dispose;
+            Assert.Equal(0, _handler.WatchCount);
+        }
+        finally
+        {
+            // Never leave a hook parked if an assert above unwound.
+            releaseFirst.Set();
+            releaseSecond.Set();
+            releaseDispose.Set();
+            _handler.WatchInstalledForTest = null;
+            _handler.DisposeStartedForTest = null;
+        }
     }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> on a dedicated thread (TaskCreationOptions.LongRunning
+    /// bypasses the thread pool). A test that orchestrates handler-internal ordering must not
+    /// depend on the same pool the surrounding suite is contending for.
+    /// </summary>
+    private static Task RunOffPool(Func<Task> work) =>
+        Task.Factory.StartNew(work, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+
+    private static Task RunOffPool(Action work) =>
+        Task.Factory.StartNew(work, CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     // --- sad paths --------------------------------------------------------------
 
