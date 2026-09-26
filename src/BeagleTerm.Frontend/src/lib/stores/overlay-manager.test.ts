@@ -227,6 +227,39 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlaysToClose(['d2'], desktopStore.desktops, desktopStore.detachedDesktops))
       .toEqual(['d2']);
   });
+
+  /**
+   * The buffer belongs to the file, not the owner. openEditor falls back to the foreground
+   * process when no owner is given, so opening the same path from the file tree with another
+   * tab in front used to reset editorContent/editorDirty — silently dropping the dirty buffer.
+   */
+  it('keeps the dirty buffer when the same file is reopened under another owner', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/tmp/file.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorBuffer(overlay, 'unsaved edits', true);
+
+    manager.openEditor(overlay, '/tmp/file.txt', { ownerProcessId: 'proc-2' });
+
+    expect(overlay.editorContent).toBe('unsaved edits');
+    expect(overlay.editorDirty).toBe(true);
+    expect(overlay.editorOwnerProcessId).toBe('proc-2');
+    // The recorded attachment carries the kept draft, or the next reload loses it.
+    const record = mockSend.mock.calls.filter(([t]) => t === 'desktop:recordAttachment').at(-1)![1];
+    expect(record.payload).toEqual({ path: '/tmp/file.txt', draft: 'unsaved edits' });
+  });
+
+  it('still resets the buffer when a different file is opened', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/tmp/file.txt', { ownerProcessId: 'proc-1' });
+    manager.updateEditorBuffer(overlay, 'unsaved edits', true);
+
+    manager.openEditor(overlay, '/tmp/other.txt', { ownerProcessId: 'proc-2' });
+
+    expect(overlay.editorContent).toBeNull();
+    expect(overlay.editorDirty).toBe(false);
+  });
 });
 
 /**

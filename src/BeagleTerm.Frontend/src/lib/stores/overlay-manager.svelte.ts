@@ -379,7 +379,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
       ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
-    if (overlay.editingFilePath !== filePath || overlay.editorOwnerProcessId !== ownerProcessId) {
+    // The buffer belongs to the FILE, not the owner: reopening the same path from another
+    // foreground process (the file tree with another tab in front) rebinds the owner and
+    // keeps the dirty edits — resetting them silently discarded the user's work.
+    if (overlay.editingFilePath !== filePath) {
       overlay.editorContent = null;
       overlay.editorDirty = false;
     }
@@ -391,7 +394,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       overlay.editorContent = opts.draft;
       overlay.editorDirty = true;
     }
-    if (desktopId) recordOverlay(desktopId, 'editor', filePath, opts.draft);
+    // The recorded attachment must carry the kept buffer too — `{path}` alone would make the
+    // next reload come back without the edits we just chose to keep.
+    const draftForRecord = opts.draft
+      ?? (overlay.editorDirty ? overlay.editorContent ?? undefined : undefined);
+    if (desktopId) recordOverlay(desktopId, 'editor', filePath, draftForRecord);
   }
 
   function openViewer(overlay: DesktopOverlayState, filePath: string): void {
