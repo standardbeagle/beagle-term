@@ -88,15 +88,19 @@
   let maxCursorY = 0;
 
   // Desktop lifecycle: save terminal state before hide, restore on show.
+  // The callbacks are read when FIRED, not when registered, so the effect below
+  // runs once; its cleanup unsubscribes on destroy — this component remounts on
+  // every foreground-process switch, and each dead registration kept its DOM
+  // refs alive for the desktop's lifetime.
   const desktopLifecycle = getDesktopLifecycle();
-  desktopLifecycle?.onHide(() => {
+  const onDesktopHide = () => {
     if (!pty || !wrapperRef || destroyed) return;
     if (exited) {
       const h = wrapperRef.style.height;
       if (h) desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
     }
-  });
-  desktopLifecycle?.onShow(() => {
+  };
+  const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
     cellWidth = 0;
     cellHeight = 0;
@@ -109,6 +113,14 @@
       }
     }
     pty?.terminal.refresh(0, pty.terminal.rows - 1);
+  };
+  $effect(() => {
+    const offHide = desktopLifecycle?.onHide(onDesktopHide);
+    const offShow = desktopLifecycle?.onShow(onDesktopShow);
+    return () => {
+      offHide?.();
+      offShow?.();
+    };
   });
 
   // Re-fit terminal when fullscreen changes or a sibling fullscreen toggle occurs.

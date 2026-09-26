@@ -862,9 +862,9 @@
   // Bump refresh token when desktop becomes visible so inline PTY terminals
   // refit their dimensions and repaint after being in a display:none container.
   const desktopLifecycle = getDesktopLifecycle();
-  desktopLifecycle?.onShow(() => {
+  $effect(() => desktopLifecycle?.onShow(() => {
     ptyRefreshToken++;
-  });
+  }) ?? undefined);
 
   function handlePtyFocus(executionId: string) {
     focusedPtyExecutionId = executionId;

@@ -5,10 +5,10 @@ const DESKTOP_LIFECYCLE_KEY = 'desktop-lifecycle';
 export interface DesktopLifecycle {
   /** Whether this desktop is currently the active (visible) desktop. */
   readonly isActive: boolean;
-  /** Register a callback that fires when this desktop becomes hidden. */
-  onHide(callback: () => void): void;
-  /** Register a callback that fires when this desktop becomes visible. */
-  onShow(callback: () => void): void;
+  /** Register a callback that fires when this desktop becomes hidden. Returns an unsubscribe. */
+  onHide(callback: () => void): () => void;
+  /** Register a callback that fires when this desktop becomes visible. Returns an unsubscribe. */
+  onShow(callback: () => void): () => void;
 }
 
 export interface DesktopLifecycleController extends DesktopLifecycle {
@@ -25,6 +25,11 @@ export interface DesktopLifecycleController extends DesktopLifecycle {
  * The returned controller includes fireHide/fireShow methods. The provider
  * component should call these from a $effect watching the isActive prop.
  * Descendant components only see the DesktopLifecycle interface.
+ *
+ * Registration returns an unsubscribe, and the caller MUST invoke it on destroy:
+ * a descendant that remounts (InlinePtyTerminal remounts on every foreground-
+ * process switch) would otherwise leave a dead closure — and the DOM refs it
+ * captures — in these arrays for the desktop's whole lifetime.
  */
 export function provideDesktopLifecycle(getIsActive: () => boolean): DesktopLifecycleController {
   const hideCallbacks: Array<() => void> = [];
@@ -36,9 +41,17 @@ export function provideDesktopLifecycle(getIsActive: () => boolean): DesktopLife
     },
     onHide(callback: () => void) {
       hideCallbacks.push(callback);
+      return () => {
+        const i = hideCallbacks.indexOf(callback);
+        if (i >= 0) hideCallbacks.splice(i, 1);
+      };
     },
     onShow(callback: () => void) {
       showCallbacks.push(callback);
+      return () => {
+        const i = showCallbacks.indexOf(callback);
+        if (i >= 0) showCallbacks.splice(i, 1);
+      };
     },
     fireHide() {
       for (const cb of hideCallbacks) cb();

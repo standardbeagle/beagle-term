@@ -110,12 +110,13 @@
   let psBashLoaded = $state(true);
   let psBashError = $state<string | null>(null);
 
-  // Clear completions and cancel debounce when desktop becomes hidden
+  // Clear completions and cancel debounce when desktop becomes hidden.
+  // Unsubscribed on destroy so a remount never stacks a second registration.
   const desktopLifecycle = getDesktopLifecycle();
-  desktopLifecycle?.onHide(() => {
+  $effect(() => desktopLifecycle?.onHide(() => {
     if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
     clearCompletions();
-  });
+  }) ?? undefined);
 
   // Refocus input when command execution completes
   $effect(() => {

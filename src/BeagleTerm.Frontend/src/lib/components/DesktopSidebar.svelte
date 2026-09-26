@@ -31,6 +31,7 @@
   let collapsed = $state(false);
   let sidebarWidth = $state(DEFAULT_WIDTH);
   let resizing = $state(false);
+  let stopDrag: (() => void) | null = null;
   let prefsLoaded = $state(false);
 
   let contextMenu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -328,23 +329,26 @@
       const rawWidth = startWidth + (ev.clientX - startX);
       if (rawWidth < MIN_WIDTH) {
         collapsed = true;
-        resizing = false;
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', onMouseUp);
+        finish();
         return;
       }
       sidebarWidth = Math.min(MAX_WIDTH, rawWidth);
     }
 
-    function onMouseUp() {
+    function finish() {
       resizing = false;
+      stopDrag = null;
       window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mouseup', finish);
     }
 
+    stopDrag = finish;
     window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mouseup', finish);
   }
+
+  // A drag still in flight when this unmounts would strand two window listeners.
+  $effect(() => () => stopDrag?.());
 
   function handleResizeDblClick() {
     sidebarWidth = DEFAULT_WIDTH;
