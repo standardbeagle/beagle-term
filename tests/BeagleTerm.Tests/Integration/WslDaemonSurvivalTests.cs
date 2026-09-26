@@ -23,6 +23,7 @@ namespace BeagleTerm.Tests.Integration;
 /// RunWslAsync regresses, these tests fail.
 /// </summary>
 [Trait("Category", "WslIntegration")]
+[Collection("WslIntegration")]
 public class WslDaemonSurvivalTests : IAsyncLifetime
 {
     private readonly ITestOutputHelper _output;

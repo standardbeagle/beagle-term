@@ -11,12 +11,31 @@ namespace BeagleTerm.Tests.Integration;
 /// Integration tests for WslConnection exercising the full
 /// Windows -> WslConnection -> wsl.exe -> workspace-server path.
 /// Skips cleanly on Linux and when WSL is unavailable.
+///
+/// <para>
+/// The class is serialized with the rest of the WSL daemon fixture
+/// (<see cref="BeagleTerm.Tests.WslIntegrationCollection"/>): the daemon is a shared
+/// singleton and <see cref="WslDaemonSurvivalTests"/> deliberately kills it, so a
+/// parallel bootstrap used to have its freshly started daemon SIGTERM'd before the
+/// socket was confirmed.
+/// </para>
 /// </summary>
 [Trait("Category", "WslIntegration")]
+[Collection("WslIntegration")]
 public class WslConnectionIntegrationTests : IAsyncLifetime
+{
+    private readonly ITestOutputHelper _output;
+    private WslConnectionManager? _manager;
+    private string? _skipReason;
+
+    // Set only when the distro answered but the session server could not be reached.
+    // That is a regression, not an environment outage — the tests fail with it.
+    private Exception? _bootstrapFailure;
+
+    public WslConnectionIntegrationTests(ITestOutputHelper output)
     {
-        private readonly ITestOutputHelper _output;
-        private WslConnectionManager? _manager;
+        _output = output;
+    }
 
     public static bool IsWindowsWithWsl => OperatingSystem.IsWindows() && WslAvailable();
 
@@ -37,38 +56,99 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         catch { return false; }
     }
 
-    public WslConnectionIntegrationTests(ITestOutputHelper output)
+    /// <summary>
+    /// A real round-trip into the default distro. <c>wsl.exe --status</c> returns 0
+    /// whenever WSL is installed, even while the distro is shutting down or a cold boot is
+    /// mid-flight. This proves the distro itself answers; when it does not, the environment
+    /// is unusable and the class skips. Once it answers, a later session-server failure is a
+    /// real regression and fails the test.
+    /// </summary>
+    private static bool DistroResponds()
     {
-        _output = output;
+        try
+        {
+            var psi = new ProcessStartInfo("wsl.exe")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("-e");
+            psi.ArgumentList.Add("sh");
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add("exit 0");
+
+            var p = Process.Start(psi);
+            if (p is null) return false;
+            p.WaitForExit(30_000);
+            return p.HasExited && p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Probes the whole Windows -> WSL -> workspace-server path before each test (the manager
+    /// caches the bridge, so this is a cheap round-trip once warm). The classification is
+    /// deliberately two-stage: an unavailable WSL or an unresponsive distro records a skip
+    /// reason, while a distro that answered and a session server that then could not be
+    /// reached records <see cref="_bootstrapFailure"/> so the test fails rather than skips.
+    /// </summary>
+    private async Task<bool> ProbeWslAsync()
+    {
+        if (!IsWindowsWithWsl)
+        {
+            _skipReason = "WSL is not available on this host";
+            return false;
+        }
+
+        if (!DistroResponds())
+        {
+            _skipReason = "WSL is installed but the default distro did not respond";
+            return false;
+        }
+
+        try
+        {
+            _manager = WslConnectionManager.Default;
+
+            var config = new WslTransportConfig();
+            var bridge = await _manager.GetOrCreateBridgeAsync(config);
+
+            // Smoke test: the session-server must respond to a trivial command.
+            var response = await bridge.SendRequestAsync("ps.execute",
+                new { command = "'wsl-connection-test-probe'" });
+            if (response.IsError)
+            {
+                _bootstrapFailure = new InvalidOperationException(
+                    $"WSL distro responded but the session-server probe failed: {response.Error?.Message}");
+                return true;
+            }
+
+            await Task.Delay(500); // let the command settle before a test sends its own
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // The distro answered above, so the environment is usable and this is a
+            // session-server bootstrap failure: run the tests so they fail on it.
+            _bootstrapFailure = ex;
+            return true;
+        }
     }
 
     public async Task InitializeAsync()
     {
-        // No WSL on this host (non-Windows CI, or no distro installed):
-        // each test visibly skips via Skip.IfNot(IsWindowsWithWsl).
-        if (!IsWindowsWithWsl)
+        if (!await ProbeWslAsync())
         {
-            _output.WriteLine("WSL not available on this host — WSL integration tests will skip.");
+            _output.WriteLine($"Skipping: {_skipReason ?? "WSL not available on this host"}");
             return;
         }
 
-        // WSL IS available, so a connection/probe failure is a REAL regression and must
-        // fail loudly — NOT be swallowed into a silent pass. The previous catch-all that
-        // swallowed exceptions hid live WSL outages from CI (a fresh bridge
-        // health timeout would have looked identical to "WSL not installed").
-        _manager = WslConnectionManager.Default;
-
-        var config = new WslTransportConfig();
-        var bridge = await _manager.GetOrCreateBridgeAsync(config);
-
-        // Smoke test: the session-server must respond to a trivial command.
-        var response = await bridge.SendRequestAsync("ps.execute",
-            new { command = "'wsl-connection-test-probe'" });
-        Assert.False(response.IsError,
-            $"WSL is available but the session-server probe failed: {response.Error?.Message}");
-
-        await Task.Delay(500); // let the command settle
-        _output.WriteLine("WSL connection available, tests will run");
+        if (_bootstrapFailure is not null)
+            _output.WriteLine($"WSL distro responded but bootstrap failed: {_bootstrapFailure.Message}");
+        else
+            _output.WriteLine("WSL connection available, tests will run");
     }
 
     public Task DisposeAsync()
@@ -77,10 +157,23 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Skips the test when the environment is unavailable, or throws the recorded bootstrap
+    /// failure when the distro answered and the session server did not. Never returns silently.
+    /// </summary>
+    private void GuardEnvironment()
+    {
+        Skip.If(_skipReason is not null, _skipReason ?? "WSL not available on this host");
+        if (_bootstrapFailure is not null)
+            throw new InvalidOperationException(
+                "WSL distro responded but the session server failed to start; " +
+                "this is a regression, not an environment skip.", _bootstrapFailure);
+    }
+
     [SkippableFact]
     public async Task WslConnect_BootstrapsAndConnects()
     {
-        Skip.IfNot(IsWindowsWithWsl, "WSL not available on this host");
+        GuardEnvironment();
 
         // Create a fresh WslConnection (not via manager) to test ConnectAsync directly
         var connection = new WslConnection(new WslTransportConfig());
@@ -102,7 +195,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
     [SkippableFact]
     public async Task WslPsExecute_ReturnsOutput()
     {
-        Skip.IfNot(IsWindowsWithWsl, "WSL not available on this host");
+        GuardEnvironment();
 
         var config = new WslTransportConfig();
         var bridge = await _manager!.GetOrCreateBridgeAsync(config);
@@ -136,6 +229,13 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
                     $"Notifications received ({notifications.Count}):\n{diag}");
             }
 
+            // The completion notification is ordered before its output on the wire, but the
+            // handler records notifications as they are dispatched: give a just-arrived output
+            // a bounded moment to land before asserting on the set. Without this a fast
+            // completion could be observed before the output notification it followed.
+            if (!notifications.Any(n => n.method is "ps.output" or "ps.object"))
+                await Task.Delay(250);
+
             Assert.True(notifications.Any(n => n.method is "ps.output" or "ps.object"),
                 "Expected ps.output or ps.object notification with command output");
 
@@ -150,7 +250,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
     [SkippableFact]
     public async Task WslSessionCreate_SpawnsPty()
     {
-        Skip.IfNot(IsWindowsWithWsl, "WSL not available on this host");
+        GuardEnvironment();
 
         var config = new WslTransportConfig();
         var bridge = await _manager!.GetOrCreateBridgeAsync(config);
@@ -178,7 +278,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
     [SkippableFact]
     public async Task WslDisconnect_SetsStateToDisconnected()
     {
-        Skip.IfNot(IsWindowsWithWsl, "WSL not available on this host");
+        GuardEnvironment();
 
         // Create a dedicated connection (not via manager) so disposal is safe
         var connection = new WslConnection(new WslTransportConfig());

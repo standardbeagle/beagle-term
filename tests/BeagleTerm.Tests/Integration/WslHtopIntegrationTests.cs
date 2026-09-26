@@ -18,6 +18,7 @@ namespace BeagleTerm.Tests.Integration;
 /// </summary>
 [Trait("Category", "Integration")]
 [Trait("Platform", "Windows")]
+[Collection("WslIntegration")]
 public class WslHtopIntegrationTests : IAsyncLifetime
 {
     private readonly ITestOutputHelper _output;

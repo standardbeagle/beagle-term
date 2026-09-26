@@ -225,6 +225,7 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
 /// are key features that must not be quietly excluded from the suite.
 /// </summary>
 [Trait("Category", "WslIntegration")]
+[Collection("WslIntegration")]
 public class WslMultiSessionIsolationTests
 {
     private static BridgeSessionContext NewWslSession(string sessionId) =>
