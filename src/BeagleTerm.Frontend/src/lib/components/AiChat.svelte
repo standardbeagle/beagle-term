@@ -4,6 +4,7 @@
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import { demandsAttention, ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { resolveChatEscapeAction } from '$lib/utils/chat-escape';
   import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import type { Snippet } from 'svelte';
@@ -266,14 +267,19 @@
       sendMessage();
     }
     if (event.key === 'Escape') {
-      if (session.isProcessing && onAbortRequest) {
-        onAbortRequest(session);
-      } else {
-        // Either not processing, or processing with no way to abort (Claude has none — its
-        // turn rides a pipe with no interrupt RPC behind it). Falling through to the same
-        // close semantics as the × button beats doing nothing: Escape must always be able to
-        // get the user out of the panel.
-        onClose?.();
+      // resolveChatEscapeAction: abort > background > close. A processing turn with no
+      // interrupt behind it (Claude — its turn rides a pipe with no interrupt RPC) must
+      // background, never close: closing kills the pipes process and forgets its
+      // transcript, so one "get me out" keystroke would destroy running work.
+      switch (resolveChatEscapeAction(session.isProcessing, onAbortRequest != null, onBackground != null)) {
+        case 'abort':
+          onAbortRequest?.(session);
+          break;
+        case 'background':
+          onBackground?.();
+          break;
+        default:
+          onClose?.();
       }
     }
   }
