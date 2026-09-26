@@ -115,6 +115,22 @@ public class PtySessionIntegrationTests : IAsyncLifetime
             $"session.input failed: {response.Error?.Message}");
     }
 
+    /// <summary>
+    /// Polls <paramref name="condition"/> until it holds or <paramref name="budget"/> elapses.
+    /// A condition over the accumulated output is immune to a marker arriving split across two
+    /// notifications, which a one-shot TaskCompletionSource keyed on a single chunk is not.
+    /// </summary>
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan budget)
+    {
+        var deadline = DateTime.UtcNow + budget;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return true;
+            await Task.Delay(25);
+        }
+        return condition();
+    }
+
     // --- Tests ---
 
     [Fact]
@@ -357,24 +373,17 @@ public class PtySessionIntegrationTests : IAsyncLifetime
         });
         Assert.False(detachResponse.IsError);
 
-        // Re-attach
-        var attachResponse = await _bridge.SendRequestAsync("session.attach", new
-        {
-            sessionId,
-            cols = 80,
-            rows = 24
-        });
-
-        Assert.False(attachResponse.IsError,
-            $"session.attach failed: {attachResponse.Error?.Message}");
-
-        var result = attachResponse.Result!.Value;
-        Assert.True(result.GetProperty("attached").GetBoolean());
-        Assert.Equal(sessionId, result.GetProperty("sessionId").GetString());
-
-        // Verify output resumes after re-attach by sending a command
-        var echoReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Subscribe BEFORE attach: the attach handler writes its reply and then paints the screen,
+        // so a handler registered only after the reply can miss the very paint it needs as its
+        // readiness signal.
         var collectedData = new StringBuilder();
+
+        string Stripped() => AnsiCsi.Replace(collectedData.ToString(), string.Empty);
+        string Preview()
+        {
+            var snapshot = collectedData.ToString();
+            return snapshot.Length > 500 ? snapshot[..500] : snapshot;
+        }
 
         void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
         {
@@ -395,9 +404,6 @@ public class PtySessionIntegrationTests : IAsyncLifetime
                 {
                     collectedData.Append(str);
                 }
-
-                if (collectedData.ToString().Contains("reattach-verify"))
-                    echoReceived.TrySetResult();
             }
         }
 
@@ -405,22 +411,43 @@ public class PtySessionIntegrationTests : IAsyncLifetime
 
         try
         {
-            // Brief delay to let the server wire the re-attached client
-            await Task.Delay(200);
-
-            await SendInputAsync(sessionId, "echo reattach-verify\n");
-
-            try
+            // Re-attach
+            var attachResponse = await _bridge.SendRequestAsync("session.attach", new
             {
-                await echoReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            }
-            catch (TimeoutException)
-            {
-                var snapshot = collectedData.ToString();
-                Assert.Fail($"Output did not resume after re-attach. " +
-                    $"Collected ({snapshot.Length} chars): " +
-                    $"{(snapshot.Length > 500 ? snapshot[..500] : snapshot)}");
-            }
+                sessionId,
+                cols = 80,
+                rows = 24
+            });
+
+            Assert.False(attachResponse.IsError,
+                $"session.attach failed: {attachResponse.Error?.Message}");
+
+            var result = attachResponse.Result!.Value;
+            Assert.True(result.GetProperty("attached").GetBoolean());
+            Assert.Equal(sessionId, result.GetProperty("sessionId").GetString());
+
+            // Readiness is observed, not inferred from a delay. The attach paints the current
+            // screen, so a prompt arriving here proves the re-attached client is receiving output.
+            // The old fixed 200ms raced that paint under load and could send the echo before the
+            // client was wired; the echo was then lost and the test waited out its timeout.
+            var ready = await WaitUntilAsync(
+                () => Stripped().Contains('>'), TimeSpan.FromSeconds(20));
+            Assert.True(ready,
+                $"No prompt after re-attach. Collected ({collectedData.Length} chars): {Preview()}");
+
+            // Verify output resumes after re-attach by running a command and seeing it round-trip.
+            // \r\n, not \n: on Windows ConPTY PSReadLine treats a bare LF as AcceptLineAndAddLine,
+            // which leaves the shell in a continuation prompt and never executes the line. The old
+            // form therefore only proved the keystrokes were rendered, not that output resumed.
+            await SendInputAsync(sessionId, "echo reattach-verify\r\n");
+
+            // Match after stripping ANSI: PSReadLine splits the typed text with CSI sequences
+            // mid-token, so a raw substring scan can miss the marker (the sibling SessionInput test
+            // strips for the same reason).
+            var echoed = await WaitUntilAsync(
+                () => Stripped().Contains("reattach-verify"), TimeSpan.FromSeconds(20));
+            Assert.True(echoed,
+                $"Output did not resume after re-attach. Collected ({collectedData.Length} chars): {Preview()}");
         }
         finally
         {
