@@ -379,10 +379,21 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     const ownerProcessId = opts.ownerProcessId !== undefined
       ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
-    // The buffer belongs to the FILE, not the owner: reopening the same path from another
-    // foreground process (the file tree with another tab in front) rebinds the owner and
-    // keeps the dirty edits — resetting them silently discarded the user's work.
-    if (overlay.editingFilePath !== filePath) {
+    // The buffer belongs to the FILE, identified by (host, path): reopening the same path
+    // through another process on the SAME host (the file tree with another tab in front)
+    // rebinds the owner and keeps the dirty edits — resetting them silently discarded the
+    // user's work. The same path string on a DIFFERENT host is a different file, and the
+    // buffer does not travel there.
+    const hostKeyFor = (pid: string | null): string | null => {
+      if (pid == null) return null;
+      const proc = desktop?.processes.find((p) => p.id === pid);
+      const src = proc?.source;
+      if (src?.kind) return src.kind === 'local' ? 'local' : `${src.kind}:${src.uri ?? ''}`;
+      // A process with no recorded source (tests, legacy rows) is named by its session.
+      return proc?.sessionManagerId ?? null;
+    };
+    if (overlay.editingFilePath !== filePath
+        || hostKeyFor(overlay.editorOwnerProcessId) !== hostKeyFor(ownerProcessId)) {
       overlay.editorContent = null;
       overlay.editorDirty = false;
     }
