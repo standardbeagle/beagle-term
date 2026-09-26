@@ -257,10 +257,3 @@ alias "security" {
     args "-NoProfile" "-File" "scripts/verify-current-source-security.ps1"
     max-time "20m"
 }
-
-// The deploy (worktrack delivery profile internal-tool, deploy via command):
-// build every RID, then install the WSL and Windows copies on this host.
-alias "deploy" {
-    command "bash"
-    args "-c" "scripts/build.sh && scripts/deploy.sh all"
-}
