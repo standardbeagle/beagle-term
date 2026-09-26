@@ -46,6 +46,16 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
     // "Session bridge disconnected (WSL)". The default run is now kill-free; KillDaemonAsync
     // additionally evicts the manager's registration so the opt-in flow never leaves a bridge
     // whose read loop is about to end.
+    //
+    // The "SIGTERM on a fresh daemon" variant (run 20260925-015326-8a73) is the SAME teardown
+    // aimed at a different victim, not a separate defect. WslConnectionIntegrationTests.
+    // InitializeAsync bootstrapped a daemon and its captured log read "daemon starting
+    // pid=1800656 ... listening on .../session-server.sock (pid 1800656) / Received SIGTERM,
+    // saving state..." — a daemon killed moments after it bound, with no established client.
+    // Before the kill was gated on _daemonTouched, this class's SKIPPED opt-in test still ran
+    // DisposeAsync against _available, so its SIGTERM landed on whatever daemon a sibling had
+    // just started. Gating the kill removes the teardown; WslIntegrationCollection serializing
+    // the fixture removes the overlap that used to turn the state race into a lost daemon.
     private bool _daemonTouched;
 
     public WslDaemonSurvivalTests(ITestOutputHelper output)
