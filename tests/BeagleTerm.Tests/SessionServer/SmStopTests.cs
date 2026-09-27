@@ -367,9 +367,15 @@ public sealed class SmStopTests : IAsyncLifetime
         finally { provider.TrySetResult(pty); }
     }
 
+    /**
+     * The old contract rejected the connect when the store could not accept the bind, and a
+     * store that STAYED full made the session key unconnectable forever. The current contract:
+     * the connect succeeds unpersisted and the gap is named on the timeline — a transcript that
+     * cannot be written is "cannot persist", never "cannot connect".
+     */
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task Connect_RejectsUnboundPersistenceAndRetriesWithoutPublishingAMemoryOnlyManager()
+    public async Task Connect_SucceedsUnpersisted_WhenTheTranscriptStoreRejects_AndMarksTheGap()
     {
         var root = Path.Combine(Path.GetTempPath(), $"beagle-connect-persistence-{Guid.NewGuid():N}");
         try
@@ -379,7 +385,6 @@ public sealed class SmStopTests : IAsyncLifetime
             await store.FlushAsync();
             using var entered = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
-            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             store.UpdateHeader("console", "block-writer", header =>
             {
                 entered.Set();
@@ -390,20 +395,21 @@ public sealed class SmStopTests : IAsyncLifetime
             try
             {
                 Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                // Fill the queue so the bind's load is rejected (the SaturatedQueue recipe:
+                // running op + queued ops).
                 store.Append("console", "block-writer", "queued");
-                store.UpdateHeader("console", "block-writer", header => { drained.TrySetResult(); return header; });
-                var rejected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
-                Assert.True(rejected.TryGetProperty("error", out _));
-                Assert.Empty(_managers);
-                Assert.Empty(_index);
-                Assert.Empty(_clients);
+                store.UpdateHeader("console", "block-writer", header => header);
+
+                var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
+                Assert.False(connected.TryGetProperty("error", out _));
+                var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+                Assert.True(_managers.ContainsKey(id));
+                Assert.Equal(id, _index["key:persisted"]);
+                Assert.Contains(_managers[id].Console.GetHistory(),
+                    e => e.Kind == HistoryEntryKind.System
+                        && JsonSerializer.Serialize(e.Data).Contains("history-unavailable"));
             }
             finally { release.Set(); }
-            await drained.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
-            var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
-            Assert.Same(store, _managers[id].Transcripts);
-            Assert.Equal(id, _index["key:persisted"]);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
