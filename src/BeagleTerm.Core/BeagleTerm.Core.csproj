@@ -16,6 +16,7 @@
     <InternalsVisibleTo Include="BeagleTerm" />
     <InternalsVisibleTo Include="BeagleTerm.Services" />
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
+    <InternalsVisibleTo Include="BeagleTerm.SessionServer" />
   </ItemGroup>
 
   <ItemGroup>

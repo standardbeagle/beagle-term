@@ -529,10 +529,14 @@ public sealed class AcpService : IAsyncDisposable
     /// <summary>Closes only after confirmed process exit. A failed stop retains the session for retry.</summary>
     public async Task<bool> CloseSessionAsync(string sessionId, CancellationToken ct = default)
     {
+        if (StopFailureForTest is { } fail) await fail(sessionId).ConfigureAwait(false);
         if (!_sessions.TryGetValue(sessionId, out var s)) return false;
         await CloseSessionAsync(s, ct).ConfigureAwait(false);
         return true;
     }
+
+    /// <summary>Test seam: forces a stop failure so the caller's cleanup-rollback runs.</summary>
+    internal Func<string, Task>? StopFailureForTest { get; set; }
 
     private async Task CloseSessionAsync(AcpSession s, CancellationToken ct)
     {
@@ -570,6 +574,20 @@ public sealed class AcpService : IAsyncDisposable
 
     /// <summary>Whether a session with the given id exists (used by remote owner cleanup).</summary>
     public bool HasSession(string sessionId) => _sessions.ContainsKey(sessionId);
+
+    /// <summary>
+    /// Drops a session from tracking WITHOUT stopping its process. For a create whose cleanup
+    /// stop failed: the process is unreachable either way, and keeping it registered makes its
+    /// id unusable forever. The orphan is disposed, not killed — a wedged agent dies with the
+    /// daemon at the latest.
+    /// </summary>
+    internal bool ForgetSession(string sessionId)
+    {
+        if (!_sessions.TryRemove(sessionId, out var s)) return false;
+        try { s.Connection.Dispose(); }
+        catch (Exception ex) { _logger?.Invoke($"!! orphan ACP session dispose failed: {ex.GetType().Name}"); }
+        return true;
+    }
 
     /// <summary>
     /// Every live session on this host: (sessionId, cwd). The service does not track which client

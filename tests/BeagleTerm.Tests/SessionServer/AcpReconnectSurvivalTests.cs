@@ -48,7 +48,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         public required StreamReader Reader { get; init; }
         public required StreamWriter Writer { get; init; }
 
-        /// <summary>
+    /// <summary>
         /// Notifications read while waiting for a reply, kept rather than discarded.
         ///
         /// <para>
@@ -371,6 +371,53 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             Assert.True(journal.TryGet("reserved-attach", out var current));
             return current;
         }
+    }
+
+    /**
+     * A create whose cleanup stop fails used to leave the reservation forever: CloseSessionAsync
+     * throwing skipped RollbackCreate, so attach answered "still being created" and the id could
+     * never be created again, and the stop's error REPLACED the failure the user came for.
+     * Rollback now runs whether or not the stop worked, and the original error is what answers.
+     */
+    [SkippableFact]
+    public async Task CreateFailure_WithFailingCleanupStop_ReleasesReservation_AndKeepsTheOriginalError()
+    {
+        var command = MockAcpCommand();
+        Skip.If(command is null, "Node or mock-acp.js unavailable");
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var service = GetPrivate<AcpService>(handler, "_acp");
+        var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
+        await using var client = await ConnectAsync();
+
+        handler.AfterCreateForTest = () => throw new AcpUserFacingException("the agent refused the session");
+        service.StopFailureForTest = _ => throw new InvalidOperationException("stop wedged");
+        try
+        {
+            var reply = await RequestAsync(client, "acp.create", new
+            {
+                sessionId = "cleanup-fail", command, cwd = AppContext.BaseDirectory,
+            });
+
+            // The ORIGINAL failure, not the cleanup's InvalidOperationException.
+            Assert.Equal("the agent refused the session",
+                reply.GetProperty("error").GetProperty("message").GetString());
+            // Reservation released: nothing reserved, nothing owned, and a fresh create under
+            // the same id is accepted rather than refused as a duplicate.
+            Assert.False(journal.TryGet("cleanup-fail", out _));
+            Assert.Null(journal.OwnerOf("cleanup-fail"));
+        }
+        finally
+        {
+            handler.AfterCreateForTest = null;
+            service.StopFailureForTest = null;
+        }
+
+        var retry = await RequestAsync(client, "acp.create", new
+        {
+            sessionId = "cleanup-fail", command, cwd = AppContext.BaseDirectory,
+        });
+        Assert.False(retry.TryGetProperty("error", out _));
+        await ReadUntilAsync(client, "acp.created");
     }
 
     /// <summary>

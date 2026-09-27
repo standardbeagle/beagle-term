@@ -69,6 +69,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly ConcurrentDictionary<string, byte> _creating = new();
     internal Func<Task>? CreateReservedForTest { get; set; }
 
+    /// <summary>Test seam: runs after the agent is created but before the commit, so a test can
+    /// force the post-create failure whose cleanup must still release the reservation.</summary>
+    internal Func<Task>? AfterCreateForTest { get; set; }
+
     /// <summary>
     /// The correlation id of a create still in flight, so an <c>acp.exited</c> raised BEFORE
     /// <c>acp.created</c> (the agent died during the handshake) can still name the chat that is
@@ -262,6 +266,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             await _acp.CreateSessionAsync(initialPrompt, cwd, command, sessionId,
                 sendInitialPrompt: false, ct, resumeAgentSessionId: resumeAgentSessionId);
             created = true;
+            if (AfterCreateForTest is { } afterCreate) await afterCreate();
 
             // The agent's own id, kept with the transcript so a recovered entry can be resumed.
             _journal.CommitCreate(registration, _acp.AgentSessionIdOf(sessionId));
@@ -310,23 +315,29 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             }
             try
             {
-                // Stop failures retain the handle and journal for an explicit close retry.
                 if (created) await _acp.CloseSessionAsync(sessionId);
-                if (registration is not null && !_acp.HasSession(sessionId))
-                {
-                    _journal.MarkExited(sessionId);
-                    try
-                    {
-                        _journal.RollbackCreate(registration, previous);
-                    }
-                    finally { ForgetPending(sessionId); }
-                }
             }
             catch (Exception cleanupError)
             {
-                RpcErrorScrub.LogFault("acp.create", ex);
-                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "acp.create cleanup", cleanupError, ct);
-                return;
+                // Cleanup must not swallow the failure the user came for, and must not strand
+                // the reservation: log the cleanup fault and continue to the rollback.
+                RpcErrorScrub.LogFault("acp.create cleanup", cleanupError);
+            }
+            if (registration is not null)
+            {
+                // The reservation goes whether or not the stop worked. A stop that failed (or
+                // timed out with HasSession still true) leaves a process the user cannot reach —
+                // orphaned, so it is recorded as exited and dropped from the service's tracking
+                // (a registered orphan would make its id unusable forever) — and a reservation
+                // kept forever makes the recovered conversation un-attachable ("still being
+                // created") and un-resumable.
+                _journal.MarkExited(sessionId);
+                if (_acp.HasSession(sessionId)) _acp.ForgetSession(sessionId);
+                try
+                {
+                    _journal.RollbackCreate(registration, previous);
+                }
+                finally { ForgetPending(sessionId); }
             }
 
             if (ex is AcpUserFacingException)
