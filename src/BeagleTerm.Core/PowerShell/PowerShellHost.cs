@@ -1,6 +1,7 @@
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
 using System.Reflection;
+using System.Text;
 using BeagleTerm.PowerShell.Types;
 using PsBash.Core.Runtime;
 using PsBash.Core.Transpiler;
@@ -700,7 +701,9 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Read command history from the PSReadLine history file
+    /// Read command history from the PSReadLine history file. Entries are joined back across
+    /// PSReadLine's continuation format (every line of a multi-line command but the last ends
+    /// with a backtick), so one command is one entry.
     /// </summary>
     public static IReadOnlyList<string> ReadHistoryFile(int maxEntries = 1000, string? historyFilePath = null)
     {
@@ -713,12 +716,24 @@ public sealed class PowerShellHost : IDisposable
 
         try
         {
-            var lines = File.ReadAllLines(historyPath)
-                .Where(line => !string.IsNullOrWhiteSpace(line))
-                .TakeLast(maxEntries)
-                .ToList();
+            var entries = new List<string>();
+            var continuation = new StringBuilder();
+            foreach (var line in File.ReadAllLines(historyPath))
+            {
+                if (line.EndsWith('`'))
+                {
+                    continuation.Append(line[..^1]).Append('\n');
+                    continue;
+                }
+                continuation.Append(line);
+                if (continuation.Length > 0 && !string.IsNullOrWhiteSpace(continuation.ToString()))
+                    entries.Add(continuation.ToString());
+                continuation.Clear();
+            }
+            if (continuation.Length > 0)
+                entries.Add(continuation.ToString());
 
-            return lines;
+            return entries.TakeLast(maxEntries).ToList();
         }
         catch (Exception ex)
         {
@@ -727,12 +742,30 @@ public sealed class PowerShellHost : IDisposable
         }
     }
 
+    // Mirrors PSReadLine's default AddToHistoryHandler sensitive-word list: a command carrying
+    // one of these is never written to the history file. The daemon appends directly, bypassing
+    // PSReadLine, so without this check its filter never runs.
+    private static readonly string[] SensitiveCommandPatterns =
+        ["password", "asplaintext", "token", "apikey", "secret", "credential"];
+
+    /// <summary>True when a command matches PSReadLine's sensitive-word list (never persisted).</summary>
+    public static bool IsSensitiveCommand(string command)
+    {
+        foreach (var pattern in SensitiveCommandPatterns)
+        {
+            if (command.Contains(pattern, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     /// <summary>
-    /// Append a command to the PSReadLine history file
+    /// Append a command to the PSReadLine history file. Sensitive commands are skipped (PSReadLine
+    /// semantics), and multi-line commands are written in PSReadLine's continuation format — every
+    /// line but the last ends with a backtick — so they read back as one entry.
     /// </summary>
     public static void AppendToHistoryFile(string command, string? historyFilePath = null)
     {
-        if (string.IsNullOrWhiteSpace(command))
+        if (string.IsNullOrWhiteSpace(command) || IsSensitiveCommand(command))
             return;
 
         var historyPath = GetHistoryFilePath(historyFilePath);
@@ -745,7 +778,10 @@ public sealed class PowerShellHost : IDisposable
                 Directory.CreateDirectory(directory);
             }
 
-            File.AppendAllText(historyPath, command + Environment.NewLine);
+            var entry = command
+                .Replace("\r\n", "\n").Replace("\r", "\n")
+                .Replace("\n", "`" + Environment.NewLine);
+            File.AppendAllText(historyPath, entry + Environment.NewLine);
         }
         catch (Exception ex)
         {
