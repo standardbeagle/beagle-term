@@ -30,10 +30,13 @@ export function focusTrap(node: HTMLElement) {
     const first = items[0];
     const last = items[items.length - 1];
     const active = document.activeElement;
-    if (event.shiftKey && (active === first || !node.contains(active))) {
+    // The container itself is focusable (tabindex="-1"): clicking non-focusable text lands
+    // focus on it, and that state must wrap like the edges — otherwise the browser's own
+    // navigation walks to the page behind the dialog.
+    if (event.shiftKey && (active === first || active === node || !node.contains(active))) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && (active === last || !node.contains(active))) {
+    } else if (!event.shiftKey && (active === last || active === node || !node.contains(active))) {
       event.preventDefault();
       first.focus();
     }

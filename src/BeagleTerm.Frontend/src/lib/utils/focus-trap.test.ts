@@ -26,6 +26,7 @@ describe('focusTrap', () => {
     outside = document.createElement('button');
     document.body.appendChild(outside);
     trap = document.createElement('div');
+    trap.tabIndex = -1; // the real dialogs are focusable containers
     first = document.createElement('input');
     middle = document.createElement('button');
     last = document.createElement('button');
@@ -66,6 +67,20 @@ describe('focusTrap', () => {
     const inner = tab(trap);
     expect(inner.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(first);
+  });
+
+  it('wraps when focus sits on the container itself (clicked non-focusable text)', () => {
+    // The container is focusable via tabindex="-1", and a click on non-focusable content
+    // focuses IT. That state must wrap like an edge, or the browser walks to the page behind.
+    trap.focus();
+    const forward = tab(trap);
+    expect(forward.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    trap.focus();
+    const back = tab(trap, true);
+    expect(back.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
   });
 
   it('stops trapping after destroy', () => {
