@@ -8,10 +8,17 @@ namespace BeagleTerm.Tests.Capabilities;
 
 public class FileTreeNativeCapacityTests
 {
+    /**
+     * The deadline, not the wedged syscall's end, is what hands its slot back. Eight syscalls
+     * stuck on a dead mount used to hold the whole pool forever — every later list/stat answered
+     * "capacity reached" for the daemon's life. Now the slot is counted lost and reclaimed at
+     * the deadline, so a healthy path answers while the stuck thread is still parked; and when
+     * the stuck thread does finish, its own release must not double-return the slot.
+     */
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TimeoutReleasesDispatchButRetainsSharedNativeCapacityUntilWorkEnds(bool fault)
+    public async Task TimeoutReleasesDispatchAndTheDeadlineReclaimsTheWedgedSlot(bool fault)
     {
         using var nativeSlots = new SemaphoreSlim(1, 1);
         using var handler = new FileTreeRpcHandler(nativeSlots, TimeSpan.FromMilliseconds(50));
@@ -40,7 +47,9 @@ public class FileTreeNativeCapacityTests
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await dispatchFinished.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(0, nativeSlots.CurrentCount);
+            // Reclaimed at the deadline even though the work is still parked on release.Wait().
+            Assert.Equal(1, nativeSlots.CurrentCount);
+            Assert.Equal(1, handler.LostNativeSlots);
             Assert.False(handler.WaitForInFlightAsync().IsCompleted);
             using (var reply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())))
             {
@@ -49,6 +58,8 @@ public class FileTreeNativeCapacityTests
                     reply.RootElement.GetProperty("error").GetProperty("message").GetString());
             }
 
+            // The pool has room again: a healthy call on the same pool RUNS instead of being
+            // refused at capacity.
             output.SetLength(0);
             var nativeRan = false;
             await reconnectedHandler.OffloadAndRespond(client, 2, CancellationToken.None, _ =>
@@ -56,12 +67,11 @@ public class FileTreeNativeCapacityTests
                 nativeRan = true;
                 return new { found = false };
             }).WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.False(nativeRan);
+            Assert.True(nativeRan);
             using (var reply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())))
             {
                 Assert.Equal(2, reply.RootElement.GetProperty("id").GetInt32());
-                Assert.Equal("Filesystem operation capacity reached",
-                    reply.RootElement.GetProperty("error").GetProperty("message").GetString());
+                Assert.False(reply.RootElement.TryGetProperty("error", out _));
             }
 
             // All general slots are reusable even though the native call is still stuck.
@@ -80,6 +90,7 @@ public class FileTreeNativeCapacityTests
             await handler.WaitForInFlightAsync().WaitAsync(TimeSpan.FromSeconds(5));
         }
 
+        // The finished work's own release was a no-op — the slot was already reclaimed once.
         Assert.Equal(1, nativeSlots.CurrentCount);
         output.SetLength(0);
         await reconnectedHandler.OffloadAndRespond(client, 3, CancellationToken.None,
@@ -87,5 +98,17 @@ public class FileTreeNativeCapacityTests
         using var recoveredReply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray()));
         Assert.True(recoveredReply.RootElement.GetProperty("result").GetProperty("found").GetBoolean());
         Assert.Equal(1, nativeSlots.CurrentCount);
+    }
+
+    /// <summary>The pool lives on the handler instance, never static: two default-constructed
+    /// handlers (two in-process daemons, or a daemon and its test twin) must not share it.</summary>
+    [Fact]
+    public void DefaultHandlersDoNotShareTheNativePool()
+    {
+        using var a = new FileTreeRpcHandler();
+        using var b = new FileTreeRpcHandler();
+        var field = typeof(FileTreeRpcHandler).GetField("_nativeSlots",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        Assert.NotSame(field.GetValue(a), field.GetValue(b));
     }
 }

@@ -56,9 +56,12 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// </summary>
     internal static readonly TimeSpan ListStatTimeout = TimeSpan.FromSeconds(30);
     internal const int MaxNativeOperations = 8;
-    private static readonly SemaphoreSlim NativeSlots = new(MaxNativeOperations, MaxNativeOperations);
     private readonly SemaphoreSlim _nativeSlots;
     private readonly TimeSpan _listStatTimeout;
+    // Slots released by the deadline while their syscall is still wedged. A dead mount never
+    // answers, so without the deadline-side release eight of those held the whole pool for the
+    // daemon's lifetime and every later list/stat answered "capacity reached".
+    private int _lostNativeSlots;
 
     public override string CapabilityId => CapabilityIds.FileTree;
 
@@ -80,7 +83,10 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     internal Action? WatchInstalledForTest { get; set; }
     internal Action? DisposeStartedForTest { get; set; }
 
-    public FileTreeRpcHandler() : this(NativeSlots, ListStatTimeout) { }
+    /// <summary>Slots the deadline reclaimed from still-wedged syscalls. Test/diagnostic seam.</summary>
+    internal int LostNativeSlots => Volatile.Read(ref _lostNativeSlots);
+
+    public FileTreeRpcHandler() : this(new SemaphoreSlim(MaxNativeOperations, MaxNativeOperations), ListStatTimeout) { }
 
     internal FileTreeRpcHandler(SemaphoreSlim nativeSlots, TimeSpan listStatTimeout)
     {
@@ -144,77 +150,14 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     internal Task OffloadAndRespond(ServerClient client, object? requestId,
         CancellationToken connectionToken, Func<CancellationToken, object> compute)
     {
-        connectionToken.ThrowIfCancellationRequested();
-        if (!_nativeSlots.Wait(0))
-            return client.WriteErrorAsync(requestId, JsonRpcProtocol.InternalError,
-                "Filesystem operation capacity reached", connectionToken);
-
-        var id = Interlocked.Increment(ref _opSeq);
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-        cts.CancelAfter(_listStatTimeout);
-        Task<object> work;
-        try
-        {
-            // A hung syscall must not starve the thread pool that serves control RPCs.
-            work = Task.Factory.StartNew(() =>
-            {
-                try
-                {
-                    cts.Token.ThrowIfCancellationRequested();
-                    return compute(cts.Token);
-                }
-                finally { _nativeSlots.Release(); }
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        }
-        catch
-        {
-            cts.Dispose();
-            _nativeSlots.Release();
-            throw;
-        }
-
-        _inFlight[id] = work;
-        _ = work.ContinueWith(t =>
-        {
-            // Observe faults even when the request already returned a timeout or disconnected.
-            _ = t.Exception;
-            cts.Dispose();
-            _inFlight.TryRemove(id, out _);
-        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-
         return RespondAsync();
 
         async Task RespondAsync()
         {
-            // The timeout runs on its own CTS so it can be torn down the instant work wins — otherwise
-            // its underlying system timer would linger the full ListStatTimeout after every fast op.
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
-            Task timeout;
-            try { timeout = Task.Delay(_listStatTimeout, timeoutCts.Token); }
-            catch (OperationCanceledException) { return; } // connection already gone
-
-            var winner = await Task.WhenAny(work, timeout).ConfigureAwait(false);
-            timeoutCts.Cancel(); // stop the timer (whichever side won)
-
-            // Client disconnected while we worked — no one to answer.
-            if (connectionToken.IsCancellationRequested)
-            {
-                return;
-            }
-
-            if (winner != work)
-            {
-                // The native CTS has the same deadline. Return without awaiting a stuck syscall;
-                // its continuation observes faults and its finally releases filesystem capacity.
-                await TryWriteErrorAsync(client, requestId, JsonRpcProtocol.InternalError,
-                    "Filesystem operation timed out").ConfigureAwait(false);
-                return;
-            }
-
             object result;
             try
             {
-                result = await work.ConfigureAwait(false);
+                result = await RunNativeAsync(connectionToken, compute).ConfigureAwait(false);
             }
             catch (RpcFault fault)
             {
@@ -223,6 +166,8 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             }
             catch (OperationCanceledException)
             {
+                // Client disconnected while we worked — no one to answer.
+                if (connectionToken.IsCancellationRequested) return;
                 await TryWriteErrorAsync(client, requestId, JsonRpcProtocol.InternalError,
                     "Filesystem operation timed out").ConfigureAwait(false);
                 return;
@@ -242,6 +187,82 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             }
             catch { /* connection is going away; nothing more to do */ }
         }
+    }
+
+    /// <summary>
+    /// Runs native filesystem work off the dispatch path: on its own thread (a hung syscall must
+    /// not starve the pool that serves control RPCs), holding one slot of the per-handler native
+    /// pool, under the list/stat deadline. The deadline releases the slot when the syscall is
+    /// still wedged — the slot is counted lost rather than held until the mount answers, which
+    /// for a dead one is never.
+    /// </summary>
+    private async Task<T> RunNativeAsync<T>(CancellationToken connectionToken,
+        Func<CancellationToken, T> compute)
+    {
+        connectionToken.ThrowIfCancellationRequested();
+        if (!_nativeSlots.Wait(0))
+            throw new RpcFault(JsonRpcProtocol.InternalError, "Filesystem operation capacity reached");
+
+        var slotReleased = 0;
+        void ReleaseSlot()
+        {
+            if (Interlocked.Exchange(ref slotReleased, 1) == 0) _nativeSlots.Release();
+        }
+
+        var id = Interlocked.Increment(ref _opSeq);
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
+        cts.CancelAfter(_listStatTimeout);
+        Task<T> work;
+        try
+        {
+            work = Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    return compute(cts.Token);
+                }
+                finally { ReleaseSlot(); }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+        catch
+        {
+            cts.Dispose();
+            ReleaseSlot();
+            throw;
+        }
+
+        _inFlight[id] = work;
+        _ = work.ContinueWith(t =>
+        {
+            // Observe faults even when the request already returned a timeout or disconnected.
+            _ = t.Exception;
+            cts.Dispose();
+            _inFlight.TryRemove(id, out _);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
+        // The timeout runs on its own CTS so it can be torn down the instant work wins — otherwise
+        // its underlying system timer would linger the full ListStatTimeout after every fast op.
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(connectionToken);
+        Task timeout;
+        try { timeout = Task.Delay(_listStatTimeout, timeoutCts.Token); }
+        catch (OperationCanceledException) { throw new OperationCanceledException(); }
+
+        var winner = await Task.WhenAny(work, timeout).ConfigureAwait(false);
+        timeoutCts.Cancel(); // stop the timer (whichever side won)
+
+        // If the work finished as the timeout's cancellation raced in, the work's answer stands.
+        if (winner != work && !work.IsCompleted)
+        {
+            if (connectionToken.IsCancellationRequested)
+                throw new OperationCanceledException();
+            // The deadline, not the client, ended this. The syscall is still wedged — reclaim
+            // its slot (idempotent with the work's own release) and count it lost.
+            ReleaseSlot();
+            Interlocked.Increment(ref _lostNativeSlots);
+            throw new OperationCanceledException("Filesystem operation timed out");
+        }
+        return await work.ConfigureAwait(false);
     }
 
     private static async Task TryWriteErrorAsync(ServerClient client, object? requestId, int code, string message)
@@ -285,13 +306,6 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             return;
         }
 
-        if (!Directory.Exists(path))
-        {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                "Not a directory", cancellationToken);
-            return;
-        }
-
         var sessionId = request.GetStringParam("sessionId") ?? "";
         var key = (client.Id, sessionId, Normalize(path));
 
@@ -308,10 +322,35 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             return;
         }
 
+        WatchRegistration registration;
         try
         {
-            var registration = new WatchRegistration(client, path, sessionId);
+            // Directory.Exists and the FileSystemWatcher constructor are blocking filesystem
+            // calls: on a dead mount they would hang ON the dispatch path. They run under the
+            // same native budget and deadline as list/stat.
+            registration = await RunNativeAsync(cancellationToken, ct =>
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!Directory.Exists(path))
+                    throw new RpcFault(JsonRpcProtocol.InvalidParams, "Not a directory");
+                return new WatchRegistration(client, path, sessionId);
+            }).ConfigureAwait(false);
+        }
+        catch (RpcFault fault)
+        {
+            await client.WriteErrorAsync(request.Id, fault.Code, fault.Message, cancellationToken);
+            return;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!cancellationToken.IsCancellationRequested)
+                await TryWriteErrorAsync(client, request.Id, JsonRpcProtocol.InternalError,
+                    "Filesystem operation timed out");
+            return;
+        }
 
+        try
+        {
             // Install with an explicit compare-and-swap loop. ConcurrentDictionary may invoke an
             // AddOrUpdate update delegate more than once, including for attempts that lose a race;
             // capturing a value in that delegate and disposing it afterward can therefore dispose a
