@@ -59,12 +59,10 @@ describe('focusTrap', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
-  it('pulls focus back into the trap when Tab arrives from outside', () => {
+  it('a Tab dispatched inside the trap while focus is outside still wraps to the first', () => {
+    // The listener lives on the node, so a real Tab with focus outside never reaches it;
+    // this pins the defensive branch for a programmatic focus steal mid-keydown.
     outside.focus();
-    const event = tab(outside);
-    // The keydown bubbles up from the outside button, not through the trap...
-    expect(event.defaultPrevented).toBe(false);
-    // ...but a Tab dispatched INSIDE the trap while focus is outside pulls it back.
     const inner = tab(trap);
     expect(inner.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(first);

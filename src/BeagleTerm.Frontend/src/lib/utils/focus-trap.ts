@@ -15,10 +15,9 @@ function visibleFocusables(node: HTMLElement): HTMLElement[] {
 
 /**
  * Svelte action that keeps Tab/Shift+Tab inside `node`: past the last focusable it wraps
- * to the first, past the first it wraps to the last, and a Tab arriving while focus is
- * outside the trap (a programmatic focus steal, a click on inert backdrop) pulls it back
- * in. Our dialogs are plain <div role="dialog">, not <dialog showModal>, so nothing else
- * keeps the rest of the page out of the tab order.
+ * to the first, past the first it wraps to the last. Our dialogs are plain
+ * <div role="dialog">, not <dialog showModal>, so nothing else keeps the rest of the page
+ * out of the tab order.
  */
 export function focusTrap(node: HTMLElement) {
   function handleKeydown(event: KeyboardEvent) {
