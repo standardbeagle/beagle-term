@@ -158,6 +158,90 @@ public class DispatchAdmissionTests
         await Task.WhenAll(sent).WaitAsync(TimeSpan.FromSeconds(30));
     }
 
+    /**
+     * A refused notification has no id, so an error REPLY would name nothing — it used to be
+     * dropped silently, which is how a keystroke or a permission answer vanished. The daemon now
+     * answers with a server.busy notification naming the dropped method, and the connection
+     * stays up.
+     */
+    [Fact]
+    public async Task ANotificationPastTheStreamQueueBound_IsAnsweredWithServerBusy_NotSilence()
+    {
+        await using var h = await Harness.CreateAsync();
+        var blocking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Server.DispatchFaultHookForTest = async request =>
+        {
+            if (request.Method == "acp.input")
+            {
+                entered.TrySetResult();
+                await blocking.Task;
+            }
+        };
+
+        var busy = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Bridge.NotificationReceived += (_, e) =>
+        {
+            if (e.Method == "server.busy")
+                busy.TrySetResult(e.Params?.GetProperty("method").GetString() ?? "");
+        };
+
+        // One wedged turn, then a full stream-queue of notifications behind it; the extras push
+        // past the bound so at least one is refused. Which one refuses is a race — immaterial.
+        await h.Bridge.SendNotificationAsync("acp.input", new { sessionId = "stuck", text = "x" });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        for (var i = 0; i < ClientDispatchScheduler.MaxPendingPerKey + 4; i++)
+            await h.Bridge.SendNotificationAsync("acp.input", new { sessionId = "stuck", text = "x" });
+
+        var dropped = await busy.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.Equal("acp.input", dropped);
+        Assert.False(h.ServerSide.IsFaulted);
+
+        blocking.SetResult();
+    }
+
+    /**
+     * The GUI bridge is ONE client multiplexing every window, so its 32 execution slots can all
+     * be held by slow requests (file.serve waiting on its byte budget, sm.stop, acp.create).
+     * Keystrokes ride session.input/process.input notifications and bypass the slot wait
+     * entirely: a notification answered "busy" had no reply channel and was dropped silently.
+     */
+    [Fact]
+    public async Task TypingIsDeliveredWhileEveryExecutionSlotIsHeldBySlowRequests()
+    {
+        await using var h = await Harness.CreateAsync();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slotsHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var typed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var heldCount = 0;
+        h.Server.DispatchFaultHookForTest = async request =>
+        {
+            if (request.Method == "file.read")
+            {
+                if (Interlocked.Increment(ref heldCount) == ClientDispatchScheduler.MaxOutstanding)
+                    slotsHeld.TrySetResult();
+                await release.Task;
+            }
+            else if (request.Method == "process.input")
+            {
+                typed.TrySetResult();
+            }
+        };
+
+        var slow = Enumerable.Range(0, ClientDispatchScheduler.MaxOutstanding)
+            .Select(i => h.Bridge.SendRequestAsync("file.read", new { path = $"/nope/{i}" }))
+            .ToArray();
+        await slotsHeld.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        await h.Bridge.SendNotificationAsync("process.input", new { processId = "p1", data = "bHM=" });
+
+        await typed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(h.ServerSide.IsFaulted);
+
+        release.SetResult();
+        await Task.WhenAll(slow).WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
     // ---- idle self-shutdown -------------------------------------------------------------
 
     [Fact]

@@ -96,8 +96,7 @@ describe('deduping repeat reports of the same casualty', () => {
     expect(secondRetry).toHaveBeenCalled();
   });
 
-  it('does not re-toast a deduped repeat', () => {
-    interruptions.report({
+  it('does not re-toast a deduped repeat', () => {    interruptions.report({
       sessionManagerId: 'sm-1', sessionIds: ['p-1'], reason: 'unverified', ownerProcessId: 'proc-a'
     });
     (notificationStore.showToast as ReturnType<typeof vi.fn>).mockClear();
@@ -315,5 +314,29 @@ describe('forOwner', () => {
     });
 
     expect(interruptions.forOwner('proc-a')).toBe('held-elsewhere');
+  });
+});
+
+/**
+ * The daemon refuses a NOTIFICATION with no id to answer — a keystroke, a permission answer —
+ * and used to drop it silently. It now sends `server.busy` (relayed as `sm:server-busy`), and
+ * the refusal is a toast that names the dropped method rather than a lost keystroke.
+ */
+describe('a refused daemon notification', () => {
+  it('surfaces as a warning naming the dropped method', () => {
+    emit('sm:server-busy', { method: 'acp.permission_response' });
+
+    expect(notificationStore.showToast).toHaveBeenCalledWith(
+      'Server busy',
+      expect.stringContaining('acp.permission_response'),
+      'warning'
+    );
+  });
+
+  it('still toasts when the daemon did not name the method', () => {
+    emit('sm:server-busy', {});
+    expect(notificationStore.showToast).toHaveBeenCalledWith(
+      'Server busy', expect.any(String), 'warning'
+    );
   });
 });

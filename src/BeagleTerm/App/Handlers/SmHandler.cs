@@ -77,6 +77,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // because it was told to is NOT something a retry fixes, so the frontend renders it
             // distinctly from a restart casualty (lib/stores/interruptions.svelte.ts).
             ["server.shuttingDown"] = "sm:daemon-stopped",
+            // The daemon refused a NOTIFICATION for lack of room (its request answer for a
+            // refused request is an error reply; a notification has no id to answer). The
+            // payload names the method that was dropped, so the toast can say what was lost
+            // instead of the loss passing in silence.
+            ["server.busy"] = "sm:server-busy",
         });
     }
 

@@ -86,6 +86,71 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public async Task ByteStreamInputBypassesTheExecutionSlotWait_AndIsNeverAnsweredBusy()
+    {
+        // Every execution slot held by a slow request (the file.serve/sm.stop/acp.create case
+        // from the review): typing must still be delivered, in order, and never answered busy —
+        // a notification has no reply channel for "busy", so it used to vanish silently.
+        var scheduler = new ClientDispatchScheduler(_ => { },
+            slotTimeout: TimeSpan.FromMilliseconds(150));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var running = 0;
+        try
+        {
+            for (var i = 0; i < ClientDispatchScheduler.MaxOutstanding; i++)
+            {
+                Assert.True(await scheduler.RunAsync(null, async () =>
+                {
+                    if (Interlocked.Increment(ref running) == ClientDispatchScheduler.MaxOutstanding)
+                        allRunning.TrySetResult();
+                    await release.Task;
+                }, CancellationToken.None));
+            }
+            await allRunning.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var delivered = new List<int>();
+            var allDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var busy = 0;
+            for (var i = 0; i < 4; i++)
+            {
+                var n = i;
+                Assert.True(await scheduler.RunAsync("session:pty-1",
+                    () =>
+                    {
+                        lock (delivered) delivered.Add(n);
+                        if (delivered.Count == 4) allDelivered.TrySetResult();
+                        return Task.CompletedTask;
+                    },
+                    CancellationToken.None,
+                    onBusy: () => { Interlocked.Increment(ref busy); return Task.CompletedTask; },
+                    bypassExecutionSlot: true));
+            }
+
+            // A non-bypass request would have hit the 150ms slot deadline and been answered busy.
+            await allDelivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(0, busy);
+            Assert.Equal(new[] { 0, 1, 2, 3 }, delivered);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Theory]
+    [InlineData("session.input", true)]
+    [InlineData("process.input", true)]
+    [InlineData("session.resize", true)]
+    [InlineData("process.resize", true)]
+    [InlineData("acp.input", false)]
+    [InlineData("sm.exec", false)]
+    [InlineData("file.read", false)]
+    public void IsByteStreamInput_ClassifiesInteractiveTraffic(string method, bool expected)
+        => Assert.Equal(expected, DispatchOrdering.IsByteStreamInput(method));
+
+    [Fact]
     public async Task FortyRequestsBehindAStuckStreamDoNotStarveUnorderedRequests()
     {
         // Slots used to be taken at admission, so requests merely QUEUED behind one stuck chain

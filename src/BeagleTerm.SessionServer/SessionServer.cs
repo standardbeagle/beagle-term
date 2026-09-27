@@ -796,7 +796,8 @@ public sealed class SessionServer : IAsyncDisposable
                     await scheduler.RunAsync(orderingKey,
                         () => DispatchAsync(client, request, handlerToken, progress), disconnect.Token,
                         progress is null ? null : () => progress.DisposeAsync(), line.Length,
-                        onBusy: () => ReplyBusyAsync(client, request, disconnect.Token));
+                        onBusy: () => ReplyBusyAsync(client, request, disconnect.Token),
+                        bypassExecutionSlot: DispatchOrdering.IsByteStreamInput(request.Method));
                 }
                 catch
                 {
@@ -942,8 +943,12 @@ public sealed class SessionServer : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         ServerLog.Log($"!! busy: {request.Method} id={request.Id} client={client.Id[..8]} not admitted");
+        // A notification carries no id, so an error REPLY would name nothing — but sending
+        // nothing is how a refused keystroke or permission answer died silently. Answer with a
+        // notification of its own so the GUI can say what was dropped and why.
         return request.IsNotification
-            ? Task.CompletedTask
+            ? client.WriteLineAsync(JsonRpcProtocol.SerializeNotification("server.busy",
+                new { method = request.Method }), cancellationToken)
             : client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                 ClientDispatchScheduler.BusyMessage, cancellationToken);
     }

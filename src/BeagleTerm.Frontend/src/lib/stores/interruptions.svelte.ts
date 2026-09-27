@@ -432,3 +432,23 @@ try {
   // eslint-disable-next-line no-console
   console.warn('[interruptions] could not subscribe to sm:daemon-stopped', err);
 }
+
+/**
+ * `sm:server-busy` — the daemon refused a NOTIFICATION for lack of room and had no id to answer,
+ * so it sent this instead of nothing (SessionServer.ReplyBusyAsync → SmHandler's map). The
+ * payload names the dropped method. Toast it: a dropped notification is lost live state — a
+ * keystroke, a permission answer — and silence is how a refused one used to die.
+ */
+try {
+  on<{ method?: string }>('sm:server-busy', (payload) => {
+    notificationStore.showToast(
+      'Server busy',
+      `The daemon dropped a ${payload?.method ?? 'notification'} for lack of room — repeat what it carried (e.g. answer the prompt again).`,
+      'warning'
+    );
+    flushSync();
+  });
+} catch (err) {
+  // eslint-disable-next-line no-console
+  console.warn('[interruptions] could not subscribe to sm:server-busy', err);
+}

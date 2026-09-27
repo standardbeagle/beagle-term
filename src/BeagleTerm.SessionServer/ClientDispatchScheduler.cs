@@ -101,8 +101,14 @@ internal sealed class ClientDispatchScheduler
     /// </para>
     /// </summary>
     /// <returns>True when admitted (the work will run, or be answered busy, later).</returns>
+    /// <param name="bypassExecutionSlot">
+    /// Byte-stream input (<see cref="DispatchOrdering.IsByteStreamInput"/>) skips the execution
+    /// slot wait: it can never be answered busy, because there is no reply channel for the
+    /// answer and dropping it loses the user's keystrokes.
+    /// </param>
     public async Task<bool> RunAsync(string? orderingKey, Func<Task> work, CancellationToken ct,
-        Func<ValueTask>? cleanup = null, int retainedChars = 0, Func<Task>? onBusy = null)
+        Func<ValueTask>? cleanup = null, int retainedChars = 0, Func<Task>? onBusy = null,
+        bool bypassExecutionSlot = false)
     {
         if (!TryAdmit(orderingKey, retainedChars, out var reason))
         {
@@ -129,22 +135,25 @@ internal sealed class ClientDispatchScheduler
             try
             {
                 ct.ThrowIfCancellationRequested();
-                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                if (!bypassExecutionSlot)
                 {
-                    deadline.CancelAfter(_slotTimeout);
-                    try
+                    using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
                     {
-                        await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
-                        held = 1;
-                        await _capacity.Slots.WaitAsync(deadline.Token).ConfigureAwait(false);
-                        held = 2;
-                    }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                    {
-                        _log($"dispatch slot wait expired after {_slotTimeout.TotalSeconds:F0}s " +
-                            $"key={orderingKey ?? "<none>"}; answering busy");
-                        if (onBusy is not null) await onBusy().ConfigureAwait(false);
-                        return;
+                        deadline.CancelAfter(_slotTimeout);
+                        try
+                        {
+                            await _slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+                            held = 1;
+                            await _capacity.Slots.WaitAsync(deadline.Token).ConfigureAwait(false);
+                            held = 2;
+                        }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        {
+                            _log($"dispatch slot wait expired after {_slotTimeout.TotalSeconds:F0}s " +
+                                $"key={orderingKey ?? "<none>"}; answering busy");
+                            if (onBusy is not null) await onBusy().ConfigureAwait(false);
+                            return;
+                        }
                     }
                 }
                 ct.ThrowIfCancellationRequested();
@@ -445,6 +454,18 @@ internal static class DispatchOrdering
         // one-shot actions. They own no stream, so ordering them buys nothing and costs latency.
         return null;
     }
+
+    /// <summary>
+    /// Interactive byte-stream traffic: keystrokes and resizes for a PTY or pipe. These are
+    /// always notifications and always cheap, and losing one is user-visible corruption — a
+    /// dropped keystroke, a missed resize — with no error reply to surface (a notification has
+    /// no id). A client whose 32 execution slots are all held by slow requests (file.serve
+    /// waiting on its byte budget, sm.stop, acp.create) still has its typing delivered: these
+    /// bypass the execution-slot wait entirely, bounded as ever by the pending queues and by
+    /// their own ordering chain.
+    /// </summary>
+    public static bool IsByteStreamInput(string method) =>
+        method is "session.input" or "process.input" or "session.resize" or "process.resize";
 
     /// <summary>
     /// Namespaces the key by method family so the same id in two id-spaces cannot share a chain.
