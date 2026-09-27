@@ -1,0 +1,128 @@
+using System.Diagnostics;
+using BeagleTerm.PowerShell.Git;
+using Xunit;
+
+namespace BeagleTerm.Tests.Services;
+
+/// <summary>
+/// Merge/rebase state was probed at <c>&lt;root&gt;/.git</c> directly. In a linked worktree or a
+/// submodule .git is a FILE, so the state read as "not merging" and the conflict UI never
+/// appeared; and the state files were read whole, following symlinks. State now resolves through
+/// `git rev-parse --absolute-git-dir`, with reads capped and reparse points refused.
+/// </summary>
+public sealed class GitWorktreeStateTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-wt-" + Guid.NewGuid().ToString("N"));
+
+    public GitWorktreeStateTests() => Directory.CreateDirectory(_root);
+    public void Dispose()
+    {
+        if (!Directory.Exists(_root)) return;
+        // Loose objects under .git/objects are written read-only; Windows refuses those on delete.
+        foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+            File.SetAttributes(file, FileAttributes.Normal);
+        try { Directory.Delete(_root, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public async Task MergeState_InALinkedWorktree_IsDetected()
+    {
+        var wt = await CreateConflictingWorktreeMerge();
+        // Sanity: the worktree's .git is a FILE, not a directory — the pre-fix probe found nothing.
+        Assert.True(File.Exists(Path.Combine(wt, ".git")));
+
+        var state = await new GitBranchService().GetMergeState(wt);
+
+        Assert.True(state.IsMerging);
+        Assert.NotNull(state.MergeHead);
+    }
+
+    [Fact]
+    public async Task MergeState_OversizedMergeHead_IsRejected()
+    {
+        var repo = await CreateConflictingMerge();
+        File.WriteAllText(Path.Combine(repo, ".git", "MERGE_HEAD"), new string('a', 128 * 1024));
+
+        var state = await new GitBranchService().GetMergeState(repo);
+
+        Assert.False(state.IsMerging);
+    }
+
+    [SkippableFact]
+    public async Task MergeState_SymlinkedMergeHead_IsRejected()
+    {
+        var repo = await CreateConflictingMerge();
+        var outside = Path.Combine(_root, "outside.txt");
+        File.WriteAllText(outside, "must never be read");
+        var link = Path.Combine(repo, ".git", "MERGE_HEAD");
+        File.Delete(link);
+        try { File.CreateSymbolicLink(link, outside); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Symbolic link creation is unavailable"); }
+
+        var state = await new GitBranchService().GetMergeState(repo);
+
+        Assert.False(state.IsMerging);
+        Assert.Equal("must never be read", File.ReadAllText(outside));
+    }
+
+    /// <summary>A repo whose linked worktree has an in-progress conflicting merge; returns the worktree path.</summary>
+    private async Task<string> CreateConflictingWorktreeMerge()
+    {
+        var main = Path.Combine(_root, "main");
+        Directory.CreateDirectory(main);
+        SeedConflictingBranches(main);
+
+        var wt = Path.Combine(_root, "wt");
+        RunGit(main, "worktree add --quiet \"" + wt + "\" feature");
+        var merge = RunGitAllowFail(wt, "merge --no-edit main");
+        Assert.NotEqual(0, merge);
+        return wt;
+    }
+
+    /// <summary>A repo with an in-progress conflicting merge on main; returns the repo path.</summary>
+    private async Task<string> CreateConflictingMerge()
+    {
+        var repo = Path.Combine(_root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(repo);
+        SeedConflictingBranches(repo);
+        var merge = RunGitAllowFail(repo, "merge --no-edit feature");
+        Assert.NotEqual(0, merge);
+        return repo;
+    }
+
+    private static void SeedConflictingBranches(string repo)
+    {
+        RunGit(repo, "init --quiet --initial-branch=main");
+        File.WriteAllText(Path.Combine(repo, "f.txt"), "base\n");
+        RunGit(repo, "add f.txt");
+        RunGit(repo, "-c user.email=t@t -c user.name=t commit --quiet -m base");
+        RunGit(repo, "checkout --quiet -b feature");
+        File.WriteAllText(Path.Combine(repo, "f.txt"), "feature\n");
+        RunGit(repo, "add f.txt");
+        RunGit(repo, "-c user.email=t@t -c user.name=t commit --quiet -m feature");
+        RunGit(repo, "checkout --quiet main");
+        File.WriteAllText(Path.Combine(repo, "f.txt"), "main\n");
+        RunGit(repo, "add f.txt");
+        RunGit(repo, "-c user.email=t@t -c user.name=t commit --quiet -m main");
+    }
+
+    private static void RunGit(string directory, string arguments)
+    {
+        var code = RunGitAllowFail(directory, arguments);
+        Assert.True(code == 0, $"git {arguments} exited {code}");
+    }
+
+    private static int RunGitAllowFail(string directory, string arguments)
+    {
+        using var process = Process.Start(new ProcessStartInfo("git", arguments)
+        {
+            WorkingDirectory = directory,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        });
+        process!.WaitForExit();
+        return process.ExitCode;
+    }
+}

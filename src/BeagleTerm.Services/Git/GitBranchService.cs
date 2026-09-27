@@ -213,14 +213,48 @@ public sealed class GitBranchService : GitServiceBase
 
     // ── Merge / Rebase / Conflict Resolution ────────────────────────────
 
+    /// <summary>State files are small; one past the cap is not a state file (never read it).</summary>
+    private const int MaxStateFileBytes = 64 * 1024;
+
     /// <summary>
-    /// Detects the current merge/rebase/cherry-pick/revert state by checking .git directory files.
+    /// The repository's real git directory. In a linked worktree or a submodule, .git is a FILE
+    /// (a gitdir: pointer), never a directory — probing .git directly finds nothing, so
+    /// merge/rebase state in a worktree read as "not merging" and the conflict UI never appeared.
+    /// </summary>
+    private async Task<string?> ResolveGitDirAsync(string dir, CancellationToken ct)
+    {
+        var result = await RunGitAsync(["rev-parse", "--absolute-git-dir"], dir, ct).ConfigureAwait(false);
+        if (result.ExitCode != 0) return null;
+        var path = result.Stdout.Trim();
+        return path.Length > 0 ? path : null;
+    }
+
+    /// <summary>True when the directory exists and is not a reparse point. A symlinked
+    /// rebase-merge directory points outside the git dir — never followed.</summary>
+    private static bool StateDirExists(string path)
+        => Directory.Exists(path) && !new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint);
+
+    /// <summary>
+    /// Reads a small git state file, or null when it does not exist, exceeds the cap, or is a
+    /// reparse point (a symlinked MERGE_HEAD points OUTSIDE the git dir — never followed).
+    /// </summary>
+    private static async Task<string?> ReadStateFileAsync(string path, CancellationToken ct)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists) return null;
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+        if (info.Length > MaxStateFileBytes) return null;
+        return (await File.ReadAllTextAsync(path, ct).ConfigureAwait(false)).Trim();
+    }
+
+    /// <summary>
+    /// Detects the current merge/rebase/cherry-pick/revert state by checking git state files.
     /// </summary>
     public async Task<GitMergeState> GetMergeState(
         string dir, CancellationToken ct = default)
     {
-        var gitDir = Path.Combine(dir, ".git");
-        if (!Directory.Exists(gitDir))
+        var gitDir = await ResolveGitDirAsync(dir, ct).ConfigureAwait(false);
+        if (gitDir is null)
         {
             return new GitMergeState
             {
@@ -229,36 +263,19 @@ public sealed class GitBranchService : GitServiceBase
             };
         }
 
-        var isMerging = File.Exists(Path.Combine(gitDir, "MERGE_HEAD"));
-        var isRebasing = Directory.Exists(Path.Combine(gitDir, "rebase-merge"))
-                      || Directory.Exists(Path.Combine(gitDir, "rebase-apply"));
-        var isCherryPicking = File.Exists(Path.Combine(gitDir, "CHERRY_PICK_HEAD"));
-        var isReverting = File.Exists(Path.Combine(gitDir, "REVERT_HEAD"));
-
-        string? mergeHead = null;
-        if (isMerging)
-        {
-            var path = Path.Combine(gitDir, "MERGE_HEAD");
-            mergeHead = (await File.ReadAllTextAsync(path, ct).ConfigureAwait(false)).Trim();
-        }
+        var mergeHead = await ReadStateFileAsync(Path.Combine(gitDir, "MERGE_HEAD"), ct).ConfigureAwait(false);
+        var isMerging = mergeHead is not null;
+        var isRebasing = StateDirExists(Path.Combine(gitDir, "rebase-merge"))
+                      || StateDirExists(Path.Combine(gitDir, "rebase-apply"));
+        var isCherryPicking = await ReadStateFileAsync(Path.Combine(gitDir, "CHERRY_PICK_HEAD"), ct).ConfigureAwait(false) is not null;
+        var isReverting = await ReadStateFileAsync(Path.Combine(gitDir, "REVERT_HEAD"), ct).ConfigureAwait(false) is not null;
 
         string? rebaseHead = null;
         if (isRebasing)
-        {
-            var path = Path.Combine(gitDir, "rebase-merge", "head-name");
-            if (File.Exists(path))
-                rebaseHead = (await File.ReadAllTextAsync(path, ct).ConfigureAwait(false)).Trim();
-        }
+            rebaseHead = await ReadStateFileAsync(Path.Combine(gitDir, "rebase-merge", "head-name"), ct).ConfigureAwait(false);
 
-        string? origHead = null;
-        var origPath = Path.Combine(gitDir, "ORIG_HEAD");
-        if (File.Exists(origPath))
-            origHead = (await File.ReadAllTextAsync(origPath, ct).ConfigureAwait(false)).Trim();
-
-        string? message = null;
-        var msgPath = Path.Combine(gitDir, "MERGE_MSG");
-        if (File.Exists(msgPath))
-            message = (await File.ReadAllTextAsync(msgPath, ct).ConfigureAwait(false)).Trim();
+        var origHead = await ReadStateFileAsync(Path.Combine(gitDir, "ORIG_HEAD"), ct).ConfigureAwait(false);
+        var message = await ReadStateFileAsync(Path.Combine(gitDir, "MERGE_MSG"), ct).ConfigureAwait(false);
 
         // Get conflicted files from status — use a temporary GitStatusService
         var statusService = new GitStatusService();
@@ -287,18 +304,21 @@ public sealed class GitBranchService : GitServiceBase
     public async Task<GitRebaseState?> GetRebaseState(
         string dir, CancellationToken ct = default)
     {
-        var rebaseMergeDir = Path.Combine(dir, ".git", "rebase-merge");
-        var rebaseApplyDir = Path.Combine(dir, ".git", "rebase-apply");
+        var gitDir = await ResolveGitDirAsync(dir, ct).ConfigureAwait(false);
+        if (gitDir is null) return null;
+
+        var rebaseMergeDir = Path.Combine(gitDir, "rebase-merge");
+        var rebaseApplyDir = Path.Combine(gitDir, "rebase-apply");
 
         string? activeDir = null;
         bool isInteractive = false;
 
-        if (Directory.Exists(rebaseMergeDir))
+        if (StateDirExists(rebaseMergeDir))
         {
             activeDir = rebaseMergeDir;
-            isInteractive = File.Exists(Path.Combine(rebaseMergeDir, "interactive"));
+            isInteractive = await ReadStateFileAsync(Path.Combine(rebaseMergeDir, "interactive"), ct).ConfigureAwait(false) is not null;
         }
-        else if (Directory.Exists(rebaseApplyDir))
+        else if (StateDirExists(rebaseApplyDir))
         {
             activeDir = rebaseApplyDir;
         }
@@ -308,39 +328,22 @@ public sealed class GitBranchService : GitServiceBase
 
         int currentStep = 0;
         int totalSteps = 0;
-        string? currentCommit = null;
-        string? ontoCommit = null;
-        string? headName = null;
 
-        var msgNumPath = Path.Combine(activeDir, "msgnum");
-        if (File.Exists(msgNumPath))
-            int.TryParse((await File.ReadAllTextAsync(msgNumPath, ct).ConfigureAwait(false)).Trim(), out currentStep);
+        var msgNum = await ReadStateFileAsync(Path.Combine(activeDir, "msgnum"), ct).ConfigureAwait(false);
+        if (msgNum is not null) int.TryParse(msgNum, out currentStep);
 
-        var endPath = Path.Combine(activeDir, "end");
-        if (File.Exists(endPath))
-            int.TryParse((await File.ReadAllTextAsync(endPath, ct).ConfigureAwait(false)).Trim(), out totalSteps);
+        var end = await ReadStateFileAsync(Path.Combine(activeDir, "end"), ct).ConfigureAwait(false);
+        if (end is not null) int.TryParse(end, out totalSteps);
 
-        var stoppedPath = Path.Combine(activeDir, "stopped-sha");
-        if (File.Exists(stoppedPath))
-            currentCommit = (await File.ReadAllTextAsync(stoppedPath, ct).ConfigureAwait(false)).Trim();
+        var currentCommit = await ReadStateFileAsync(Path.Combine(activeDir, "stopped-sha"), ct).ConfigureAwait(false);
+        var ontoCommit = await ReadStateFileAsync(Path.Combine(activeDir, "onto"), ct).ConfigureAwait(false);
+        var headName = await ReadStateFileAsync(Path.Combine(activeDir, "head-name"), ct).ConfigureAwait(false);
 
-        var ontoPath = Path.Combine(activeDir, "onto");
-        if (File.Exists(ontoPath))
-            ontoCommit = (await File.ReadAllTextAsync(ontoPath, ct).ConfigureAwait(false)).Trim();
+        var doneRaw = await ReadStateFileAsync(Path.Combine(activeDir, "done"), ct).ConfigureAwait(false);
+        var done = doneRaw is null ? new List<GitRebaseTodoEntry>() : ParseRebaseTodo(doneRaw);
 
-        var headNamePath = Path.Combine(activeDir, "head-name");
-        if (File.Exists(headNamePath))
-            headName = (await File.ReadAllTextAsync(headNamePath, ct).ConfigureAwait(false)).Trim();
-
-        var done = new List<GitRebaseTodoEntry>();
-        var donePath = Path.Combine(activeDir, "done");
-        if (File.Exists(donePath))
-            done = ParseRebaseTodo(await File.ReadAllTextAsync(donePath, ct).ConfigureAwait(false));
-
-        var todo = new List<GitRebaseTodoEntry>();
-        var todoPath = Path.Combine(activeDir, "git-rebase-todo");
-        if (File.Exists(todoPath))
-            todo = ParseRebaseTodo(await File.ReadAllTextAsync(todoPath, ct).ConfigureAwait(false));
+        var todoRaw = await ReadStateFileAsync(Path.Combine(activeDir, "git-rebase-todo"), ct).ConfigureAwait(false);
+        var todo = todoRaw is null ? new List<GitRebaseTodoEntry>() : ParseRebaseTodo(todoRaw);
 
         return new GitRebaseState
         {
@@ -460,7 +463,13 @@ public sealed class GitBranchService : GitServiceBase
     public async Task<bool> EditRebaseTodo(
         string dir, List<GitRebaseTodoEntry> entries, CancellationToken ct = default)
     {
-        var todoPath = Path.Combine(dir, ".git", "rebase-merge", "git-rebase-todo");
+        var gitDir = await ResolveGitDirAsync(dir, ct).ConfigureAwait(false);
+        if (gitDir is null) return false;
+
+        var todoPath = Path.Combine(gitDir, "rebase-merge", "git-rebase-todo");
+        // A reparse point here would write OUTSIDE the git dir. Refuse rather than follow.
+        if (File.Exists(todoPath) && new FileInfo(todoPath).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            return false;
         if (!File.Exists(todoPath))
             return false;
 

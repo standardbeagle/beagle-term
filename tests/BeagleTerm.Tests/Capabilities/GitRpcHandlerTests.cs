@@ -1635,11 +1635,12 @@ public sealed class GitRpcHandlerTests
         var root = Directory.CreateTempSubdirectory("git-rebase-state-").FullName;
         try
         {
+            InitGit(root);
             var stateDir = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
             File.WriteAllText(Path.Combine(stateDir, "interactive"), "");
             File.WriteAllText(Path.Combine(stateDir, "msgnum"), "2");
             File.WriteAllText(Path.Combine(stateDir, "end"), "5");
-            var handler = new GitRpcHandler(new GitService((_, _, _, _) => Task.FromResult(("", "", 0))));
+            var handler = new GitRpcHandler(new GitService());
 
             var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseState,
                 new GitCwdRequest(root));
