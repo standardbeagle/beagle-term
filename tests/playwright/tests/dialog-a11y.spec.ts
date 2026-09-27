@@ -51,10 +51,13 @@ async function expectTabCyclesWithin(page: Page, selector: string): Promise<void
   expect(await activeElementInside(page, selector)).toBe(true);
 
   // Focus landing on the tabindex=-1 container itself (a click on non-focusable text does
-  // this) must wrap INTO the dialog, not out to the page behind it.
+  // this) must wrap INTO the dialog in BOTH directions, not out to the page behind it.
   await page.locator(selector).focus();
   await page.keyboard.press('Tab');
   await expect(first).toBeFocused();
+  await page.locator(selector).focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(last).toBeFocused();
 }
 
 test.describe('dialog accessibility', () => {
