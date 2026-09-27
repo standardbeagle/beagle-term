@@ -105,7 +105,7 @@
 </div>
 {:else}
 <div class="popup-backdrop" onclick={onClose} onkeydown={(e) => { if (e.key === 'Escape') onClose(); }} role="presentation">
-  <div class="popup-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Connection picker" tabindex="-1" use:focusTrap>
+  <div class="popup-container" onclick={(e) => e.stopPropagation()} onkeydown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onClose(); }} role="dialog" aria-modal="true" aria-label="Connection picker" tabindex="-1" use:focusTrap>
     <input
       class="autocomplete-input"
       bind:this={inputRef}
