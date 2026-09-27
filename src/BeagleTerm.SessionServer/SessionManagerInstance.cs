@@ -1178,7 +1178,30 @@ internal sealed class ConsoleProcess
     public async Task BindPersistenceAsync(TranscriptStore store, string key, TranscriptHeader header,
         CancellationToken ct = default)
     {
-        var recovered = await store.LoadAsync(TranscriptKind, key, ct).ConfigureAwait(false);
+        RecoveredTranscript? recovered;
+        try
+        {
+            recovered = await store.LoadAsync(TranscriptKind, key, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidOperationException and not ObjectDisposedException)
+        {
+            // "Cannot verify", not "cannot connect": one unreadable transcript file (permissions,
+            // an AV lock) used to fail the whole sm.connect, making that session key
+            // unconnectable for as long as the file stayed unreadable. Connect without seeding,
+            // say so on the timeline, and leave the file untouched for a later connect to retry.
+            ServerLog.Log($"!! console transcript load failed for key {key}; connecting without history: {ex.GetType().Name}");
+            lock (_lock)
+            {
+                AppendLocked(HistoryEntryKind.System, new
+                {
+                    @event = "history-unavailable",
+                    reason = "the saved console history could not be read",
+                    at = DateTime.UtcNow,
+                });
+            }
+            return;
+        }
 
         // Only a transcript a DIFFERENT daemon wrote is recovered. One this daemon wrote belongs
         // to a manager that was closed or swept while this daemon ran — the user ended it, or
@@ -1201,7 +1224,25 @@ internal sealed class ConsoleProcess
 
             // Publish persistence only after its reset is accepted, before any live append.
             var snapshot = _history.Select(Serialize).ToList();
-            store.Reset(TranscriptKind, key, header, snapshot);
+            try
+            {
+                store.Reset(TranscriptKind, key, header, snapshot);
+            }
+            catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
+            {
+                // The writer queue is full, and Reset fails explicitly rather than queue behind
+                // it (TranscriptStore's contract). Binding anyway would mirror live appends over
+                // a file that still holds the old transcript, so connect WITHOUT persistence;
+                // the file is retried by the next connect under this key.
+                ServerLog.Log($"!! console transcript reset rejected for key {key}; connecting unpersisted: {ex.GetType().Name}");
+                AppendLocked(HistoryEntryKind.System, new
+                {
+                    @event = "history-unavailable",
+                    reason = "the transcript store could not accept the reset",
+                    at = DateTime.UtcNow,
+                });
+                return;
+            }
             _store = store;
             _storeKey = key;
         }

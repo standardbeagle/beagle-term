@@ -43,7 +43,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Console_UnreadableTranscript_DoesNotReset_AndBindingCanRetry(bool accessDenied)
+    public async Task Console_UnreadableTranscript_ConnectsWithoutHistory_AndNextConnectRetries(bool accessDenied)
     {
         var first = new ConsoleProcess("sm-1");
         await first.BindPersistenceAsync(_store, "k", Header("d-1"));
@@ -60,25 +60,76 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
                 throw accessDenied ? new UnauthorizedAccessException("Read denied") : new IOException("Read failed");
             return File.OpenRead(file);
         });
-        var second = new ConsoleProcess("sm-2");
 
-        var error = await Record.ExceptionAsync(() => second.BindPersistenceAsync(reader, "k", Header("d-2")));
-        Assert.NotNull(error);
-        Assert.Equal(accessDenied ? typeof(UnauthorizedAccessException) : typeof(IOException), error.GetType());
-        Assert.Empty(second.GetHistory());
+        // "Cannot verify" is not "cannot connect": one unreadable transcript file used to fail
+        // the whole sm.connect, making the key unconnectable for as long as the file stayed
+        // unreadable. The bind now succeeds unseeded, names the gap on the timeline, and leaves
+        // the file untouched.
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(reader, "k", Header("d-2"));
+        var marker = Assert.Single(second.GetHistory());
+        Assert.Equal(HistoryEntryKind.System, marker.Kind);
+        Assert.Contains("history-unavailable", JsonSerializer.Serialize(marker.Data));
         Assert.Null(second.Recovery);
         await reader.FlushAsync();
         Assert.Equal(original, await File.ReadAllBytesAsync(path));
 
+        // The NEXT connect under the key (a fresh console, as sm.connect mints one) retries the
+        // read and recovers.
         unreadable = false;
-        await second.BindPersistenceAsync(reader, "k", Header("d-2"));
-        Assert.Equal("d-1", second.Recovery!.PreviousDaemonInstanceId);
-        Assert.Equal("x1", second.GetHistory()[0].ExecutionId);
-        second.AppendCommand("after retry", "x2");
+        var third = new ConsoleProcess("sm-3");
+        await third.BindPersistenceAsync(reader, "k", Header("d-3"));
+        Assert.Equal("d-1", third.Recovery!.PreviousDaemonInstanceId);
+        Assert.Equal("x1", third.GetHistory()[0].ExecutionId);
+        third.AppendCommand("after retry", "x2");
         var recovered = await reader.LoadAsync("console", "k");
-        Assert.Equal("d-2", recovered!.Header.DaemonInstanceId);
+        Assert.Equal("d-3", recovered!.Header.DaemonInstanceId);
         Assert.Contains(recovered.Lines, line => line.Contains("original"));
         Assert.Contains(recovered.Lines, line => line.Contains("after retry"));
+    }
+
+    /**
+     * A full writer queue rejects Reset explicitly, and binding anyway would mirror live appends
+     * over a file that still holds the old transcript. The console connects unpersisted, names
+     * the gap, and the file keeps what it had.
+     */
+    [Fact]
+    public async Task Console_RejectedReset_ConnectsUnpersisted_AndLeavesTheFile()
+    {
+        var root = Path.Combine(_root, "reset-full");
+        await using (var seed = new TranscriptStore(root))
+        {
+            seed.Begin("console", "k", Header("d-1"));
+            await seed.FlushAsync();
+        }
+        await using var store = new TranscriptStore(root, queueCapacity: 1);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        store.UpdateHeader("console", "k", header =>
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return header;
+        });
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        // Fill the one queue slot so the bind's LoadAsync is REJECTED, not queued behind the
+        // blocked header update (the SaturatedQueue recipe: running op + one queued op).
+        store.Append("console", "k", "occupant");
+
+        var console = new ConsoleProcess("sm");
+        await console.BindPersistenceAsync(store, "k", Header("d-2"));
+
+        var marker = Assert.Single(console.GetHistory());
+        Assert.Equal(HistoryEntryKind.System, marker.Kind);
+        Assert.Contains("history-unavailable", JsonSerializer.Serialize(marker.Data));
+        Assert.Null(console.Recovery);
+
+        release.Set();
+        // Dispose drains the writer before the read — the same hand-off SaturatedQueue uses.
+        await store.DisposeAsync();
+        await using var reader = new TranscriptStore(store.Root);
+        var file = await reader.LoadAsync("console", "k");
+        Assert.Equal("d-1", file!.Header.DaemonInstanceId);
     }
 
     [Fact]
