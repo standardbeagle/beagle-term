@@ -242,6 +242,35 @@ public class DispatchAdmissionTests
         await Task.WhenAll(slow).WaitAsync(TimeSpan.FromSeconds(20));
     }
 
+    /**
+     * A fast expand/collapse sends filetree.watch then filetree.unwatch back to back. Unordered,
+     * the unwatch can run first (a no-op against nothing) and the watch then leaks its watcher
+     * until the client disconnects, eating the 64-per-client cap. They share one ordering chain
+     * per (session, path), so the unwatch always lands after its watch.
+     */
+    [Fact]
+    public async Task WatchThenUnwatchBackToBack_LeavesNoWatcher()
+    {
+        await using var h = await Harness.CreateAsync();
+        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "wt-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            var watch = h.Bridge.SendRequestAsync("filetree.watch", new { sessionId = "s1", path = dir.FullName });
+            var unwatch = h.Bridge.SendRequestAsync("filetree.unwatch", new { sessionId = "s1", path = dir.FullName });
+            var replies = await Task.WhenAll(watch, unwatch).WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.All(replies, r => Assert.False(r.IsError, r.Error?.Message));
+
+            var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            h.Bridge.NotificationReceived += (_, e) =>
+            {
+                if (e.Method == "filetree.event") fired.TrySetResult();
+            };
+            File.WriteAllText(Path.Combine(dir.FullName, "x.txt"), "1");
+            Assert.NotSame(fired.Task, await Task.WhenAny(fired.Task, Task.Delay(TimeSpan.FromSeconds(2))));
+        }
+        finally { try { Directory.Delete(dir.FullName, true); } catch { } }
+    }
+
     // ---- idle self-shutdown -------------------------------------------------------------
 
     [Fact]

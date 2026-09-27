@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using BeagleTerm.Terminal;
+using G = BeagleTerm.Capabilities.GitCapabilityMethods;
 
 namespace BeagleTerm.SessionServer;
 
@@ -450,10 +451,36 @@ internal static class DispatchOrdering
         if (method.StartsWith("db.", StringComparison.Ordinal))
             return Scoped(method, request.GetStringParam("connectionId"));
 
-        // file.*, filetree.*, git.*, net.*, capabilities.*, health: independent reads and
-        // one-shot actions. They own no stream, so ordering them buys nothing and costs latency.
+        // watch/unwatch mutate the handler's per-client watch table: a fast expand/collapse
+        // sends watch then unwatch, and unwatch running FIRST leaks the watcher until the
+        // client disconnects — eating the 64-per-client cap until live updates stop. One chain
+        // per (session, path) keeps the pair ordered.
+        if (method is "filetree.watch" or "filetree.unwatch")
+            return "filetree-watch:" + (request.GetStringParam("sessionId") ?? "")
+                + ":" + (request.GetStringParam("path") ?? "");
+
+        // Mutating git operations serialize per worktree: stage-then-commit issued together must
+        // not race (index.lock, or the commit landing before the stage it should include). Reads
+        // stay unordered — they own no state.
+        if (method.StartsWith("git.", StringComparison.Ordinal) && MutatingGit(method))
+            return "git:" + (request.GetStringParam("cwd") ?? "<default>");
+
+        // file.*, filetree.* (reads), git.* reads, net.*, capabilities.*, health: independent
+        // reads and one-shot actions. They own no stream, so ordering them buys nothing and
+        // costs latency.
         return null;
     }
+
+    private static bool MutatingGit(string method) => method is
+        G.Stage or G.Unstage or G.StageHunk or G.Commit
+        or G.StashPush or G.StashPop or G.StashDrop or G.StashApply
+        or G.TagCreate or G.TagDelete
+        or G.BisectStart or G.BisectGood or G.BisectBad or G.BisectSkip or G.BisectReset
+        or G.Push or G.Pull or G.Fetch
+        or G.Merge or G.MergeAbort or G.MergeContinue
+        or G.Rebase or G.RebaseContinue or G.RebaseAbort or G.RebaseSkip or G.RebaseEditTodo
+        or G.CherryPick or G.CherryPickAbort or G.CherryPickContinue
+        or G.ResolveFile or G.CheckoutConflict;
 
     /// <summary>
     /// Interactive byte-stream traffic: keystrokes and resizes for a PTY or pipe. These are

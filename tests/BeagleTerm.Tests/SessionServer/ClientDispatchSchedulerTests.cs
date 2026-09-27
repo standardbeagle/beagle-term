@@ -482,6 +482,39 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void WatchAndUnwatchShareOneChainPerSessionAndPath()
+    {
+        // The pair mutates the handler's per-client watch table: an unwatch that overtakes its
+        // watch leaves the watcher registered until the client disconnects, eating the
+        // 64-per-client cap. Reads of the same tree stay unordered.
+        var watch = DispatchOrdering.KeyFor(Request("filetree.watch", """{"sessionId":"s1","path":"/a"}"""), true);
+        var unwatch = DispatchOrdering.KeyFor(Request("filetree.unwatch", """{"sessionId":"s1","path":"/a"}"""), true);
+        var otherPath = DispatchOrdering.KeyFor(Request("filetree.watch", """{"sessionId":"s1","path":"/b"}"""), true);
+        var list = DispatchOrdering.KeyFor(Request("filetree.list", """{"sessionId":"s1","path":"/a"}"""), true);
+
+        Assert.Equal(watch, unwatch);
+        Assert.NotEqual(watch, otherPath);
+        Assert.Null(list);
+    }
+
+    [Fact]
+    public void MutatingGitOpsSerializePerWorktree_ReadsStayUnordered()
+    {
+        // stage-then-commit issued together must not race: a commit running before its stage
+        // commits the wrong tree, and concurrent writers fight over index.lock.
+        var stage = DispatchOrdering.KeyFor(Request("git.stage", """{"cwd":"/repo"}"""), true);
+        var commit = DispatchOrdering.KeyFor(Request("git.commit", """{"cwd":"/repo"}"""), true);
+        var merge = DispatchOrdering.KeyFor(Request("git.merge", """{"cwd":"/repo"}"""), true);
+        var otherRepo = DispatchOrdering.KeyFor(Request("git.stage", """{"cwd":"/other"}"""), true);
+        var read = DispatchOrdering.KeyFor(Request("git.statusRefresh", """{"cwd":"/repo"}"""), true);
+
+        Assert.Equal(stage, commit);
+        Assert.Equal(stage, merge);
+        Assert.NotEqual(stage, otherRepo);
+        Assert.Null(read);
+    }
+
+    [Fact]
     public void AMissingSessionIdMeansTheDefaultSession_NotNoSession()
     {
         // The regression this pins: ps.resolveCommand with no sessionId resolves to the client's
