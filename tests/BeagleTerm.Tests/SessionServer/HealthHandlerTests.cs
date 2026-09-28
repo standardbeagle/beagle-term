@@ -98,6 +98,25 @@ public class HealthHandlerTests : IAsyncLifetime
         Assert.False(result.TryGetProperty("reason", out _),
             "Ok response should not include a 'reason' field");
     }
+
+    /// <summary>
+    /// The response carries the session-manager counts. status "ok" proves a NEW runspace can
+    /// open; it says nothing about how many managers the daemon is already holding, which was
+    /// exactly the degradation mode that looked healthy until sm.connect started failing.
+    /// </summary>
+    [Fact]
+    public async Task Health_Response_IncludesSessionManagerCounts()
+    {
+        var response = await SendRequestAsync("health");
+
+        var result = response.GetProperty("result");
+        Assert.True(result.TryGetProperty("sessionManagers", out var count),
+            "health must report the session-manager count");
+        Assert.True(count.GetInt32() >= 0);
+        Assert.True(result.TryGetProperty("detachedSessionManagers", out var detached),
+            "health must report the detached session-manager count");
+        Assert.True(detached.GetInt32() >= 0);
+    }
 }
 
 /// <summary>

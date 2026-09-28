@@ -171,6 +171,11 @@ internal sealed class SessionManagerInstance : IDisposable
                 defaultPsBashRcContent: defaultPsBashRc));
         var hostMs = Split();
 
+        // A failure past this point (cwd read, console construction) must not strand the
+        // runspace _host just opened: the constructor threw, so no caller holds this instance
+        // and nothing else would ever dispose it.
+        try
+        {
         _cwd = _host.GetCurrentDirectory();
         var cwdMs = Split();
         // The runspace is idle here and never will be more reliably: read the version now so
@@ -184,6 +189,12 @@ internal sealed class SessionManagerInstance : IDisposable
             $"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} constructed in " +
             $"{sw.ElapsedMilliseconds}ms " +
             $"(shell={shellMs} job={jobMs} pshost={hostMs} cwd={cwdMs} console={consoleMs})");
+        }
+        catch
+        {
+            try { _host.Dispose(); } catch { }
+            throw;
+        }
     }
 
     /// <summary>

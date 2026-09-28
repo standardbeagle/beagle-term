@@ -230,12 +230,24 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        // Apply requested CWD if provided
+        // Apply requested CWD if provided. A throw here (e.g. RunspaceBusyException from a
+        // session whose first command is already running) must dispose the manager — it is
+        // not in _sessionManagers yet, so nothing else would ever reach it.
         if (!string.IsNullOrEmpty(requestedCwd))
         {
             if (Directory.Exists(requestedCwd))
             {
-                sm.SyncCwdFromClient(requestedCwd);
+                try
+                {
+                    sm.SyncCwdFromClient(requestedCwd);
+                }
+                catch (Exception ex)
+                {
+                    try { sm.Dispose(); } catch { /* best effort beside the real failure */ }
+                    await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "sm.connect", ex,
+                        cancellationToken);
+                    return;
+                }
             }
             else
             {

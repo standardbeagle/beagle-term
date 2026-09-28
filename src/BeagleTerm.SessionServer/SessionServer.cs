@@ -1081,16 +1081,26 @@ public sealed class SessionServer : IAsyncDisposable
 
         var (status, reason) = ProbeReadiness();
 
+        // Capacity, not just liveness: the probe proves a NEW runspace can open, but the
+        // degradation mode that motivated these counts is _sessionManagers growing without
+        // bound while status stays "ok" — invisible until sm.connect starts failing. The two
+        // counts are how a future runaway is read off a number instead of inferred from
+        // failing tests.
+        var sessionManagers = _sessionManagers.Count;
+        var detachedSessionManagers = _sessionManagers.Values.Count(sm => sm.DisconnectedAt is not null);
+
         if (reason is not null)
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id },
+                new { status, reason, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
+                    sessionManagers, detachedSessionManagers },
                 cancellationToken);
         }
         else
         {
             await client.WriteResponseAsync(request.Id,
-                new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id },
+                new { status, pid = Environment.ProcessId, instanceId = InstanceId, clientId = client.Id,
+                    sessionManagers, detachedSessionManagers },
                 cancellationToken);
         }
     }

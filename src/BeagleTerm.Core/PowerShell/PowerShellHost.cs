@@ -131,6 +131,13 @@ public sealed class PowerShellHost : IDisposable
         _runspace.Open();
         var openMs = Split();
 
+        // Everything below can throw (module extraction, function injection, rc sourcing).
+        // The Dispose() path needs _executionEngine, which is not assigned yet, so a failure
+        // here must close the runspace itself — an opened runspace whose constructor threw is
+        // otherwise never released (no finalizer owns it).
+        try
+        {
+
         // Set initial location to user's home directory -- Directory.GetCurrentDirectory()
         // returns the .NET process CWD (e.g. C:\Windows on Windows) which is not useful.
         var initialPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -198,6 +205,13 @@ public sealed class PowerShellHost : IDisposable
             $"policy={policyMs} inject={injectMs} " +
             $"psbashModule={psbashMs}[extract={LastPsBashExtractMs} import={LastPsBashImportMs}] " +
             $"psbashrc={rcMs})");
+        }
+        catch
+        {
+            try { _runspace.Close(); } catch { }
+            _runspace.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
