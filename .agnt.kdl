@@ -10,14 +10,14 @@ project {
 scripts {
     backend {
         command "pwsh"
-        // Same flags as tman's backend-e2e alias, because agnt AUTOSTARTS this and
-        // port-conflict "auto-kill" above means it wins any race for 5280. A backend without
-        // them still serves the app, so nothing looks wrong — but E2E then runs against a
-        // process with no SSH fixture aliases (beagle-test-ssh* fail to resolve), no isolated
-        // instance (it shares one daemon and one sessions.db with an installed build), and no
-        // agent mocks. The symptom is remote specs failing for reasons nowhere in the diff.
-        // Keep these in step with the backend-e2e alias in .tman.kdl.
-        args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280" "-SshTestState" "-IsolatedRuntime" "-ClaudeMock" "-AcpMock" "-CopilotMock"
+        // The E2E flag set lives in scripts/start-backend-e2e.ps1 (single source, shared with
+        // tman's backend-e2e alias). agnt AUTOSTARTS this and port-conflict "auto-kill" above
+        // means it wins any race for 5280, so this MUST be the E2E-wired backend: a plain one
+        // still serves the app, so nothing looks wrong — but E2E then runs against a process
+        // with no SSH fixture aliases (beagle-test-ssh* fail to resolve), no isolated instance
+        // (it shares one daemon and one sessions.db with an installed build), and no agent
+        // mocks. The symptom is remote specs failing for reasons nowhere in the diff.
+        args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1"
         autostart true
         ports 5280
     }

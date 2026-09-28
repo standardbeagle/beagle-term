@@ -168,9 +168,11 @@ alias "backend" {
 // discovery file, so an INSTALLED app's daemon can serve the tests instead of the dev
 // tree — which presents as a different test failing on each run.
 // Never touches user/system SSH files.
+// The flag set lives in scripts/start-backend-e2e.ps1 (single source; agnt's autostart
+// backend calls the same script).
 alias "backend-e2e" {
     command "pwsh"
-    args "-NoProfile" "-File" "scripts/start-backend.ps1" "-Port" "5280" "-SshTestState" "-IsolatedRuntime" "-ClaudeMock" "-AcpMock" "-CopilotMock"
+    args "-NoProfile" "-File" "scripts/start-backend-e2e.ps1"
     max-time "24h"
     stall "24h"
 }

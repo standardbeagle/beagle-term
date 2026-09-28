@@ -2,8 +2,9 @@
 #
 #   pwsh scripts/verify-package.ps1 -Path publish/win-x64
 #
-# Exits non-zero and lists every problem found. Called by scripts/publish-windows.ps1;
-# scripts/build.sh performs the equivalent checks inline for the RIDs it produces.
+# Exits non-zero and lists every problem found. This is the ONE implementation of package
+# verification: scripts/publish-windows.ps1 calls it, and scripts/build.sh calls it once per
+# RID via pwsh (a build.sh prerequisite). Nothing re-implements this list.
 #
 # Every check here corresponds to a failure that has actually shipped — a package that
 # builds, installs, and opens a window, then dies at the first thing the user does. The
@@ -28,7 +29,7 @@ $problems = @()
 # LocalSessionBridge launches the server with `dotnet exec <dll>`, which refuses to start
 # without the .runtimeconfig.json (no runtime to pick) and the .deps.json (no assembly
 # graph) beside it — so the DLL alone is the same dead bridge with a different error.
-foreach ($required in @($appBin, 'wwwroot\index.html', 'System.Management.Automation.dll',
+foreach ($required in @($appBin, 'wwwroot/index.html', 'System.Management.Automation.dll',
                         'BeagleTerm.SessionServer.dll',
                         'BeagleTerm.SessionServer.runtimeconfig.json',
                         'BeagleTerm.SessionServer.deps.json')) {
@@ -39,7 +40,7 @@ foreach ($required in @($appBin, 'wwwroot\index.html', 'System.Management.Automa
 # rewritten index.html without the bundle it references (the content-file list is fixed before
 # the frontend build runs), and the result launches a window that is blank forever. Checking the
 # reference resolves turns that silent failure into a build failure.
-$indexPath = Join-Path $Path 'wwwroot\index.html'
+$indexPath = Join-Path $Path 'wwwroot/index.html'
 if (Test-Path $indexPath) {
     $indexHtml = Get-Content $indexPath -Raw
     foreach ($m in [regex]::Matches($indexHtml, '(?:src|href)="\./(assets/[^"]+)"')) {
@@ -55,10 +56,10 @@ if (Test-Path $indexPath) {
 # Remote-deploy payloads plus the hash stale-binary detection compares. Without the .hash
 # the remote silently keeps running an old server forever.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
-    if (-not (Test-Path (Join-Path $Path "session-server\$variant\BeagleTerm.SessionServer.dll"))) {
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/BeagleTerm.SessionServer.dll"))) {
         $problems += "missing embedded session-server/$variant"
     }
-    if (-not (Test-Path (Join-Path $Path "session-server\$variant.hash"))) {
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant.hash"))) {
         $problems += "missing session-server/$variant.hash"
     }
 }
@@ -66,7 +67,7 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
 # Native SQLite must ride along or db.connect degrades to CapabilityUnavailable on the
 # remote with nothing explaining why.
 foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
-    $dir = Join-Path $Path "session-server\$variant"
+    $dir = Join-Path $Path "session-server/$variant"
     if (Test-Path $dir) {
         foreach ($lib in @('libe_sqlite3.so', 'Microsoft.Data.Sqlite.dll')) {
             if (-not (Test-Path (Join-Path $dir $lib))) { $problems += "session-server/$variant missing $lib" }

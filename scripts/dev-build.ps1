@@ -71,6 +71,23 @@ if ($Force -or ($frontendLatest -gt $frontendStamp)) {
         if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
         Set-Stamp "frontend-build"
         $steps += "frontend-build: rebuilt"
+
+        # Prune stale hashed bundles. vite.config.ts sets emptyOutDir:false on purpose
+        # (deleting mid-copy is the MSB3030 race with MSBuild's content enumeration), so
+        # every build's content-hashed assets accumulate in wwwroot forever — 53 generations
+        # / 474 MB before anyone measured it, all of which then ship. Age-based, not
+        # reference-based: index.html only names entry chunks, not the chunks those import,
+        # and a week-old file cannot be mid-copy in any build that is still running.
+        $assetsDir = Join-Path $RepoRoot "src/BeagleTerm/wwwroot/assets"
+        if (Test-Path $assetsDir) {
+            $cutoff = (Get-Date).AddDays(-7)
+            $stale = Get-ChildItem $assetsDir -File | Where-Object { $_.LastWriteTime -lt $cutoff }
+            if ($stale) {
+                $stale | Remove-Item -Force
+                $freedMB = [math]::Round(($stale | Measure-Object Length -Sum).Sum / 1MB, 1)
+                Write-Host "  Pruned $($stale.Count) stale bundle(s) from wwwroot/assets ($freedMB MB)" -ForegroundColor DarkGray
+            }
+        }
     } catch {
         Write-Host "  FAILED: $_" -ForegroundColor Red
         $failed = $true

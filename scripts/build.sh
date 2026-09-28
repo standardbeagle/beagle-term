@@ -64,10 +64,10 @@ echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 #
 # Clear the outDir first. vite.config.ts sets emptyOutDir:false on purpose — concurrent
 # MSBuild copy passes still enumerate the previous run's content-hashed filenames, and
-# deleting those mid-copy is the MSB3030 race — so nothing prunes wwwroot during ordinary
-# builds and it accumulates every bundle ever produced (53 generations / 474 MB before anyone
-# measured it), all of which then ship. A publish is serial with no concurrent copy pass, so
-# it is the one safe place to start from empty.
+# deleting those mid-copy is the MSB3030 race — so dev builds leave old bundles behind
+# (dev-build.ps1 prunes anything over a week old after each build; 53 generations / 474 MB
+# accumulated before anyone measured it). A publish is serial with no concurrent copy pass,
+# so it is the one safe place to start from empty.
 echo "==> Building frontend..."
 rm -rf "$REPO_ROOT/src/BeagleTerm/wwwroot"
 (cd "$REPO_ROOT/src/BeagleTerm.Frontend" && pnpm install --frozen-lockfile && pnpm run build)
@@ -230,58 +230,27 @@ done
 
 # ---- package verification -------------------------------------------------------
 # The failures worth guarding are the SILENT ones: a package that builds, installs, and
-# launches a window, then fails at the first user action. Each check below corresponds to
-# a way that has actually happened.
+# launches a window, then fails at the first user action. Each check corresponds to a way
+# that has actually happened.
+#
+# The ONE implementation is scripts/verify-package.ps1; this delegates to it once per RID.
+# It used to be duplicated inline here ("keep them in step") and the two lists drifted.
+# pwsh is a build prerequisite — it is present wherever this script is run (WSL dev distro,
+# macOS with homebrew pwsh). Fail fast if it is not, rather than skipping verification.
+if ! command -v pwsh >/dev/null 2>&1; then
+    echo "ERROR: pwsh not found — package verification (scripts/verify-package.ps1) cannot run." >&2
+    exit 1
+fi
 echo ""
 echo "==> Verifying packages"
 verify_failed=0
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
-
-    case "$rid" in
-        win-*) app_bin="BeagleTerm.exe" ;;
-        *)     app_bin="BeagleTerm" ;;
-    esac
-
-    # app binary · frontend (an app with no wwwroot opens an empty window) · PowerShell SDK ·
-    # local session server (without it every local session fails). LocalSessionBridge starts
-    # the server with `dotnet exec <dll>`, which refuses to start without the .runtimeconfig.json
-    # (no runtime to pick) and the .deps.json (no assembly graph) beside it — so a DLL-only
-    # local server is the same dead bridge with a different error. Same list as
-    # scripts/verify-package.ps1; keep them in step.
-    for required in "$app_bin" "wwwroot/index.html" "System.Management.Automation.dll" \
-                    "BeagleTerm.SessionServer.dll" \
-                    "BeagleTerm.SessionServer.runtimeconfig.json" \
-                    "BeagleTerm.SessionServer.deps.json"; do
-        if [ ! -e "$outdir/$required" ]; then
-            echo "  ERROR: $rid is missing $required" >&2
-            verify_failed=1
-        fi
-    done
-
-    # Remote-deploy payloads + the hash stale-binary detection compares. A missing .hash
-    # silently defeats redeploy-on-change: the remote keeps running an old server forever.
-    for variant in linux-x64 linux-x64-fd; do
-        if [ ! -f "$outdir/session-server/$variant/BeagleTerm.SessionServer.dll" ]; then
-            echo "  ERROR: $rid is missing embedded session-server/$variant" >&2
-            verify_failed=1
-        fi
-        if [ ! -f "$outdir/session-server/$variant.hash" ]; then
-            echo "  ERROR: $rid is missing session-server/$variant.hash" >&2
-            verify_failed=1
-        fi
-    done
-
-    # PublishSingleFile would break the PowerShell SDK (PSSnapInReader needs
-    # Assembly.Location). A bundled package shows up as an app dir with almost no DLLs.
-    dll_count=$(find "$outdir" -maxdepth 1 -name '*.dll' | wc -l)
-    if [ "$dll_count" -lt 20 ]; then
-        echo "  ERROR: $rid has only $dll_count top-level DLLs — looks single-file/bundled," >&2
-        echo "         which breaks the PowerShell SDK. Do not enable PublishSingleFile." >&2
+    if pwsh -NoProfile -File "$REPO_ROOT/scripts/verify-package.ps1" -Path "$outdir" -Rid "$rid"; then
+        echo "  $rid: ok"
+    else
         verify_failed=1
     fi
-
-    [ "$verify_failed" -eq 0 ] && echo "  $rid: ok"
 done
 
 if [ "$verify_failed" -ne 0 ]; then
