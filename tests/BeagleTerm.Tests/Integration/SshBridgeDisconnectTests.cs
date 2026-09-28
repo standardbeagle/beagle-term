@@ -265,11 +265,19 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         using var killer = new WorkspaceConnection(_config!);
         await killer.ConnectAsync();
 
-        // Kill the workspace-server daemon — $PID is the PS session PID, not the daemon.
-        // Use pkill to find and kill the daemon process by name.
+        // Kill the daemon by PID, read from its own health reply. The old pkill-by-name matched
+        // 'workspace-server.*--daemon', which an FD deployment never carries (its cmdline is
+        // `dotnet .../BeagleTerm.SessionServer.dll --daemon`) — the kill silently matched
+        // nothing, the daemon lived on, and the test failed after 30s having tested no
+        // disconnect path at all.
+        var healthResponse = await killer.SendRequestAsync("health");
+        Assert.False(healthResponse.IsError, "health probe before daemon kill failed");
+        var daemonPid = healthResponse.Result!.Value.GetProperty("pid").GetInt32();
+        Assert.True(daemonPid > 0, "health reply carried no usable daemon pid");
+
         var killResponse = await killer.SendRequestAsync("ps.execute",
-            new { command = "Start-Process -FilePath 'pkill' -ArgumentList @('-TERM', '-f', 'workspace-server.*--daemon') -NoNewWindow" });
-        _output.WriteLine($"Kill command sent (isError={killResponse.IsError})");
+            new { command = $"kill -TERM {daemonPid}" });
+        _output.WriteLine($"Kill sent for daemon pid {daemonPid} (isError={killResponse.IsError})");
 
         // The live-bridge health watchdog needs a couple of failed `health` probes (interval +
         // timeout) to confirm the daemon is gone when no EOF arrives, so allow the full 30s the
