@@ -140,6 +140,13 @@ public sealed class BridgeSessionContext : ISessionContext
     public string Id => _sessionId;
 
     /// <summary>
+    /// The bridge this context is CURRENTLY bound to, or null when it has not acquired one
+    /// yet. Never connects: <see cref="GetBridgeAsync"/> would spin a bridge up, which a
+    /// teardown path (closeAllSessions) must not do for a context that never used one.
+    /// </summary>
+    public ISessionBridge? BoundBridge => _bridge;
+
+    /// <summary>
     /// The id the SESSION SERVER keys this session's state by — its <c>sm.*</c> identity, and the
     /// one the GUI knows sessions by.
     ///

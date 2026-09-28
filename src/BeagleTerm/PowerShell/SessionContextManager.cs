@@ -158,6 +158,25 @@ public sealed class SessionContextManager : IDisposable
             : id;
 
     /// <summary>
+    /// The session id a session-manager id currently aliases, when it names a live
+    /// registration. Lets createSession replace a stale companion instead of orphaning it.
+    /// </summary>
+    public bool TryGetAliasedSessionId(string sessionManagerId, out string sessionId)
+        => _sessionManagerAliases.TryGetValue(sessionManagerId, out sessionId!);
+
+    /// <summary>
+    /// Every registered session's server-side id paired with the bridge it is CURRENTLY bound
+    /// to. Contexts without a bound bridge are excluded: acquiring one would connect it, which
+    /// a teardown path must not do. Used by closeAllSessions to stop the daemon-side session
+    /// managers before the GUI state that can address them is cleared.
+    /// </summary>
+    public IReadOnlyList<(string SessionManagerId, ISessionBridge Bridge)> GetBoundSessions()
+        => _bridgeSessions.Values
+            .Where(ctx => !string.IsNullOrEmpty(ctx.SessionManagerId) && ctx.BoundBridge is not null)
+            .Select(ctx => (ctx.SessionManagerId, ctx.BoundBridge!))
+            .ToList();
+
+    /// <summary>
     /// Unregister a session (called on session close). Disposes the bridge context if present.
     /// </summary>
     public void UnregisterSession(string sessionId)

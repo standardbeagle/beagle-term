@@ -292,8 +292,16 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // not the process .sessionId (a different id space on remote channels). Only
       // send it when no OTHER process still shares this sessionManagerId, or we'd
       // dispose a runspace a sibling remote process is still using.
-      if (proc.sessionManagerId && isLastProcessUsingSm(proc.sessionManagerId, processId)) {
+      const lastUser = !proc.sessionManagerId || isLastProcessUsingSm(proc.sessionManagerId, processId);
+      if (proc.sessionManagerId && lastUser) {
         send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
+      }
+      // sm:disconnect stops the DAEMON-side manager only. A local powershell tile also owns
+      // a GUI-side companion (in-process Session + bridge context) that nothing else closes:
+      // page reloads and tile kills both used to leak it. closeSession is the same
+      // last-user guard because a shared remote context must outlive a sibling's kill.
+      if (proc.sessionId && lastUser) {
+        send('closeSession', { sessionId: proc.sessionId });
       }
     } else if (proc.type === 'pty') {
       // Kill the SERVER-side process explicitly.

@@ -60,7 +60,7 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     {
         register("createSession", HandleCreateSessionAsync);
         register("closeSession", p => { HandleCloseSession(p); return Task.CompletedTask; });
-        register("closeAllSessions", _ => { HandleCloseAllSessions(); return Task.CompletedTask; });
+        register("closeAllSessions", HandleCloseAllSessionsAsync);
         register("bashMode:status", p => { HandleBashModeStatus(p); return Task.CompletedTask; });
     }
 
@@ -107,6 +107,18 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         if (_sessionContextManager.CurrentLocalBridge is { } bridge)
             _wireLocalBridge?.Invoke(bridge);
 
+        // Replace-on-register: a reload's restore and a rebind both re-create the companion
+        // session for a sessionManagerId that is still registered from the previous page.
+        // Overwriting the alias used to orphan the previous companion — its in-process
+        // runspace and its bridge context leaked for the rest of the backend process's life.
+        if (!string.IsNullOrEmpty(sessionManagerId)
+            && _sessionContextManager.TryGetAliasedSessionId(sessionManagerId, out var staleSessionId))
+        {
+            _sessionContextManager.UnregisterSession(staleSessionId);
+            if (_sessionManager.GetSession(staleSessionId) is not null)
+                _sessionManager.CloseSession(staleSessionId);
+        }
+
         // Create an in-process Session as companion (used by control socket, plugins,
         // and background execution until those are migrated to the bridge).
         var session = _sessionManager.CreateSession(name);
@@ -133,8 +145,29 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         _sender.Send("session:closed", new { sessionId });
     }
 
-    private void HandleCloseAllSessions()
+    private async Task HandleCloseAllSessionsAsync(JsonElement payload)
     {
+        // Stop the DAEMON-side session managers before clearing the GUI state below, which is
+        // the only record that can still address them. The bridge client belongs to the backend
+        // process, not the page, so a page reset never marked those managers disconnected: they
+        // were skipped by the abandonment sweep and held their runspaces for the daemon's life.
+        // That accumulation is what the E2E batch backend-restarts were compensating for.
+        // sm.disconnect is full stop+dispose (the "user's own end" path), correct for a reset.
+        foreach (var (sessionManagerId, bridge) in _sessionContextManager.GetBoundSessions())
+        {
+            try
+            {
+                await bridge.SendRequestAsync("sm.disconnect",
+                    new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId });
+            }
+            catch (Exception ex)
+            {
+                // A reset must not fail on one unreachable host; the layout clear below still
+                // retires the GUI's record of it.
+                DiagnosticLog.Log($"[TerminalExecutionHandler] closeAllSessions: sm.disconnect for {sessionManagerId} failed: {ex.Message}");
+            }
+        }
+
         _sessionContextManager.UnregisterAll();
         _sessionManager.DisposeAll();
         _ptySessionManager.CloseAllSessions();

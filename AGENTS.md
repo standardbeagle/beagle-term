@@ -57,6 +57,14 @@ begun failing in 1.2-1.4s with "wsl session manager was not available". The endp
 liveness, not capacity to do more work. A restart costs ~20-30s against batches measured in
 minutes, so paying it every time is cheaper than guessing.
 
+The root cause has since been fixed: `closeAllSessions` left every test's daemon-side session
+manager alive (the bridge client belongs to the backend process, so the abandonment sweep never
+saw them as disconnected), and it now sends `sm.disconnect` for each before clearing state; the
+GUI-side companion leaks on reload and tile-kill are closed too, and `health` now reports
+`sessionManagers` / `detachedSessionManagers` counts so a runaway is a number, not a mystery.
+Batching remains the default until a full unbatched run confirms the accumulation is gone —
+check the counts across a run before removing it.
+
 The restart happens BETWEEN playwright processes, never inside one: many specs hold a
 worker-scoped page with a live remote session in `beforeAll`, so restarting under them would
 break tests for the very reason this exists to prevent.

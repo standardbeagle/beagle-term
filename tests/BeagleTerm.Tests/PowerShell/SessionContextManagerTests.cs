@@ -430,4 +430,63 @@ public class SessionContextManagerTests : IDisposable
         Assert.False(_manager.IsRegistered("s1"));
         Assert.False(_manager.IsRegistered("s2"));
     }
+
+    // --- Aliases + bound sessions (closeAllSessions / replace-on-register support) ---
+
+    [Fact]
+    public void TryGetAliasedSessionId_ReturnsFalseForUnknown()
+    {
+        Assert.False(_manager.TryGetAliasedSessionId("nope", out _));
+    }
+
+    [Fact]
+    public async Task RegisterLocalBridgeSession_AliasRoundTripsAndClearsOnUnregister()
+    {
+        using var sessionManager = new SessionManager();
+        var (manager, _) = await CreateLocalBackedManager(sessionManager);
+        using (manager)
+        {
+            manager.RegisterLocalBridgeSession("sess-1", "sm-1");
+
+            Assert.True(manager.TryGetAliasedSessionId("sm-1", out var aliased));
+            Assert.Equal("sess-1", aliased);
+
+            manager.UnregisterSession("sess-1");
+            Assert.False(manager.TryGetAliasedSessionId("sm-1", out _));
+        }
+    }
+
+    [Fact]
+    public async Task GetBoundSessions_OnlyListsContextsBoundToABridge()
+    {
+        using var sessionManager = new SessionManager();
+        var (manager, bridge) = await CreateLocalBackedManager(sessionManager);
+        using (manager)
+        {
+            manager.RegisterLocalBridgeSession("sess-1", "sm-1");
+
+            // Registration alone must not acquire a bridge: closeAllSessions enumerates this
+            // list to send sm.disconnect, and acquiring here would CONNECT one mid-teardown.
+            Assert.Empty(manager.GetBoundSessions());
+
+            var ctx = Assert.IsType<BridgeSessionContext>(manager.GetContext("sm-1"));
+            await ctx.GetSessionBridgeAsync();
+
+            var entry = Assert.Single(manager.GetBoundSessions());
+            Assert.Equal("sm-1", entry.SessionManagerId);
+            Assert.Same(bridge, entry.Bridge);
+        }
+    }
+
+    private static async Task<(SessionContextManager Manager, FakeBridge Bridge)> CreateLocalBackedManager(
+        SessionManager sessionManager)
+    {
+        var bridge = new FakeBridge();
+        var localManager = new LocalSessionBridgeManager
+        {
+            BridgeFactory = _ => Task.FromResult<ISessionBridge?>(bridge),
+        };
+        Assert.True(await localManager.TryInitializeAsync());
+        return (new SessionContextManager(sessionManager, new FakeBridgeManager(), new FakeBridgeManager(), localManager), bridge);
+    }
 }

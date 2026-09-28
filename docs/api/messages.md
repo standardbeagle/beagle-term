@@ -123,7 +123,7 @@ Local PowerShell session lifecycle (GUI-side registration of a session manager).
 |------|---------|-------------|
 | `createSession` | `{ name?: string, sessionManagerId?: string, processId?: string, correlationId?: string }` | Create a local session (waits for the local session server) |
 | `closeSession` | `{ sessionId: string }` | Close a session |
-| `closeAllSessions` | *(none)* | Close every session. Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
+| `closeAllSessions` | *(none)* | Close every session, including the daemon-side session managers (each bound session gets `sm.disconnect` before the GUI state is cleared — a reset that left them alive leaked their runspaces for the daemon's life). Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
 | `session:rename` | `{ sessionId: string, name: string }` | Rename a session |
 | `session:reconcile` | `{ ... }` | Reconcile GUI process state against the daemon after a reconnect |
 | `bashMode:status` | `{ sessionId?: string }` | Whether bash-mode transpilation is on for a session |
