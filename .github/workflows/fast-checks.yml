@@ -1,0 +1,93 @@
+name: Fast Checks
+
+# The fast feedback tier: the ~45s unit gate (same filter as `tman gate`) plus the
+# frontend unit tests and svelte-check. dotnet-tests.yml and e2e.yml are the slow tiers —
+# this exists so an obvious breakage fails a PR in minutes instead of half an hour.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/fast-checks.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/fast-checks.yml"
+  workflow_dispatch:
+
+jobs:
+  gate:
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Set PowerShell SDK home
+        shell: pwsh
+        run: |
+          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
+
+      # The daemon tests that run in the gate (namespace BeagleTerm.Tests.Sessions — the
+      # .SessionServer. exclusion matches nothing, see .tman.kdl) spawn the real server;
+      # build it into the GUI output dir so they can find it.
+      - name: Build session server
+        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
+
+      # Same filter as the `tman gate` alias in .tman.kdl. If the filter changes, change
+      # it in both places (tman aliases cannot be referenced from a workflow).
+      - name: Run fast gate
+        run: >
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
+          -c Debug
+          -p:SkipFrontend=true
+          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
+          --logger "trx;LogFileName=gate-results.trx"
+          --results-directory ${{ github.workspace }}/test-results
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-test-results
+          path: ${{ github.workspace }}/test-results
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: src/BeagleTerm.Frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+
+      - name: svelte-check
+        run: pnpm --dir src/BeagleTerm.Frontend check
+
+      - name: vitest
+        run: pnpm --dir src/BeagleTerm.Frontend test
