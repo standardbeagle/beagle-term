@@ -1,6 +1,4 @@
-using System.IO.Pipes;
-using System.Text.Json;
-using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.ServerShutdown;
@@ -26,6 +24,13 @@ namespace BeagleTerm.Tests.ServerShutdown;
 /// the reason came back null. Every test therefore waits on the hook itself, and the harness
 /// drains each client's read loop before disposing the server.
 /// </para>
+/// <para>
+/// <b>Replies are matched by id, notifications by method</b> (<see cref="DaemonWireClient"/>). These
+/// tests used to take the next line as the answer, and the daemon's <c>$/progress</c> heartbeat —
+/// sent for every request still in flight after ~1s — is a line too: under load the ack read a
+/// heartbeat (<c>KeyNotFoundException: result</c>), and an observer's <c>auth</c> swallowed one so
+/// that its wait for <c>server.shuttingDown</c> got the auth reply instead.
+/// </para>
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("IntegrationServer")]
@@ -33,16 +38,16 @@ public class ServerShutdownRpcTests
 {
     /// <summary>
     /// A real <see cref="BeagleTerm.SessionServer.SessionServer"/> with pipe-backed clients — no
-    /// listener, no bound socket, nothing on disk that a sibling server in this collection could
-    /// observe. Disposal drains the client read loops before the server goes, so no background
-    /// task survives the test that started it.
+    /// listener, no bound socket. It is the seeded (test) daemon: the parameterless constructor is
+    /// the production remote daemon, whose <c>SaveState</c> — which this RPC runs — wrote the
+    /// developer's real <c>sessions.kdl</c> and opened their real transcript store. Disposal drains
+    /// the client read loops before the server goes, so no background task survives the test.
     /// </summary>
     private sealed class Harness : IAsyncDisposable
     {
-        private readonly CancellationTokenSource _cts = new();
-        private readonly List<PipeClient> _clients = [];
+        private readonly List<DaemonWireClient> _clients = [];
 
-        public BeagleTerm.SessionServer.SessionServer Server { get; } = new();
+        public BeagleTerm.SessionServer.SessionServer Server { get; } = IsolatedDaemon.Create();
 
         /// <summary>Completes with the reason the shutdown hook was invoked with.</summary>
         public TaskCompletionSource<string> HookFired { get; } =
@@ -51,12 +56,11 @@ public class ServerShutdownRpcTests
         public void EnableShutdownHook() =>
             Server.EnableRemoteShutdown(reason => HookFired.TrySetResult(reason));
 
-        /// <summary>Attaches and authenticates one client.</summary>
-        public async Task<PipeClient> ConnectAsync()
+        /// <summary>Attaches one client (authenticated, where the server asks for it).</summary>
+        public async Task<DaemonWireClient> ConnectAsync()
         {
-            var client = new PipeClient(Server, _cts.Token);
+            var client = await DaemonWireClient.ConnectAsync(Server);
             _clients.Add(client);
-            await client.RequestAsync(1, "auth", new { key = Server.AuthKey });
             return client;
         }
 
@@ -66,73 +70,9 @@ public class ServerShutdownRpcTests
 
         public async ValueTask DisposeAsync()
         {
-            await _cts.CancelAsync();
-
-            // Close the pipes first: that is what unblocks each read loop so its task can finish.
-            foreach (var client in _clients) client.Dispose();
-            foreach (var client in _clients)
-            {
-                try { await client.Served.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
-            }
-
+            // Clients first: each drains its own read loop and the server's loop for it.
+            foreach (var client in _clients) await client.DisposeAsync();
             await Server.DisposeAsync();
-            _cts.Dispose();
-        }
-    }
-
-    private sealed class PipeClient : IDisposable
-    {
-        private readonly AnonymousPipeServerStream _toClient;
-        private readonly AnonymousPipeClientStream _toClientRead;
-        private readonly AnonymousPipeServerStream _fromClient;
-        private readonly AnonymousPipeClientStream _fromClientWrite;
-
-        private readonly StreamReader _reader;
-        private readonly StreamWriter _writer;
-
-        /// <summary>The server's read loop for this client. Awaited on teardown, never abandoned.</summary>
-        public Task Served { get; }
-
-        public PipeClient(BeagleTerm.SessionServer.SessionServer server, CancellationToken ct)
-        {
-            _toClient = new AnonymousPipeServerStream(PipeDirection.Out);
-            _toClientRead = new AnonymousPipeClientStream(PipeDirection.In, _toClient.ClientSafePipeHandle);
-            _fromClient = new AnonymousPipeServerStream(PipeDirection.In);
-            _fromClientWrite = new AnonymousPipeClientStream(PipeDirection.Out, _fromClient.ClientSafePipeHandle);
-
-            var serverClient = new BeagleTerm.SessionServer.ServerClient(
-                new StreamReader(_fromClient),
-                new StreamWriter(_toClient) { AutoFlush = true });
-
-            _reader = new StreamReader(_toClientRead);
-            _writer = new StreamWriter(_fromClientWrite) { AutoFlush = true };
-            Served = server.HandleStreamClientAsync(serverClient, ct);
-        }
-
-        public async Task<JsonElement> RequestAsync(int id, string method, object? parameters = null)
-        {
-            await _writer.WriteLineAsync(parameters is null
-                ? JsonRpcProtocol.SerializeRequest(id, method)
-                : JsonRpcProtocol.SerializeRequest(id, method, parameters));
-
-            return JsonDocument.Parse(await ReadLineAsync()).RootElement;
-        }
-
-        public async Task<string> ReadLineAsync()
-        {
-            var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.NotNull(line);
-            return line!;
-        }
-
-        public void Dispose()
-        {
-            try { _writer.Dispose(); } catch { }
-            try { _reader.Dispose(); } catch { }
-            try { _fromClientWrite.Dispose(); } catch { }
-            try { _toClientRead.Dispose(); } catch { }
-            try { _fromClient.Dispose(); } catch { }
-            try { _toClient.Dispose(); } catch { }
         }
     }
 
@@ -144,7 +84,7 @@ public class ServerShutdownRpcTests
 
         var client = await harness.ConnectAsync();
 
-        var result = (await client.RequestAsync(2, "server.shutdown", new { reason = "--stop-local" }))
+        var result = (await client.RequestAsync("server.shutdown", new { reason = "--stop-local" }))
             .GetProperty("result");
 
         Assert.True(result.GetProperty("stopping").GetBoolean());
@@ -169,7 +109,7 @@ public class ServerShutdownRpcTests
 
         var client = await harness.ConnectAsync();
 
-        var response = await client.RequestAsync(2, "server.shutdown", new { reason = "test" });
+        var response = await client.RequestAsync("server.shutdown", new { reason = "test" });
 
         Assert.False(response.GetProperty("result").GetProperty("stopping").GetBoolean());
         Assert.False(harness.HookFired.Task.IsCompleted);
@@ -189,11 +129,11 @@ public class ServerShutdownRpcTests
         var stopper = await harness.ConnectAsync();
         var observer = await harness.ConnectAsync();
 
-        await stopper.RequestAsync(2, "server.shutdown", new { reason = "install" });
+        await stopper.RequestAsync("server.shutdown", new { reason = "install" });
 
-        var notification = JsonDocument.Parse(await observer.ReadLineAsync()).RootElement;
+        var notification = await observer.WaitForNotificationAsync(
+            "server.shuttingDown", TimeSpan.FromSeconds(10));
 
-        Assert.Equal("server.shuttingDown", notification.GetProperty("method").GetString());
         var payload = notification.GetProperty("params");
         Assert.Equal("install", payload.GetProperty("reason").GetString());
         Assert.Equal(BeagleTerm.SessionServer.SessionServer.InstanceId,
