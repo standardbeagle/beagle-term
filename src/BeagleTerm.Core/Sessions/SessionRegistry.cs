@@ -74,7 +74,10 @@ public sealed class SessionRegistry
                 File.Move(tempPath, _filePath, overwrite: true);
                 return;
             }
-            catch (IOException)
+            // UnauthorizedAccessException too: Windows reports a replace that loses to another
+            // handle on the target (a sibling writer mid-replace, a reader without delete share)
+            // as ERROR_ACCESS_DENIED, not as a sharing violation — the very race this retries.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 try { File.Delete(tempPath); } catch { }
                 if (attempt == 4) throw;
