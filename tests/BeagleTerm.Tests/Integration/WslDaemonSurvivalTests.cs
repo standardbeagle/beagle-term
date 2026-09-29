@@ -28,6 +28,10 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
 {
     private readonly ITestOutputHelper _output;
     private bool _available;
+    private string? _skipReason;
+
+    // AGENTS.md § Transports: WSL's connect timeout is 180s on purpose (cold WSL2 + first dotnet).
+    private static readonly TimeSpan WslConnectBudget = TimeSpan.FromSeconds(180);
     private string? _distro;
 
     // Set only once the opt-in survival flow has actually killed the daemon. The class shares the
@@ -67,16 +71,18 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
     {
         if (!OperatingSystem.IsWindows())
         {
-            _output.WriteLine("Skipping: not Windows");
+            _skipReason = "WslDaemonSurvivalTests drive wsl.exe and only run on Windows";
+            _output.WriteLine($"Skipping: {_skipReason}");
             return;
         }
 
         try
         {
-            _distro = await DetectDistroAsync();
+            (_distro, var detectFailure) = await DetectDistroAsync();
             if (_distro is null)
             {
-                _output.WriteLine("Skipping: no WSL distro found");
+                _skipReason = detectFailure ?? "no WSL distro found (wsl.exe -l -q listed none)";
+                _output.WriteLine($"Skipping: {_skipReason}");
                 return;
             }
 
@@ -84,9 +90,12 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             var (_, serverOut) = await RunWslAsync(
                 "test -f ~/.beagle-term/BeagleTerm.SessionServer.dll && echo EXISTS || echo MISSING",
                 _distro);
-            if (serverOut.Contains("MISSING"))
+            if (serverOut.Contains("MISSING") || serverOut == "TIMEOUT")
             {
-                _output.WriteLine("Skipping: session server not deployed to WSL");
+                _skipReason = serverOut == "TIMEOUT"
+                    ? $"WSL distro {_distro} did not answer the deploy probe within 15s"
+                    : $"session server not deployed to WSL distro {_distro}";
+                _output.WriteLine($"Skipping: {_skipReason}");
                 return;
             }
 
@@ -95,7 +104,8 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         }
         catch (Exception ex)
         {
-            _output.WriteLine($"Skipping: {ex.GetType().Name}: {ex.Message}");
+            _skipReason = $"WSL probe failed: {ex.GetType().Name}: {ex.Message}";
+            _output.WriteLine($"Skipping: {_skipReason}");
         }
     }
 
@@ -123,7 +133,10 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             "[ -n \"$PID\" ] && kill \"$PID\" 2>/dev/null && echo \"KILLED:$PID\" || echo 'NO_PID'; " +
             "sleep 0.5; " +
             "rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\" \"$_BD/session-server.sock.key\"; " +
-            "for P in $(pgrep -f 'dotnet.*SessionServer' 2>/dev/null); do kill \"$P\" 2>/dev/null; done; " +
+            // Bracket form: a bare 'dotnet.*SessionServer' matches this very `sh -c` command
+            // line, so the loop killed its own wrapper shell and never reached CLEANUP_DONE
+            // (AGENTS.md: a pkill -f pattern must not match its own sh -c).
+            "for P in $(pgrep -f '[d]otnet.*SessionServer' 2>/dev/null); do kill \"$P\" 2>/dev/null; done; " +
             "sleep 0.3; " +
             "echo CLEANUP_DONE",
             _distro);
@@ -171,9 +184,7 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
     public async Task ConnectAsync_DaemonSurvivesBridgeDisconnect_SecondConnectReusesSameDaemon()
     {
         Skip.IfNot(_available,
-            "WSL not available or session-server not deployed to WSL " +
-            "(see WslDaemonSurvivalTests.InitializeAsync for the visible " +
-            "skip reason in the test output).");
+            _skipReason ?? "WSL not available or session-server not deployed to WSL");
 
         // Opt-in env gate: the daemon-launch + socket-bind path is timing-
         // sensitive under Windows<->WSL2 bootstrap. Set BEAGLE_RUN_WSL_SURVIVAL=1
@@ -200,7 +211,8 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         string firstDaemonPid;
         using (var conn1 = new WslConnection(config))
         {
-            await conn1.ConnectAsync();
+            using var connect1Cts = new CancellationTokenSource(WslConnectBudget);
+            await conn1.ConnectAsync(connect1Cts.Token);
             Assert.Equal(WslConnectionState.Connected, conn1.State);
             _output.WriteLine("First connection established");
 
@@ -264,7 +276,8 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
 
         // --- Second connection: should reuse the surviving daemon ---
         using var conn2 = new WslConnection(config);
-        await conn2.ConnectAsync();
+        using var connect2Cts = new CancellationTokenSource(WslConnectBudget);
+        await conn2.ConnectAsync(connect2Cts.Token);
         Assert.Equal(WslConnectionState.Connected, conn2.State);
         _output.WriteLine("Second connection established");
 
@@ -277,13 +290,8 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             "The original daemon was killed and a new one was bootstrapped. " +
             "The daemon did not survive the wsl.exe session exit â€” needs setsid.");
 
-        // Execute a command to prove the daemon is fully functional
-        var response = await conn2.SendRequestAsync("ps.execute",
-            new { command = "'daemon-survival-test'" });
-
-        Assert.False(response.IsError,
-            $"ps.execute failed: {response.Error?.Message}");
-
+        // Execute a command to prove the daemon is fully functional. Subscribe BEFORE the
+        // request: ps.complete for a one-liner can land before the reply's await resumes.
         var completeTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnNotification(object? s, WorkspaceNotificationEventArgs e)
         {
@@ -291,8 +299,22 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         }
         conn2.NotificationReceived += OnNotification;
 
-        var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
-        conn2.NotificationReceived -= OnNotification;
+        Task? completed;
+        try
+        {
+            using var execCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var response = await conn2.SendRequestAsync("ps.execute",
+                new { command = "'daemon-survival-test'" }, execCts.Token);
+
+            Assert.False(response.IsError,
+                $"ps.execute failed: {response.Error?.Message}");
+
+            completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+        }
+        finally
+        {
+            conn2.NotificationReceived -= OnNotification;
+        }
 
         Assert.True(completed == completeTcs.Task,
             "Timed out waiting for ps.complete.");
@@ -443,8 +465,15 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         return null;
     }
 
-    private async Task<string?> DetectDistroAsync()
+    /// <summary>
+    /// Lists distros with <c>wsl.exe -l -q</c>, bounded. This runs from InitializeAsync, so an
+    /// unbounded wait here (a wedged WSL service, a distro stuck starting) made the SKIP DECISION
+    /// itself hang the test host with no test attributed. On timeout the process tree is killed
+    /// and WSL is reported unavailable, with the reason, so the test skips visibly instead.
+    /// </summary>
+    private static async Task<(string? distro, string? failure)> DetectDistroAsync()
     {
+        var timeout = TimeSpan.FromSeconds(15);
         var psi = new ProcessStartInfo
         {
             FileName = "wsl.exe",
@@ -458,8 +487,22 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start wsl.exe");
-        var output = await process.StandardOutput.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        using var cts = new CancellationTokenSource(timeout);
+        string output;
+        try
+        {
+            // Drain stderr alongside stdout so a chatty stderr cannot fill its pipe and stall.
+            var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+            output = await process.StandardOutput.ReadToEndAsync(cts.Token);
+            await process.WaitForExitAsync(cts.Token);
+            await stderrTask;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            return (null, $"wsl.exe -l -q did not finish within {timeout.TotalSeconds:0}s — " +
+                          "treating WSL as unavailable");
+        }
 
         var distros = output
             .Replace("\0", "")
@@ -467,9 +510,9 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
             .Where(d => !string.IsNullOrWhiteSpace(d))
             .ToList();
 
-        return distros
+        return (distros
             .FirstOrDefault(d => d.StartsWith("Ubuntu", StringComparison.OrdinalIgnoreCase))
-            ?? distros.FirstOrDefault();
+            ?? distros.FirstOrDefault(), null);
     }
 
     /// <summary>
@@ -505,13 +548,15 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
 
         try
         {
+            var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
             var stdout = await process.StandardOutput.ReadToEndAsync(cts.Token);
             await process.WaitForExitAsync(cts.Token);
+            await stderrTask;
             return (process.ExitCode, stdout);
         }
         catch (OperationCanceledException)
         {
-            try { if (!process.HasExited) process.Kill(); } catch { }
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
             return (-1, "TIMEOUT");
         }
     }
