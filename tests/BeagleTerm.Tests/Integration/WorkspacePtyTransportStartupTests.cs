@@ -257,7 +257,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         Assert.True(completed == exitTcs.Task,
             "ProcessExited did not fire within timeout after remote session exit.");
 
-        Assert.Equal(0, exitTcs.Task.Result);
+        Assert.Equal(0, await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(1)));
         await drainTask.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
