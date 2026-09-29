@@ -65,6 +65,13 @@ public class ProcessSpawnTests : IAsyncLifetime
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;
 
+    // Subscribed for the whole test, BEFORE any process.spawn: the spawn reply is written before
+    // the child is read, so a short-lived child's process.exited (and output) can arrive before a
+    // test that subscribed after its spawn await ever gets to subscribe.
+    private ProcessNotificationRecorder _events = null!;
+
+    private static readonly TimeSpan ExitBudget = TimeSpan.FromSeconds(30);
+
     // Tests that spawn 'bash', 'true', 'printenv' need a unix shell. On Windows
     // these binaries are absent (or behave differently — bash.exe is the WSL
     // launcher, not a real bash). Use [SkippableFact] + SkipIfNoUnixShell() to
@@ -82,10 +89,12 @@ public class ProcessSpawnTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         (_server, _bridge) = await InProcessSessionServer.CreateAsync();
+        _events = new ProcessNotificationRecorder(_bridge);
     }
 
     public async Task DisposeAsync()
     {
+        _events?.Dispose();
         await _server.DisposeAsync();
     }
 
@@ -195,47 +204,11 @@ public class ProcessSpawnTests : IAsyncLifetime
             ? ("pwsh", new[] { "-Command", "(Get-Location).Path" })
             : ("pwd", Array.Empty<string>());
         var spawnResult = await SpawnProcessAsync(smId, command: command, args: args);
-
-        // Read output from the process
-        var outputTcs = new TaskCompletionSource<string>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        var exitTcs = new TaskCompletionSource<int>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
         var processId = spawnResult.GetProperty("processId").GetString()!;
-        var outputData = "";
 
-        void OnOutput(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Params is not { } p) return;
-            if (e.Method == "process.output" &&
-                p.TryGetProperty("processId", out var pId) &&
-                pId.GetString() == processId &&
-                p.TryGetProperty("data", out var dataEl))
-            {
-                var bytes = Convert.FromBase64String(dataEl.GetString()!);
-                outputData += System.Text.Encoding.UTF8.GetString(bytes);
-            }
-            if (e.Method == "process.exited" &&
-                p.TryGetProperty("processId", out var exitPid) &&
-                exitPid.GetString() == processId &&
-                p.TryGetProperty("exitCode", out var codeEl))
-            {
-                exitTcs.TrySetResult(codeEl.GetInt32());
-            }
-        }
-
-        _bridge.NotificationReceived += OnOutput;
-        try
-        {
-            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
-            Assert.True(exited == exitTcs.Task, "cwd process did not exit in time");
-
-            Assert.Contains(tempDir, outputData);
-        }
-        finally
-        {
-            _bridge.NotificationReceived -= OnOutput;
-        }
+        // _events was subscribed before the spawn, so a pwd that already exited is still seen.
+        await _events.WaitForOutputAsync(processId, tempDir, ExitBudget);
+        await _events.WaitForExitAsync(processId, ExitBudget);
     }
 
     [SkippableFact]
@@ -253,39 +226,9 @@ public class ProcessSpawnTests : IAsyncLifetime
         var spawnResult = await SpawnProcessAsync(smId, command: "printenv", cols: 80, rows: 24);
         var processId = spawnResult.GetProperty("processId").GetString()!;
 
-        var outputData = "";
-        var exitTcs = new TaskCompletionSource<int>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void OnOutput(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Params is not { } p) return;
-            if (e.Method == "process.output" &&
-                p.TryGetProperty("processId", out var pId) &&
-                pId.GetString() == processId &&
-                p.TryGetProperty("data", out var dataEl))
-            {
-                var bytes = Convert.FromBase64String(dataEl.GetString()!);
-                outputData += System.Text.Encoding.UTF8.GetString(bytes);
-            }
-            if (e.Method == "process.exited" &&
-                p.TryGetProperty("processId", out var exitPid) &&
-                exitPid.GetString() == processId)
-            {
-                exitTcs.TrySetResult(0);
-            }
-        }
-
-        _bridge.NotificationReceived += OnOutput;
-        try
-        {
-            await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Contains("BEAGLE_SPAWN_TEST=from-session-manager", outputData);
-        }
-        finally
-        {
-            _bridge.NotificationReceived -= OnOutput;
-        }
+        // printenv exits in milliseconds; _events was subscribed before the spawn.
+        await _events.WaitForOutputAsync(processId, "BEAGLE_SPAWN_TEST=from-session-manager", ExitBudget);
+        await _events.WaitForExitAsync(processId, ExitBudget);
     }
 
     [SkippableFact]
@@ -380,43 +323,22 @@ public class ProcessSpawnTests : IAsyncLifetime
         var spawnResult = await SpawnProcessAsync(smId, command: "bash");
         var processId = spawnResult.GetProperty("processId").GetString()!;
 
-        var outputData = "";
-        void OnOutput(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Params is not { } p) return;
-            if (e.Method == "process.output" &&
-                p.TryGetProperty("processId", out var pId) &&
-                pId.GetString() == processId &&
-                p.TryGetProperty("data", out var dataEl))
-            {
-                var bytes = Convert.FromBase64String(dataEl.GetString()!);
-                outputData += System.Text.Encoding.UTF8.GetString(bytes);
-            }
-        }
-
-        _bridge.NotificationReceived += OnOutput;
         try
         {
-            // Give bash time to start
-            await Task.Delay(500);
-
-            // Send "echo hello-from-input\n" as base64
+            // Send "echo hello-from-input\n" as base64. The PTY line discipline buffers it until
+            // bash reads, so there is no need to wait for bash to start first.
             var inputBytes = System.Text.Encoding.UTF8.GetBytes("echo hello-from-input\n");
             var inputData = Convert.ToBase64String(inputBytes);
             var inputResponse = await _bridge.SendRequestAsync("process.input",
                 new { processId, data = inputData });
             Assert.False(inputResponse.IsError, $"process.input failed: {inputResponse.Error?.Message}");
 
-            // Wait for output
-            await Task.Delay(1000);
-            Assert.Contains("hello-from-input", outputData);
-
-            // Cleanup
-            await _bridge.SendRequestAsync("process.kill", new { processId });
+            // Poll for the echo rather than a fixed sleep (the old Task.Delay(1000) flake shape).
+            await _events.WaitForOutputAsync(processId, "hello-from-input", ExitBudget);
         }
         finally
         {
-            _bridge.NotificationReceived -= OnOutput;
+            await _bridge.SendRequestAsync("process.kill", new { processId });
         }
     }
 
@@ -461,32 +383,9 @@ public class ProcessSpawnTests : IAsyncLifetime
         var spawnResult = await SpawnProcessAsync(smId, command: "true");
         var processId = spawnResult.GetProperty("processId").GetString()!;
 
-        var exitTcs = new TaskCompletionSource<int>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void OnExit(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Params is not { } p) return;
-            if (e.Method == "process.exited" &&
-                p.TryGetProperty("processId", out var pId) &&
-                pId.GetString() == processId &&
-                p.TryGetProperty("exitCode", out var codeEl))
-            {
-                exitTcs.TrySetResult(codeEl.GetInt32());
-            }
-        }
-
-        _bridge.NotificationReceived += OnExit;
-        try
-        {
-            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
-            Assert.True(exited == exitTcs.Task, "process.exited notification not received");
-            Assert.Equal(0, await exitTcs.Task);
-        }
-        finally
-        {
-            _bridge.NotificationReceived -= OnExit;
-        }
+        // 'true' can exit before the spawn await resumes; _events was subscribed before the spawn.
+        var exitCode = await _events.WaitForExitAsync(processId, ExitBudget);
+        Assert.Equal(0, exitCode);
     }
 
     [Fact]
@@ -525,27 +424,10 @@ public class ProcessSpawnTests : IAsyncLifetime
         SkipIfNoUnixShell();
         var smId = await CreateSessionManagerAsync();
 
-        // Spawn a short-lived process
+        // Spawn a short-lived process and wait for it to exit (recorded from before the spawn)
         var spawnResult = await SpawnProcessAsync(smId, command: "true");
         var processId = spawnResult.GetProperty("processId").GetString()!;
-
-        // Wait for it to exit
-        var exitTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnExit(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Method == "process.exited" && e.Params is { } p &&
-                p.TryGetProperty("processId", out var pId) && pId.GetString() == processId)
-                exitTcs.TrySetResult();
-        }
-        _bridge.NotificationReceived += OnExit;
-        try
-        {
-            await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-        finally
-        {
-            _bridge.NotificationReceived -= OnExit;
-        }
+        await _events.WaitForExitAsync(processId, ExitBudget);
 
         // Try to send input to exited process
         var inputData = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("hello\n"));
@@ -563,24 +445,7 @@ public class ProcessSpawnTests : IAsyncLifetime
 
         var spawnResult = await SpawnProcessAsync(smId, command: "true");
         var processId = spawnResult.GetProperty("processId").GetString()!;
-
-        // Wait for exit
-        var exitTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnExit(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Method == "process.exited" && e.Params is { } p &&
-                p.TryGetProperty("processId", out var pId) && pId.GetString() == processId)
-                exitTcs.TrySetResult();
-        }
-        _bridge.NotificationReceived += OnExit;
-        try
-        {
-            await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        }
-        finally
-        {
-            _bridge.NotificationReceived -= OnExit;
-        }
+        await _events.WaitForExitAsync(processId, ExitBudget);
 
         var response = await _bridge.SendRequestAsync("process.resize",
             new { processId, cols = 120, rows = 40 });
@@ -770,41 +635,31 @@ public class ProcessSpawnTests : IAsyncLifetime
         Assert.False(bgResponse.IsError);
 
         // Send exit command while backgrounded
-        var exitTcs = new TaskCompletionSource<int>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnExit(object? sender, WorkspaceNotificationEventArgs e)
+        var inputBytes = System.Text.Encoding.UTF8.GetBytes("exit\n");
+        var inputData = Convert.ToBase64String(inputBytes);
+        var inputResponse = await _bridge.SendRequestAsync("process.input", new { processId, data = inputData });
+        Assert.False(inputResponse.IsError, $"process.input failed: {inputResponse.Error?.Message}");
+
+        // The exit plumbing (reap -> read-loop drain -> OnProcessExited -> notification) takes
+        // several seconds under a loaded Linux-tier run, and the old 10s budget sat right on top of
+        // it. Poll process.list for Exited (the state the test is about) with a generous bound,
+        // accepting the notification as an equally good signal.
+        var deadline = DateTime.UtcNow + ExitBudget;
+        string? state = null;
+        while (DateTime.UtcNow < deadline)
         {
-            if (e.Params is not { } p) return;
-            if (e.Method == "process.exited" &&
-                p.TryGetProperty("processId", out var pId) &&
-                pId.GetString() == processId &&
-                p.TryGetProperty("exitCode", out var codeEl))
-            {
-                exitTcs.TrySetResult(codeEl.GetInt32());
-            }
-        }
-
-        _bridge.NotificationReceived += OnExit;
-        try
-        {
-            var inputBytes = System.Text.Encoding.UTF8.GetBytes("exit\n");
-            var inputData = Convert.ToBase64String(inputBytes);
-            await _bridge.SendRequestAsync("process.input", new { processId, data = inputData });
-
-            var exited = await Task.WhenAny(exitTcs.Task, Task.Delay(TimeSpan.FromSeconds(10)));
-            Assert.True(exited == exitTcs.Task, "Process did not exit while backgrounded");
-
-            // Verify state via process.list
             var listResponse = await _bridge.SendRequestAsync("process.list",
                 new { sessionManagerId = smId });
+            Assert.False(listResponse.IsError, $"process.list failed: {listResponse.Error?.Message}");
             var proc = listResponse.Result!.Value.GetProperty("processes").EnumerateArray()
                 .First(p => p.GetProperty("processId").GetString() == processId);
-            Assert.Equal("Exited", proc.GetProperty("state").GetString());
+            state = proc.GetProperty("state").GetString();
+            if (state == "Exited") break;
+            await Task.Delay(250);
         }
-        finally
-        {
-            _bridge.NotificationReceived -= OnExit;
-        }
+        Assert.True(state == "Exited",
+            $"Process did not reach Exited while backgrounded within {ExitBudget.TotalSeconds:0}s " +
+            $"(last state: {state}; process.exited seen: {_events.HasExited(processId)})");
     }
 
     [SkippableFact]
@@ -862,18 +717,7 @@ public class ProcessSpawnTests : IAsyncLifetime
         var smId = await CreateSessionManagerAsync();
         var spawnResult = await SpawnProcessAsync(smId, command: "true");
         var processId = spawnResult.GetProperty("processId").GetString()!;
-
-        // Wait for exit
-        var exitTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnExit(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Method == "process.exited" && e.Params is { } p &&
-                p.TryGetProperty("processId", out var pId) && pId.GetString() == processId)
-                exitTcs.TrySetResult();
-        }
-        _bridge.NotificationReceived += OnExit;
-        try { await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
-        finally { _bridge.NotificationReceived -= OnExit; }
+        await _events.WaitForExitAsync(processId, ExitBudget);
 
         // Attempt to background an exited process
         var response = await _bridge.SendRequestAsync("process.background", new { processId });
@@ -887,18 +731,7 @@ public class ProcessSpawnTests : IAsyncLifetime
         var smId = await CreateSessionManagerAsync();
         var spawnResult = await SpawnProcessAsync(smId, command: "true");
         var processId = spawnResult.GetProperty("processId").GetString()!;
-
-        // Wait for exit
-        var exitTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnExit(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Method == "process.exited" && e.Params is { } p &&
-                p.TryGetProperty("processId", out var pId) && pId.GetString() == processId)
-                exitTcs.TrySetResult();
-        }
-        _bridge.NotificationReceived += OnExit;
-        try { await exitTcs.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
-        finally { _bridge.NotificationReceived -= OnExit; }
+        await _events.WaitForExitAsync(processId, ExitBudget);
 
         var response = await _bridge.SendRequestAsync("process.foreground", new { processId });
         Assert.True(response.IsError, "Should not be able to foreground an exited process");
