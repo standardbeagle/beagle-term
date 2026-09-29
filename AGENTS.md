@@ -668,7 +668,8 @@ Non-obvious invariants live in `.claude/rules/`. Read the one that matches befor
 (never match on a null sessionId), `single-source-of-truth`, `no-dom-state`,
 `uniform-pty-behavior`, `message-naming` (`domain:action`), `e2e-test-requirements`,
 `test-multi-desktop`, `port-configuration`, `god-objects`, `cleanup-on-destroy`,
-`svelte-component-patterns`.
+`svelte-component-patterns`, `test-hygiene` (env vars / timing upper bounds / unbounded waits /
+connection singletons need a serial collection or a bound — gated, with a shrink-only allowlist).
 
 ## Gotchas
 
