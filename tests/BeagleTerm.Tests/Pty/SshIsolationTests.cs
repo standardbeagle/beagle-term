@@ -4,6 +4,7 @@ using Xunit;
 
 namespace BeagleTerm.Tests.Pty;
 
+[Collection("ProcessEnvironment")] // mutates BEAGLETERM_SSH_CONFIG / BEAGLETERM_SSH_KNOWN_HOSTS
 public sealed class SshIsolationTests : IDisposable
 {
     private readonly string? _oldConfig = Environment.GetEnvironmentVariable("BEAGLETERM_SSH_CONFIG");

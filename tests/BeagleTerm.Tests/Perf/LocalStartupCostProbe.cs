@@ -33,6 +33,7 @@ namespace BeagleTerm.Tests.Perf;
 /// </code>
 /// </summary>
 [Trait("Category", "Perf")]
+[Collection("ProcessEnvironment")] // sets PSHOME
 public class LocalStartupCostProbe
 {
     private readonly ITestOutputHelper _out;

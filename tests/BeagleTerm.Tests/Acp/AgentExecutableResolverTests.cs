@@ -13,6 +13,7 @@ namespace BeagleTerm.Tests.AgentResolver;
 /// cannot see it, and neither can the session-server daemon — so `/acp opencode` failed to
 /// launch on a machine where the user runs opencode daily.
 /// </summary>
+[Collection("ProcessEnvironment")] // mutates PATH (process and User scope)
 public class AgentExecutableResolverTests : IDisposable
 {
     public AgentExecutableResolverTests() => AgentExecutableResolver.ResetCacheForTest();

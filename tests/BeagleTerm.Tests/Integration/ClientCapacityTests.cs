@@ -10,7 +10,9 @@ namespace BeagleTerm.Tests.Integration;
 /// crashed daemon. This pins the replacement: the connection is told why before it is closed.
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("IntegrationServer")]
+// Not IntegrationServer: this class builds its own server and never used the shared fixture, and
+// that collection runs in parallel with everything else while this one mutates BEAGLE_MAX_CLIENTS.
+[Collection("ProcessEnvironment")]
 public class ClientCapacityTests : IAsyncLifetime
 {
     private SessionServer.SessionServer _server = null!;

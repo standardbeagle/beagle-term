@@ -8,6 +8,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// Read fresh on every access (not cached at process start) so a harness can flip
 /// <c>BEAGLE_MAX_CLIENTS</c> per test, which is also what these pin.
 /// </summary>
+[Collection("ProcessEnvironment")] // mutates BEAGLE_MAX_CLIENTS
 public sealed class ClientCapacityConfigTests : IDisposable
 {
     private readonly string? _prior = Environment.GetEnvironmentVariable("BEAGLE_MAX_CLIENTS");

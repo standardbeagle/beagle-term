@@ -7,6 +7,7 @@ using Xunit;
 // the same move made earlier, and AGENTS.md's note on this class of bug.
 namespace BeagleTerm.Tests.AcpCommand;
 
+[Collection("ProcessEnvironment")] // mutates BEAGLE_ACP_COMMAND
 public class AcpServiceTests
 {
     // -- ResolvePath (fs/read_text_file, fs/write_text_file) ------------------

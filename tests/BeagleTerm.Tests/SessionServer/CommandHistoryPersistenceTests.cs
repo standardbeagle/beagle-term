@@ -23,7 +23,10 @@ namespace BeagleTerm.Tests.Sessions;
 /// file rather than the GUI machine's.
 /// </summary>
 [Trait("Category", "Integration")]
-[Collection("IntegrationServer")]
+// Not IntegrationServer: this class builds its own in-process server and never used the shared
+// fixture, and that collection runs in parallel with everything else. BEAGLE_HISTORY_FILE is read
+// by every PowerShellHost in the process, so overriding it here must not overlap any other test.
+[Collection("ProcessEnvironment")]
 public class CommandHistoryPersistenceTests : IAsyncLifetime
 {
     private InProcessSessionServer _server = null!;

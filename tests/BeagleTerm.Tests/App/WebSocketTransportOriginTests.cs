@@ -9,6 +9,7 @@ namespace BeagleTerm.Tests.App;
 /// let any local web page drive the backend (arbitrary code execution via terminal:execute /
 /// process.spawn).
 /// </summary>
+[Collection("ProcessEnvironment")] // mutates the allowed-origin-port variable
 public sealed class WebSocketTransportOriginTests
 {
     [Fact]

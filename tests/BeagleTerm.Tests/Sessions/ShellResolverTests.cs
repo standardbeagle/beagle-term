@@ -8,6 +8,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// Unit tests for ShellResolver static utility.
 /// Tests shell detection, PATH extraction, and shell version detection.
 /// </summary>
+[Collection("ProcessEnvironment")] // mutates SHELL
 public class ShellResolverTests
 {
     [Fact]

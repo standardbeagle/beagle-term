@@ -14,6 +14,9 @@ namespace BeagleTerm.Tests.App;
 /// <see cref="WorkspaceConnectionManager.Default"/> which otherwise leaks
 /// across MessageRouter recreation (hot-reload, multi-instance, tests).
 /// </summary>
+// Serial: the first test asserts an exact subscriber COUNT on the singleton (baseline + 1), and any
+// EventBridge wired by a test in a parallel collection moves that count.
+[Collection("ConnectionManagerSingleton")]
 public class EventBridgeDisposeTests
 {
     [Fact]

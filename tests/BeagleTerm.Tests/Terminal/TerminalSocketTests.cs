@@ -5,9 +5,20 @@ using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Tests.Terminal;
 
+// The socket path is built under XDG_RUNTIME_DIR / BEAGLETERM_INSTANCE, which
+// SocketPathBuilderTests and the discovery tests repoint (and SocketPathBuilderTests deletes its
+// directory on dispose). Running beside them, DisposeAsync_DeletesSocketFile built its socket in a
+// directory that was then removed under it. Same collection, so they never overlap.
+[Collection("LocalServerDiscoveryNamespace")]
 public class TerminalSocketTests : IAsyncLifetime
 {
     private TerminalSocket? _socket;
+
+    /// <summary>
+    /// A fixed name is a fixed socket path: a leftover file from a crashed run, or another test
+    /// process on the machine, would collide. SocketPathBuilder shortens long names deterministically.
+    /// </summary>
+    private static string Unique(string prefix) => $"{prefix}-{Guid.NewGuid():N}";
 
     public Task InitializeAsync() => Task.CompletedTask;
 
@@ -20,7 +31,7 @@ public class TerminalSocketTests : IAsyncLifetime
     [Fact]
     public async Task StartAsync_CreatesSocketFile()
     {
-        _socket = new TerminalSocket("test-start");
+        _socket = new TerminalSocket(Unique("test-start"));
         await _socket.StartAsync();
 
         Assert.True(File.Exists(_socket.SocketPath));
@@ -29,7 +40,7 @@ public class TerminalSocketTests : IAsyncLifetime
     [Fact]
     public async Task StartAsync_SetsAuthKey()
     {
-        _socket = new TerminalSocket("test-key");
+        _socket = new TerminalSocket(Unique("test-key"));
         await _socket.StartAsync();
 
         Assert.False(string.IsNullOrEmpty(_socket.AuthKey));
@@ -39,7 +50,7 @@ public class TerminalSocketTests : IAsyncLifetime
     [Fact]
     public async Task DisposeAsync_DeletesSocketFile()
     {
-        _socket = new TerminalSocket("test-dispose");
+        _socket = new TerminalSocket(Unique("test-dispose"));
         await _socket.StartAsync();
         var path = _socket.SocketPath;
 
@@ -54,7 +65,8 @@ public class TerminalSocketTests : IAsyncLifetime
     [Fact]
     public async Task Connect_AuthenticateAndCallSessionInfo()
     {
-        _socket = new TerminalSocket("test-info");
+        var sessionId = Unique("test-info");
+        _socket = new TerminalSocket(sessionId);
         await _socket.StartAsync();
 
         // Connect a client
@@ -95,13 +107,13 @@ public class TerminalSocketTests : IAsyncLifetime
 
         using var infoDoc = JsonDocument.Parse(infoResponse);
         var result = infoDoc.RootElement.GetProperty("result");
-        Assert.Equal("test-info", result.GetProperty("sessionId").GetString());
+        Assert.Equal(sessionId, result.GetProperty("sessionId").GetString());
     }
 
     [Fact]
     public async Task Connect_RejectBadKey()
     {
-        _socket = new TerminalSocket("test-badkey");
+        _socket = new TerminalSocket(Unique("test-badkey"));
         await _socket.StartAsync();
 
         using var clientSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -132,7 +144,7 @@ public class TerminalSocketTests : IAsyncLifetime
     [Fact]
     public async Task Connect_RejectPreAuthMethods()
     {
-        _socket = new TerminalSocket("test-preauth");
+        _socket = new TerminalSocket(Unique("test-preauth"));
         await _socket.StartAsync();
 
         using var clientSocket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -162,7 +174,7 @@ public class TerminalSocketTests : IAsyncLifetime
     [Fact]
     public async Task EventPubSub_DeliversBetweenClients()
     {
-        _socket = new TerminalSocket("test-events");
+        _socket = new TerminalSocket(Unique("test-events"));
         await _socket.StartAsync();
 
         // Connect publisher

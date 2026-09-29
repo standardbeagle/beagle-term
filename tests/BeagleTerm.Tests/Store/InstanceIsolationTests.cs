@@ -9,6 +9,7 @@ namespace BeagleTerm.Tests.Store;
 /// where that is decided. Sharing is the default — a second window reconnects to the work already
 /// running — and naming an instance opts out of it completely.
 /// </summary>
+[Collection("LocalServerDiscoveryNamespace")] // mutates BEAGLETERM_INSTANCE, which scopes the socket namespace
 public sealed class InstanceIsolationTests
 {
     [Fact]
