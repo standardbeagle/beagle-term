@@ -2,7 +2,27 @@ $ErrorActionPreference = 'Stop'
 
 # Close the inherited Windows handle itself. Node/libuv retains another stdout
 # handle on Windows even after fd 1 and its exposed pipe handle have been closed.
-Add-Type -TypeDefinition @'
+#
+# Nothing here may run before the handshake. This used to Add-Type the P/Invoke
+# shim at the top of the script, and that is a Roslyn compile: on a loaded test
+# host it took 16s+ before `initialize` was answered, and the lifecycle test's
+# 15s create budget failed on a mock that was merely still compiling. So the
+# handle is closed only when `test/close-output` asks for it, through the
+# runtime's own GetStdHandle and a SafeFileHandle (CloseHandle on dispose) -
+# no compiler at all. The compiled shim remains as the fallback should the
+# runtime's internal interop type ever move.
+function Close-AgentStdout {
+    $kernel32 = [Console].Assembly.GetType('Interop+Kernel32')
+    $getStdHandle = if ($kernel32) {
+        $kernel32.GetMethod('GetStdHandle', [Reflection.BindingFlags]'NonPublic,Public,Static')
+    }
+    if ($getStdHandle) {
+        $handle = [IntPtr]$getStdHandle.Invoke($null, @([int]-11))
+        [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($handle, $true).Dispose()
+        return
+    }
+
+    Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -19,6 +39,8 @@ public static class AgentStdout
     }
 }
 '@
+    [AgentStdout]::Close()
+}
 
 $inputReader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8, $true)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -26,7 +48,7 @@ while ($null -ne ($line = $inputReader.ReadLine())) {
     $request = ConvertFrom-Json -InputObject $line
     if ($request.method -eq 'test/close-output') {
         [Console]::Out.Flush()
-        [AgentStdout]::Close()
+        Close-AgentStdout
         continue
     }
     $result = if ($request.method -eq 'initialize') {
