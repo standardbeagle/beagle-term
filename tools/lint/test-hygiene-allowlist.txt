@@ -1,0 +1,82 @@
+# Test Hygiene Allowlist (debt, not exemption)
+#
+# Read by tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs (fast gate).
+# Rules and rationale: .claude/rules/test-hygiene.md
+#
+# Each entry is `<key>  # rationale`, where the key is
+# `<rule>::<repo-relative-path>::<normalized-text>` — never a line number, so an unrelated edit
+# cannot shift a key. <normalized-text> is `class <Name>` for class-level rules (R1, R2, R5) and
+# the offending statement (comments stripped, whitespace collapsed, capped at 160 chars) for
+# statement-level rules (R3, R4). Everything before the first `  #` (two spaces + hash) is the key.
+#
+# There is no -Keys mode: a failing rule prints the exact lines to paste. An entry that no longer
+# matches anything FAILS its rule, so this list only shrinks — delete the entry when you fix it.
+#
+# `owned-by-parallel-fix:` marks entries in files another change was fixing at the same time;
+# reconcile them on merge (delete if the violation is gone).
+
+# R3 — elapsed-time upper bound outside a serial collection
+R3::tests/BeagleTerm.Tests/App/SmHandlerNoResultTests.cs::Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"connect waited {sw.Elapsed} for an event that had already fired")  # debt: 10s margin; the regression waits the full connect budget, and this has never been recorded failing
+R3::tests/BeagleTerm.Tests/App/WorkspaceMessageHandlerTests.cs::Assert.True(sw.ElapsedMilliseconds < 5000, $"Handler took {sw.ElapsedMilliseconds}ms — expected < 5000ms")  # debt: 5s margin over an in-memory handler call; never recorded failing on this assert
+R3::tests/BeagleTerm.Tests/Pty/CredentialPromptServiceTests.cs::Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "the prompt was never bounded")  # debt: 10s margin; the regression is an unbounded prompt, and this has never been recorded failing
+R3::tests/BeagleTerm.Tests/Pty/LocalSessionBridgeSpawnLockTests.cs::Assert.True(sw.ElapsedMilliseconds < 2_000, $"a non-retryable open failure must not consume the wait budget (took {sw.ElapsedMilliseconds}ms)")  # debt: 2s vs the 10s wait budget it guards; the failure mode consumes the whole budget
+R3::tests/BeagleTerm.Tests/Pty/PtySessionDisposeFromExitTests.cs::Assert.True(elapsed < TimeSpan.FromMilliseconds(500), $"Dispose from the Exited handler took {elapsed.TotalMilliseconds:F0}ms — it is waiting on its own read ta  # debt: 500ms vs the 1s self-wait regression; times a synchronous Dispose on one stack, not a pool hop (PtyTransportOverride collection is serial only with itself)
+R3::tests/BeagleTerm.Tests/SessionServer/ClientDispatchSchedulerTests.cs::Assert.True(elapsed < TimeSpan.FromSeconds(3), $"drain should give up promptly, took {elapsed}")  # debt: 3s margin on a drain that gives up in ms; never recorded failing on this assert
+R3::tests/BeagleTerm.Tests/SessionServer/PtyScreenRobustnessTests.cs::Assert.True(sw.ElapsedMilliseconds < 15_000, $"feeding {mb:F1} MB took {sw.ElapsedMilliseconds} ms — too slow to sit in the read loop")  # debt: 15s budget for a CPU-bound feed that takes well under 1s; never recorded failing on this assert
+
+# R4 — unbounded wait (awaited ReadLineAsync(), WaitForExit(), bare `await x.Task;`)
+R4::tests/BeagleTerm.Tests/Capabilities/GitRpcHandlerTests.cs::process!.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
+R4::tests/BeagleTerm.Tests/CopilotCommand/CopilotServiceIntegrationTests.cs::await idle.Task  # debt: already bounded by the Task.WhenAny(30s) on the line before
+R4::tests/BeagleTerm.Tests/Integration/LocalTcpSessionServerTests.cs::var errorLine = await reader.ReadLineAsync()  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Integration/LocalTcpSessionServerTests.cs::var healthLine = await reader.ReadLineAsync()  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Integration/LocalTcpSessionServerTests.cs::var responseLine = await reader.ReadLineAsync()  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/PowerShell/Git/GitFunctionIntegrationTests.cs::proc.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
+R4::tests/BeagleTerm.Tests/PowerShell/Git/GitServiceTests.cs::proc.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
+R4::tests/BeagleTerm.Tests/Pty/LocalSessionBridgeManagerReconnectTests.cs::await gate.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/Pty/SessionBridgeTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/Pty/SessionBridgeTests.cs::var sentLine = await remoteReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Services/GitWorktreeStateTests.cs::process!.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
+R4::tests/BeagleTerm.Tests/SessionServer/AcpJournalRegressionTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/AcpReconnectSurvivalTests.cs::await release.Task  # owned-by-parallel-fix: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/AcpRpcHandlerTests.cs::var responseLine = await _reader.ReadLineAsync()  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/SessionServer/BlockingRequestIsolationTests.cs::await blocking.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/ClientDisconnectSurvivalTests.cs::await _disconnected.Task  # owned-by-parallel-fix: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/ClientDisconnectSurvivalTests.cs::await release.Task  # owned-by-parallel-fix: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/ClientDisconnectSurvivalTests.cs::await releaseFirst.Task  # owned-by-parallel-fix: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/ClientDispatchSchedulerTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/CopilotRpcHandlerTests.cs::var responseLine = await _reader.ReadLineAsync()  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/SessionServer/DaemonRestoreContractTests.cs::await blocking.Task  # owned-by-parallel-fix: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/DispatchAdmissionTests.cs::await blocking.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/DispatchAdmissionTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
+R4::tests/BeagleTerm.Tests/SessionServer/HealthHandlerTests.cs::var responseLine = await _reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/SessionServer/RequiredParamValidationTests.cs::var responseLine = await _reader.ReadLineAsync()  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("after", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("alpha", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("beta", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("complete", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("next", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal("partial", await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Equal(payload, await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Null(await ClientOver("").ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::Assert.Null(await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerClientFramingTests.cs::foreach (var expected in frames) Assert.Equal(expected, await client.ReadLineAsync())  # debt: ServerClient over an in-memory stream that ends in EOF; cannot block
+R4::tests/BeagleTerm.Tests/SessionServer/ServerShutdownRpcTests.cs::return JsonDocument.Parse(await ReadLineAsync()).RootElement  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/SessionServer/ServerShutdownRpcTests.cs::var notification = JsonDocument.Parse(await observer.ReadLineAsync()).RootElement  # owned-by-parallel-fix: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Sessions/LocalServerDiscoveryNamespaceTests.cs::doomed.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
+R4::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::var line = await reader1.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::var line1 = await reader1.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::var line2 = await reader2.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::await pubReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::await r.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::await subReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var authResponse = await reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var infoResponse = await reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var notification = await subReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+R4::tests/BeagleTerm.Tests/Terminal/TerminalSocketTests.cs::var response = await reader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
+
+# R5 — static connection-manager singleton outside a serial collection
+R5::tests/BeagleTerm.Tests/App/WorkspaceMessageHandlerSubscriptionTests.cs::class WorkspaceMessageHandlerSubscriptionTests  # debt: asserts only on its OWN delegates in the invocation list, so parallel subscribers cannot change the outcome
+R5::tests/BeagleTerm.Tests/Pty/ConnectionStateChangedTests.cs::class RemoteConnectionManagerAsymmetryTests  # debt: reads WslConnectionManager.Default.ConnectTimeout only; BEAGLE_CONNECT_TIMEOUT_SECONDS writers are now serial
+R5::tests/BeagleTerm.Tests/Pty/WorkspaceConnectionTests.cs::class WorkspaceConnectionTests  # debt: read-only TryGetConnection on a key no test ever connects
+R5::tests/BeagleTerm.Tests/Pty/WslConnectionTests.cs::class WslConnectionTests  # debt: reads ConnectTimeout only; BEAGLE_CONNECT_TIMEOUT_SECONDS writers are now serial
