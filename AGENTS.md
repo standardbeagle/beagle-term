@@ -135,6 +135,18 @@ afterwards: the scrollback had already been truncated and the run was gone. `Sel
 <TestName> test-results/failures.jsonl` now answers "has this ever failed, and how often" — the
 question you cannot answer from a green run.
 
+**A hang is a named failure, never a silent run.** The full suite used to hang intermittently until
+tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
+tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost
+first: `--blame-hang` (4m of inactivity, `BEAGLE_TEST_HANG_TIMEOUT`) kills the host and the tests in
+flight are recorded from blame's sequence file; the wrapper's own watchdog (17m,
+`BEAGLE_TEST_WATCHDOG`) kills the whole process tree and records the run; and a
+`runs/<runId>.running.json` sentinel lets the NEXT invocation record a run killed from outside.
+tman's cap (20m) is deliberately above the watchdog — whichever layer fires must be one that can
+still write the record. Every run, green included, also appends to `test-results/runs.jsonl` with
+its commit and dirty flag: a flake is a test that failed and passed on the same clean commit, and
+the passing half used to leave no trace.
+
 **The fast gate excludes whole namespaces** (`.Integration.`, `.SessionServer.`, `.Copilot.`,
 `.Acp.`, `.PowerShell.Git.`) and the `Integration` category. Note that the daemon tests under
 `tests/BeagleTerm.Tests/SessionServer/` are in namespace `BeagleTerm.Tests.Sessions`, so the

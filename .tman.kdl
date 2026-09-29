@@ -71,14 +71,17 @@ alias "gate" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "gate" "test" "tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj" "--filter" \
         "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Copilot.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-    max-time "15m"
+    // Above scripts/run-tests.ps1's own 17m watchdog ON PURPOSE: the wrapper must be the one that
+    // stops a hung run, because only it can record which test hung (blame sequence) and kill the
+    // whole dotnet/vstest/testhost tree. tman killing first leaves no record and orphans the host.
+    max-time "20m"
 }
 
 // Broader tier: everything that does not need live SSH/WSL/Copilot infrastructure.
 alias "test" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "test" "test" "tests/BeagleTerm.Tests/" "--filter" "Category!=Live&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-    max-time "15m"
+    max-time "20m"  // above the run-tests watchdog; see "gate"
 }
 
 // Focused run — append the filter expression after `--`:
@@ -86,7 +89,7 @@ alias "test" {
 alias "testf" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-tests.ps1" "dotnet" "testf" "test" "tests/BeagleTerm.Tests/" "--filter"
-    max-time "15m"
+    max-time "20m"  // above the run-tests watchdog; see "gate"
 }
 
 // Frontend unit tests (vitest) and type/template check (svelte-check).

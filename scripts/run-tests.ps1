@@ -54,8 +54,54 @@ $repo = Split-Path $PSScriptRoot -Parent
 $resultsDir = Join-Path $repo 'test-results'
 $runsDir = Join-Path $resultsDir 'runs'
 $journal = Join-Path $resultsDir 'failures.jsonl'
+# One line per run, GREEN RUNS INCLUDED. failures.jsonl alone cannot prove a flake: a test that
+# failed once might be broken or might be flaky, and the difference is a pass of the same commit,
+# which used to leave no trace at all. scripts/flake-report.ps1 joins the two.
+$runsJournal = Join-Path $resultsDir 'runs.jsonl'
 
 New-Item -ItemType Directory -Force -Path $runsDir | Out-Null
+
+# Which tree this run tested. A failure is only attributable to a commit when the tree was clean;
+# on a dirty tree it may belong to the uncommitted edit, so the flake report ignores those.
+$commit = $null
+$dirty = $null
+try {
+    $commit = (& git -C $repo rev-parse HEAD 2>$null)
+    $dirty = [bool](& git -C $repo status --porcelain --untracked-files=no 2>$null)
+} catch { }
+
+# --- runs that never finished ------------------------------------------------------------
+#
+# A run that is killed from OUTSIDE this script — tman's max-time, a closed terminal, a crashed
+# session — dies with this process, so nothing after `dotnet` returns ever executes and the run
+# used to vanish without a record. That is exactly how the full suite hung for 15 minutes at a
+# time with nothing in failures.jsonl to show for it. Each run therefore leaves a sentinel for its
+# whole duration; the next invocation finds any whose owner is gone and records them.
+foreach ($stale in @(Get-ChildItem -Path $runsDir -Filter '*.running.json' -ErrorAction SilentlyContinue)) {
+    try {
+        $s = Get-Content $stale.FullName -Raw | ConvertFrom-Json
+        if (Get-Process -Id ([int]$s.pid) -ErrorAction SilentlyContinue) { continue }  # still running
+        $record = [ordered]@{
+            runId    = $s.runId
+            at       = $s.startedAt
+            runner   = $s.runner
+            label    = $s.label
+            exitCode = $null
+            commit   = $s.commit
+            dirty    = $s.dirty
+            test     = '(run killed before completion)'
+            message  = "The run's wrapper (pid $($s.pid)) was killed before the runner returned - no result was ever written. Typically tman's max-time on a hung run; its console output is in .tman/$($s.label).log if tman started it."
+            stack    = ''
+            durationMs = $null
+            artifact = $null
+        }
+        Add-Content -Path $journal -Value ($record | ConvertTo-Json -Compress -Depth 6)
+        Write-Host "Recorded run $($s.runId) that was killed before completion -> $journal" -ForegroundColor Yellow
+    } catch {
+        Write-Host "Could not read stale run sentinel $($stale.Name): $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+    Remove-Item $stale.FullName -Force -ErrorAction SilentlyContinue
+}
 
 $startedAt = Get-Date
 # Sortable id with a short random suffix: two runs can start inside the same second (the gate and
@@ -68,21 +114,56 @@ $runId = '{0}-{1}' -f $startedAt.ToString('yyyyMMdd-HHmmss'), (Get-Random -Maxim
 # evidence that was missing.
 Write-Host "runId: $runId" -ForegroundColor DarkGray
 
+$sentinel = Join-Path $runsDir "$runId.running.json"
+[ordered]@{
+    runId = $runId; pid = $PID; runner = $Runner; label = $Label
+    startedAt = $startedAt.ToString('o'); commit = $commit; dirty = $dirty
+} | ConvertTo-Json -Compress | Set-Content -Path $sentinel
+
 # --- run ---------------------------------------------------------------------------------
 
 $artifacts = @()
+$watchdogFired = $false
 
 if ($Runner -eq 'dotnet') {
     $trx = Join-Path $runsDir "$runId.trx"
     $artifacts += $trx
+    # Hang guard, innermost layer: vstest's blame collector kills a test host that has made no
+    # progress for this long and reports the tests in flight, so a hang becomes a NAMED failure
+    # instead of a silent run. The timer is inactivity, not duration — it restarts on every test
+    # start/finish — so it only has to exceed the slowest single test (a cold WSL connect, 180s),
+    # not the suite. It also catches "every test finished but the host never exits". Dump type
+    # none: the stuck work in this suite has been an await, whose dump shows no useful frame; set
+    # BEAGLE_TEST_HANG_DUMP=mini when a blocked thread is suspected.
+    $hangTimeout = if ($env:BEAGLE_TEST_HANG_TIMEOUT) { $env:BEAGLE_TEST_HANG_TIMEOUT } else { '4m' }
+    $hangDump = if ($env:BEAGLE_TEST_HANG_DUMP) { $env:BEAGLE_TEST_HANG_DUMP } else { 'none' }
     # --results-directory is passed as well: without it the TRX lands next to the csproj even
     # when LogFileName is absolute on some SDK versions.
     $allArgs = @($RunnerArgs) + @(
         '--logger', "trx;LogFileName=$trx",
-        '--results-directory', $runsDir
+        '--results-directory', $runsDir,
+        '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump
     )
-    & dotnet @allArgs
-    $exit = $LASTEXITCODE
+
+    # Hang guard, second layer: our own deadline, set BELOW tman's max-time so that this script is
+    # the one that stops the run and therefore still gets to record it. tman kills only its direct
+    # child; dotnet -> vstest.console -> testhost then survive as orphans, which is why this kills
+    # the whole tree itself. ArgumentList (not a joined string) because the filter carries & ! ~.
+    $watchdog = if ($env:BEAGLE_TEST_WATCHDOG) { [TimeSpan]::Parse($env:BEAGLE_TEST_WATCHDOG) } else { [TimeSpan]::FromMinutes(17) }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
+    foreach ($a in $allArgs) { $psi.ArgumentList.Add([string]$a) }
+    $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = (Get-Location).Path
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($proc.WaitForExit([int]$watchdog.TotalMilliseconds)) {
+        $proc.WaitForExit()  # the parameterless overload also drains redirected/inherited output
+        $exit = $proc.ExitCode
+    } else {
+        $watchdogFired = $true
+        Write-Host "run-tests: no result after $watchdog - killing the runner's process tree" -ForegroundColor Red
+        try { $proc.Kill($true) } catch { }
+        $exit = 124
+    }
 } else {
     $json = Join-Path $runsDir "$runId.vitest.json"
     $artifacts += $json
@@ -95,6 +176,24 @@ if ($Runner -eq 'dotnet') {
 }
 
 $finishedAt = Get-Date
+
+# The blame collector writes Sequence_*.xml (the tests in the order they STARTED) into a GUID
+# directory under the results directory. When the host is killed for hanging, the last entries are
+# the tests that were in flight — the name the hang record needs.
+$blameDirs = @(Get-ChildItem -Path $runsDir -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.CreationTime -ge $startedAt.AddSeconds(-5) })
+$sequenceFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue })
+
+function Get-InFlightTests {
+    $names = @()
+    foreach ($f in $sequenceFiles) {
+        try {
+            [xml]$seq = Get-Content $f.FullName -Raw
+            $names += @($seq.SelectNodes("//*[local-name()='Test']") | ForEach-Object { $_.Name }) | Select-Object -Last 5
+        } catch { }
+    }
+    return $names
+}
 
 # --- extract failures --------------------------------------------------------------------
 
@@ -127,11 +226,14 @@ function Get-TrxFailures {
     # Only when NO individual failure was parsed: xUnit also mirrors every [FAIL] and [SKIP]
     # console line into RunInfos (as Error / Warning), which would otherwise duplicate each
     # failure and record every skipped test as one. The crash case is the one with nothing else.
-    if ($failures.Count -gt 0) { return $failures }
+    # The exception is an ABORT (a blame-hang kill, a host crash): it can land in a run that also
+    # has ordinary failures, and it is the only record of which test hung, so it is always kept.
+    $hadTestFailures = $failures.Count -gt 0
     foreach ($info in $doc.SelectNodes("//*[local-name()='RunInfos']/*[local-name()='RunInfo']")) {
         if ($info.outcome -ne 'Error') { continue }
         $text = $info.SelectSingleNode(".//*[local-name()='Text']")
         if ($text -and $text.InnerText -match '^\[xUnit\.net [0-9:.]+\]\s+\S+ \[(FAIL|SKIP)\]') { continue }
+        if ($hadTestFailures -and -not ($text -and $text.InnerText -match '(?i)abort|hang|crash')) { continue }
         $failures += [pscustomobject]@{
             test    = "(run info: $($info.outcome))"
             message = if ($text) { $text.InnerText } else { '' }
@@ -189,7 +291,27 @@ try {
     if ($exit -eq 0) { $exit = 1 }  # a run whose evidence is unreadable is not a green run
 }
 
+$inFlight = @(Get-InFlightTests)
+if ($watchdogFired) {
+    $failures += [pscustomobject]@{
+        test       = '(run killed by the run-tests watchdog)'
+        message    = "No result after $watchdog; the runner's process tree was killed. Tests last started (blame sequence): $(if ($inFlight) { $inFlight -join ', ' } else { 'unknown' })"
+        stack      = ''
+        durationMs = [int]($finishedAt - $startedAt).TotalMilliseconds
+    }
+} elseif ($exit -ne 0 -and $inFlight) {
+    # An abort the TRX described only as "test host crashed": name what was running.
+    $failures += [pscustomobject]@{
+        test       = '(test host aborted - tests in flight)'
+        message    = "Tests last started before the host was killed or crashed (blame sequence): $($inFlight -join ', ')"
+        stack      = ''
+        durationMs = $null
+    }
+}
+
 # --- record ------------------------------------------------------------------------------
+
+$artifactPaths = @($artifacts + ($sequenceFiles | ForEach-Object { $_.FullName }))
 
 if ($failures.Count -gt 0) {
     foreach ($f in $failures) {
@@ -199,11 +321,13 @@ if ($failures.Count -gt 0) {
             runner     = $Runner
             label      = $Label
             exitCode   = $exit
+            commit     = $commit
+            dirty      = $dirty
             test       = $f.test
             message    = $f.message
             stack      = $f.stack
             durationMs = $f.durationMs
-            artifact   = (Resolve-Path $artifacts[0] -ErrorAction SilentlyContinue).Path
+            artifact   = (@($artifactPaths | Where-Object { Test-Path $_ }) -join ';')
         }
         # -Compress keeps one record per line so the file stays append-only and greppable.
         Add-Content -Path $journal -Value ($record | ConvertTo-Json -Compress -Depth 6)
@@ -221,6 +345,7 @@ if ($failures.Count -gt 0) {
     foreach ($a in $artifacts) {
         if (Test-Path $a) { Remove-Item $a -Force -ErrorAction SilentlyContinue }
     }
+    foreach ($d in $blameDirs) { Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # A nonzero exit with NO parsed failures means the run died before/outside the tests (build
@@ -234,6 +359,8 @@ if ($exit -ne 0 -and $failures.Count -eq 0) {
         runner   = $Runner
         label    = $Label
         exitCode = $exit
+        commit   = $commit
+        dirty    = $dirty
         test     = '(run failed without reporting individual test failures)'
         message  = if ($parseError) {
             "Runner exited $exit and its result file could not be parsed ($parseError) - truncated TRX/JSON from a crashed or killed host."
@@ -248,5 +375,23 @@ if ($exit -ne 0 -and $failures.Count -eq 0) {
     Write-Host "Recorded run-level failure (exit $exit) -> $journal" -ForegroundColor Yellow
     if ($kept) { Write-Host "  kept artifact(s): $(@($kept) -join '; ')" -ForegroundColor DarkGray }
 }
+
+# The run's own record, pass or fail — the half of a flake investigation failures.jsonl lacks.
+# The filter is kept so the report only counts a pass as evidence for tests it actually ran.
+$filterIdx = [array]::IndexOf([string[]]$RunnerArgs, '--filter')
+$runRecord = [ordered]@{
+    runId      = $runId
+    at         = $startedAt.ToString('o')
+    runner     = $Runner
+    label      = $Label
+    filter     = if ($filterIdx -ge 0 -and $filterIdx + 1 -lt $RunnerArgs.Count) { [string]$RunnerArgs[$filterIdx + 1] } else { $null }
+    exitCode   = $exit
+    commit     = $commit
+    dirty      = $dirty
+    failed     = @($failures | ForEach-Object { $_.test })
+    durationMs = [int]($finishedAt - $startedAt).TotalMilliseconds
+}
+Add-Content -Path $runsJournal -Value ($runRecord | ConvertTo-Json -Compress -Depth 4)
+Remove-Item $sentinel -Force -ErrorAction SilentlyContinue
 
 exit $exit
