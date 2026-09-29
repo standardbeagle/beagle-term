@@ -767,6 +767,12 @@ public sealed class SessionServer : IAsyncDisposable
         // Lambda, not a method group: ServerLog.Log's [CallerMemberName] parameter makes it a
         // two-arg method that no Action<string> can bind to.
         var scheduler = new ClientDispatchScheduler(msg => ServerLog.Log(msg), _dispatchCapacity);
+        // A local client is trusted from its first byte (see the auto-auth in DispatchAsync for
+        // why that is safe), so say so BEFORE the first read. The ordering key is computed at read
+        // time, and an unauthenticated client's requests all go on the shared "auth" chain: with
+        // the flag set only inside DispatchAsync, a connection's first request was never on its
+        // own stream's chain, and the next request for the same session could overtake it.
+        if (_localMode) client.SetAuthenticated();
         // Two tokens, two meanings, and the split is the tmux contract:
         //  * cancellationToken is the SERVER lifetime. Handlers receive it, so a client
         //    disconnect never cancels work a session already owns — an acp.create released from a
