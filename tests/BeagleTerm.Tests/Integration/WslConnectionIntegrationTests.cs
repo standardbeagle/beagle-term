@@ -37,114 +37,139 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         _output = output;
     }
 
-    public static bool IsWindowsWithWsl => OperatingSystem.IsWindows() && WslAvailable();
+    // AGENTS.md § Transports: WSL's connect timeout is 180s on purpose (cold WSL2 + first dotnet).
+    private static readonly TimeSpan WslConnectBudget = TimeSpan.FromSeconds(180);
+    private static readonly TimeSpan RpcBudget = TimeSpan.FromSeconds(60);
 
-    private static bool WslAvailable()
-    {
-        try
-        {
-            var p = Process.Start(new ProcessStartInfo("wsl.exe", "--status")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-            p?.WaitForExit(3000);
-            return p?.ExitCode == 0;
-        }
-        catch { return false; }
-    }
+    private sealed record WslProbeResult(string? SkipReason, Exception? BootstrapFailure);
+
+    // The environment probe runs ONCE per test process, not once per test instance: it spawns
+    // wsl.exe twice and bootstraps the session server, and xUnit builds a fresh instance (and so
+    // ran a fresh, unbounded probe) for every test. Every step inside is bounded, so the skip
+    // decision can never itself hang the host.
+    private static readonly Lazy<Task<WslProbeResult>> s_probe =
+        new(ProbeWslAsync, LazyThreadSafetyMode.ExecutionAndPublication);
 
     /// <summary>
-    /// A real round-trip into the default distro. <c>wsl.exe --status</c> returns 0
-    /// whenever WSL is installed, even while the distro is shutting down or a cold boot is
-    /// mid-flight. This proves the distro itself answers; when it does not, the environment
-    /// is unusable and the class skips. Once it answers, a later session-server failure is a
-    /// real regression and fails the test.
+    /// Cheap installed-check used by other classes (MultiSessionIsolationTests). Bounded, and the
+    /// wsl.exe it starts is killed on timeout instead of being left behind.
     /// </summary>
-    private static bool DistroResponds()
+    public static bool IsWindowsWithWsl
     {
-        try
+        get
         {
-            var psi = new ProcessStartInfo("wsl.exe")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("-e");
-            psi.ArgumentList.Add("sh");
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add("exit 0");
-
-            var p = Process.Start(psi);
-            if (p is null) return false;
-            p.WaitForExit(30_000);
-            return p.HasExited && p.ExitCode == 0;
+            if (!OperatingSystem.IsWindows()) return false;
+            try { return RunWslExeAsync(TimeSpan.FromSeconds(10), "--status").GetAwaiter().GetResult() == 0; }
+            catch { return false; }
         }
-        catch { return false; }
     }
 
     /// <summary>
-    /// Probes the whole Windows -> WSL -> workspace-server path before each test (the manager
-    /// caches the bridge, so this is a cheap round-trip once warm). The classification is
+    /// Runs wsl.exe with <paramref name="args"/> and returns its exit code, or null when it did
+    /// not finish within <paramref name="timeout"/> (the process tree is killed in that case).
+    /// </summary>
+    private static async Task<int?> RunWslExeAsync(TimeSpan timeout, params string[] args)
+    {
+        var psi = new ProcessStartInfo("wsl.exe")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        using var p = Process.Start(psi);
+        if (p is null) return null;
+        using var cts = new CancellationTokenSource(timeout);
+        try
+        {
+            // Drain both pipes so neither can fill and stall the child.
+            var stdout = p.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderr = p.StandardError.ReadToEndAsync(cts.Token);
+            await p.WaitForExitAsync(cts.Token);
+            await Task.WhenAll(stdout, stderr);
+            return p.ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            try { p.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Probes the whole Windows -> WSL -> workspace-server path. The classification is
     /// deliberately two-stage: an unavailable WSL or an unresponsive distro records a skip
     /// reason, while a distro that answered and a session server that then could not be
-    /// reached records <see cref="_bootstrapFailure"/> so the test fails rather than skips.
+    /// reached records a bootstrap failure so the tests fail rather than skip.
+    /// <c>wsl.exe --status</c> returns 0 whenever WSL is installed, even while the distro is
+    /// shutting down or a cold boot is mid-flight, so a real round-trip into the default distro
+    /// (<c>sh -c 'exit 0'</c>) is what proves the distro itself answers.
     /// </summary>
-    private async Task<bool> ProbeWslAsync()
+    private static async Task<WslProbeResult> ProbeWslAsync()
     {
-        if (!IsWindowsWithWsl)
-        {
-            _skipReason = "WSL is not available on this host";
-            return false;
-        }
+        if (!OperatingSystem.IsWindows())
+            return new("WSL is not available on this host (not Windows)", null);
 
-        if (!DistroResponds())
+        try
         {
-            _skipReason = "WSL is installed but the default distro did not respond";
-            return false;
+            var status = await RunWslExeAsync(TimeSpan.FromSeconds(10), "--status");
+            if (status != 0)
+                return new(status is null
+                    ? "wsl.exe --status did not finish within 10s; treating WSL as unavailable"
+                    : $"WSL is not available on this host (wsl.exe --status exited {status})", null);
+
+            var distro = await RunWslExeAsync(TimeSpan.FromSeconds(30), "-e", "sh", "-c", "exit 0");
+            if (distro != 0)
+                return new(distro is null
+                    ? "WSL is installed but the default distro did not respond within 30s"
+                    : $"WSL is installed but the default distro did not respond (exit {distro})", null);
+        }
+        catch (Exception ex)
+        {
+            return new($"WSL probe could not run wsl.exe: {ex.GetType().Name}: {ex.Message}", null);
         }
 
         try
         {
-            _manager = WslConnectionManager.Default;
-
-            var config = new WslTransportConfig();
-            var bridge = await _manager.GetOrCreateBridgeAsync(config);
+            using var connectCts = new CancellationTokenSource(WslConnectBudget);
+            var bridge = await WslConnectionManager.Default.GetOrCreateBridgeAsync(
+                new WslTransportConfig(), connectCts.Token);
 
             // Smoke test: the session-server must respond to a trivial command.
+            using var rpcCts = new CancellationTokenSource(RpcBudget);
             var response = await bridge.SendRequestAsync("ps.execute",
-                new { command = "'wsl-connection-test-probe'" });
+                new { command = "'wsl-connection-test-probe'" }, rpcCts.Token);
             if (response.IsError)
-            {
-                _bootstrapFailure = new InvalidOperationException(
-                    $"WSL distro responded but the session-server probe failed: {response.Error?.Message}");
-                return true;
-            }
+                return new(null, new InvalidOperationException(
+                    $"WSL distro responded but the session-server probe failed: {response.Error?.Message}"));
 
             await Task.Delay(500); // let the command settle before a test sends its own
-            return true;
+            return new(null, null);
         }
         catch (Exception ex)
         {
             // The distro answered above, so the environment is usable and this is a
-            // session-server bootstrap failure: run the tests so they fail on it.
-            _bootstrapFailure = ex;
-            return true;
+            // session-server bootstrap failure (including a bounded wait running out):
+            // run the tests so they fail on it.
+            return new(null, ex);
         }
     }
 
     public async Task InitializeAsync()
     {
-        if (!await ProbeWslAsync())
+        var probe = await s_probe.Value;
+        _skipReason = probe.SkipReason;
+        _bootstrapFailure = probe.BootstrapFailure;
+
+        if (_skipReason is not null)
         {
-            _output.WriteLine($"Skipping: {_skipReason ?? "WSL not available on this host"}");
+            _output.WriteLine($"Skipping: {_skipReason}");
             return;
         }
 
+        _manager = WslConnectionManager.Default;
         if (_bootstrapFailure is not null)
             _output.WriteLine($"WSL distro responded but bootstrap failed: {_bootstrapFailure.Message}");
         else
@@ -181,7 +206,8 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         {
             Assert.Equal(WslConnectionState.Disconnected, connection.State);
 
-            await connection.ConnectAsync();
+            using var connectCts = new CancellationTokenSource(WslConnectBudget);
+            await connection.ConnectAsync(connectCts.Token);
 
             Assert.Equal(WslConnectionState.Connected, connection.State);
             _output.WriteLine($"Connected: Host={connection.Host}");
@@ -198,7 +224,9 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         GuardEnvironment();
 
         var config = new WslTransportConfig();
-        var bridge = await _manager!.GetOrCreateBridgeAsync(config);
+        using var connectCts = new CancellationTokenSource(WslConnectBudget);
+        var bridge = await _manager!.GetOrCreateBridgeAsync(config, connectCts.Token);
+        using var rpcCts = new CancellationTokenSource(RpcBudget);
 
         var notifications = new List<(string method, string raw)>();
         var completeTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -216,7 +244,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         try
         {
             var response = await bridge.SendRequestAsync("ps.execute",
-                new { command = "'hello-from-wsl-integration'" });
+                new { command = "'hello-from-wsl-integration'" }, rpcCts.Token);
 
             Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
 
@@ -253,7 +281,9 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         GuardEnvironment();
 
         var config = new WslTransportConfig();
-        var bridge = await _manager!.GetOrCreateBridgeAsync(config);
+        using var connectCts = new CancellationTokenSource(WslConnectBudget);
+        var bridge = await _manager!.GetOrCreateBridgeAsync(config, connectCts.Token);
+        using var rpcCts = new CancellationTokenSource(RpcBudget);
 
         var response = await bridge.SendRequestAsync("session.create", new
         {
@@ -261,7 +291,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
             args = new[] { "pty-test" },
             cols = 80,
             rows = 24
-        });
+        }, rpcCts.Token);
 
         Assert.False(response.IsError, $"session.create failed: {response.Error?.Message}");
         Assert.NotNull(response.Result);
@@ -272,7 +302,7 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         _output.WriteLine($"Created PTY session: {sessionId}");
 
         // Clean up the session
-        await bridge.SendRequestAsync("session.close", new { sessionId });
+        await bridge.SendRequestAsync("session.close", new { sessionId }, rpcCts.Token);
     }
 
     [SkippableFact]
@@ -282,11 +312,17 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
 
         // Create a dedicated connection (not via manager) so disposal is safe
         var connection = new WslConnection(new WslTransportConfig());
-        await connection.ConnectAsync();
+        try
+        {
+            using var connectCts = new CancellationTokenSource(WslConnectBudget);
+            await connection.ConnectAsync(connectCts.Token);
 
-        Assert.Equal(WslConnectionState.Connected, connection.State);
-
-        connection.Dispose();
+            Assert.Equal(WslConnectionState.Connected, connection.State);
+        }
+        finally
+        {
+            connection.Dispose();
+        }
 
         Assert.Equal(WslConnectionState.Disconnected, connection.State);
         _output.WriteLine("Dispose set state to Disconnected");
