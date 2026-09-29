@@ -1,3 +1,4 @@
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 // Namespace follows the folder's convention (see DaemonRestoreContractTests): BeagleTerm.Tests.SessionServer
@@ -64,6 +65,63 @@ public class InProcessDaemonIsolationTests
         {
             await a.DisposeAsync();
             await b.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// A save that fails must not cost the daemon its teardown. <c>SaveState</c> was the first,
+    /// unguarded step of <c>DisposeAsync</c>, so the exception skipped closing and unlinking the
+    /// listener: the daemon's socket stayed bound, and the next daemon on that path (the next test,
+    /// in ClientDisconnectSurvivalTests' 2026-09-24 run) failed with <c>SocketInUseException</c>.
+    /// A directory where the registry file goes makes every save fail, deterministically.
+    /// </summary>
+    [Fact]
+    public async Task DisposeReleasesTheSocketEvenWhenSavingStateFails()
+    {
+        var seed = Seed();
+        var server = new BeagleTerm.SessionServer.SessionServer(seed);
+        Directory.CreateDirectory(server.RegistryPathForTest);
+        await server.StartLocalAsync();
+        var socketPath = server.LocalSocketPath;
+
+        var fault = await Record.ExceptionAsync(() => server.DisposeAsync().AsTask());
+
+        Assert.Null(fault);
+        Assert.False(File.Exists(socketPath), "the listener's socket outlived a dispose whose save failed");
+        var next = new BeagleTerm.SessionServer.SessionServer(seed);
+        try
+        {
+            await next.StartLocalAsync(); // SocketInUseException before the fix
+        }
+        finally
+        {
+            await next.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The same fault on the <c>server.shutdown</c> path: the ack says <c>stopping: true</c> and is
+    /// written before the save, so a save that threw left a daemon that had promised to stop and
+    /// never ran the stop hook — the caller's kill fallback was never going to run either.
+    /// </summary>
+    [Fact]
+    public async Task AShutdownRequestStillStopsWhenSavingStateFails()
+    {
+        var server = IsolatedDaemon.Create();
+        Directory.CreateDirectory(server.RegistryPathForTest);
+        var hook = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.EnableRemoteShutdown(reason => hook.TrySetResult(reason));
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var ack = await client.RequestAsync("server.shutdown", new { reason = "save-fails" });
+            Assert.True(ack.GetProperty("result").GetProperty("stopping").GetBoolean());
+
+            Assert.Equal("save-fails", await hook.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            await server.DisposeAsync();
         }
     }
 
