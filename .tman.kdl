@@ -92,6 +92,15 @@ alias "testf" {
     max-time "20m"  // above the run-tests watchdog; see "gate"
 }
 
+// Which tests are flaky: joins test-results/runs.jsonl (every run, green included) with
+// failures.jsonl. FLAKY = failed and passed on the same clean commit; SUSPECTS = failed in 2+
+// runs on 2+ days. Read-only; see .claude/rules/test-hygiene.md.
+alias "flakes" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/flake-report.ps1"
+    max-time "2m"
+}
+
 // Frontend unit tests (vitest) and type/template check (svelte-check).
 //
 // pnpm is invoked through pwsh, not as `command "pnpm"`: on Windows the bare name
