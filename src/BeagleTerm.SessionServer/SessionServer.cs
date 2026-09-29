@@ -466,13 +466,24 @@ public sealed class SessionServer : IAsyncDisposable
 
     /// <summary>
     /// Saves all session metadata to the registry for crash recovery.
+    ///
+    /// <para>
+    /// Never throws: every caller is on its way OUT — dispose, <c>server.shutdown</c>, a signal
+    /// handler — and each used to let a failed save skip what came next: the listener's close (the
+    /// next daemon on that path failed with <c>SocketInUseException</c>), the acknowledged stop's
+    /// hook, the signal handler's cancel. Windows reports a racing replace of the registry file as
+    /// <c>UnauthorizedAccessException</c>. A save is best effort; the teardown is not. The two
+    /// halves are isolated so a registry failure does not also skip the transcript flush.
+    /// </para>
     /// </summary>
     public void SaveState()
     {
-        _registry.Save(_sessionHandler.GetSessionInfos());
+        try { _registry.Save(_sessionHandler.GetSessionInfos()); }
+        catch (Exception ex) { ServerLog.Log($"SaveState: registry save failed: {ex.GetType().Name}: {ex.Message}"); }
         // The transcripts are written continuously; this only drains what is still queued, so a
         // signal-driven exit does not lose the last few seconds of every session.
-        _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3));
+        try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
+        catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
     /// <summary>
@@ -933,6 +944,21 @@ public sealed class SessionServer : IAsyncDisposable
     private static void LogCleanupFault(string step, Exception ex) =>
         ServerLog.Log($"Client cleanup step '{step}' threw: {ex.GetType().Name}: {ex.Message}");
 
+    private static void RunDisposeStep(string step, Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { LogDisposeFault(step, ex); }
+    }
+
+    private static async Task RunDisposeStepAsync(string step, Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { LogDisposeFault(step, ex); }
+    }
+
+    private static void LogDisposeFault(string step, Exception ex) =>
+        ServerLog.Log($"Server dispose step '{step}' threw: {ex.GetType().Name}: {ex.Message}");
+
     /// <summary>
     /// Test seam: when set, invoked at the top of the dispatch try-block so a test can force a
     /// handler-style fault and verify the top-level safety-net catch scrubs it. Production leaves
@@ -1279,28 +1305,33 @@ public sealed class SessionServer : IAsyncDisposable
         _abandonedSweepTimer?.Dispose();
         _idleTimer?.Dispose();
 
+        // Every step below is fault-isolated, the same shape as the per-client cleanup: one
+        // throwing step used to skip the rest — including closing and unlinking the listener, so
+        // the socket stayed bound and the next daemon on that path failed with
+        // SocketInUseException. A teardown that stops halfway is worse than one that logs.
+
         // Save state for crash recovery before tearing down
-        SaveState();
+        RunDisposeStep("save-state", SaveState);
 
         // Dispose all sessions (kills PTY processes)
-        _sessionHandler.DisposeAll();
+        RunDisposeStep("sessions", _sessionHandler.DisposeAll);
 
         // Dispose all session managers
-        foreach (var (_, sm) in _sessionManagers)
+        foreach (var (id, sm) in _sessionManagers)
         {
-            sm.Dispose();
+            RunDisposeStep($"session-manager {id[..Math.Min(8, id.Length)]}", sm.Dispose);
         }
         _sessionManagers.Clear();
 
         // Dispose all AI sessions
-        _aiManager.Dispose();
+        RunDisposeStep("ai", _aiManager.Dispose);
 
         // Dispose Copilot handler
-        await _copilotHandler.DisposeAsync();
-        await _acpHandler.DisposeAsync();
+        await RunDisposeStepAsync("copilot", () => _copilotHandler.DisposeAsync().AsTask());
+        await RunDisposeStepAsync("acp", () => _acpHandler.DisposeAsync().AsTask());
 
         // Dispose all filetree watches (server shutdown)
-        _capabilities.Dispose();
+        RunDisposeStep("capabilities", _capabilities.Dispose);
 
         // Disconnect all clients
         var disconnectTasks = new List<ValueTask>();
