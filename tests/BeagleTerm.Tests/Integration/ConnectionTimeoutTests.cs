@@ -16,6 +16,9 @@ namespace BeagleTerm.Tests.Integration;
 /// These tests exercise the timeout wrapper directly through the internal
 /// helper so they do NOT require any SSH or WSL infrastructure.
 /// </summary>
+// Serial: the ReadConnectTimeoutEnv tests set BEAGLE_CONNECT_TIMEOUT_SECONDS (process-wide), and
+// the deadline tests are timing-driven — both reasons to run alone.
+[Collection("TimingSensitive")]
 public class ConnectionTimeoutTests
 {
     private readonly ITestOutputHelper _output;
@@ -25,6 +28,19 @@ public class ConnectionTimeoutTests
         _output = output;
     }
 
+    /// <summary>
+    /// The contract: a hung bootstrap ends because of the connect deadline, not because of the
+    /// bootstrap. It used to be proven with a wall-clock UPPER bound (elapsed &lt; deadline + 2s),
+    /// which failed at 8.2s and 13.7s under full-suite load — thread-pool starvation, not a bug.
+    ///
+    /// Now it is proven by an outcome only the deadline can produce: the bootstrap is
+    /// <see cref="Timeout.InfiniteTimeSpan"/>, the caller's token is never cancelled, so the ONLY
+    /// thing that can end it is the deadline's token, and <see cref="ConnectionTimeoutException"/>
+    /// is thrown only when the deadline has expired. The lower bound shows it did not end early.
+    /// The 60s <c>WaitAsync</c> is a hang guard, not a budget: if the deadline stops reaching the
+    /// bootstrap (e.g. its token is no longer linked), the test fails with a TimeoutException
+    /// instead of hanging the run.
+    /// </summary>
     [Fact]
     public async Task Bootstrap_ThatNeverCompletes_FailsWithTimeoutReasonWithinDeadline()
     {
@@ -37,19 +53,20 @@ public class ConnectionTimeoutTests
 
         var ex = await Assert.ThrowsAsync<ConnectionTimeoutException>(() =>
             ConnectionTimeout.RunWithDeadlineAsync(
-                connectionKey: connectionKey,
-                deadline: deadline,
-                bootstrap: (ct) => Task.Delay(TimeSpan.FromMinutes(5), ct),
-                onState: e => transitions.Add(e),
-                ct: default));
+                    connectionKey: connectionKey,
+                    deadline: deadline,
+                    bootstrap: (ct) => Task.Delay(Timeout.InfiniteTimeSpan, ct),
+                    onState: e => transitions.Add(e),
+                    ct: CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(60)));
 
         stopwatch.Stop();
 
-        // Must return well before the 5-minute bootstrap would complete.
-        Assert.True(stopwatch.Elapsed < deadline + TimeSpan.FromSeconds(2),
-            $"Timeout took {stopwatch.Elapsed.TotalSeconds}s, expected <~{deadline.TotalSeconds + 2}s");
-
         Assert.Equal(ConnectionFailureReason.Timeout, ex.Reason);
+        // Not earlier than the deadline. The slack covers timer-vs-Stopwatch clock granularity
+        // (Windows timers tick at ~15.6ms), not scheduling: lateness is never asserted.
+        Assert.True(stopwatch.Elapsed >= deadline - TimeSpan.FromMilliseconds(20),
+            $"ended after {stopwatch.Elapsed.TotalMilliseconds:F0}ms, before the {deadline.TotalMilliseconds}ms deadline");
         Assert.Equal(connectionKey, ex.ConnectionKey);
 
         // Must emit Connecting → Failed transitions.
