@@ -1071,32 +1071,75 @@ internal sealed class SessionManagerInstance : IDisposable
         }
     }
 
+    /// <summary>
+    /// How long <see cref="Dispose"/> waits for <see cref="_processGate"/>. A spawn holds the gate
+    /// across its await on the PTY provider, so an unbounded wait let one provider that never
+    /// answered hang this Dispose — and <c>SessionServer.DisposeAsync</c>, which disposes every
+    /// manager before it closes the listener.
+    /// </summary>
+    private static readonly TimeSpan DisposeProcessGateTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Last-resort teardown. Never hangs and never stops halfway: the gate wait is bounded, and each
+    /// child's teardown is isolated so one that throws (a kill that is refused, an exit that is never
+    /// confirmed) does not leave the runspace and the rest of the children behind.
+    /// </summary>
     public void Dispose()
     {
         lock (_processAdmission) _stopping = true;
-        _processGate.Wait();
+        var gated = _processGate.Wait(DisposeProcessGateTimeout);
+        if (!gated)
+        {
+            // Proceed without it. The spawn still holding the gate re-checks _disposed under
+            // _processAdmission once its provider answers, refuses to publish, and kills the child
+            // it was handed — so nothing it creates is leaked by going on without it.
+            Log($"dispose: process gate still held after {DisposeProcessGateTimeout.TotalSeconds:0}s " +
+                "(a spawn is awaiting its provider); disposing without it");
+        }
         try
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
-            foreach (var process in _processes.Values) process.Dispose();
+            foreach (var process in _processes.Values) DisposeStep("process", process.Dispose);
             _processes.Clear();
-            foreach (var process in _unpublishedProcesses) process.Dispose();
-            _unpublishedProcesses.Clear();
-            foreach (var connection in _unpublishedConnections)
+            // Snapshots: without the gate, an in-flight spawn may still touch these lists.
+            foreach (var process in Snapshot(_unpublishedProcesses)) DisposeStep("orphan process", process.Dispose);
+            foreach (var connection in Snapshot(_unpublishedConnections))
             {
-                ManagedProcess.StopConnectionAsync(connection, CancellationToken.None).GetAwaiter().GetResult();
-                connection.Dispose();
+                DisposeStep("orphan kill", () => ManagedProcess.StopConnection(connection));
+                DisposeStep("orphan connection", connection.Dispose);
             }
-            _unpublishedConnections.Clear();
+            if (gated)
+            {
+                _unpublishedProcesses.Clear();
+                _unpublishedConnections.Clear();
+            }
             if (!_workStopped)
             {
-                _host.Dispose();
-                _jobManager.Dispose();
+                DisposeStep("host", _host.Dispose);
+                DisposeStep("jobs", _jobManager.Dispose);
             }
-            _execGate.Dispose();
+            DisposeStep("exec gate", _execGate.Dispose);
         }
-        finally { _processGate.Release(); }
+        finally
+        {
+            if (gated) _processGate.Release();
+        }
     }
+
+    private static T[] Snapshot<T>(List<T> list)
+    {
+        try { return list.ToArray(); }
+        catch (Exception) { return []; } // a concurrent spawn is mutating it; that spawn cleans up its own
+    }
+
+    private void DisposeStep(string step, Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { Log($"dispose: {step} threw: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    private void Log(string message) =>
+        ServerLog.Log($"session-manager {Id[..Math.Min(8, Id.Length)]}: {message}");
 }
 
 /// <summary>
@@ -1664,11 +1707,22 @@ internal sealed class ManagedProcess : IDisposable
     internal static Task StopConnectionAsync(IPtyConnection connection, CancellationToken cancellationToken) => Task.Run(() =>
     {
         cancellationToken.ThrowIfCancellationRequested();
+        StopConnection(connection);
+    }, cancellationToken);
+
+    /// <summary>
+    /// The synchronous kill-and-confirm behind <see cref="StopConnectionAsync"/>, for a caller that
+    /// is already synchronous (<c>SessionManagerInstance.Dispose</c>) — it used to block on
+    /// <c>StopConnectionAsync(...).GetAwaiter().GetResult()</c>, which also needed a free thread-pool
+    /// thread to make progress. Bounded: the exit wait is 10s.
+    /// </summary>
+    internal static void StopConnection(IPtyConnection connection)
+    {
         try { connection.Kill(); }
         catch when (connection.WaitForExit(0)) { /* It exited before the kill arrived. */ }
         if (!connection.WaitForExit(10_000))
             throw new TimeoutException("The process did not confirm its exit");
-    }, cancellationToken);
+    }
 
     /// <summary>
     /// Transitions to Backgrounded state. Output is buffered on the server
