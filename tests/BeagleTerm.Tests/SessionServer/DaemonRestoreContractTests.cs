@@ -1,7 +1,7 @@
-using System.IO.Pipes;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 // Namespace matches the folder's convention (ClientDispatchSchedulerTests et al):
@@ -22,163 +22,27 @@ namespace BeagleTerm.Tests.Sessions;
 /// <c>sm.exec</c> that manufactures a fresh empty runspace rather than admitting the named one is
 /// gone.
 /// </para>
+/// <para>
+/// Clients are <see cref="DaemonWireClient"/>s — raw JSON-RPC over a pipe pair, deliberately not
+/// <c>SessionBridge</c>, which consumes <c>$/progress</c> internally, and the heartbeat is exactly
+/// what one of these tests has to observe. Servers come from <see cref="IsolatedDaemon"/>: the
+/// parameterless constructor is the production daemon, and its dispose saved into the developer's
+/// real <c>sessions.kdl</c> and opened their real transcript store on every gate run.
+/// </para>
 /// </summary>
 public class DaemonRestoreContractTests
 {
-    /// <summary>
-    /// A client speaking raw JSON-RPC lines over a pipe pair. Deliberately not
-    /// <c>SessionBridge</c>: the bridge consumes <c>$/progress</c> internally (it restarts the
-    /// deadline and does not surface the notification), and the heartbeat is exactly what one of
-    /// these tests has to observe.
-    /// </summary>
-    private sealed class RawClient : IAsyncDisposable
+    private static JsonElement Result(JsonElement doc)
     {
-        private readonly List<IDisposable> _disposables = [];
-        private readonly StreamWriter _toServer;
-        private readonly StreamReader _fromServer;
-        private readonly CancellationTokenSource _cts = new();
-        private readonly List<JsonDocument> _received = [];
-        private readonly Task _reader;
-        private int _nextId;
-
-        public BeagleTerm.SessionServer.SessionServer Server { get; }
-
-        private RawClient(BeagleTerm.SessionServer.SessionServer server,
-            StreamWriter toServer, StreamReader fromServer, List<IDisposable> disposables)
-        {
-            Server = server;
-            _toServer = toServer;
-            _fromServer = fromServer;
-            _disposables = disposables;
-            _reader = ReadLoopAsync();
-        }
-
-        public static async Task<RawClient> ConnectAsync(BeagleTerm.SessionServer.SessionServer server)
-        {
-            var s2c = new AnonymousPipeServerStream(PipeDirection.Out);
-            var s2cRead = new AnonymousPipeClientStream(PipeDirection.In, s2c.ClientSafePipeHandle);
-            var c2s = new AnonymousPipeServerStream(PipeDirection.In);
-            var c2sWrite = new AnonymousPipeClientStream(PipeDirection.Out, c2s.ClientSafePipeHandle);
-
-            var serverClient = new ServerClient(
-                new StreamReader(c2s), new StreamWriter(s2c) { AutoFlush = true });
-
-            var client = new RawClient(server,
-                new StreamWriter(c2sWrite) { AutoFlush = true },
-                new StreamReader(s2cRead),
-                [s2c, s2cRead, c2s, c2sWrite]);
-
-            _ = server.HandleStreamClientAsync(serverClient, client._cts.Token);
-
-            var auth = await client.RequestAsync("auth", new { key = server.AuthKey });
-            Assert.False(auth.RootElement.TryGetProperty("error", out _), "in-process auth failed");
-            return client;
-        }
-
-        private async Task ReadLoopAsync()
-        {
-            try
-            {
-                while (!_cts.IsCancellationRequested)
-                {
-                    var line = await _fromServer.ReadLineAsync(_cts.Token);
-                    if (line is null) break;
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    var doc = JsonDocument.Parse(line);
-                    lock (_received) _received.Add(doc);
-                }
-            }
-            catch { /* teardown */ }
-        }
-
-        /// <summary>Sends a request and returns its id without waiting for the answer.</summary>
-        public int Send(string method, object? parameters = null)
-        {
-            var id = Interlocked.Increment(ref _nextId);
-            var payload = parameters is null
-                ? $$"""{"jsonrpc":"2.0","id":{{id}},"method":"{{method}}"}"""
-                : $$"""{"jsonrpc":"2.0","id":{{id}},"method":"{{method}}","params":{{JsonSerializer.Serialize(parameters)}}}""";
-            lock (_toServer) _toServer.WriteLine(payload);
-            return id;
-        }
-
-        public async Task<JsonDocument> RequestAsync(string method, object? parameters = null,
-            int timeoutMs = 20000)
-        {
-            var id = Send(method, parameters);
-            return await AwaitReplyAsync(id, timeoutMs);
-        }
-
-        public async Task<JsonDocument> AwaitReplyAsync(int id, int timeoutMs = 20000)
-        {
-            var deadline = Environment.TickCount64 + timeoutMs;
-            while (Environment.TickCount64 < deadline)
-            {
-                if (TryFindReply(id) is { } reply) return reply;
-                await Task.Delay(10);
-            }
-            throw new TimeoutException($"no reply for request id {id}");
-        }
-
-        public JsonDocument? TryFindReply(int id)
-        {
-            lock (_received)
-            {
-                foreach (var doc in _received)
-                {
-                    if (doc.RootElement.TryGetProperty("id", out var el)
-                        && el.ValueKind == JsonValueKind.Number && el.GetInt32() == id
-                        && (doc.RootElement.TryGetProperty("result", out _)
-                            || doc.RootElement.TryGetProperty("error", out _)))
-                    {
-                        return doc;
-                    }
-                }
-            }
-            return null;
-        }
-
-        /// <summary>Every <c>$/progress</c> notification seen so far, and the request id it names.</summary>
-        public List<int> ProgressIds()
-        {
-            var ids = new List<int>();
-            lock (_received)
-            {
-                foreach (var doc in _received)
-                {
-                    if (!doc.RootElement.TryGetProperty("method", out var m)
-                        || m.GetString() != "$/progress") continue;
-                    if (doc.RootElement.TryGetProperty("params", out var p)
-                        && p.TryGetProperty("id", out var idEl)
-                        && idEl.ValueKind == JsonValueKind.Number)
-                    {
-                        ids.Add(idEl.GetInt32());
-                    }
-                }
-            }
-            return ids;
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await _cts.CancelAsync();
-            try { await _reader.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
-            foreach (var d in _disposables) { try { d.Dispose(); } catch { } }
-            _cts.Dispose();
-        }
-    }
-
-    private static JsonElement Result(JsonDocument doc)
-    {
-        Assert.False(doc.RootElement.TryGetProperty("error", out var err),
+        Assert.False(doc.TryGetProperty("error", out var err),
             $"expected a result, got error: {(err.ValueKind == JsonValueKind.Undefined ? "" : err.ToString())}");
-        return doc.RootElement.GetProperty("result");
+        return doc.GetProperty("result");
     }
 
-    private static JsonElement Error(JsonDocument doc)
+    private static JsonElement Error(JsonElement doc)
     {
-        Assert.True(doc.RootElement.TryGetProperty("error", out var err),
-            $"expected an error, got: {doc.RootElement}");
+        Assert.True(doc.TryGetProperty("error", out var err),
+            $"expected an error, got: {doc}");
         return err;
     }
 
@@ -203,8 +67,8 @@ public class DaemonRestoreContractTests
     [Fact]
     public async Task AQueuedRequestHeartbeatsWhileItWaitsForItsChain()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
-        await using var client = await RawClient.ConnectAsync(server);
+        var server = IsolatedDaemon.Create();
+        await using var client = await DaemonWireClient.ConnectAsync(server);
         try
         {
             var blocking = new TaskCompletionSource();
@@ -219,7 +83,7 @@ public class DaemonRestoreContractTests
                 if (request.Method != "sm.getHistory") return;
                 if (Interlocked.Increment(ref blockedCount) != 1) return;
                 blockedEntered.TrySetResult();
-                await blocking.Task;
+                await blocking.Task.WaitAsync(TimeSpan.FromSeconds(30));
             };
 
             var firstId = client.Send("sm.getHistory", new { sessionId = "chain-key" });
@@ -270,8 +134,8 @@ public class DaemonRestoreContractTests
     [Fact]
     public async Task SmExecRefusesAnUnknownSessionManagerInsteadOfManufacturingOne()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
-        await using var client = await RawClient.ConnectAsync(server);
+        var server = IsolatedDaemon.Create();
+        await using var client = await DaemonWireClient.ConnectAsync(server);
         try
         {
             var ghost = "sm-from-a-previous-daemon";
@@ -287,7 +151,7 @@ public class DaemonRestoreContractTests
 
             // And nothing was created: listProcesses would resolve it if a manager had appeared.
             var list = await client.RequestAsync("sm.listProcesses", new { sessionId = ghost });
-            Assert.True(list.RootElement.TryGetProperty("error", out _),
+            Assert.True(list.TryGetProperty("error", out _),
                 "sm.exec manufactured a session manager under a client-supplied id");
         }
         finally
@@ -314,8 +178,8 @@ public class DaemonRestoreContractTests
     [Fact]
     public async Task EveryListCarriesTheDaemonInstanceIdHealthReports()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
-        await using var client = await RawClient.ConnectAsync(server);
+        var server = IsolatedDaemon.Create();
+        await using var client = await DaemonWireClient.ConnectAsync(server);
         try
         {
             var health = Result(await client.RequestAsync("health"));
@@ -351,8 +215,8 @@ public class DaemonRestoreContractTests
     [Fact]
     public async Task ReconcileSaysKnownFalseForAManagerItCannotResolve()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
-        await using var client = await RawClient.ConnectAsync(server);
+        var server = IsolatedDaemon.Create();
+        await using var client = await DaemonWireClient.ConnectAsync(server);
         try
         {
             var result = Result(await client.RequestAsync("sm.reconcile",
@@ -457,15 +321,15 @@ public class DaemonRestoreContractTests
     [Fact]
     public async Task AForeignClientCannotCloseASessionAnotherClientHolds()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
-        await using var a = await RawClient.ConnectAsync(server);
-        await using var b = await RawClient.ConnectAsync(server);
+        var server = IsolatedDaemon.Create();
+        await using var a = await DaemonWireClient.ConnectAsync(server);
+        await using var b = await DaemonWireClient.ConnectAsync(server);
         try
         {
             // No PTY needed: an unknown id already distinguishes the two failures, so the test
             // uses a real one. Create through A, which becomes the holder.
             var created = await a.RequestAsync("session.create", new { cols = 80, rows = 24 });
-            if (created.RootElement.TryGetProperty("error", out _))
+            if (created.TryGetProperty("error", out _))
                 return; // no usable shell in this environment; the ownership rule is unrelated
 
             var sessionId = Result(created).GetProperty("sessionId").GetString();
@@ -557,8 +421,8 @@ public class DaemonRestoreContractTests
     [Fact]
     public async Task ASessionCreateWhoseReplyCannotLandIsLeftUnattachedAndReadable()
     {
-        var server = new BeagleTerm.SessionServer.SessionServer();
-        await using var observer = await RawClient.ConnectAsync(server);
+        var server = IsolatedDaemon.Create();
+        await using var observer = await DaemonWireClient.ConnectAsync(server);
         try
         {
             // A client that can be read from (so dispatch runs) but never written to.
