@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using Tmds.Ssh;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -275,9 +276,48 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         var daemonPid = healthResponse.Result!.Value.GetProperty("pid").GetInt32();
         Assert.True(daemonPid > 0, "health reply carried no usable daemon pid");
 
-        var killResponse = await killer.SendRequestAsync("ps.execute",
-            new { command = $"kill -TERM {daemonPid}" });
-        _output.WriteLine($"Kill sent for daemon pid {daemonPid} (isError={killResponse.IsError})");
+        // Diagnostic only: what `kill` means inside the daemon's runspace. ps.execute runs
+        // PowerShell (+ PsBash), not sh, so `kill -TERM <pid>` there resolved to whatever that
+        // runspace maps `kill` to — and `isError=False` on the ps.execute reply only ever proved
+        // the command was ACCEPTED, never that a signal was sent.
+        var killResolution = await RunPsAsync(killer,
+            "$c = Get-Command kill -ErrorAction SilentlyContinue; " +
+            "if ($c) { \"$($c.CommandType) $($c.Name) -> $($c.Definition)\".Trim() } else { 'none' }");
+        _output.WriteLine($"Daemon runspace resolves 'kill' as: {killResolution}");
+        killer.Dispose();
+
+        // Kill through a channel the daemon does NOT serve: a plain SSH exec on the fixture. The
+        // daemon cannot be both the thing executing the kill and the thing being killed, and a
+        // real `sh` gives a real exit status.
+        using var ssh = await ConnectRawSshAsync(_config!);
+        var target = await RunShAsync(ssh,
+            $"tr '\\0' ' ' 2>/dev/null < /proc/{daemonPid}/cmdline || echo NO_SUCH_PID");
+        _output.WriteLine($"Kill target: {target}");
+        Assert.DoesNotContain("NO_SUCH_PID", target);
+        Assert.Contains("--daemon", target);
+
+        var killResult = await RunShAsync(ssh, $"kill -TERM {daemonPid}; echo KILL_RC=$?");
+        _output.WriteLine($"kill -TERM {daemonPid}: {killResult}");
+        Assert.Contains("KILL_RC=0", killResult);
+
+        // Proof the kill LANDED, from the same independent channel: poll until the pid is gone
+        // (or a zombie — a reparented daemon nobody has reaped yet is still dead). A no-op kill
+        // now fails HERE, naming the pid, instead of 30s later as "no disconnect".
+        var probe =
+            $"if [ -d /proc/{daemonPid} ] && ! grep -q '^State:[[:space:]]*Z' /proc/{daemonPid}/status 2>/dev/null; " +
+            "then echo ALIVE; else echo GONE; fi";
+        var goneDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        string liveness;
+        while (true)
+        {
+            liveness = (await RunShAsync(ssh, probe)).Trim();
+            if (liveness == "GONE" || DateTime.UtcNow >= goneDeadline) break;
+            await Task.Delay(250);
+        }
+        _output.WriteLine($"Daemon pid {daemonPid} after SIGTERM: {liveness}");
+        Assert.True(liveness == "GONE",
+            $"Daemon pid {daemonPid} was still alive 20s after SIGTERM — the kill did not land, " +
+            "so this run tests no disconnect path.");
 
         // The live-bridge health watchdog needs a couple of failed `health` probes (interval +
         // timeout) to confirm the daemon is gone when no EOF arrives, so allow the full 30s the
@@ -287,12 +327,75 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
             Task.Delay(TimeSpan.FromSeconds(30)));
 
         Assert.True(completed == disconnectedTcs.Task,
-            "Disconnect event did not fire within 30s after killing the daemon.");
+            "Disconnect event did not fire within 30s after the daemon was confirmed dead.");
 
-        var args = await disconnectedTcs.Task;
+        var args = await disconnectedTcs.Task.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.NotNull(args.Reason);
         Assert.Equal(WorkspaceConnectionState.Disconnected, connection.State);
         _output.WriteLine($"Disconnect detected: {args.Reason}");
+    }
+
+    private static async Task<SshClient> ConnectRawSshAsync(WorkspaceTransportConfig config)
+    {
+        var client = new SshClient(SshDestinationBuilder.Build(config), SshSettingsBuilder.Build(config, null));
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await client.ConnectAsync(cts.Token);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Runs <paramref name="command"/> under the fixture's login shell; bounded.</summary>
+    private static async Task<string> RunShAsync(SshClient client, string command)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var process = await client.ExecuteAsync(command, cts.Token);
+        var (stdout, stderr) = await process.ReadToEndAsStringAsync(
+            readStdout: true, readStderr: true, cts.Token);
+        return string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : $"{stdout.Trim()} [stderr: {stderr.Trim()}]";
+    }
+
+    /// <summary>Runs PowerShell in the daemon via ps.execute and returns its text output; bounded.</summary>
+    private static async Task<string> RunPsAsync(WorkspaceConnection connection, string command)
+    {
+        var outputs = new List<string>();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
+        {
+            if (e.Method == "ps.output" && e.Params is { } p && p.TryGetProperty("output", out var o))
+            {
+                var text = o.ValueKind == JsonValueKind.String
+                    ? o.GetString() ?? ""
+                    : o.TryGetProperty("content", out var c) ? c.GetString() ?? "" : o.ToString();
+                lock (outputs) outputs.Add(text);
+            }
+            else if (e.Method == "ps.complete")
+            {
+                done.TrySetResult();
+            }
+        }
+
+        connection.NotificationReceived += OnNotification;
+        try
+        {
+            var response = await connection.SendRequestAsync("ps.execute", new { command });
+            if (response.IsError) return $"<ps.execute error: {response.Error?.Message}>";
+            await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            lock (outputs)
+                return done.Task.IsCompleted
+                    ? string.Join(" ", outputs).Trim()
+                    : $"<no ps.complete in 15s; partial: {string.Join(" ", outputs).Trim()}>";
+        }
+        finally
+        {
+            connection.NotificationReceived -= OnNotification;
+        }
     }
 
     // ── Bridge --attach immediate exit / retry logic ────────────────────────────
