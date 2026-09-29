@@ -122,6 +122,11 @@ public sealed class SessionServer : IAsyncDisposable
 
     public string SocketPath => _socketPath;
 
+    /// <summary>Test seam: where <see cref="SaveState"/> writes the session registry.</summary>
+#pragma warning disable CS0618
+    internal string RegistryPathForTest => _registry.FilePath;
+#pragma warning restore CS0618
+
     /// <summary>
     /// The Unix domain socket path the server is listening on in local mode.
     /// Empty until <see cref="StartLocalAsync"/> has bound the socket.

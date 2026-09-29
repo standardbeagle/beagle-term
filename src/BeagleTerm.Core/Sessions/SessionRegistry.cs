@@ -25,6 +25,9 @@ public sealed class SessionRegistry
         _filePath = filePath;
     }
 
+    /// <summary>The file this registry saves to.</summary>
+    internal string FilePath => _filePath;
+
     /// <summary>
     /// Atomically writes session metadata to the KDL file.
     /// Creates the config directory if it does not exist.
