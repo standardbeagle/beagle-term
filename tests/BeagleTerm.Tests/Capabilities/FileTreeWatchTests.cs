@@ -377,8 +377,11 @@ public sealed class FileTreeWatchTests : IDisposable
         // guard returns instead of throwing out of the timer callback), leaving the handler healthy —
         // proven by the live client still receiving its own notification.
         File.WriteAllText(Path.Combine(_root, "fanout.txt"), "1");
+        // 10s, not the 3s default: two registrations fire, one of them into a dead client, and
+        // under a loaded parallel run the live delivery alone exceeded 3s (5 recorded failures;
+        // no product defect — the event always arrived, just late).
         var evt = await live.WaitForEventAsync(
-            e => e.Path.EndsWith("fanout.txt", StringComparison.Ordinal));
+            e => e.Path.EndsWith("fanout.txt", StringComparison.Ordinal), TimeSpan.FromSeconds(10));
         Assert.NotNull(evt);
 
         _handler.CleanupClient(dead.Id); // tidy the orphaned watch
@@ -556,11 +559,15 @@ internal sealed class CapturingClient
     public int CountEvents(Func<(string Path, string ChangeType, string? OldPath), bool> match) =>
         Events().Count(match);
 
-    /// <summary>Polls up to ~3s for a captured <c>filetree.event</c> matching <paramref name="match"/>.</summary>
+    /// <summary>
+    /// Polls for a captured <c>filetree.event</c> matching <paramref name="match"/>, for
+    /// <paramref name="budget"/> (default 3s). A test whose event must cross a watcher and a
+    /// debounce timer on a loaded machine passes a wider budget rather than widening everyone's.
+    /// </summary>
     public async Task<(string Path, string ChangeType, string? OldPath)?> WaitForEventAsync(
-        Func<(string Path, string ChangeType, string? OldPath), bool> match)
+        Func<(string Path, string ChangeType, string? OldPath), bool> match, TimeSpan? budget = null)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        var deadline = DateTime.UtcNow + (budget ?? TimeSpan.FromSeconds(3));
         while (DateTime.UtcNow < deadline)
         {
             foreach (var e in Events())
