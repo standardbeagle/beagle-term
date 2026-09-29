@@ -32,17 +32,23 @@ public class SessionRegistrySaveRetryTests : IDisposable
         // A reader that does not share delete: the replace is denied until it lets go, which is
         // what a sibling daemon mid-read (or mid-replace) of the shared file looks like.
         var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var release = Task.Run(async () =>
+        // A dedicated thread, not the pool: Save sleeps between attempts (~500ms in all), and a
+        // pool task scheduled behind a loaded run released the handle only after the retries
+        // were spent — a failure of the test's timing, not of the retry.
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaser = new Thread(() =>
         {
-            await Task.Delay(150);
+            Thread.Sleep(60);
             holder.Dispose();
-        });
+            released.TrySetResult();
+        }) { IsBackground = true };
+        releaser.Start();
 
         var fault = Record.Exception(() => registry.Save(
         [
             new SessionInfo { Id = "after-the-race", Name = "s", Command = "sh", Cwd = "/", Host = "local" },
         ]));
-        await release.WaitAsync(TimeSpan.FromSeconds(10));
+        await released.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Null(fault);
         Assert.Equal("after-the-race", Assert.Single(registry.Load()).Id);
