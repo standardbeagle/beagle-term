@@ -21,8 +21,16 @@ namespace BeagleTerm.Tests.Integration;
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("IntegrationServer")]
-public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerClassFixture>
+public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerClassFixture>, IDisposable
 {
+    // Every transport a test creates, so it can be KILLED — not merely disposed — when the test
+    // ends, pass or fail. WorkspacePtyTransport.Dispose only DETACHES (the remote session must
+    // outlive the transport; that is the product contract), so each interactive test used to
+    // leave a live pwsh in the class fixture's daemon for the rest of the class. Those idle
+    // shells plus their runspaces starved the shared in-process daemon: siblings took 12-13s just
+    // for session.create and the output test missed its read deadline. Kill() is what
+    // PtySession.Dispose does for a user-closed terminal (session.close, then Dispose).
+    private readonly List<WorkspacePtyTransport> _transports = [];
     private readonly ISessionBridge _bridge;
     private readonly TestSessionBridgeManager _manager;
 
@@ -45,14 +53,41 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         _manager = new TestSessionBridgeManager(_bridge);
     }
 
-    private WorkspacePtyTransport CreateTransport() => new(_manager, _config, "wsl");
+    private WorkspacePtyTransport CreateTransport()
+    {
+        var transport = new WorkspacePtyTransport(_manager, _config, "wsl");
+        _transports.Add(transport);
+        return transport;
+    }
+
+    /// <summary>Closes the remote session (session.close) and then disposes, exactly once.</summary>
+    private void Reap(WorkspacePtyTransport transport)
+    {
+        if (!_transports.Remove(transport)) return;
+        try { transport.Kill(); }
+        finally { transport.Dispose(); }
+    }
+
+    public void Dispose()
+    {
+        foreach (var transport in _transports.ToArray())
+            Reap(transport);
+    }
+
+    private static string ThreadPoolSnapshot()
+    {
+        ThreadPool.GetMinThreads(out var minWorkers, out _);
+        return $"ThreadPool.ThreadCount={ThreadPool.ThreadCount}, " +
+               $"PendingWorkItemCount={ThreadPool.PendingWorkItemCount}, " +
+               $"CompletedWorkItemCount={ThreadPool.CompletedWorkItemCount}, MinWorkers={minWorkers}";
+    }
 
     [Fact]
     public async Task StartAsync_StreamsAreNonNull_ImmediatelyAfterStart()
     {
         // Both streams must be assigned by StartAsync — reading session.create response
         // is what triggers stream assignment. No lazy init allowed.
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
 
         await transport.StartAsync(new TransportStartOptions
         {
@@ -75,7 +110,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
     {
         // session.create response includes pid; WorkspacePtyTransport stores it.
         // A positive value confirms the remote server spawned a real process.
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
 
         await transport.StartAsync(new TransportStartOptions
         {
@@ -89,7 +124,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
             $"Expected Pid > 0 from session.create response, got {transport.Pid}. " +
             "The session server must return the PTY process's PID.");
 
-        transport.Dispose();
+        Reap(transport);
     }
 
     [Fact]
@@ -99,7 +134,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // notifications → OnNotification writes to PipeWriter → ReaderStream (PipeReader).
         // No additional initialization needed; first ReadAsync must yield data.
         var (args, marker) = FastExitArgs("ws-transport-read-test");
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
 
         await transport.StartAsync(new TransportStartOptions
         {
@@ -109,13 +144,24 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
             Rows = 24
         });
 
+        // A generous cap, not a latency budget: this asserts that output ARRIVES through the
+        // notification pipe. On a loaded machine the in-process daemon shares the test host's
+        // thread pool, and a 20s deadline failed with siblings taking 12-13s for session.create
+        // alone. ReadUntilAsync also returns at EOF (the one-shot shell exited), so a healthy run
+        // never waits for the cap.
+        var readTimeout = TimeSpan.FromSeconds(60);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var output = await TransportStartupHelpers.ReadUntilAsync(
             transport.ReaderStream,
             text => text.Contains(marker),
-            TimeSpan.FromSeconds(20));
+            readTimeout);
+        sw.Stop();
 
+        // The thread-pool snapshot separates "the pipe is broken" (fast EOF, idle pool) from
+        // "the host was starved" (full cap, large pending queue).
         Assert.True(output.Contains(marker),
-            $"Expected '{marker}' from session output via ReaderStream. " +
+            $"Expected '{marker}' from session output via ReaderStream after {sw.Elapsed.TotalSeconds:0.0}s " +
+            $"(cap {readTimeout.TotalSeconds:0}s; {ThreadPoolSnapshot()}). " +
             $"Got {output.Length} chars: {(output.Length > 300 ? output[..300] : output)}");
     }
 
@@ -126,7 +172,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // notification. The server writes it to the PTY master. Must work immediately
         // after StartAsync — no warm-up period.
         const string marker = "ws-transport-write-test";
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
 
         await transport.StartAsync(new TransportStartOptions
         {
@@ -178,8 +224,8 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
             $"Got {snapshot.Length} chars: {(snapshot.Length > 300 ? snapshot[..300] : snapshot)}");
 
         await readCts.CancelAsync();
-        transport.Dispose();
-        await readTask;
+        Reap(transport);
+        await readTask.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
@@ -189,7 +235,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // The transport must translate a remote exit notification into a local event with
         // the correct exit code. No timing gaps: the event must fire after StartAsync.
         var (args, _) = FastExitArgs("ws-transport-exit-test");
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
 
         var exitTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         transport.ProcessExited += (_, code) => exitTcs.TrySetResult(code);
@@ -211,9 +257,8 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         Assert.True(completed == exitTcs.Task,
             "ProcessExited did not fire within timeout after remote session exit.");
 
-        var exitCode = await exitTcs.Task;
-        Assert.Equal(0, exitCode);
-        await drainTask;
+        Assert.Equal(0, exitTcs.Task.Result);
+        await drainTask.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [Fact]
@@ -221,7 +266,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
     {
         // Resize must be usable immediately after StartAsync.
         // The transport sends session.resize as a fire-and-forget notification.
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
 
         await transport.StartAsync(new TransportStartOptions
         {
@@ -234,7 +279,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         var ex = Record.Exception(() => transport.Resize(120, 40));
         Assert.Null(ex);
 
-        transport.Dispose();
+        Reap(transport);
     }
 
     [Fact]
@@ -271,7 +316,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         Assert.False(detachResponse.IsError, $"session.detach failed: {detachResponse.Error?.Message}");
 
         // Step 4: attach via WorkspacePtyTransport using RemoteSessionId.
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
         await transport.StartAsync(new TransportStartOptions
         {
             Command = DefaultShell, // ignored in attach mode
@@ -289,7 +334,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         Assert.True(transport.WriterStream.CanWrite,
             "WriterStream.CanWrite must be true immediately after session.attach");
 
-        transport.Dispose();
+        Reap(transport);
     }
 
     [Fact]
@@ -303,7 +348,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // carries both the interactive PowerShell channel (for ps.execute) and one or
         // more PTY sessions (for TUI apps) simultaneously.
 
-        using var transport = CreateTransport();
+        var transport = CreateTransport();
         using var remoteContext = new BridgeSessionContext(_manager, _config, "concurrent-test");
 
         await transport.StartAsync(new TransportStartOptions
@@ -336,6 +381,6 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
             "PS execution did not produce expected output while PTY session was active. " +
             "Concurrent PS + PTY traffic must not corrupt either channel.");
 
-        transport.Dispose();
+        Reap(transport);
     }
 }
