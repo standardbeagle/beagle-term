@@ -81,7 +81,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
         handler.CreateReservedForTest = async () =>
         {
             entered.TrySetResult();
-            await release.Task;
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
         };
         try
         {
@@ -98,7 +98,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             var observed = BeforeDisconnect(async () =>
             {
                 await first.DisposeAsync();
-                await _disconnected.Task;
+                await _disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
             });
             await observed;
 
@@ -165,7 +165,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             await BeforeDisconnect(async () =>
             {
                 await client.DisposeAsync();
-                await _disconnected.Task;
+                await _disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
             });
 
             release.TrySetResult();
@@ -198,7 +198,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             if (Interlocked.Increment(ref calls) == 1)
             {
                 hookStarted.TrySetResult();
-                await releaseFirst.Task;
+                await releaseFirst.Task.WaitAsync(TimeSpan.FromSeconds(30));
             }
         };
         try
@@ -220,7 +220,7 @@ public class ClientDisconnectSurvivalTests : IAsyncLifetime
             await BeforeDisconnect(async () =>
             {
                 await client.DisposeAsync();
-                await _disconnected.Task;
+                await _disconnected.Task.WaitAsync(TimeSpan.FromSeconds(30));
             });
 
             releaseFirst.TrySetResult();

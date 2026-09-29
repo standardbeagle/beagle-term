@@ -1,6 +1,6 @@
-using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Acp;
@@ -16,41 +16,27 @@ namespace BeagleTerm.Tests.Acp;
 public class AcpRpcHandlerTests : IAsyncLifetime
 {
     private BeagleTerm.SessionServer.SessionServer _server = null!;
-    private NetworkStream _stream = null!;
-    private StreamReader _reader = null!;
-    private StreamWriter _writer = null!;
-    private int _requestId;
+    private DaemonWireClient _wire = null!;
 
     public async Task InitializeAsync()
     {
         _server = new BeagleTerm.SessionServer.SessionServer(port: 9104);
         await _server.StartLocalAsync();
-
-        _stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        _reader = new StreamReader(_stream, leaveOpen: true);
-        _writer = new StreamWriter(_stream, leaveOpen: true) { AutoFlush = true };
+        _wire = await DaemonWireClient.ConnectSocketAsync(_server.LocalSocketPath);
     }
 
     public async Task DisposeAsync()
     {
-        _writer.Dispose();
-        _reader.Dispose();
-        _stream.Dispose();
+        await _wire.DisposeAsync();
         await _server.DisposeAsync();
     }
 
-    private async Task<JsonElement> SendRequestAsync(string method, object? parameters = null)
-    {
-        var id = Interlocked.Increment(ref _requestId);
-        var request = parameters != null
-            ? JsonRpcProtocol.SerializeRequest(id, method, parameters)
-            : JsonRpcProtocol.SerializeRequest(id, method);
-        await _writer.WriteLineAsync(request);
-
-        var responseLine = await _reader.ReadLineAsync();
-        Assert.NotNull(responseLine);
-        return JsonDocument.Parse(responseLine!).RootElement;
-    }
+    /// <summary>
+    /// The reply to THIS request, matched by id and bounded — not the next line, which may be a
+    /// <c>$/progress</c> heartbeat or a notification, and never an unbounded read that hangs the run.
+    /// </summary>
+    private Task<JsonElement> SendRequestAsync(string method, object? parameters = null)
+        => _wire.RequestAsync(method, parameters);
 
     private static void AssertInvalidParams(JsonElement response, string? expectedSubstring = null)
     {
@@ -145,26 +131,20 @@ public class AcpRpcHandlerTests : IAsyncLifetime
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
 
-        var id = Interlocked.Increment(ref _requestId);
-        await _writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(id, "acp.create", new
+        _wire.Send("acp.create", new
         {
             sessionId = "order-1",
             correlationId = "corr-1",
             command,
             cwd = AppContext.BaseDirectory,
-        }));
+        });
 
-        // Read until both notifications have been seen, recording the order they arrived in.
-        var seen = new List<string>();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        while (!seen.Contains("acp.created") || !seen.Contains("acp.configOptions"))
-        {
-            var line = await _reader.ReadLineAsync(timeout.Token);
-            Assert.NotNull(line);
-            var el = JsonDocument.Parse(line!).RootElement;
-            if (el.TryGetProperty("method", out var m) && m.GetString() is { } method)
-                seen.Add(method);
-        }
+        // Wait for both notifications, then read the order they arrived in.
+        await _wire.WaitForNotificationAsync("acp.created");
+        await _wire.WaitForNotificationAsync("acp.configOptions");
+        var seen = _wire.Notifications()
+            .Select(e => e.GetProperty("method").GetString()!)
+            .ToList();
 
         Assert.True(
             seen.IndexOf("acp.created") < seen.IndexOf("acp.configOptions"),
@@ -189,39 +169,23 @@ public class AcpRpcHandlerTests : IAsyncLifetime
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
 
-        var id = Interlocked.Increment(ref _requestId);
-        await _writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(id, "acp.create", new
+        _wire.Send("acp.create", new
         {
             sessionId = "upd-1",
             correlationId = "corr-upd",
             command,
             cwd = AppContext.BaseDirectory,
-        }));
+        });
 
         // Prompt the mock into a tool call once the session exists.
-        var seenKinds = new List<string>();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var prompted = false;
+        await _wire.WaitForNotificationAsync("acp.created");
+        _wire.Send("acp.input", new { sessionId = "upd-1", content = "/tool" });
 
+        var seenKinds = new List<string>();
         while (!seenKinds.Contains("tool_call"))
         {
-            var line = await _reader.ReadLineAsync(timeout.Token);
-            Assert.NotNull(line);
-            var el = JsonDocument.Parse(line!).RootElement;
-
-            if (!prompted && el.TryGetProperty("method", out var created)
-                && created.GetString() == "acp.created")
-            {
-                prompted = true;
-                var promptId = Interlocked.Increment(ref _requestId);
-                await _writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(promptId, "acp.input",
-                    new { sessionId = "upd-1", content = "/tool" }));
-                continue;
-            }
-
-            if (el.TryGetProperty("method", out var m) && m.GetString() == "acp.update"
-                && el.TryGetProperty("params", out var p)
-                && p.TryGetProperty("kind", out var kind))
+            var el = await _wire.WaitForNotificationAsync("acp.update");
+            if (el.TryGetProperty("params", out var p) && p.TryGetProperty("kind", out var kind))
             {
                 seenKinds.Add(kind.GetString() ?? "");
                 // The raw update travels with it — merging by id needs the fields, not just a name.

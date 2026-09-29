@@ -1,6 +1,6 @@
-using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.RpcValidation;
@@ -14,41 +14,27 @@ namespace BeagleTerm.Tests.RpcValidation;
 public class RequiredParamValidationTests : IAsyncLifetime
 {
     private BeagleTerm.SessionServer.SessionServer _server = null!;
-    private NetworkStream _stream = null!;
-    private StreamReader _reader = null!;
-    private StreamWriter _writer = null!;
-    private int _requestId;
+    private DaemonWireClient _wire = null!;
 
     public async Task InitializeAsync()
     {
         _server = new BeagleTerm.SessionServer.SessionServer(port: 9103);
         await _server.StartLocalAsync();
-
-        _stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        _reader = new StreamReader(_stream, leaveOpen: true);
-        _writer = new StreamWriter(_stream, leaveOpen: true) { AutoFlush = true };
+        _wire = await DaemonWireClient.ConnectSocketAsync(_server.LocalSocketPath);
     }
 
     public async Task DisposeAsync()
     {
-        _writer.Dispose();
-        _reader.Dispose();
-        _stream.Dispose();
+        await _wire.DisposeAsync();
         await _server.DisposeAsync();
     }
 
-    private async Task<JsonElement> SendRequestAsync(string method, object? parameters = null)
-    {
-        var id = Interlocked.Increment(ref _requestId);
-        var request = parameters != null
-            ? JsonRpcProtocol.SerializeRequest(id, method, parameters)
-            : JsonRpcProtocol.SerializeRequest(id, method);
-        await _writer.WriteLineAsync(request);
-
-        var responseLine = await _reader.ReadLineAsync();
-        Assert.NotNull(responseLine);
-        return JsonDocument.Parse(responseLine!).RootElement;
-    }
+    /// <summary>
+    /// The reply to THIS request, matched by id and bounded — not the next line, which may be a
+    /// <c>$/progress</c> heartbeat, and never an unbounded read that hangs the run.
+    /// </summary>
+    private Task<JsonElement> SendRequestAsync(string method, object? parameters = null)
+        => _wire.RequestAsync(method, parameters);
 
     private static void AssertInvalidParams(JsonElement response, string expectedSubstring)
     {

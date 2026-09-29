@@ -1,6 +1,6 @@
-using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Integration;
@@ -9,6 +9,12 @@ namespace BeagleTerm.Tests.Integration;
 /// Verifies that SessionServer can run in local mode over an owner-only Unix domain socket
 /// (the security-hardened replacement for the former loopback-TCP transport), accepting
 /// JSON-RPC requests without a separate auth step — the socket permission is the access boundary.
+///
+/// <para>
+/// Replies are read through <see cref="DaemonWireClient"/>: matched by id and bounded. A raw
+/// <c>ReadLineAsync()</c> here had no deadline (a lost reply hung the whole run) and would have
+/// taken a <c>$/progress</c> heartbeat for the answer.
+/// </para>
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("IntegrationServer")]
@@ -41,18 +47,9 @@ public class LocalTcpSessionServerTests : IAsyncLifetime
     [Fact]
     public async Task Health_ReturnsOkOverSocket()
     {
-        await using var stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        using var reader = new StreamReader(stream, leaveOpen: true);
-        await using var writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
+        await using var wire = await DaemonWireClient.ConnectSocketAsync(_server.LocalSocketPath);
 
-        var request = JsonRpcProtocol.SerializeRequest(1, "health");
-        await writer.WriteLineAsync(request);
-
-        var responseLine = await reader.ReadLineAsync();
-        Assert.NotNull(responseLine);
-
-        var doc = JsonDocument.Parse(responseLine!);
-        var root = doc.RootElement;
+        var root = await wire.RequestAsync("health");
 
         Assert.Equal("2.0", root.GetProperty("jsonrpc").GetString());
         Assert.True(root.TryGetProperty("result", out var result));
@@ -63,20 +60,11 @@ public class LocalTcpSessionServerTests : IAsyncLifetime
     [Fact]
     public async Task LocalMode_SkipsAuth()
     {
-        await using var stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        using var reader = new StreamReader(stream, leaveOpen: true);
-        await using var writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
+        await using var wire = await DaemonWireClient.ConnectSocketAsync(_server.LocalSocketPath);
 
         // Send session.list directly without auth -- should succeed in local mode (the socket
         // permission is the access boundary, so no per-message auth handshake is required).
-        var request = JsonRpcProtocol.SerializeRequest(1, "session.list");
-        await writer.WriteLineAsync(request);
-
-        var responseLine = await reader.ReadLineAsync();
-        Assert.NotNull(responseLine);
-
-        var doc = JsonDocument.Parse(responseLine!);
-        var root = doc.RootElement;
+        var root = await wire.RequestAsync("session.list");
 
         Assert.False(root.TryGetProperty("error", out _),
             "session.list should succeed without auth in local mode");
@@ -87,28 +75,21 @@ public class LocalTcpSessionServerTests : IAsyncLifetime
     [Fact]
     public async Task MalformedLine_ReturnsParseError_ConnectionSurvives()
     {
-        await using var stream = await UdsTestClient.ConnectAsync(_server.LocalSocketPath);
-        using var reader = new StreamReader(stream, leaveOpen: true);
-        await using var writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
+        await using var wire = await DaemonWireClient.ConnectSocketAsync(_server.LocalSocketPath);
 
         // A single garbled line (as a flaky SSH exec channel might deliver) must NOT tear down the
         // connection. The server should reply with a JSON-RPC parse error (-32700) and keep serving.
-        await writer.WriteLineAsync("this is not json {{{");
+        wire.SendLine("this is not json {{{");
 
-        var errorLine = await reader.ReadLineAsync();
-        Assert.NotNull(errorLine);
-        var errorDoc = JsonDocument.Parse(errorLine!);
-        Assert.True(errorDoc.RootElement.TryGetProperty("error", out var error),
-            "malformed input should produce a JSON-RPC error response, not a silent disconnect");
-        Assert.Equal(JsonRpcProtocol.ParseError, error.GetProperty("code").GetInt32());
+        // Found by shape: a line that could not be parsed has no id to echo back.
+        var errorReply = await wire.WaitForFrameAsync(
+            e => e.TryGetProperty("error", out _), "the parse-error reply");
+        Assert.Equal(JsonRpcProtocol.ParseError,
+            errorReply.GetProperty("error").GetProperty("code").GetInt32());
 
         // The connection must still be alive: a valid request on the SAME socket still works.
-        await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(2, "health"));
-        var healthLine = await reader.ReadLineAsync();
-        Assert.NotNull(healthLine);
-        var healthDoc = JsonDocument.Parse(healthLine!);
-        Assert.Equal("ok",
-            healthDoc.RootElement.GetProperty("result").GetProperty("status").GetString());
+        var health = await wire.RequestAsync("health");
+        Assert.Equal("ok", health.GetProperty("result").GetProperty("status").GetString());
     }
 
     [Fact]
@@ -121,16 +102,8 @@ public class LocalTcpSessionServerTests : IAsyncLifetime
         Assert.True(File.Exists(server.LocalSocketPath));
 
         // Verify connectivity on the isolated socket.
-        await using var stream = await UdsTestClient.ConnectAsync(server.LocalSocketPath);
-        using var reader = new StreamReader(stream, leaveOpen: true);
-        await using var writer = new StreamWriter(stream, leaveOpen: true) { AutoFlush = true };
-
-        await writer.WriteLineAsync(JsonRpcProtocol.SerializeRequest(1, "health"));
-
-        var responseLine = await reader.ReadLineAsync();
-        Assert.NotNull(responseLine);
-
-        var doc = JsonDocument.Parse(responseLine!);
-        Assert.Equal("ok", doc.RootElement.GetProperty("result").GetProperty("status").GetString());
+        await using var wire = await DaemonWireClient.ConnectSocketAsync(server.LocalSocketPath);
+        var health = await wire.RequestAsync("health");
+        Assert.Equal("ok", health.GetProperty("result").GetProperty("status").GetString());
     }
 }

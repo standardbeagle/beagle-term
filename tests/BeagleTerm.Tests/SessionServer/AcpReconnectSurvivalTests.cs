@@ -331,7 +331,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         handler.CreateReservedForTest = async () =>
         {
             entered.TrySetResult();
-            await release.Task;
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
             if (!succeed) throw new InvalidOperationException("Injected handshake failure");
         };
         var create = RequestAsync(owner, "acp.create", new

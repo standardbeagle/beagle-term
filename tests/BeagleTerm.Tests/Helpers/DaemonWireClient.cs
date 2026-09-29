@@ -238,6 +238,19 @@ internal sealed class DaemonWireClient : IAsyncDisposable
         return null;
     }
 
+    /// <summary>
+    /// Waits for the first frame (reply or notification) matching <paramref name="match"/> — for a
+    /// frame neither an id nor a method identifies, such as the id-less error answering a line the
+    /// server could not parse.
+    /// </summary>
+    public Task<JsonElement> WaitForFrameAsync(Func<JsonElement, bool> match, string what, TimeSpan? timeout = null)
+        => WaitForAsync(() =>
+        {
+            foreach (var e in _received)
+                if (match(e)) return e;
+            return null;
+        }, timeout, what);
+
     // ---------------------------------------------------------------- notifications
 
     /// <summary>
