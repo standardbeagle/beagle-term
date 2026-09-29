@@ -97,12 +97,13 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>
     /// Durable transcripts — console timelines, agent chats, pipes streams — so a daemon restart
     /// loses the processes but not the record of what they did. Null when switched off. An
-    /// in-process test daemon (nonzero port) gets a private temp directory that is removed on
-    /// dispose, so a test never reads, or leaves, a developer's real transcripts — the same trap
+    /// in-process test daemon (nonzero port) keeps these AND its session registry in a private
+    /// temp directory (<see cref="_isolatedStateRoot"/>) that is removed on dispose, so a test
+    /// never reads, or leaves, or races on a developer's real state — the same trap
     /// <c>SessionStore()</c> fell into with the live database.
     /// </summary>
     private readonly TranscriptStore? _transcripts;
-    private readonly string? _isolatedTranscriptRoot;
+    private readonly string? _isolatedStateRoot;
     private readonly string _socketPath;
     /// <summary>
     /// Whether this instance actually bound <see cref="_socketPath"/>. False when startup refused
@@ -170,31 +171,41 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     /// <param name="port">
     /// Socket-name seed. 0 (production) → the well-known per-user <c>local-server</c> socket that
-    /// the discovery handshake reconnects to. Nonzero → an isolated <c>local-server-{port}</c>
-    /// socket, so parallel in-process test daemons don't collide on a single well-known path
-    /// (the OS-assigned-port isolation the prior TCP mode provided for free).
+    /// the discovery handshake reconnects to, the user's registry and transcript store. Nonzero →
+    /// an isolated in-process (test) daemon: a <c>local-server-{port}-{pid}</c> socket, so parallel
+    /// test daemons — in this process or in another checkout's test run, which shares the per-user
+    /// socket directory — don't collide (the OS-assigned-port isolation the prior TCP mode provided
+    /// for free); and a private temp directory for everything it persists, removed on dispose.
+    /// Nothing in production passes a nonzero seed (<c>LocalSessionBridge</c> spawns a bare
+    /// <c>--local</c>), and discovery records whatever path was bound, so the pid costs it nothing.
     /// </param>
     public SessionServer(int port)
     {
         _localMode = true;
         _requestedPort = port;
         _socketPath = BeagleTerm.Utilities.SocketPathBuilder.Build(
-            port == 0 ? "local-server" : $"local-server-{port}");
+            port == 0 ? "local-server" : $"local-server-{port}-{Environment.ProcessId}");
         _pidPath = string.Empty;
         _authKeyPath = string.Empty;
-#pragma warning disable CS0618
-        _registry = new SessionRegistry();
-#pragma warning restore CS0618
         AuthKey = string.Empty;
         if (port == 0)
         {
+#pragma warning disable CS0618
+            _registry = new SessionRegistry();
+#pragma warning restore CS0618
             _transcripts = OpenTranscripts();
         }
         else
         {
-            _isolatedTranscriptRoot = Path.Combine(Path.GetTempPath(), "beagleterm-transcripts",
-                $"local-{port}-{Environment.ProcessId}");
-            _transcripts = new TranscriptStore(_isolatedTranscriptRoot);
+            // Unique per INSTANCE, not per seed: two daemons seeded alike in one process (the
+            // live-socket refusal tests do exactly this) must not share a directory that the
+            // first one to dispose deletes.
+            _isolatedStateRoot = Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
+                $"local-{port}-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+#pragma warning disable CS0618
+            _registry = new SessionRegistry(Path.Combine(_isolatedStateRoot, "sessions.kdl"));
+#pragma warning restore CS0618
+            _transcripts = new TranscriptStore(Path.Combine(_isolatedStateRoot, "transcripts"));
         }
         _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
         _fileHandler = new FileRpcHandler();
@@ -1335,11 +1346,11 @@ public sealed class SessionServer : IAsyncDisposable
         if (_transcripts is not null)
         {
             try { await _transcripts.DisposeAsync(); } catch { }
-            if (_isolatedTranscriptRoot is not null)
-            {
-                try { if (Directory.Exists(_isolatedTranscriptRoot)) Directory.Delete(_isolatedTranscriptRoot, recursive: true); }
-                catch { /* a test's temp dir; the OS reclaims it */ }
-            }
+        }
+        if (_isolatedStateRoot is not null)
+        {
+            try { if (Directory.Exists(_isolatedStateRoot)) Directory.Delete(_isolatedStateRoot, recursive: true); }
+            catch { /* a test's temp dir; the OS reclaims it */ }
         }
     }
 }
