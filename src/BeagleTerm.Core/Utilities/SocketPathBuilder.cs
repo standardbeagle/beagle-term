@@ -38,7 +38,7 @@ public static class SocketPathBuilder
     /// name is kept for the case where a launcher does export it.
     /// </para>
     /// </summary>
-    private static string GetBaseDir()
+    private static string GetBaseDir(bool compactInstance = false)
     {
         // A named instance gets its own socket namespace, so its daemon is not merely a different
         // process but an unreachable one: discovery cannot find the other instance's socket, so
@@ -48,7 +48,7 @@ public static class SocketPathBuilder
         // Computed once and applied to BOTH branches. It used to apply only to the temp fallback,
         // so on any host with XDG_RUNTIME_DIR set (every Linux desktop) two instances that were
         // supposed to be isolated shared one socket directory — and one daemon.
-        var suffix = InstanceSuffix();
+        var suffix = compactInstance ? CompactInstanceSuffix() : InstanceSuffix();
 
         var xdgRuntime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         if (!string.IsNullOrEmpty(xdgRuntime) && Directory.Exists(xdgRuntime))
@@ -71,14 +71,23 @@ public static class SocketPathBuilder
         => BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{BeagleTermPaths.InstanceName}";
 
     /// <summary>
+    /// The instance suffix with the name replaced by an 8-hex digest of itself, for hosts whose
+    /// socket directory leaves no room for a full-length instance name (a 24-character name plus
+    /// a long profile path). Deterministic, so every process derives the same directory.
+    /// </summary>
+    private static string CompactInstanceSuffix()
+        => BeagleTermPaths.IsDefaultInstance ? string.Empty : $"-{ShortDigest(BeagleTermPaths.InstanceName)[..8]}";
+
+    /// <summary>
     /// Builds the full path for a named Unix domain socket.
     ///
     /// <para>
     /// When the natural path would exceed <see cref="MaxSocketPathBytes"/>, the NAME is replaced
     /// by a short digest of itself. The digest is deterministic, so both ends still derive the
     /// same path from the same inputs and discovery keeps working — which a random or truncated
-    /// name would break. The directory is left alone: it carries the per-user ownership and
-    /// permissions that are the access boundary.
+    /// name would break. The directory keeps its per-user ownership and permissions, the access
+    /// boundary. Only when even that does not fit is a named instance's suffix compacted to a
+    /// digest; a default-instance directory that is itself too long is an error.
     /// </para>
     /// </summary>
     /// <param name="socketName">Socket filename without extension (e.g. "control", "session-server", or a session ID).</param>
@@ -96,6 +105,13 @@ public static class SocketPathBuilder
         var shortened = Path.Combine(baseDir, $"{ShortDigest(socketName)}.sock");
         if (Encoding.UTF8.GetByteCount(shortened) <= MaxSocketPathBytes)
             return shortened;
+
+        if (!BeagleTermPaths.IsDefaultInstance)
+        {
+            var compact = Path.Combine(GetBaseDir(compactInstance: true), $"{ShortDigest(socketName)}.sock");
+            if (Encoding.UTF8.GetByteCount(compact) <= MaxSocketPathBytes)
+                return compact;
+        }
 
         throw new IOException(
             $"Socket directory '{baseDir}' is too long to hold a Unix domain socket path " +

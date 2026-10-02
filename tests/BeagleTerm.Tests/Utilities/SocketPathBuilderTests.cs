@@ -138,6 +138,25 @@ public sealed class SocketPathBuilderTests : IDisposable
     }
 
     [Fact]
+    public void LongInstanceName_CompactsItsDirectoryRatherThanFailing()
+    {
+        // A 24-character instance name under a 50-byte runtime dir: the full suffix leaves no
+        // room even for the digest-named socket, the compacted one does. This is the Windows CI
+        // runner's shape (long profile temp path + a maximum-length instance name).
+        var padding = 50 - Path.GetTempPath().Length;
+        Assert.True(padding > 0, "temp path too long for this test's fixed budget");
+        UseRuntimeDir(new string('r', padding));
+        Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, new string('x', 24));
+
+        var first = SocketPathBuilder.Build("session-server");
+        var second = SocketPathBuilder.Build("session-server");
+
+        Assert.Equal(first, second);
+        Assert.True(Encoding.UTF8.GetByteCount(first) <= 100, $"{Encoding.UTF8.GetByteCount(first)} bytes: {first}");
+        Assert.DoesNotContain(new string('x', 24), first, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ImpossiblyLongDirectory_FailsWithAnActionableError()
     {
         // No name can fit, so there is nothing to shorten. Better to say so — naming the limit
