@@ -34,7 +34,7 @@ public sealed class GitWorktreeStateTests : IDisposable
         var service = new GitBranchService();
         var state = await service.GetMergeState(wt);
 
-        Assert.True(state.IsMerging, await DescribeWorktreeAsync(service, wt));
+        Assert.True(state.IsMerging, await DescribeWorktreeAsync(service, wt) + "; merge: " + _worktreeMergeOutput);
         Assert.NotNull(state.MergeHead);
     }
 
@@ -93,6 +93,7 @@ public sealed class GitWorktreeStateTests : IDisposable
         RunGit(main, "worktree add --quiet \"" + wt + "\" feature");
         var merge = RunGitAllowFail(wt, "merge --no-edit main");
         Assert.NotEqual(0, merge);
+        _worktreeMergeOutput = LastGitOutput;
         return wt;
     }
 
@@ -129,16 +130,26 @@ public sealed class GitWorktreeStateTests : IDisposable
         Assert.True(code == 0, $"git {arguments} exited {code}");
     }
 
+    private string _worktreeMergeOutput = "";
+
+    [ThreadStatic] private static string? _lastGitOutput;
+    private static string LastGitOutput => _lastGitOutput ?? "";
+
     private static int RunGitAllowFail(string directory, string arguments)
     {
         using var process = Process.Start(new ProcessStartInfo("git", arguments)
         {
             WorkingDirectory = directory,
+            RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true
         });
-        process!.WaitForExit();
+        // Read both streams concurrently: an unread redirected pipe can fill and stall git.
+        var stdout = process!.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.WaitForExit();
+        _lastGitOutput = $"exit {process.ExitCode}; stdout: {stdout.Result.Trim()}; stderr: {stderr.Result.Trim()}";
         return process.ExitCode;
     }
 }
