@@ -100,17 +100,26 @@ public class PsFeatureIntegrationTests(SharedSessionServerFixture fixture)
     [Fact]
     public async Task PsExecute_CwdTracking_PsCompleteIncludesCwd()
     {
-        // Set-Location to /tmp and verify ps.complete reports the new cwd
-        var (_, _, complete) = await ExecuteAndCollectAsync("Set-Location /tmp");
+        // A directory that exists on every OS ("/tmp" does not on Windows, where Set-Location
+        // would fail and the cwd stay put).
+        var target = Directory.CreateTempSubdirectory("beagle-cwd-").FullName;
+        try
+        {
+            var (_, _, complete) = await ExecuteAndCollectAsync($"Set-Location '{target}'");
 
-        Assert.True(complete.TryGetProperty("cwd", out var cwdEl),
-            "ps.complete should include 'cwd' property");
-        var cwd = cwdEl.GetString();
-        Assert.NotNull(cwd);
+            Assert.True(complete.TryGetProperty("cwd", out var cwdEl),
+                "ps.complete should include 'cwd' property");
+            var cwd = cwdEl.GetString();
+            Assert.NotNull(cwd);
 
-        // The cwd should reflect /tmp (PowerShell may resolve symlinks,
-        // e.g., /tmp -> /private/tmp on macOS)
-        Assert.Contains("tmp", cwd!, StringComparison.OrdinalIgnoreCase);
+            // PowerShell may resolve symlinks (e.g. /tmp -> /private/tmp on macOS), so compare
+            // on the unique leaf name rather than the full path.
+            Assert.Contains(Path.GetFileName(target), cwd!, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            try { Directory.Delete(target); } catch { }
+        }
     }
 
     [Fact]
