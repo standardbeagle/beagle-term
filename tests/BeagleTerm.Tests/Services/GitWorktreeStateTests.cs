@@ -91,7 +91,7 @@ public sealed class GitWorktreeStateTests : IDisposable
 
         var wt = Path.Combine(_root, "wt");
         RunGit(main, "worktree add --quiet \"" + wt + "\" feature");
-        var merge = RunGitAllowFail(wt, "merge --no-edit main");
+        var merge = RunGitAllowFail(wt, "-c user.email=t@t -c user.name=t merge --no-edit main");
         Assert.NotEqual(0, merge);
         _worktreeMergeOutput = LastGitOutput;
         return wt;
@@ -103,7 +103,7 @@ public sealed class GitWorktreeStateTests : IDisposable
         var repo = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(repo);
         SeedConflictingBranches(repo);
-        var merge = RunGitAllowFail(repo, "merge --no-edit feature");
+        var merge = RunGitAllowFail(repo, "-c user.email=t@t -c user.name=t merge --no-edit feature");
         Assert.NotEqual(0, merge);
         return repo;
     }
