@@ -118,11 +118,23 @@ public class ServerShutdownRpcTests
             return JsonDocument.Parse(await ReadLineAsync()).RootElement;
         }
 
+        /// <summary>
+        /// The next line that is not a <c>$/progress</c> heartbeat. The server emits one after a
+        /// request has been outstanding for 1s (see RequestProgress), so on a loaded machine a
+        /// heartbeat can legitimately arrive ahead of the response or notification a test is
+        /// waiting for. Heartbeats are not what these tests assert on.
+        /// </summary>
         public async Task<string> ReadLineAsync()
         {
-            var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.NotNull(line);
-            return line!;
+            while (true)
+            {
+                var line = await _reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.NotNull(line);
+                using var doc = JsonDocument.Parse(line!);
+                if (doc.RootElement.TryGetProperty("method", out var m) && m.GetString() == "$/progress")
+                    continue;
+                return line!;
+            }
         }
 
         public void Dispose()
