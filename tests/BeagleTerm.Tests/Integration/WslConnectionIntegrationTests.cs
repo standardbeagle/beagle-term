@@ -39,6 +39,13 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
 
     public static bool IsWindowsWithWsl => OperatingSystem.IsWindows() && WslAvailable();
 
+    /// <summary>
+    /// WSL installed AND a distro that answers. <c>wsl --status</c> exits 0 on a runner with the
+    /// WSL feature but no distribution (GitHub's windows-latest), so <see cref="IsWindowsWithWsl"/>
+    /// alone lets a test through that can only fail with "no installed distributions".
+    /// </summary>
+    public static bool IsWindowsWithWslDistro => IsWindowsWithWsl && DistroResponds();
+
     private static bool WslAvailable()
     {
         try
