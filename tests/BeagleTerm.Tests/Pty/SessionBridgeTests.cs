@@ -675,7 +675,8 @@ public class SessionBridgeTests
         Func<CancellationToken, Task<string?>> readLine = ct => readBlock.Task.WaitAsync(ct);
         Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
 
-        var bridge = new SessionBridge(readLine, writeLine, "silent-open-test")
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var bridge = new SessionBridge(readLine, writeLine, "silent-open-test", clock)
         {
             RequestTimeout = TimeSpan.FromMilliseconds(200)
         };
@@ -687,10 +688,15 @@ public class SessionBridgeTests
                 ? new CancellationTokenSource().Token // cancellable, but never fired
                 : CancellationToken.None;
 
-            // Must throw at the default deadline, not hang. Bounded WaitAsync fails fast if it does.
+            var request = bridge.SendRequestAsync("session.list", ct: callerCt);
+
+            // Just inside the deadline: still pending. At the deadline: timed out. Explicit time,
+            // no sleeping; the bounded WaitAsync turns any residual hang into a fast failure.
+            clock.Advance(TimeSpan.FromMilliseconds(199));
+            Assert.False(request.IsCompleted);
+            clock.Advance(TimeSpan.FromMilliseconds(1));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                bridge.SendRequestAsync("session.list", ct: callerCt)
-                    .WaitAsync(TimeSpan.FromSeconds(5)));
+                request.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         finally
         {
@@ -713,44 +719,76 @@ public class SessionBridgeTests
     [Fact]
     public async Task SendRequestAsync_ProgressHeartbeat_ExtendsDeadlineBeyondRequestTimeout()
     {
-        var lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
-        Func<CancellationToken, Task<string?>> readLine = async ct => await lines.Reader.ReadAsync(ct);
-        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
-
+        var feed = new HeartbeatFeed();
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         var timeout = TimeSpan.FromSeconds(1);
-        var bridge = new SessionBridge(readLine, writeLine, "slow-but-alive")
+        var bridge = new SessionBridge(feed.ReadLine, feed.WriteLine, "slow-but-alive", clock)
         {
             RequestTimeout = timeout
         };
         bridge.StartReading();
+        await feed.ReadLoopWaitingAsync();
 
         try
         {
             var request = bridge.SendRequestAsync("sm.connect");
 
-            // Many ticks, each far inside the deadline, for twice its total: 40x headroom per gap
-            // and 2x in total. The old shape (five ticks at half the deadline, 2x per gap) let an
-            // ordinary loaded-suite scheduling delay starve one tick past the deadline and report
-            // a live-but-slow daemon as dead -- the confusion this deadline exists to prevent.
-            var gap = timeout / 40; // 25ms
+            // Twice the deadline in total, in 25ms steps (40x headroom per gap). Time only moves
+            // when the test says so, so no scheduling delay can starve a tick: a failure here
+            // means the heartbeat genuinely did not extend the deadline.
+            var gap = timeout / 40;
             for (var i = 0; i < 80; i++)
             {
-                await Task.Delay(gap);
+                clock.Advance(gap);
                 Assert.False(request.IsCompleted, $"request died at tick {i} despite heartbeats");
-                await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+                await feed.SendAsync(JsonRpcProtocol.SerializeNotification(
                     "$/progress", new { id = 1L, method = "sm.connect", elapsedMs = 25 * (i + 1) }));
             }
 
-            await lines.Writer.WriteAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
+            await feed.SendAsync("""{"jsonrpc":"2.0","id":1,"result":{"ok":true}}""");
 
             var response = await request.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.NotNull(response.Result);
         }
         finally
         {
-            lines.Writer.TryComplete();
+            feed.Complete();
             bridge.Dispose();
         }
+    }
+
+    /// <summary>
+    /// A scripted daemon feed whose <see cref="SendAsync"/> returns only once the bridge's read
+    /// loop has consumed the line and gone back to waiting for the next. Without that, a test
+    /// advancing a fake clock straight after a heartbeat races the loop and can fire the old
+    /// deadline before the heartbeat has restarted it.
+    /// </summary>
+    private sealed class HeartbeatFeed
+    {
+        private readonly System.Threading.Channels.Channel<string?> _lines =
+            System.Threading.Channels.Channel.CreateUnbounded<string?>();
+        private readonly System.Threading.Channels.Channel<bool> _reads =
+            System.Threading.Channels.Channel.CreateUnbounded<bool>();
+
+        public async Task<string?> ReadLine(CancellationToken ct)
+        {
+            _reads.Writer.TryWrite(true);
+            return await _lines.Reader.ReadAsync(ct);
+        }
+
+        public Task WriteLine(string line, CancellationToken ct) => Task.CompletedTask;
+
+        /// <summary>Waits until the read loop is parked on its next read.</summary>
+        public async Task ReadLoopWaitingAsync() =>
+            await _reads.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        public async Task SendAsync(string line)
+        {
+            await _lines.Writer.WriteAsync(line);
+            await ReadLoopWaitingAsync();
+        }
+
+        public void Complete() => _lines.Writer.TryComplete();
     }
 
     /// <summary>
@@ -761,31 +799,34 @@ public class SessionBridgeTests
     [Fact]
     public async Task SendRequestAsync_ProgressThenSilence_StillTimesOut()
     {
-        var lines = System.Threading.Channels.Channel.CreateUnbounded<string?>();
-        Func<CancellationToken, Task<string?>> readLine = async ct => await lines.Reader.ReadAsync(ct);
-        Func<string, CancellationToken, Task> writeLine = (line, ct) => Task.CompletedTask;
-
-        var bridge = new SessionBridge(readLine, writeLine, "went-silent")
+        var feed = new HeartbeatFeed();
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var bridge = new SessionBridge(feed.ReadLine, feed.WriteLine, "went-silent", clock)
         {
             RequestTimeout = TimeSpan.FromMilliseconds(300)
         };
         bridge.StartReading();
+        await feed.ReadLoopWaitingAsync();
 
         try
         {
             var request = bridge.SendRequestAsync("sm.connect");
 
-            await Task.Delay(150);
-            await lines.Writer.WriteAsync(JsonRpcProtocol.SerializeNotification(
+            clock.Advance(TimeSpan.FromMilliseconds(150));
+            await feed.SendAsync(JsonRpcProtocol.SerializeNotification(
                 "$/progress", new { id = 1L, method = "sm.connect", elapsedMs = 150 }));
 
-            // ...and then nothing ever again.
+            // The heartbeat restarted the clock at 150ms: 299ms of silence is still inside the
+            // deadline (it would be past the ORIGINAL one), 300ms is not. Nothing ever follows.
+            clock.Advance(TimeSpan.FromMilliseconds(299));
+            Assert.False(request.IsCompleted);
+            clock.Advance(TimeSpan.FromMilliseconds(1));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
                 request.WaitAsync(TimeSpan.FromSeconds(5)));
         }
         finally
         {
-            lines.Writer.TryComplete();
+            feed.Complete();
             bridge.Dispose();
         }
     }

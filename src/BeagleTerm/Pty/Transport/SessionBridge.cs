@@ -30,6 +30,9 @@ internal sealed class SessionBridge : ISessionBridge
     // interleave into one garbled JSON line, silently dropping the request on the peer.
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly string _hostDisplay;
+    // Clock for the request deadline and activity stamp; tests substitute a fake one so deadline
+    // behaviour is driven by explicit Advance calls instead of wall-clock waits.
+    private readonly TimeProvider _time;
 
     private Task? _readTask;
     private CancellationTokenSource? _readCts;
@@ -64,7 +67,7 @@ internal sealed class SessionBridge : ISessionBridge
     /// A health watchdog uses this to distinguish a <em>busy</em> daemon (data still flowing)
     /// from a <em>dead</em> one (silent), so a slow command never looks like a disconnect.
     /// </summary>
-    public DateTime LastActivityUtc { get; private set; } = DateTime.UtcNow;
+    public DateTime LastActivityUtc { get; private set; }
 
     /// <inheritdoc />
     public string? ClientId { get; private set; }
@@ -86,8 +89,10 @@ internal sealed class SessionBridge : ISessionBridge
         return response;
     }
 
-    public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay)
+    public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay, TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
+        LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         _readLine = ct => reader.ReadLineAsync(ct).AsTask();
         _writeLine = (line, ct) => writer.WriteLineAsync(line.AsMemory(), ct);
         _hostDisplay = hostDisplay;
@@ -99,8 +104,11 @@ internal sealed class SessionBridge : ISessionBridge
     public SessionBridge(
         Func<CancellationToken, Task<string?>> readLine,
         Func<string, CancellationToken, Task> writeLine,
-        string hostDisplay)
+        string hostDisplay,
+        TimeProvider? time = null)
     {
+        _time = time ?? TimeProvider.System;
+        LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         _readLine = readLine;
         _writeLine = writeLine;
         _hostDisplay = hostDisplay;
@@ -138,7 +146,7 @@ internal sealed class SessionBridge : ISessionBridge
         // ALWAYS apply the default deadline, linked alongside the caller's token — even a
         // cancellable-but-never-fired token (e.g. ListRemoteSessionsAsync) must not await a
         // silent-but-open bridge forever. The caller still cancels early via its own token.
-        using var timeoutCts = new CancellationTokenSource(RequestTimeout);
+        using var timeoutCts = new CancellationTokenSource(RequestTimeout, _time);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         var effectiveCt = linkedCts.Token;
 
@@ -203,7 +211,7 @@ internal sealed class SessionBridge : ISessionBridge
         // its write buffer wedged) blocks on _writeLock / the socket write forever, stalling
         // every subsequent send on this bridge — regardless of whether the caller token is
         // cancellable.
-        using var timeoutCts = new CancellationTokenSource(RequestTimeout);
+        using var timeoutCts = new CancellationTokenSource(RequestTimeout, _time);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         var effectiveCt = linkedCts.Token;
         var line = JsonRpcProtocol.SerializeNotification(method, @params);
@@ -267,7 +275,7 @@ internal sealed class SessionBridge : ISessionBridge
                     break;
 
                 // Any line proves the daemon is alive — stamp activity for the health watchdog.
-                LastActivityUtc = DateTime.UtcNow;
+                LastActivityUtc = _time.GetUtcNow().UtcDateTime;
 
                 // Try as response first (has "id" + "result"/"error"). Note every
                 // notification pays this failed parse before the request parse below —
