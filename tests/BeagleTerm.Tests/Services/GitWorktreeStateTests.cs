@@ -31,10 +31,26 @@ public sealed class GitWorktreeStateTests : IDisposable
         // Sanity: the worktree's .git is a FILE, not a directory — the pre-fix probe found nothing.
         Assert.True(File.Exists(Path.Combine(wt, ".git")));
 
-        var state = await new GitBranchService().GetMergeState(wt);
+        var service = new GitBranchService();
+        var state = await service.GetMergeState(wt);
 
-        Assert.True(state.IsMerging);
+        Assert.True(state.IsMerging, await DescribeWorktreeAsync(service, wt));
         Assert.NotNull(state.MergeHead);
+    }
+
+    /// <summary>What the probe saw, so a failure on a host we cannot reproduce on names its cause.</summary>
+    private static async Task<string> DescribeWorktreeAsync(GitBranchService service, string wt)
+    {
+        var gitDir = await service.RunGitAsync(["rev-parse", "--absolute-git-dir"], wt);
+        var status = await service.RunGitAsync(["status", "--porcelain=v1", "--branch"], wt);
+        var version = await service.RunGitAsync(["--version"], wt);
+        var dir = gitDir.Stdout.Trim();
+        var listing = Directory.Exists(dir)
+            ? string.Join(", ", Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName))
+            : "<absolute-git-dir does not exist>";
+        return $"merge state not detected in '{wt}'; git {version.Stdout.Trim()}; " +
+               $"rev-parse exit {gitDir.ExitCode} -> '{dir}' ({gitDir.Stderr.Trim()}); entries: {listing}; " +
+               $"status: {status.Stdout.Trim()}";
     }
 
     [Fact]
