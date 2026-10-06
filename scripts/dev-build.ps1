@@ -67,6 +67,7 @@ if ($Force -or ($frontendLatest -gt $frontendStamp)) {
     Push-Location $Frontend
     try {
         & pnpm install --frozen-lockfile 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "pnpm install failed" }
         & pnpm build
         if ($LASTEXITCODE -ne 0) { throw "Frontend build failed" }
         Set-Stamp "frontend-build"
@@ -114,11 +115,19 @@ if ($Force -or ($backendLatest -gt $backendStamp)) {
         Write-Host "  FAILED" -ForegroundColor Red
         $failed = $true
     } else {
-        # Publish session server for WSL auto-deploy
-        & dotnet publish $SessionServer -c Debug -r linux-x64 -p:SelfContained=true -o "$SessionServerOut/linux-x64" --nologo -v q 2>&1 | Out-Null
-        & dotnet publish $SessionServer -c Debug -r linux-x64 -p:SelfContained=false -o "$SessionServerOut/linux-x64-fd" --nologo -v q 2>&1 | Out-Null
-        Set-Stamp "backend-build"
-        $steps += "backend-build: rebuilt (+ session server)"
+        # The WSL/SSH payloads (session-server/linux-x64 and linux-x64-fd) are published by
+        # BeagleTerm.csproj's PublishSessionServer target as part of the build above. It cleans
+        # both outputs, gives the FD flavor its own bin/obj, and fails on a contaminated FD
+        # deps.json. Do not publish them again here: two `dotnet publish` calls into the same
+        # bin/obj is how an FD payload ends up carrying the self-contained deps.json.
+        $payloadStamp = Join-Path $SessionServerOut "payload.stamp"
+        if (!(Test-Path $payloadStamp)) {
+            Write-Host "  FAILED: session-server payload was not produced ($payloadStamp missing)" -ForegroundColor Red
+            $failed = $true
+        } else {
+            Set-Stamp "backend-build"
+            $steps += "backend-build: rebuilt (+ session server)"
+        }
     }
 } else {
     Write-Host "[2/4] Backend build: up to date" -ForegroundColor DarkGray
@@ -163,9 +172,11 @@ if ($Run -or $Watch -or $SkipTests) {
     Write-Host "[4/4] Running unit tests..." -ForegroundColor Cyan
     & dotnet test $Tests -c Debug -p:SkipFrontend=true --nologo -v q
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "  Some tests failed (check output above)" -ForegroundColor Yellow
-        Set-Stamp "unit-tests"
-        $steps += "unit-tests: ran (some failures)"
+        # Never stamp a failed run: the stamp means "passed at this source state", and a stamp
+        # here made the next invocation skip the tests and report success.
+        Write-Host "  Unit tests FAILED (check output above)" -ForegroundColor Red
+        $steps += "unit-tests: FAILED"
+        $failed = $true
     } else {
         Set-Stamp "unit-tests"
         $steps += "unit-tests: passed"
