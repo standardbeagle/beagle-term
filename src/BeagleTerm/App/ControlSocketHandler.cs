@@ -1,5 +1,7 @@
 using System.Text.Json;
+using BeagleTerm.App.Capabilities;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App;
@@ -21,6 +23,19 @@ internal sealed class ControlSocketHandler
         _sender = sender;
     }
 
+    /// <summary>
+    /// The runtime proxy for the session the CLI addressed (the same resolution exec uses), so
+    /// every query reads the state exec wrote.
+    /// </summary>
+    private async Task<SessionRuntimeProxy> RuntimeProxyAsync(string? sessionId)
+    {
+        var context = _services.SessionContextManager.GetContextForSession(sessionId);
+        if (context is not BridgeSessionContext bridge)
+            throw new InvalidOperationException("Session is not available");
+        var smId = string.IsNullOrEmpty(bridge.SessionManagerId) ? bridge.Id : bridge.SessionManagerId;
+        return new SessionRuntimeProxy(await bridge.GetSessionBridgeAsync().ConfigureAwait(false), smId);
+    }
+
     public void Wire()
     {
         _services.ControlSocket.ExecHandler = async (command, sessionId) =>
@@ -36,12 +51,23 @@ internal sealed class ControlSocketHandler
             return result;
         };
 
-        _services.ControlSocket.VarGetHandler = (name, sessionId) =>
+        // var / widget / job / status read the SAME session manager exec runs on (the daemon's),
+        // not the GUI's companion runspace, so `bt exec '$x=1'; bt var x` agree.
+        _services.ControlSocket.VarGetHandler = async (name, sessionId) =>
         {
-            var session = sessionId != null
-                ? _services.SessionManager.GetSession(sessionId)
-                : _services.SessionManager.GetOrCreateDefaultSession();
-            return session?.GetVariable(name);
+            var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
+            var result = await proxy.GetVariableAsync(name).ConfigureAwait(false);
+            if (result.Value is not { } v) throw new InvalidOperationException(result.Error ?? "sm.variable.get failed");
+            if (!v.TryGetProperty("value", out var val) || val.ValueKind == JsonValueKind.Null) return null;
+            return val.ValueKind switch
+            {
+                JsonValueKind.String => val.GetString(),
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Number when val.TryGetInt64(out var l) => l,
+                JsonValueKind.Number => val.GetDouble(),
+                _ => val.GetRawText()
+            };
         };
 
         _services.ControlSocket.SessionListHandler = () =>
@@ -69,23 +95,30 @@ internal sealed class ControlSocketHandler
                 .ToList();
         };
 
-        _services.ControlSocket.JobListHandler = () =>
+        _services.ControlSocket.JobListHandler = async sessionId =>
         {
-            return _services.SessionManager.JobManager.GetJobs()
-                .Select(j => (object)new
-                {
-                    id = j.Id,
-                    instanceId = j.InstanceId.ToString(),
-                    name = j.Name,
-                    state = j.State.ToString(),
-                    command = j.Command
-                })
-                .ToList();
+            var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
+            var result = await proxy.ListJobsAsync().ConfigureAwait(false);
+            if (result.Value is not { } v) throw new InvalidOperationException(result.Error ?? "sm.jobs.list failed");
+            return v.TryGetProperty("jobs", out var jobs) && jobs.ValueKind == JsonValueKind.Array
+                ? jobs.EnumerateArray().Select(j => (object)j.Clone()).ToList()
+                : new List<object>();
         };
 
         _services.ControlSocket.StatusHandler = async (sessionId) =>
         {
             var context = _services.SessionContextManager.GetContextForSession(sessionId);
+            var isRunning = false;
+            try
+            {
+                var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
+                var status = await proxy.GetStatusAsync().ConfigureAwait(false);
+                isRunning = status.Value is { } sv && sv.TryGetProperty("isRunning", out var r) && r.ValueKind == JsonValueKind.True;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                DiagnosticLog.Log($"[ControlSocketHandler] status: running state unavailable: {ex.Message}");
+            }
             return new ControlStatusResult
             {
                 // Empty rather than a local guess when the session cannot answer. `bt status`
@@ -94,22 +127,20 @@ internal sealed class ControlSocketHandler
                 Cwd = context is BridgeSessionContext bridge
                     ? await SessionCwd.ResolveAsync(bridge).ConfigureAwait(false) ?? string.Empty
                     : string.Empty,
-                IsRunning = false,
+                IsRunning = isRunning,
                 SessionCount = _services.SessionManager.ListSessions().Count,
                 Pid = Environment.ProcessId
             };
         };
 
-        _services.ControlSocket.WidgetGetHandler = (id, sessionId) =>
+        _services.ControlSocket.WidgetGetHandler = async (id, sessionId) =>
         {
-            var session = sessionId != null
-                ? _services.SessionManager.GetSession(sessionId)
-                : _services.SessionManager.GetOrCreateDefaultSession();
-
-            if (session == null) return null;
-
-            var screenObjects = session.GetScreenObjects();
-            return screenObjects.TryGetValue(id, out var widget) ? widget : null;
+            var proxy = await RuntimeProxyAsync(sessionId).ConfigureAwait(false);
+            var result = await proxy.GetWidgetAsync(id).ConfigureAwait(false);
+            if (result.Value is not { } v) throw new InvalidOperationException(result.Error ?? "sm.widget.get failed");
+            return v.TryGetProperty("widget", out var w) && w.ValueKind == JsonValueKind.Object
+                ? w.Deserialize<ObjectData>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                : null;
         };
 
         // Route through MessageSender (the single synchronized writer) rather than writing to

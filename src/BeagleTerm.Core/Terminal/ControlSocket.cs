@@ -22,17 +22,17 @@ public sealed class ControlSocket : IAsyncDisposable
 
     // Handler delegates wired by MessageRouter
     public Func<string, string?, Task<ControlExecResult>>? ExecHandler { get; set; }
-    public Func<string, string?, object?>? VarGetHandler { get; set; }
+    public Func<string, string?, Task<object?>>? VarGetHandler { get; set; }
     public Func<IReadOnlyList<ControlSessionInfo>>? SessionListHandler { get; set; }
     public Func<IReadOnlyList<object>>? BgListHandler { get; set; }
-    public Func<IReadOnlyList<object>>? JobListHandler { get; set; }
+    public Func<string?, Task<IReadOnlyList<object>>>? JobListHandler { get; set; }
     /// <summary>
     /// Async because the status it reports includes the session's working directory, and only the
     /// session can answer that — the GUI process is routinely a different machine than the session
     /// it is attached to, so there is no synchronous local value to read.
     /// </summary>
     public Func<string?, Task<ControlStatusResult>>? StatusHandler { get; set; }
-    public Func<string, string?, ObjectData?>? WidgetGetHandler { get; set; }
+    public Func<string, string?, Task<ObjectData?>>? WidgetGetHandler { get; set; }
     public Action<string, JsonElement>? SendHandler { get; set; }
 
     public string SocketPath { get; }
@@ -346,7 +346,7 @@ public sealed class ControlSocket : IAsyncDisposable
         }
 
         var sessionId = request.GetStringParam("sessionId");
-        var value = VarGetHandler(name, sessionId);
+        var value = await VarGetHandler(name, sessionId).ConfigureAwait(false);
 
         if (!request.IsNotification)
         {
@@ -379,7 +379,9 @@ public sealed class ControlSocket : IAsyncDisposable
     {
         if (!request.IsNotification)
         {
-            var jobs = JobListHandler?.Invoke() ?? [];
+            var jobs = JobListHandler is { } listJobs
+                ? await listJobs(request.GetStringParam("sessionId")).ConfigureAwait(false)
+                : [];
             await client.WriteResponseAsync(request.Id, new { jobs }, cancellationToken);
         }
     }
@@ -422,7 +424,7 @@ public sealed class ControlSocket : IAsyncDisposable
         }
 
         var sessionId = request.GetStringParam("sessionId");
-        var widget = WidgetGetHandler(id, sessionId);
+        var widget = await WidgetGetHandler(id, sessionId).ConfigureAwait(false);
 
         if (!request.IsNotification)
         {

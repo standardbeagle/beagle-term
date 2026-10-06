@@ -29,11 +29,11 @@ public class ControlSocketTests : IAsyncLifetime
 
         _socket.VarGetHandler = (name, sessionId) =>
         {
-            return name switch
+            return Task.FromResult<object?>(name switch
             {
                 "__LastResult" => "test-value",
                 _ => null
-            };
+            });
         };
 
         _socket.SessionListHandler = () =>
@@ -50,7 +50,7 @@ public class ControlSocketTests : IAsyncLifetime
         });
 
         _socket.BgListHandler = () => [];
-        _socket.JobListHandler = () => [];
+        _socket.JobListHandler = _ => Task.FromResult<IReadOnlyList<object>>([]);
 
         await _socket.StartAsync();
     }
