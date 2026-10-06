@@ -363,6 +363,50 @@ internal sealed class SessionManagerInstance : IDisposable
     public object GetChildren(string path) => WithRunspace(() => _host.GetChildren(path), ReadWait);
 
     /// <summary>
+    /// A variable of THIS session's runspace, read under the gate so it is never read mid-pipeline.
+    /// The CLI's <c>bt var</c> used to read the GUI's own companion runspace, which never saw what
+    /// <c>bt exec</c> had just set here.
+    /// </summary>
+    public object? GetVariableValue(string name) => WithRunspace(() => _host.GetVariable(name), ReadWait);
+
+    /// <summary>The widget/object registry of this session (a snapshot; needs no gate).</summary>
+    public IReadOnlyDictionary<string, ObjectData> GetScreenObjects() => _host.GetScreenObjects();
+
+    /// <summary>
+    /// Runs an internal management script (module list/import/remove) on this session's runspace.
+    /// Takes the exec gate like <see cref="ExecuteAsync"/> — one pipeline at a time — but waits only
+    /// <paramref name="wait"/> and then says "busy" (<see cref="RunspaceBusyException"/>) rather than
+    /// queueing behind a long-running command. It is deliberately NOT recorded in the command
+    /// history and does not touch the exit-code capture or cwd: the user did not type it.
+    /// </summary>
+    public async Task RunInternalAsync(
+        string script,
+        Action<OutputBlock> onOutput,
+        Action<string> onError,
+        TimeSpan wait,
+        CancellationToken cancellationToken = default)
+    {
+        if (ConnectionKind != ConnectionKind.Local)
+        {
+            throw new InvalidOperationException(
+                $"Cannot execute PowerShell commands on a {ConnectionKind} session.");
+        }
+
+        if (!await _execGate.WaitAsync(wait, cancellationToken).ConfigureAwait(false))
+            throw new RunspaceBusyException();
+        try
+        {
+            if (IsStopping) throw new InvalidOperationException(StoppingMessage);
+            await _host.ExecuteAsync(script, onOutput, _ => { }, onError, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _execGate.Release();
+        }
+    }
+
+    /// <summary>
     /// Whether a command should run under a PTY, and what it expands to. Waits for a running
     /// command rather than reporting busy: the caller is about to queue the next command anyway,
     /// and answering "busy" would leave it unroutable.

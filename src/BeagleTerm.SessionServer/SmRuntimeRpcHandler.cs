@@ -1,0 +1,407 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// The session manager's own runtime state, asked for over RPC: its background jobs, its variables
+/// and widget registry, whether it is running something, and its PowerShell modules.
+///
+/// <para>
+/// All of it lived in the GUI process, against the GUI's own companion runspace and
+/// <c>JobManager</c>, while the commands the user actually typed ran here. So a job the daemon
+/// announced could not be listed, read, stopped or removed; a module imported from the panel went
+/// into a runspace no terminal used; and <c>bt var</c> could not see what <c>bt exec</c> had set.
+/// Every method here is addressed by the SESSION MANAGER's id (<c>sessionManagerId</c>, with
+/// <c>sessionId</c> accepted for the historical spelling) and answers from that manager alone —
+/// an unknown id is an error, never a different manager's state.
+/// </para>
+/// <para>
+/// Ordering: every method starts with <c>sm.</c>, so <see cref="DispatchOrdering"/> chains it
+/// with that manager's other requests. Anything that touches the runspace takes its exec gate
+/// (<see cref="SessionManagerInstance.RunInternalAsync"/> / <c>WithRunspace</c>).
+/// </para>
+/// </summary>
+internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
+{
+    /// <summary>
+    /// How long a module operation waits for a running command to release the runspace. Longer than
+    /// a completion's 2s — a module list is a deliberate click, not a keystroke — but bounded: the
+    /// answer to "busy" is a message, not a request that queues behind a long build.
+    /// </summary>
+    private static readonly TimeSpan ModuleWait = TimeSpan.FromSeconds(10);
+
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
+
+    public SmRuntimeRpcHandler(ConcurrentDictionary<string, SessionManagerInstance> sessionManagers)
+    {
+        _sessionManagers = sessionManagers;
+
+        Register("sm.jobs.list", HandleJobsList);
+        Register("sm.jobs.output", HandleJobsOutput);
+        Register("sm.jobs.stop", HandleJobsStop);
+        Register("sm.jobs.remove", HandleJobsRemove);
+        Register("sm.variable.get", HandleVariableGet);
+        Register("sm.widget.get", HandleWidgetGet);
+        Register("sm.status", HandleStatus);
+        Register("sm.modules.list", HandleModulesList);
+        Register("sm.modules.installed", HandleModulesInstalled);
+        Register("sm.modules.import", HandleModulesImport);
+        Register("sm.modules.update", HandleModulesUpdate);
+        Register("sm.modules.remove", HandleModulesRemove);
+        Register("sm.modules.addPath", HandleModulesAddPath);
+    }
+
+    /// <summary>Whether <paramref name="method"/> belongs to this handler (routed before the generic <c>sm.</c> case).</summary>
+    public static bool Handles(string method) =>
+        method.StartsWith("sm.jobs.", StringComparison.Ordinal)
+        || method.StartsWith("sm.modules.", StringComparison.Ordinal)
+        || method is "sm.variable.get" or "sm.widget.get" or "sm.status";
+
+    // ---- jobs ----------------------------------------------------------------------------
+
+    private static object JobInfo(BeagleJob job) => new
+    {
+        id = job.Id,
+        instanceId = job.InstanceId.ToString(),
+        name = job.Name,
+        state = job.State.ToString(),
+        hasMoreData = job.HasMoreData,
+        command = job.Command,
+        startTime = job.StartTime,
+        endTime = job.EndTime
+    };
+
+    private Task HandleJobsList(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var jobs = sm.JobManager.GetJobs().Select(JobInfo).ToList();
+            await client.WriteResponseAsync(request.Id, new { jobs }, ct);
+        });
+
+    private Task HandleJobsOutput(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var jobs = sm.JobManager;
+            var job = FindJob(jobs, request);
+            if (job is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                return;
+            }
+
+            var keep = request.GetParam("keep") is { ValueKind: JsonValueKind.True };
+            var output = jobs.ReceiveJob(job.Id, keep);
+            if (output is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                return;
+            }
+
+            await client.WriteResponseAsync(request.Id, new
+            {
+                instanceId = job.InstanceId.ToString(),
+                // A job's output items are arbitrary .NET objects (FileInfo, Process, ...).
+                // Reflecting those onto the wire is unbounded; project them to what the job list
+                // can show.
+                output = output.Output.Select(ProjectOutputItem).ToList(),
+                errors = output.Errors,
+                warnings = output.Warnings,
+                hasMoreData = output.HasMoreData,
+                // Non-zero => this is the retained head, not the whole job output.
+                droppedCount = output.DroppedCount
+            }, ct);
+        });
+
+    private Task HandleJobsStop(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var job = FindJob(sm.JobManager, request);
+            if (job is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                return;
+            }
+
+            var success = sm.JobManager.StopJob(job.Id);
+            await client.WriteResponseAsync(request.Id,
+                new { instanceId = job.InstanceId.ToString(), success }, ct);
+        });
+
+    private Task HandleJobsRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var job = FindJob(sm.JobManager, request);
+            if (job is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                return;
+            }
+
+            var instanceId = job.InstanceId.ToString();
+            var force = request.GetParam("force") is { ValueKind: JsonValueKind.True };
+            var success = sm.JobManager.RemoveJob(job.Id, force);
+            await client.WriteResponseAsync(request.Id, new { instanceId, success }, ct);
+        });
+
+    /// <summary>A job by <c>instanceId</c> (preferred: stable across a list reload) or numeric <c>id</c>.</summary>
+    private static BeagleJob? FindJob(BeagleJobManager jobs, JsonRpcRequest request)
+    {
+        if (request.GetStringParam("instanceId") is { } instance)
+            return Guid.TryParse(instance, out var guid) ? jobs.GetJobByInstanceId(guid) : null;
+
+        var id = GetIntParam(request, "id");
+        return id is { } numeric ? jobs.GetJob(numeric) : null;
+    }
+
+    internal static object ProjectOutputItem(object? item) => item switch
+    {
+        null => "",
+        string or bool or byte or short or int or long or float or double or decimal => item,
+        _ => item.ToString() ?? ""
+    };
+
+    // ---- variables, widgets, status ---------------------------------------------------------
+
+    private Task HandleVariableGet(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var name = request.GetStringParam("name");
+            if (string.IsNullOrEmpty(name))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'name' parameter", ct);
+                return;
+            }
+
+            var value = sm.GetVariableValue(name);
+            await client.WriteResponseAsync(request.Id,
+                new { name, found = value is not null, value = value is null ? null : ProjectVariable(value) }, ct);
+        });
+
+    /// <summary>Scalars stay scalars (<c>bt var</c> prints them as such); anything else is its string form.</summary>
+    internal static object ProjectVariable(object value)
+    {
+        if (value is System.Management.Automation.PSObject pso && pso.BaseObject is { } inner)
+            value = inner;
+        return value switch
+        {
+            string or bool or int or long or double or float or decimal => value,
+            ObjectData or ObjectData[] => value,
+            _ => value.ToString() ?? ""
+        };
+    }
+
+    private Task HandleWidgetGet(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var id = request.GetStringParam("id");
+            if (string.IsNullOrEmpty(id))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing required 'id' parameter", ct);
+                return;
+            }
+
+            var found = sm.GetScreenObjects().TryGetValue(id, out var widget);
+            await client.WriteResponseAsync(request.Id, new { id, found, widget = found ? widget : null }, ct);
+        });
+
+    private Task HandleStatus(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                // A command holds the runspace's exec gate for exactly as long as it runs; this is
+                // the same fact the abandonment sweep consults, not a guess.
+                isRunning = sm.IsExecuting,
+                hasRunningJobs = sm.HasRunningJobs,
+                cwd = sm.Cwd
+            }, ct);
+        });
+
+    // ---- modules -------------------------------------------------------------------------
+
+    private Task HandleModulesList(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var json = new StringBuilder();
+            var errors = new StringBuilder();
+            await sm.RunInternalAsync(SmModuleScripts.ListAvailable(SmModuleScripts.UserModulesPath()),
+                o => json.Append(o.Content), e => errors.AppendLine(e), ModuleWait, ct);
+
+            List<Dictionary<string, object?>> modules;
+            try
+            {
+                modules = SmModuleScripts.ParseModules(json.ToString());
+            }
+            catch (JsonException ex)
+            {
+                RpcErrorScrub.LogFault("sm.modules.list parse", ex);
+                await client.WriteResponseAsync(request.Id,
+                    new { modules = Array.Empty<object>(), error = "Failed to parse the module list" }, ct);
+                return;
+            }
+
+            var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var loadedErrors = new StringBuilder();
+            await sm.RunInternalAsync(SmModuleScripts.ListLoaded,
+                o => { var n = o.Content.Trim(); if (n.Length > 0) loaded.Add(n); },
+                e => loadedErrors.AppendLine(e), ModuleWait, ct);
+
+            foreach (var mod in modules)
+            {
+                if (mod.TryGetValue("name", out var nameObj) && nameObj is string name)
+                    mod["isLoaded"] = loaded.Contains(name);
+            }
+
+            await client.WriteResponseAsync(request.Id, new { modules }, ct);
+        });
+
+    private Task HandleModulesInstalled(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var names = new List<string>();
+            await sm.RunInternalAsync(SmModuleScripts.ListInstalledNames,
+                o => { var n = o.Content.Trim(); if (n.Length > 0) names.Add(n); },
+                _ => { }, ModuleWait, ct);
+            await client.WriteResponseAsync(request.Id, new { names }, ct);
+        });
+
+    private Task HandleModulesImport(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithModuleNameAndVersion(client, request, ct, async (sm, name, version) =>
+        {
+            var error = await RunForError(sm, SmModuleScripts.Import(name, version), ct);
+            await client.WriteResponseAsync(request.Id,
+                error is null ? new { name, success = true, error = (string?)null }
+                              : new { name, success = false, error = (string?)error }, ct);
+        });
+
+    private Task HandleModulesUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithModuleNameAndVersion(client, request, ct, async (sm, name, _) =>
+        {
+            string? newVersion = null;
+            var errors = new StringBuilder();
+            await sm.RunInternalAsync(SmModuleScripts.Update(name),
+                o =>
+                {
+                    var v = o.Content.Trim();
+                    if (v.Length > 0 && !v.Contains("ERROR")) newVersion = v;
+                },
+                e => errors.AppendLine(e), ModuleWait, ct);
+
+            var error = errors.Length > 0 ? errors.ToString().Trim() : null;
+            await client.WriteResponseAsync(request.Id,
+                error is null ? new { name, success = true, newVersion, error = (string?)null }
+                              : new { name, success = false, newVersion = (string?)null, error = (string?)error }, ct);
+        });
+
+    private Task HandleModulesRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithModuleNameAndVersion(client, request, ct, async (sm, name, version) =>
+        {
+            // Unload first (best effort — an unloaded module just says so), then uninstall.
+            await sm.RunInternalAsync(SmModuleScripts.Unload(name), _ => { }, _ => { }, ModuleWait, ct);
+            var error = await RunForError(sm, SmModuleScripts.Uninstall(name, version), ct);
+            await client.WriteResponseAsync(request.Id,
+                error is null ? new { name, success = true, error = (string?)null }
+                              : new { name, success = false, error = (string?)error }, ct);
+        });
+
+    private Task HandleModulesAddPath(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var path = request.GetStringParam("path");
+            if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(['\r', '\n', '\0']) >= 0)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing or invalid 'path' parameter", ct);
+                return;
+            }
+
+            var error = await RunForError(sm, SmModuleScripts.AddToModulePath(path), ct);
+            await client.WriteResponseAsync(request.Id, new { success = error is null, error }, ct);
+        });
+
+    private static async Task<string?> RunForError(SessionManagerInstance sm, string script, CancellationToken ct)
+    {
+        var errors = new StringBuilder();
+        await sm.RunInternalAsync(script, _ => { }, e => errors.AppendLine(e), ModuleWait, ct);
+        return errors.Length > 0 ? errors.ToString().Trim() : null;
+    }
+
+    private Task WithModuleNameAndVersion(ServerClient client, JsonRpcRequest request, CancellationToken ct,
+        Func<SessionManagerInstance, string, string?, Task> action) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            var name = request.GetStringParam("name");
+            var version = request.GetStringParam("version");
+            if (!SmModuleScripts.IsValidName(name))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing or invalid module 'name' parameter", ct);
+                return;
+            }
+            if (!string.IsNullOrEmpty(version) && !SmModuleScripts.IsValidVersion(version))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Invalid module 'version' parameter", ct);
+                return;
+            }
+            await action(sm, name!, string.IsNullOrEmpty(version) ? null : version);
+        });
+
+    // ---- plumbing ------------------------------------------------------------------------
+
+    /// <summary>
+    /// Resolves the addressed manager and runs <paramref name="action"/>, mapping the two expected
+    /// failures (unknown manager, runspace busy) to allowlisted messages and anything else to the
+    /// opaque internal error with the fault logged here.
+    /// </summary>
+    private async Task WithManager(ServerClient client, JsonRpcRequest request, CancellationToken ct,
+        Func<SessionManagerInstance, Task> action)
+    {
+        if (request.IsNotification) return;
+
+        var id = request.GetStringParam("sessionManagerId") ?? request.GetStringParam("sessionId");
+        if (string.IsNullOrEmpty(id))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Missing required 'sessionManagerId' parameter", ct);
+            return;
+        }
+
+        if (!_sessionManagers.TryGetValue(id, out var sm))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                $"Session manager '{id}' not found", ct);
+            return;
+        }
+
+        try
+        {
+            await action(sm);
+        }
+        catch (RunspaceBusyException)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                RunspaceBusyException.UserMessage, ct);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == SessionManagerInstance.StoppingMessage)
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                SessionManagerInstance.StoppingMessage, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, request.Method, ex, ct);
+        }
+    }
+}

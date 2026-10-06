@@ -89,6 +89,7 @@ public sealed class SessionServer : IAsyncDisposable
     private readonly AcpRpcHandler _acpHandler;
     private readonly ProcessRpcHandler _processHandler;
     private readonly SmRpcHandler _smHandler;
+    private readonly SmRuntimeRpcHandler _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Capabilities.CapabilityComposition _capabilities;
 #pragma warning disable CS0618 // SessionServer runs on remote hosts where KDL is still the persistence layer
@@ -151,6 +152,7 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
         _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
+        _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
@@ -198,6 +200,7 @@ public sealed class SessionServer : IAsyncDisposable
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
         _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
+        _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         _capabilities = Capabilities.CapabilityComposition.Create();
@@ -1009,6 +1012,9 @@ public sealed class SessionServer : IAsyncDisposable
                     break;
                 case var m when m.StartsWith("ps."):
                     await _psHandler.HandleAsync(m, client, request, cancellationToken);
+                    break;
+                case var m when SmRuntimeRpcHandler.Handles(m):
+                    await _smRuntimeHandler.HandleAsync(m, client, request, cancellationToken);
                     break;
                 case var m when m.StartsWith("sm."):
                     await _smHandler.HandleAsync(m, client, request, cancellationToken);
