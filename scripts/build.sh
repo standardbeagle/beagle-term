@@ -140,6 +140,14 @@ done
 # The app picks {rid}-fd when dotnet >= 10 is detected on the remote, falling back to {rid}.
 for server_rid in "${SERVER_RIDS[@]}"; do
     server_outdir="$PUBLISH_DIR/session-server/$server_rid"
+    server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
+    # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
+    # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
+    # from the project would keep shipping from the last publish. Remove them, and their
+    # tar/hash artifacts, first.
+    rm -rf "$server_outdir" "$server_fd_outdir" \
+        "$server_outdir.tar.gz" "$server_outdir.hash" \
+        "$server_fd_outdir.tar.gz" "$server_fd_outdir.hash"
     echo "==> Publishing session-server (self-contained) $server_rid -> $server_outdir"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \

@@ -7,7 +7,7 @@
  */
 
 import { execFileSync, execSync } from 'child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { resolve } from 'path';
 import { getPlaywrightBuildLayout } from './fixtures/build-layout';
 
@@ -108,18 +108,40 @@ function buildSessionServer(repoRoot: string): void {
 
     // WSL/SSH tests deploy from the app output's session-server/linux-x64 folders.
     // Build these here so those tests do not silently skip on fresh checkouts.
+    //
+    // `dotnet publish` never cleans its -o directory, so drop both payloads first (a removed
+    // dependency must not keep shipping from an earlier run).
+    rmSync(layout.selfContainedOutput, { recursive: true, force: true });
+    rmSync(layout.frameworkDependentOutput, { recursive: true, force: true });
     runDotnet(
       [
         'publish', sessionServerProj, '-r', 'linux-x64', '-c', 'Debug', '--self-contained', 'true',
         '-o', layout.selfContainedOutput, '--disable-build-servers', ...commonProperties,
       ], repoRoot, layout.packages, 300_000
     );
+    // The FD flavor MUST NOT share bin/obj with the SC one: the deps.json generator is
+    // incremental on inputs that omit SelfContained, so a shared intermediate root ships the
+    // SC deps.json in the FD payload and every FD daemon dies with "Could not resolve CoreCLR
+    // path". Same pins as BeagleTerm.csproj's PublishSessionServer target (AGENTS.md).
+    const fdRoot = layout.root.replace(/\\/g, '/').replace(/\/?$/, '/');
     runDotnet(
       [
         'publish', sessionServerProj, '-r', 'linux-x64', '-c', 'Debug', '--self-contained', 'false',
+        `-p:OutputPath=${fdRoot}bin/BeagleTerm.SessionServer-fd/`,
+        `-p:IntermediateOutputPath=${fdRoot}obj/BeagleTerm.SessionServer-fd/`,
         '-o', layout.frameworkDependentOutput, '--disable-build-servers', ...commonProperties,
       ], repoRoot, layout.packages, 300_000
     );
+    const fdDeps = readFileSync(
+      resolve(layout.frameworkDependentOutput, 'BeagleTerm.SessionServer.deps.json'), 'utf8'
+    );
+    if (fdDeps.includes('runtimepack')) {
+      throw new Error(
+        'linux-x64-fd BeagleTerm.SessionServer.deps.json lists runtime pack assets: the ' +
+        'framework-dependent payload was built from the self-contained flavor and will not ' +
+        'start on any host.'
+      );
+    }
   } finally {
     // Runtime-specific publish can rewrite project-reference lock graphs even
     // after a locked restore. Put back the exact pre-run bytes.
