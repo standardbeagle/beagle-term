@@ -21,7 +21,7 @@ internal sealed class NetRpcHandler : RpcHandlerBase
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(1500);
 
     private readonly NetworkService _network = new();
-    private readonly ConcurrentDictionary<string, Poller> _pollers = new();
+    private readonly ConcurrentDictionary<string, Lazy<Poller>> _pollers = new();
 
     public NetRpcHandler()
     {
@@ -63,8 +63,17 @@ internal sealed class NetRpcHandler : RpcHandlerBase
     private Task HandleWatch(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
-        // Idempotent: one poller per client. A second net.watch is a no-op.
-        _pollers.GetOrAdd(client.Id, id => Poller.Start(this, client));
+        // Idempotent: one poller per client. A second net.watch is a no-op. Starting a poller is a
+        // side effect (it launches a loop), and GetOrAdd may run its factory more than once under a
+        // race while keeping only one result — the losers would be live, undisposable loops. The
+        // Lazy makes the factory itself side-effect free: only the winner's value is ever created.
+        var lazy = _pollers.GetOrAdd(client.Id,
+            _ => new Lazy<Poller>(() =>
+            {
+                Interlocked.Increment(ref _pollersStarted);
+                return Poller.Start(this, client);
+            }, LazyThreadSafetyMode.ExecutionAndPublication));
+        _ = lazy.Value;
         return request.IsNotification
             ? Task.CompletedTask
             : client.WriteResponseAsync(request.Id, new { watching = true }, cancellationToken);
@@ -73,8 +82,7 @@ internal sealed class NetRpcHandler : RpcHandlerBase
     private Task HandleUnwatch(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
-        if (_pollers.TryRemove(client.Id, out var poller))
-            poller.Dispose();
+        StopPoller(client.Id);
         return request.IsNotification
             ? Task.CompletedTask
             : client.WriteResponseAsync(request.Id, new { watching = false }, cancellationToken);
@@ -83,9 +91,22 @@ internal sealed class NetRpcHandler : RpcHandlerBase
     /// <summary>Stops and disposes the poller for a disconnected client.</summary>
     public void CleanupClient(string clientId)
     {
-        if (_pollers.TryRemove(clientId, out var poller))
-            poller.Dispose();
+        StopPoller(clientId);
     }
+
+    private void StopPoller(string clientId)
+    {
+        if (_pollers.TryRemove(clientId, out var poller) && poller.IsValueCreated)
+            poller.Value.Dispose();
+    }
+
+    /// <summary>Test seam: pollers currently registered.</summary>
+    internal int PollerCountForTest => _pollers.Count;
+
+    private int _pollersStarted;
+
+    /// <summary>Test seam: pollers (loops) ever started by this handler.</summary>
+    internal int PollersStartedForTest => Volatile.Read(ref _pollersStarted);
 
     /// <summary>
     /// Returns the current set of forwardable ports: TCP listeners bound to loopback or a

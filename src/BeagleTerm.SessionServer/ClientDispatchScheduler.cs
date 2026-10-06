@@ -459,6 +459,13 @@ internal static class DispatchOrdering
             return "filetree-watch:" + (request.GetStringParam("sessionId") ?? "")
                 + ":" + (request.GetStringParam("path") ?? "");
 
+        // net.watch/net.unwatch mutate the handler's one-poller-per-client table: a watch then an
+        // immediate unwatch must apply in that order, or the poller the unwatch missed lives until
+        // the client disconnects. One chain (the scheduler is already per client). net.listeners is
+        // a stateless snapshot and stays unordered.
+        if (method is "net.watch" or "net.unwatch")
+            return "net-watch";
+
         // Mutating git operations serialize per worktree: stage-then-commit issued together must
         // not race (index.lock, or the commit landing before the stage it should include). Reads
         // stay unordered — they own no state.
