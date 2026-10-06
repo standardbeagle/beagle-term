@@ -48,17 +48,7 @@
         a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
       );
 
-      // Sync plugin registry: unregister stale, register current
-      const incoming = new Set(plugins.map((p) => p.name));
-      for (const name of pluginRegistry.registeredPluginNames) {
-        if (!incoming.has(name)) {
-          pluginRegistry.unregisterPlugin(name);
-        }
-      }
-      for (const p of plugins) {
-        pluginRegistry.registerPlugin(p);
-      }
-
+      // Registry registration is owned by pluginRegistry.initialize() at app startup.
       loading = false;
     });
 

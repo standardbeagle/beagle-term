@@ -1,4 +1,5 @@
 using Photino.NET;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 
@@ -59,7 +60,30 @@ public sealed class AppHost : IDisposable
             var indexPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html");
             if (File.Exists(indexPath))
             {
-                _window.Load(indexPath);
+                // Served through a custom scheme rather than file:// so the page is same-origin
+                // with /session-file and /plugins/... — see PackagedResourceServer.
+                var resources = new PackagedResourceServer(
+                    Path.GetDirectoryName(indexPath)!,
+                    _router.ViewFileServer,
+                    _router.SessionContextManager,
+                    _router.PluginService);
+                _window.RegisterCustomSchemeHandler(PackagedResourceServer.Scheme, (object sender, string scheme, string url, out string contentType) =>
+                {
+                    ServedContent served;
+                    try
+                    {
+                        served = Task.Run(() => resources.ResolveAsync(url)).WaitAsync(TimeSpan.FromSeconds(60))
+                            .GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagnosticLog.Log($"[AppHost] custom scheme request failed: {ex.Message}");
+                        served = ServedContent.Error(500, "Internal error");
+                    }
+                    contentType = served.ContentType;
+                    return new MemoryStream(served.Content);
+                });
+                _window.Load(PackagedResourceServer.IndexUrl);
             }
             else
             {

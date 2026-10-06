@@ -36,26 +36,30 @@ internal sealed class ViewFileServer
         }
 
         var query = context.Request.QueryString;
-        var filePath = query["path"];
-        var sessionId = query["session"];
+        var served = await ResolveAsync(query["path"], query["session"], sessionContextManager, cancellationToken);
+        await WriteResponseAsync(context, served, cancellationToken);
+        return true;
+    }
 
+    /// <summary>
+    /// Transport-neutral core of the session-file proxy: validate, then read the file through the
+    /// session's bridge; an unregistered session is an error, never a local read. Shared by the HTTP
+    /// listener (dev server) and the packaged app's custom-scheme handler, so both serve identically.
+    /// </summary>
+    internal async Task<ServedContent> ResolveAsync(
+        string? filePath,
+        string? sessionId,
+        SessionContextManager sessionContextManager,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrEmpty(filePath))
-        {
-            await WriteErrorResponseAsync(context, 400, "Missing 'path' query parameter");
-            return true;
-        }
+            return ServedContent.Error(400, "Missing 'path' query parameter");
 
         if (string.IsNullOrEmpty(sessionId))
-        {
-            await WriteErrorResponseAsync(context, 400, "Missing 'session' query parameter");
-            return true;
-        }
+            return ServedContent.Error(400, "Missing 'session' query parameter");
 
         if (ViewMessageHandler.PathContainsTraversal(filePath))
-        {
-            await WriteErrorResponseAsync(context, 400, "Path contains invalid traversal sequence");
-            return true;
-        }
+            return ServedContent.Error(400, "Path contains invalid traversal sequence");
 
         try
         {
@@ -63,52 +67,38 @@ internal sealed class ViewFileServer
                 as BridgeSessionContext;
             if (sessionContext != null)
             {
-                await ServeBridgeFileAsync(context, sessionContext, filePath, cancellationToken);
+                var (content, mimeType, error) = await sessionContext.ServeFileAsync(filePath, cancellationToken);
+                return error != null
+                    ? ServedContent.Error(404, error)
+                    : ServedContent.Ok(content!, mimeType!);
             }
-            else
-            {
-                // The request NAMED a session the GUI does not hold (closed tab, restarted daemon,
-                // a forged id). Fail closed: reading the GUI machine's disk instead would hand a
-                // remote session's viewer a local file, and let any page that can guess an id
-                // read local files. Local sessions are registered bridge contexts too.
-                await WriteErrorResponseAsync(context, 404, "Session not found");
-            }
+
+            // The request NAMED a session the GUI does not hold (closed tab, restarted daemon,
+            // a forged id). Fail closed: reading the GUI machine's disk instead would hand a
+            // remote session's viewer a local file, and let any page that can guess an id
+            // read local files. Local sessions are registered bridge contexts too.
+            return ServedContent.Error(404, "Session not found");
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ViewFileServer] HandleSessionFileRequestAsync failed: {ex}");
-            await WriteErrorResponseAsync(context, 500, ErrorSanitizer.ForClient(ex));
+            return ServedContent.Error(500, ErrorSanitizer.ForClient(ex));
         }
-
-        return true;
     }
 
-    private static async Task ServeBridgeFileAsync(
-        HttpListenerContext context,
-        BridgeSessionContext bridgeContext,
-        string filePath,
-        CancellationToken cancellationToken)
+    private static async Task WriteResponseAsync(
+        HttpListenerContext context, ServedContent served, CancellationToken cancellationToken)
     {
-        var (content, mimeType, error) = await bridgeContext.ServeFileAsync(filePath, cancellationToken);
-        if (error != null)
+        context.Response.StatusCode = served.Status;
+        context.Response.ContentType = served.ContentType;
+        context.Response.ContentLength64 = served.Content.Length;
+        if (served.Status == 200)
         {
-            await WriteErrorResponseAsync(context, 404, error);
-            return;
+            // No Access-Control-Allow-Origin: responses are same-origin only. A cross-origin page
+            // must not be able to read these bytes even if it somehow reaches the endpoint.
+            context.Response.Headers.Add("Cache-Control", "no-store");
         }
-
-        await WriteFileResponseAsync(context, content!, mimeType!, cancellationToken);
-    }
-
-    private static async Task WriteFileResponseAsync(
-        HttpListenerContext context, byte[] content, string mimeType, CancellationToken cancellationToken)
-    {
-        context.Response.StatusCode = 200;
-        context.Response.ContentType = mimeType;
-        context.Response.ContentLength64 = content.Length;
-        // No Access-Control-Allow-Origin: responses are same-origin only. A cross-origin page
-        // must not be able to read these bytes even if it somehow reaches the endpoint.
-        context.Response.Headers.Add("Cache-Control", "no-store");
-        await context.Response.OutputStream.WriteAsync(content, cancellationToken);
+        await context.Response.OutputStream.WriteAsync(served.Content, cancellationToken);
         context.Response.Close();
     }
 
@@ -121,4 +111,13 @@ internal sealed class ViewFileServer
         await context.Response.OutputStream.WriteAsync(bytes);
         context.Response.Close();
     }
+}
+
+/// <summary>A resolved response body: status, bytes and content type, independent of transport.</summary>
+internal readonly record struct ServedContent(int Status, byte[] Content, string ContentType)
+{
+    public static ServedContent Ok(byte[] content, string contentType) => new(200, content, contentType);
+
+    public static ServedContent Error(int status, string message) =>
+        new(status, System.Text.Encoding.UTF8.GetBytes(message), "text/plain");
 }
