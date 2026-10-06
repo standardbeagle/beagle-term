@@ -11,11 +11,29 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "third_party/XTerm.NET/**"
+      - "scripts/**"
+      - "tools/lint/**"
+      - "Directory.Build.props"
+      - "Directory.Build.targets"
+      - "Directory.Packages.props"
+      - "global.json"
+      - "nuget.config"
+      - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
   pull_request:
     paths:
       - "src/**"
       - "tests/**"
+      - "third_party/XTerm.NET/**"
+      - "scripts/**"
+      - "tools/lint/**"
+      - "Directory.Build.props"
+      - "Directory.Build.targets"
+      - "Directory.Packages.props"
+      - "global.json"
+      - "nuget.config"
+      - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
   workflow_dispatch:
 
