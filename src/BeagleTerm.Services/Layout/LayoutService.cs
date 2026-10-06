@@ -170,7 +170,13 @@ public sealed class LayoutService
     /// <see cref="ShutdownDesktop"/>, which is deliberate and separate.
     /// </para>
     /// </summary>
-    public void DetachDesktop(string id)
+    /// <param name="replacementId">
+    /// The id (and <paramref name="replacementName"/>) of the desktop the GUI already rendered to
+    /// stand in when this was its last tab. Without it the backend mints its own replacement and
+    /// the GUI — which does not consume the layout broadcast — is left with an id the backend
+    /// never heard of, or with no desktop at all.
+    /// </param>
+    public void DetachDesktop(string id, string? replacementId = null, string? replacementName = null)
     {
         lock (_lock)
         {
@@ -183,7 +189,9 @@ public sealed class LayoutService
 
             // A desktop still exists here — it is only detached — so this creates one to show
             // when the last VISIBLE desktop goes away, rather than when the last row does.
-            EnsureAtLeastOneAttachedDesktop();
+            EnsureAttachedDesktopWith(
+                replacementId is not null && _desktops.All(d => d.Id != replacementId) ? replacementId : null,
+                replacementName);
             PersistLocked();
             RaiseLocked();
         }
@@ -684,7 +692,9 @@ public sealed class LayoutService
     /// detached desktop active, which would be active-but-not-visible.
     /// </para>
     /// </summary>
-    private void EnsureAtLeastOneAttachedDesktop()
+    private void EnsureAtLeastOneAttachedDesktop() => EnsureAttachedDesktopWith(null, null);
+
+    private void EnsureAttachedDesktopWith(string? replacementId, string? replacementName)
     {
         var attached = _desktops.Where(d => d.DetachedAt is null).ToList();
         if (attached.Count > 0)
@@ -702,11 +712,11 @@ public sealed class LayoutService
             return;
         }
 
-        var id = Guid.NewGuid().ToString("N");
+        var id = replacementId ?? Guid.NewGuid().ToString("N");
         _desktops.Add(new DesktopEntry
         {
             Id = id,
-            Name = NextDesktopName(),
+            Name = string.IsNullOrWhiteSpace(replacementName) ? NextDesktopName() : replacementName!,
             CreatedAt = DateTime.UtcNow,
         });
         _activeDesktopId = id;

@@ -40,6 +40,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // reattaches to the same runspace after a page reload.
       const pid = processId ?? crypto.randomUUID();
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
+        // The desktop was closed or shut down while the connect was out: the process would never
+        // be added, so stop the new manager instead of orphaning its runspace.
+        if (!ctx.getDesktops().some((d) => d.id === desktopId)) {
+          sessionManagerStore.disconnect(result.sessionManagerId);
+          return;
+        }
         createPowerShellProcess(desktopId, result.sessionManagerId, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
@@ -113,6 +119,17 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // gets its OWN runspace on the host (its own cwd and variables) and reattaches to that same
     // runspace after a reload. Passing nothing here is what made every tab on a host share one.
     sessionManagerStore.createSessionManager(kind, uri, undefined, processId).then((result) => {
+      // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
+      // address this session manager again — it is keyed on a process id no record holds — so
+      // stop it rather than open a tab for a removed stub or leave its runspace running.
+      const stubAlive = ctx.getDesktops().some(
+        (d) => d.id === desktopId && d.processes.some((p) => p.id === processId));
+      if (!stubAlive) {
+        if (isLastProcessUsingSm(result.sessionManagerId, processId)) {
+          sessionManagerStore.disconnect(result.sessionManagerId);
+        }
+        return;
+      }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
     }).catch((err: Error) => {

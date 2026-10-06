@@ -130,6 +130,41 @@ public sealed class DesktopLifecycleTests : IDisposable
         Assert.NotNull(Find(layout, only)!.DetachedAt);
     }
 
+    /// <summary>
+    /// The GUI does not consume the layout broadcast, so when it closes its last tab it renders the
+    /// stand-in itself and names it. The backend's replacement must BE that desktop, not a second
+    /// one with an id the GUI has never heard of.
+    /// </summary>
+    [Fact]
+    public void DetachingTheLastTab_AdoptsTheReplacementTheGuiNamed()
+    {
+        var svc = new LayoutService(_store);
+        var only = svc.GetLayout().Desktops[0].Id;
+
+        svc.DetachDesktop(only, "gui-minted-id", "Desktop 2");
+
+        var layout = svc.GetLayout();
+        var attached = Assert.Single(Attached(layout));
+        Assert.Equal("gui-minted-id", attached.Id);
+        Assert.Equal("Desktop 2", attached.Name);
+        Assert.Equal("gui-minted-id", layout.ActiveDesktopId);
+        Assert.NotNull(Find(layout, only)!.DetachedAt);
+    }
+
+    [Fact]
+    public void DetachingAnOrdinaryTab_IgnoresAReplacementId()
+    {
+        var svc = new LayoutService(_store);
+        var first = svc.GetLayout().Desktops[0].Id;
+        var second = svc.CreateDesktop("Second");
+
+        svc.DetachDesktop(second, "unwanted", "Unwanted");
+
+        var layout = svc.GetLayout();
+        Assert.Null(Find(layout, "unwanted"));
+        Assert.Equal(first, Assert.Single(Attached(layout)).Id);
+    }
+
     [Fact]
     public void ShuttingDownTheLastTab_AlsoProducesAFreshOne()
     {

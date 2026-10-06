@@ -248,6 +248,20 @@ public class LayoutHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task Close_OfTheLastTab_AdoptsTheReplacementTheGuiRendered()
+    {
+        var only = _layout.GetLayout().Desktops[0].Id;
+
+        await Invoke("desktop:close",
+            $$"""{ "id": "{{only}}", "replacementId": "gui-tab", "replacementName": "Desktop 2" }""");
+
+        var layout = _layout.GetLayout();
+        var attached = Assert.Single(layout.Desktops, d => d.DetachedAt is null);
+        Assert.Equal("gui-tab", attached.Id);
+        Assert.Equal("gui-tab", layout.ActiveDesktopId);
+    }
+
+    [Fact]
     public async Task Reattach_BringsADetachedDesktopBack()
     {
         _layout.GetLayout();

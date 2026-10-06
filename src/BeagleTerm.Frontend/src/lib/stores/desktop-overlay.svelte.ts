@@ -142,6 +142,14 @@ export interface DesktopOverlayState {
   restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
   /** Close every chat of every kind (the desktop is gone). */
   closeAllChats(): void;
+  /**
+   * Drop every chat slot WITHOUT closing its session (the desktop was detached). The chats'
+   * components are unmounted with the tab and their agents keep running in the daemon; what the
+   * slots hold is a listener-less copy that missed everything since. Reattach reopens each chat
+   * through restore, which re-attaches and replays the journal, so nothing is lost. Calling
+   * `close()` here would be the kill detach exists to avoid.
+   */
+  releaseChats(): void;
 }
 
 export type AgentChatKind = 'acp' | 'copilot' | 'claude';
@@ -330,6 +338,14 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     }
   }
 
+  function releaseChats(): void {
+    for (const kind of AGENT_CHAT_KINDS) {
+      for (const slot of _slots[kind]) slot.restarting = false;
+      if (_slots[kind].length > 0) setSlots(kind, []);
+      if (_activeIds[kind] !== null) setActiveId(kind, null);
+    }
+  }
+
   return {
     get bashMode() { return _bashMode; },
     set bashMode(v) { _bashMode = v; },
@@ -366,6 +382,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     selectChat,
     closeChat,
     restartChat,
-    closeAllChats
+    closeAllChats,
+    releaseChats
   };
 }
