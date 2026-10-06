@@ -14,6 +14,13 @@ export interface TransferEntry {
   completedAt?: number;
   error?: string;
   speedSamples: { time: number; bytes: number }[];
+  /** The complete request this transfer was started from, as echoed by the backend. */
+  retry?: TransferRetryDescriptor;
+}
+
+export interface TransferRetryDescriptor {
+  type: string;
+  payload: Record<string, unknown>;
 }
 
 interface TransferStartedPayload {
@@ -26,6 +33,7 @@ interface TransferStartedPayload {
   // rendered nameless. Both are accepted now rather than picking a side and breaking the other.
   fileName?: string;
   operation?: TransferDirection;
+  retry?: TransferRetryDescriptor;
 }
 
 interface TransferProgressPayload {
@@ -36,7 +44,10 @@ interface TransferProgressPayload {
 
 interface TransferCompletePayload {
   transferId: string;
-  bytesTransferred: number;
+  // Single-file download/upload historically sent only `totalSize`; the tree upload sends both.
+  // Either spelling is accepted so a completed transfer never reads as zero bytes.
+  bytesTransferred?: number;
+  totalSize?: number;
   duration: number;
 }
 
@@ -68,6 +79,7 @@ class TransferStore {
           totalBytes: payload.totalBytes ?? 0,
           startedAt: Date.now(),
           speedSamples: [],
+          retry: payload.retry,
         };
         const next = new Map(this.transfers);
         next.set(payload.transferId, entry);
@@ -102,7 +114,8 @@ class TransferStore {
         const updated: TransferEntry = {
           ...existing,
           status: 'complete',
-          bytesTransferred: payload.bytesTransferred,
+          bytesTransferred:
+            payload.bytesTransferred ?? payload.totalSize ?? existing.bytesTransferred,
           completedAt: Date.now(),
         };
         const next = new Map(this.transfers);
@@ -134,12 +147,11 @@ class TransferStore {
     const entry = this.transfers.get(transferId);
     if (!entry || entry.status !== 'error') return;
 
-    const messageType =
-      entry.direction === 'download' ? 'transfer:download' : 'transfer:upload';
-    send(messageType, {
-      transferId: entry.transferId,
-      filename: entry.filename,
-    });
+    // Replay the original request. Without the descriptor there is nothing faithful to send
+    // (a filename alone names neither the source, the target nor the session), so do nothing
+    // rather than send a request the backend would reject or misroute.
+    if (!entry.retry) return;
+    send(entry.retry.type, { ...entry.retry.payload });
   }
 
   cancel(transferId: string) {
