@@ -120,6 +120,7 @@ internal sealed class PortForwardService : IDisposable
     private readonly ConcurrentDictionary<int, DetectedPort> _detected = new();
     private readonly ConcurrentDictionary<int, ActiveForward> _active = new();
     private int _disposed;
+    private int _started;
 
     public PortForwardService(
         string sessionManagerId,
@@ -142,6 +143,7 @@ internal sealed class PortForwardService : IDisposable
     /// <summary>Subscribes to listener notifications and asks the server to start polling.</summary>
     public void Start()
     {
+        Volatile.Write(ref _started, 1);
         EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) => OnNotification(e);
         _tracker.Track(
             () => _connection.NotificationReceived += handler,
@@ -383,9 +385,11 @@ internal sealed class PortForwardService : IDisposable
             {
                 using var localStream = local.GetStream();
                 await using var remote = await _connection.OpenForwardedStreamAsync("localhost", remotePort, ct);
-                var toRemote = localStream.CopyToAsync(remote, ct);
-                var toLocal = remote.CopyToAsync(localStream, ct);
-                await Task.WhenAny(toRemote, toLocal);
+                await TunnelRelay.RunAsync(
+                    localStream, remote,
+                    shutdownLocalWrite: () => { try { local.Client.Shutdown(SocketShutdown.Send); } catch { } },
+                    shutdownRemoteWrite: () => { if (remote is Tmds.Ssh.SshDataStream s) s.WriteEof(); },
+                    ct);
             }
             catch (Exception ex)
             {
@@ -431,7 +435,11 @@ internal sealed class PortForwardService : IDisposable
         _tracker.Dispose();
         foreach (var port in _active.Keys.ToList())
             StopForward(port);
-        _ = SafeSendNotificationAsync("net.unwatch");
+        // net.watch/net.unwatch act on the shared bridge, so only an instance that sent watch may
+        // send unwatch — a never-started candidate that lost a creation race would otherwise
+        // switch off the winner's watch.
+        if (Volatile.Read(ref _started) == 1)
+            _ = SafeSendNotificationAsync("net.unwatch");
     }
 
     private sealed record DetectedPort

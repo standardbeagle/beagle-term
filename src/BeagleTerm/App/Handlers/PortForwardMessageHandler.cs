@@ -22,6 +22,10 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     // Keyed by connection key (not sessionManagerId): forwarding is per-SSH-connection, so
     // multiple session managers sharing one host get a single service / one prompt per port.
     private readonly ConcurrentDictionary<string, PortForwardService> _services = new();
+    // Every session manager watching a connection key. A service is shared per key, so its replies
+    // fan out to all of them (each retargeted to that manager's id) instead of going only to
+    // whichever desktop happened to create the service first.
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _watchers = new();
     private readonly EventSubscriptionTracker _tracker = new();
 
     public PortForwardMessageHandler(
@@ -60,7 +64,30 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
 
     private PortForwardService BuildService(string sessionManagerId, string connectionKey, WorkspaceConnection connection)
         => new(sessionManagerId, connectionKey, connection,
-            (type, payload) => _sender.Send(type, payload!), _policy);
+            (type, payload) => FanOut(connectionKey, sessionManagerId, type, payload), _policy);
+
+    private void FanOut(string connectionKey, string owner, string type, object? payload)
+    {
+        var targets = _watchers.TryGetValue(connectionKey, out var set) && !set.IsEmpty
+            ? set.Keys.ToArray()
+            : [owner];
+        foreach (var id in targets)
+            _sender.Send(type, PortForwardReplyRouting.Retarget(payload, id));
+    }
+
+    private void AddWatcher(string key, string sessionManagerId)
+        => _watchers.GetOrAdd(key, _ => new()).TryAdd(sessionManagerId, 0);
+
+    /// <summary>Removes one watcher; <paramref name="wasLast"/> is true when none remain.</summary>
+    private bool RemoveWatcher(string key, string sessionManagerId, out bool wasLast)
+    {
+        wasLast = true;
+        if (!_watchers.TryGetValue(key, out var set)) return true;
+        set.TryRemove(sessionManagerId, out _);
+        wasLast = set.IsEmpty;
+        if (wasLast) _watchers.TryRemove(key, out _);
+        return true;
+    }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
@@ -86,6 +113,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         if (_registry.TryGet(sessionManagerId, out var config) &&
             config is WorkspaceTransportConfig &&
             SessionTransportRegistry.GetConnectionKey(config) is { } key &&
+            RemoveWatcher(key, sessionManagerId, out var wasLast) && wasLast &&
             _services.TryRemove(key, out var svc))
         {
             svc.Dispose();
@@ -151,7 +179,10 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
 
         // Dedupe by connection: many session managers can share one SSH host.
         if (_services.TryGetValue(key, out var existing))
+        {
+            AddWatcher(key, sessionManagerId);
             return existing;
+        }
 
         if (!_connections.TryGetConnection(key, out var connection))
         {
@@ -163,12 +194,15 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             return null;
         }
 
+        AddWatcher(key, sessionManagerId);
         var svc = BuildService(sessionManagerId, key, connection);
 
         if (!_services.TryAdd(key, svc))
         {
+            // Never started, so disposing it sends no net.unwatch (which would unwatch the
+            // winner's identical bridge-level watch).
             svc.Dispose();
-            return _services[key];
+            return _services.TryGetValue(key, out var winner) ? winner : null;
         }
 
         svc.Start();
@@ -194,5 +228,25 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         foreach (var svc in _services.Values)
             svc.Dispose();
         _services.Clear();
+        _watchers.Clear();
+    }
+}
+
+/// <summary>Reply routing for services shared by several session managers.</summary>
+internal static class PortForwardReplyRouting
+{
+    /// <summary>
+    /// Copy of <paramref name="payload"/> with <c>sessionManagerId</c> set to
+    /// <paramref name="sessionManagerId"/>, so a shared service's reply reaches each watcher
+    /// under that watcher's own id.
+    /// </summary>
+    public static object Retarget(object? payload, string sessionManagerId)
+    {
+        var node = payload is null
+            ? new System.Text.Json.Nodes.JsonObject()
+            : System.Text.Json.JsonSerializer.SerializeToNode(payload) as System.Text.Json.Nodes.JsonObject
+              ?? new System.Text.Json.Nodes.JsonObject();
+        node["sessionManagerId"] = sessionManagerId;
+        return node;
     }
 }
