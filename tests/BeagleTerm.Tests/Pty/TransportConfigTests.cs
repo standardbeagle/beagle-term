@@ -464,6 +464,58 @@ public class TransportConfigTests
         Assert.Equal(SshAuthMethod.Password, config.AuthMethod);
     }
 
+    // ---- Scheme / port strictness (isolated: explicit SSH config path, never the user's) ----
+
+    private static string WriteSshConfig(string text)
+    {
+        var path = Path.GetTempFileName();
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    [Theory]
+    [InlineData("ftp://server")]
+    [InlineData("http://google.com")]
+    [InlineData("ftp://user@server")]
+    public void Parse_UnknownScheme_IsNotResolvedAsAliasEvenWithCatchAllHostBlock(string uri)
+    {
+        var cfg = WriteSshConfig("Host *\n  User anyone\n");
+        try
+        {
+            Assert.Throws<ArgumentException>(() => TransportConfig.Parse(uri, cfg));
+        }
+        finally { File.Delete(cfg); }
+    }
+
+    [Theory]
+    [InlineData("ssh://host:abc")]
+    [InlineData("ssh://host:")]
+    [InlineData("ssh://host:0")]
+    [InlineData("ssh://host:70000")]
+    [InlineData("workspace://u@host:22x")]
+    [InlineData("user@host:-1")]
+    [InlineData("ssh://[::1]:xyz")]
+    public void Parse_MalformedPort_Throws(string uri)
+    {
+        var cfg = Path.Combine(Path.GetTempPath(), "beagle-no-such-ssh-config-" + Guid.NewGuid());
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse(uri, cfg));
+    }
+
+    [Fact]
+    public void Parse_ExplicitPort22_IsNotOverriddenBySshConfig()
+    {
+        var cfg = WriteSshConfig("Host box\n  HostName 10.0.0.5\n  Port 2222\n");
+        try
+        {
+            var explicit22 = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("ssh://box:22", cfg));
+            Assert.Equal(22, explicit22.Port);
+
+            var unspecified = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("ssh://box", cfg));
+            Assert.Equal(2222, unspecified.Port);
+        }
+        finally { File.Delete(cfg); }
+    }
+
     private static ConnectionProfile MakeProfile(string transportKind)
     {
         var now = DateTime.UtcNow;

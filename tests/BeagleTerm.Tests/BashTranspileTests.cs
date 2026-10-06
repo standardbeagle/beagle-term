@@ -123,16 +123,21 @@ public class BashTranspileTests : IDisposable
         var objects = new List<ObjectData>();
         var errors = new List<string>();
 
-        // echo piped to grep -- transpiler transforms grep to Invoke-BashGrep
+        // The host executes PowerShell; the daemon (SmRpcHandler) transpiles bash BEFORE calling
+        // it: `sm.TranspileBash(command) ?? command`. Drive the same boundary here.
+        var raw = "echo 'hello world' | grep hello";
+        var command = _host.TryTranspileBash(raw) ?? raw;
+        Assert.Contains("Invoke-BashGrep", command);
+
         await _host.ExecuteAsync(
-            "echo 'hello world' | grep hello",
+            command,
             output => outputs.Add(output),
             obj => objects.Add(obj),
             error => errors.Add(error)
         );
 
         Assert.True(outputs.Count > 0 || objects.Count > 0,
-            "Expected output from transpiled bash command");
+            $"Expected output from transpiled bash command `{command}`; errors: [{string.Join(" | ", errors)}]");
     }
 
     [Fact]
