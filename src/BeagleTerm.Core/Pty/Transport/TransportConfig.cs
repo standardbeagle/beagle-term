@@ -56,7 +56,7 @@ public abstract record TransportConfig
             var config = new SshTransportConfig
             {
                 Hostname = hostname,
-                Port = port,
+                Port = port ?? 22,
                 Username = username
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
@@ -69,7 +69,7 @@ public abstract record TransportConfig
             var config = new WorkspaceTransportConfig
             {
                 Hostname = hostname,
-                Port = port,
+                Port = port ?? 22,
                 Username = username
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
@@ -94,6 +94,12 @@ public abstract record TransportConfig
             };
         }
 
+        // Any other scheme is not a transport. Reject it before alias resolution: a user's
+        // `Host *` block would otherwise accept "ftp://server" as an SSH alias.
+        if (hostUri.Contains("://", StringComparison.Ordinal))
+            throw new ArgumentException(
+                "Unsupported host URI scheme. Use ssh://, workspace://, wsl:// or docker://.");
+
         // Bare user@host format -> SSH
         if (hostUri.Contains('@'))
         {
@@ -101,7 +107,7 @@ public abstract record TransportConfig
             var config = new SshTransportConfig
             {
                 Hostname = hostname,
-                Port = port,
+                Port = port ?? 22,
                 Username = username
             };
             return ApplySshConfig(config, hostname, port, sshConfigPath);
@@ -167,17 +173,17 @@ public abstract record TransportConfig
 
     /// <summary>
     /// Enriches an SSH or Workspace config with SSH config values.
-    /// URI-explicit values win; SSH config fills gaps. Port 22 (default) is
-    /// treated as "not specified" and can be overridden.
+    /// URI-explicit values win; SSH config fills gaps. Only an UNSPECIFIED port
+    /// (null) can be overridden; an explicit :22 is the user's choice and wins.
     /// </summary>
     private static TransportConfig ApplySshConfig(TransportConfig config, string hostname,
-        int parsedPort, string? sshConfigPath)
+        int? parsedPort, string? sshConfigPath)
     {
         var resolved = SshConfigReader.Resolve(hostname, sshConfigPath);
         if (resolved is null)
             return config;
 
-        bool portIsDefault = parsedPort == 22;
+        bool portIsDefault = parsedPort is null;
 
         return config switch
         {
@@ -199,11 +205,11 @@ public abstract record TransportConfig
         };
     }
 
-    private static (string Hostname, int Port, string? Username) ParseHostUri(string hostPart)
+    private static (string Hostname, int? Port, string? Username) ParseHostUri(string hostPart)
     {
         string? username = null;
         string hostname;
-        int port = 22;
+        int? port = null;
 
         var atIndex = hostPart.IndexOf('@');
         if (atIndex >= 0)
@@ -220,8 +226,10 @@ public abstract record TransportConfig
                 throw new ArgumentException("Invalid IPv6 address format");
             hostname = hostPart[1..closeBracket];
             var afterBracket = hostPart[(closeBracket + 1)..];
-            if (afterBracket.StartsWith(':') && int.TryParse(afterBracket[1..], out var v6Port))
-                port = v6Port;
+            if (afterBracket.StartsWith(':'))
+                port = ParsePort(afterBracket[1..]);
+            else if (afterBracket.Length > 0)
+                throw new ArgumentException("Invalid IPv6 address format");
         }
         else
         {
@@ -229,8 +237,7 @@ public abstract record TransportConfig
             if (colonIndex >= 0)
             {
                 hostname = hostPart[..colonIndex];
-                if (int.TryParse(hostPart[(colonIndex + 1)..], out var parsedPort))
-                    port = parsedPort;
+                port = ParsePort(hostPart[(colonIndex + 1)..]);
             }
             else
             {
@@ -241,10 +248,16 @@ public abstract record TransportConfig
         if (string.IsNullOrEmpty(hostname))
             throw new ArgumentException("SSH hostname is required");
 
-        if (port < 1 || port > 65535)
-            throw new ArgumentException($"Invalid SSH port: {port}");
-
         return (hostname, port, username);
+    }
+
+    private static int ParsePort(string text)
+    {
+        if (!int.TryParse(text, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var port)
+            || port < 1 || port > 65535)
+            throw new ArgumentException($"Invalid SSH port: '{text}'");
+        return port;
     }
 
     internal static string DefaultSshConfigPath()
