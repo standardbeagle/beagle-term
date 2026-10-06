@@ -508,6 +508,41 @@ describe('detaching and reattaching in the same page', () => {
     expect(after.map((e) => e.id)).toEqual(before);
   });
 
+  /**
+   * A detached desktop's chat components are unmounted, so anything its agent did meanwhile went
+   * to nobody. The warm path must re-verify the recorded chats and republish them so the overlay
+   * reopens them with a journal replay — not assume the still-bound session is current.
+   */
+  it('re-verifies and republishes agent chats recorded on the reattached desktop', async () => {
+    await detachWithLivePty();
+
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    const payload = reattachedPayload(req.correlationId);
+    payload.desktops[0].attachments.push({
+      id: 'acp-1', kind: 'acp', command: 'opencode', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A'
+    } as any);
+    emit('desktop:reattached', payload);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Still warm: no second session manager...
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+    // ...but the chat is verified against the daemon's journal.
+    const [list] = sent('acp:list');
+    expect(list).toMatchObject({ sessionManagerId: 'sm-wsl' });
+
+    emit('acp:sessions', {
+      sessionManagerId: 'sm-wsl', correlationId: list.correlationId,
+      sessions: [{ sessionId: 'acp-1', exited: false }], daemonInstanceId: 'daemon-A'
+    });
+    await Promise.resolve();
+
+    expect(desktopStore.takePendingAgentRestores('d1')).toMatchObject([
+      { sessionId: 'acp-1', kind: 'acp', sessionManagerId: 'sm-wsl', ownerProcessId: 'proc-ps' }
+    ]);
+  });
+
   it('re-points the process at the session it never let go of', async () => {
     await detachWithLivePty();
 

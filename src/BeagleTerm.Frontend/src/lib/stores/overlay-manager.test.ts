@@ -73,7 +73,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { tick } from 'svelte';
-import { overlaysToClose, createOverlayManager, applyAgentRestore } from './overlay-manager.svelte';
+import { overlaysToClose, overlaysToRelease, createOverlayManager, applyAgentRestore } from './overlay-manager.svelte';
 import { createDesktopOverlayState, agentChatLabel } from './desktop-overlay.svelte';
 import { chatActivityState, chatNeedsClock } from './ai-chat.svelte';
 import { STALL_AFTER_MS } from '$lib/utils/activity-state';
@@ -101,6 +101,37 @@ describe('overlaysToClose', () => {
   it('closes nothing while every overlay still has a desktop somewhere', () => {
     expect(overlaysToClose(['d1'], [], [{ id: 'd1' }])).toEqual([]);
     expect(overlaysToClose(['d1'], [{ id: 'd1' }], [])).toEqual([]);
+  });
+});
+
+describe('overlaysToRelease', () => {
+  it('releases only overlays of desktops that are detached and not tabs', () => {
+    expect(overlaysToRelease(['d1', 'd2', 'd3'], [{ id: 'd1' }], [{ id: 'd2' }])).toEqual(['d2']);
+  });
+
+  it('never releases a desktop that is a tab, even while it is still on the detached list', () => {
+    // The reattach render has both lists claim it for one flush.
+    expect(overlaysToRelease(['d1'], [{ id: 'd1' }], [{ id: 'd1' }])).toEqual([]);
+  });
+});
+
+describe('releaseChats', () => {
+  it('drops the slots without closing the sessions, so a detach never kills an agent', () => {
+    const overlay = createDesktopOverlayState();
+    const slot = overlay.openChat('acp', { command: 'agent' });
+    const closeSpy = vi.spyOn(slot.session, 'close');
+
+    overlay.releaseChats();
+
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(overlay.chatsOf('acp')).toHaveLength(0);
+    expect(overlay.findChat('acp', 'anything')).toBeUndefined();
+    // Reopening the same session (restore's reattach) is a fresh slot, not deduped against a ghost.
+    const restored = applyAgentRestore(overlay, {
+      sessionId: 's1', kind: 'acp', sessionManagerId: 'sm-1', ownerProcessId: null
+    } as any);
+    expect(restored).not.toBeNull();
+    expect(overlay.chatsOf('acp')).toHaveLength(1);
   });
 });
 

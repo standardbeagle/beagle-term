@@ -129,6 +129,24 @@ export function overlaysToClose(
 }
 
 /**
+ * Which overlay states belong to a desktop that is DETACHED: off the tab strip, but on the
+ * reconnect list. Its chat components were unmounted with the tab, so whatever its slots hold has
+ * stopped listening and will miss output, completion and permission prompts until the desktop is
+ * reattached. The slots are released (not closed) and reopened from the daemon's journal then.
+ */
+export function overlaysToRelease(
+  overlayIds: Iterable<string>,
+  attached: readonly { id: string }[],
+  detached: readonly { id: string }[]
+): string[] {
+  const attachedIds = new Set(attached.map((d) => d.id));
+  const detachedIds = new Set(detached.map((d) => d.id));
+  const out: string[] = [];
+  for (const id of overlayIds) if (detachedIds.has(id) && !attachedIds.has(id)) out.push(id);
+  return out;
+}
+
+/**
  * Reopen one surviving agent chat in its own slot. Returns the slot, or null when the restore
  * was not applied.
  *
@@ -283,6 +301,13 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     }
 
     _activeOverlay = did ? overlayStates.get(did) ?? null : null;
+
+    // A detached desktop's chats stopped listening when its tab unmounted. Drop the slots (never
+    // `close()` — the agents keep running) so reattach reopens them through restore, which
+    // re-attaches and replays what they missed.
+    for (const id of overlaysToRelease(overlayStates.keys(), currentDesktops, desktopStore.detachedDesktops)) {
+      overlayStates.get(id)!.releaseChats();
+    }
 
     // The desktop is gone, so its chats are too. `close()` is the deliberate kill here — unlike
     // an incidental unmount, there is no desktop left to reattach them to, and an agent recorded

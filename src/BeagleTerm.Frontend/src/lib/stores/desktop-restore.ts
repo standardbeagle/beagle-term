@@ -422,6 +422,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     if (warm) {
       rebindWarm(only!, warm);
+      reattachAgentsWarm(only!, uniqueDesktops.find((d: any) => d.id === only), warm);
       return;
     }
 
@@ -458,15 +459,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // Held until the desktop's session manager resolves below, because reattaching needs the
       // host the agent runs on — the chat has to be reopened against the same session it was
       // started in, not the default one.
-      const agents = attachments
-        .filter((a) => a.kind === 'acp' || a.kind === 'copilot' || a.kind === 'claude')
-        .map((a) => ({
-          sessionId: a.id,
-          kind: a.kind,
-          command: a.command ?? '',
-          ownerProcessId: a.ownerProcessId,
-          daemonInstanceId: a.daemonInstanceId
-        })) as RecordedAgentSession[];
+      const agents = agentRecordsOf(attachments);
       if (agents.length > 0) recordedAgents.set(d.id, agents);
 
       // Widget panels need no liveness check — a binding cannot be "gone", only unresolvable —
@@ -874,6 +867,47 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   // --- Agent chat reattach across reloads ---
+
+  /** The agent-chat records (acp / copilot / claude) among a desktop's wire attachments. */
+  function agentRecordsOf(attachments: DesktopAttachmentWire[]): RecordedAgentSession[] {
+    return attachments
+      .filter((a) => a.kind === 'acp' || a.kind === 'copilot' || a.kind === 'claude')
+      .map((a) => ({
+        sessionId: a.id,
+        kind: a.kind,
+        command: a.command ?? '',
+        ownerProcessId: a.ownerProcessId,
+        daemonInstanceId: a.daemonInstanceId
+      })) as RecordedAgentSession[];
+  }
+
+  /**
+   * A warm reattach rebinds sessions, but NOT agent chats: their components unmounted with the
+   * tab, so output, completion and permission prompts that arrived while detached went to
+   * nobody. The overlay releases a detached desktop's chat slots (see `overlaysToRelease`), and
+   * this reopens them the way a cold restore does — verified against the daemon's journal /
+   * process list and re-attached with the transcript replayed — so the chat catches up instead
+   * of showing a stale conversation. A record verification cannot confirm is reported or kept,
+   * never dropped (the same contract as cold restore).
+   */
+  function reattachAgentsWarm(
+    desktopId: string, wireDesktop: any, bindings: Map<string, DetachedProcessBinding>
+  ) {
+    const attachments: DesktopAttachmentWire[] = Array.isArray(wireDesktop?.attachments)
+      ? wireDesktop.attachments : [];
+    const agents = agentRecordsOf(attachments);
+    const prior = recordedByDesktop.get(desktopId);
+    recordedByDesktop.set(desktopId, { ptys: prior?.ptys ?? [], agents });
+    if (agents.length === 0) return;
+
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    if (!desktop) return;
+    for (const p of desktop.processes) {
+      const smId = bindings.get(p.id)?.sessionManagerId;
+      if (smId) queueAgentsForProcess(desktopId, p.id, smId);
+    }
+    reportUnrestorableAgents(desktop, agents);
+  }
 
   /**
    * Whether a process will itself bring its recorded agents back. Every non-PTY process connects
