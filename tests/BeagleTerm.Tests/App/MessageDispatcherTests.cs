@@ -51,6 +51,23 @@ public class MessageDispatcherTests
         Assert.Contains("Unknown message type", transport.SentMessages[0]);
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("42")]
+    [InlineData("\"str\"")]
+    [InlineData("true")]
+    public void HandleMessage_RejectsNonObjectRootWithoutThrowing(string json)
+    {
+        var transport = new FakeTransport();
+        using var dispatcher = new MessageDispatcher(transport);
+
+        transport.Receive(json);
+
+        Assert.Single(transport.SentMessages);
+        Assert.Contains("invalid_message", transport.SentMessages[0]);
+    }
+
     [Fact]
     public void HandleMessage_SendsErrorForMissingType()
     {

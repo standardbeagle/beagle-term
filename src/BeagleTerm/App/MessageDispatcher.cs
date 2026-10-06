@@ -81,6 +81,14 @@ internal sealed class MessageDispatcher : IDisposable
             using var doc = JsonDocument.Parse(message);
             var root = doc.RootElement;
 
+            // TryGetProperty throws InvalidOperationException on a non-object root ([], null, 1),
+            // which the JsonException catch below does not cover.
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                SendError("Message must be a JSON object", "invalid_message", default, null);
+                return;
+            }
+
             if (root.TryGetProperty("requestId", out var reqEl) && reqEl.ValueKind == JsonValueKind.String)
                 requestId = reqEl.GetString();
 

@@ -257,8 +257,9 @@ public sealed class ConnectionProfileService
             if (process is null)
                 return containers;
 
-            var output = process.StandardOutput.ReadToEnd();
-            process.WaitForExit(5000);
+            var output = BeagleTerm.Utilities.BoundedProcessOutput.ReadStdoutOrKill(process, TimeSpan.FromSeconds(5));
+            if (output is null)
+                return containers;
 
             foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {

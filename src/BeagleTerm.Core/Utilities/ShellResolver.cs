@@ -165,8 +165,7 @@ public static class ShellResolver
             using var proc = System.Diagnostics.Process.Start(psi);
             if (proc == null) return null;
 
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            proc.WaitForExit(3000);
+            var output = BoundedProcessOutput.ReadStdoutOrKill(proc, TimeSpan.FromSeconds(3))?.Trim();
 
             if (string.IsNullOrEmpty(output)) return null;
 
