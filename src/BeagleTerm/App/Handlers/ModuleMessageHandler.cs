@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text.Json;
 using BeagleTerm.PowerShell;
 
@@ -501,7 +500,11 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             moduleVersion = version;
         }
 
-        var nupkgBytes = await GalleryHttpClient.GetByteArrayAsync(downloadUrl);
+        // Name and version become path components below; reject before any download.
+        ModulePackageInstaller.ValidateComponent(moduleName, "name");
+        ModulePackageInstaller.ValidateComponent(moduleVersion, "version");
+
+        var nupkgBytes = await ModulePackageInstaller.ReadBoundedAsync(GalleryHttpClient, downloadUrl);
 
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string modulesPath;
@@ -515,36 +518,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
 
         var moduleDir = Path.Combine(modulesPath, moduleName, moduleVersion);
-        Directory.CreateDirectory(moduleDir);
-
-        using var zipStream = new MemoryStream(nupkgBytes);
-        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read);
-
-        foreach (var entry in archive.Entries)
-        {
-            if (entry.FullName.StartsWith("_rels/") ||
-                entry.FullName.StartsWith("package/") ||
-                entry.FullName == "[Content_Types].xml" ||
-                entry.FullName.EndsWith(".nuspec"))
-            {
-                continue;
-            }
-
-            var destPath = Path.Combine(moduleDir, entry.FullName);
-
-            var destDir = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrEmpty(destDir))
-            {
-                Directory.CreateDirectory(destDir);
-            }
-
-            if (string.IsNullOrEmpty(entry.Name))
-            {
-                continue;
-            }
-
-            entry.ExtractToFile(destPath, overwrite: true);
-        }
+        ModulePackageInstaller.InstallStaged(nupkgBytes, modulesPath, moduleName, moduleVersion);
 
         return (moduleVersion, moduleDir);
     }
