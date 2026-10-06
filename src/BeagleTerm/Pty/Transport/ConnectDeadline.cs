@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace BeagleTerm.Pty.Transport;
 
 /// <summary>
@@ -24,10 +22,11 @@ namespace BeagleTerm.Pty.Transport;
 /// </summary>
 public sealed class ConnectDeadline : IDisposable
 {
-    private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _cts;
+    private readonly TimeProvider _time;
     private readonly object _gate = new();
 
-    // Stopwatch timestamp at which the current running interval began; meaningful only while
+    // Time-provider timestamp at which the current running interval began; meaningful only while
     // _suspensions == 0.
     private long _runningSince;
 
@@ -36,10 +35,14 @@ public sealed class ConnectDeadline : IDisposable
     private int _suspensions;
     private bool _disposed;
 
-    public ConnectDeadline(TimeSpan budget)
+    /// <param name="budget">Total machine-time budget.</param>
+    /// <param name="timeProvider">Clock source; tests inject a fake one. Defaults to the system clock.</param>
+    public ConnectDeadline(TimeSpan budget, TimeProvider? timeProvider = null)
     {
         Budget = budget;
-        _runningSince = Stopwatch.GetTimestamp();
+        _time = timeProvider ?? TimeProvider.System;
+        _cts = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _time);
+        _runningSince = _time.GetTimestamp();
         _cts.CancelAfter(budget);
     }
 
@@ -65,7 +68,7 @@ public sealed class ConnectDeadline : IDisposable
             {
                 return _suspensions > 0
                     ? _consumed
-                    : _consumed + Stopwatch.GetElapsedTime(_runningSince);
+                    : _consumed + _time.GetElapsedTime(_runningSince);
             }
         }
     }
@@ -80,7 +83,7 @@ public sealed class ConnectDeadline : IDisposable
         {
             if (!_disposed && _suspensions++ == 0)
             {
-                _consumed += Stopwatch.GetElapsedTime(_runningSince);
+                _consumed += _time.GetElapsedTime(_runningSince);
                 if (!_cts.IsCancellationRequested)
                     _cts.CancelAfter(Timeout.InfiniteTimeSpan);
             }
@@ -98,7 +101,7 @@ public sealed class ConnectDeadline : IDisposable
 
             if (--_suspensions == 0)
             {
-                _runningSince = Stopwatch.GetTimestamp();
+                _runningSince = _time.GetTimestamp();
                 var remaining = Budget - _consumed;
                 if (!_cts.IsCancellationRequested)
                     _cts.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);

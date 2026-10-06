@@ -280,16 +280,28 @@ public sealed class SshSettingsBuilderCancellationTests
         // outer one running, so answering the dialog at ~115s of a 120s connect failed the
         // connection while the dialog was still on screen — and the advertised 180s prompt budget
         // was unreachable. A clock that is not suspended is a clock that can kill the answer.
-        using var stage = new ConnectDeadline(TimeSpan.FromMilliseconds(100));
-        using var connect = new ConnectDeadline(TimeSpan.FromMilliseconds(150));
+        // Driven by a fake clock and gates, not wall time: the person "answers" only after the
+        // clock has been advanced far past BOTH budgets, so a clock left running must expire.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var stage = new ConnectDeadline(TimeSpan.FromMilliseconds(100), clock);
+        using var connect = new ConnectDeadline(TimeSpan.FromMilliseconds(150), clock);
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answerGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var prompter = CredentialPrompter.Create(
             legacyProvider: null,
-            cancellableProvider: async (_, _) => { await Task.Delay(400); return "secret"; },
+            cancellableProvider: (_, _) => { asked.TrySetResult(); return answerGate.Task; },
             promptTimeoutMs: 60_000,
             machineDeadline: stage,
             outerDeadline: connect);
 
-        var answer = await prompter!.PromptAsync("Password for x:", CancellationToken.None);
+        var pending = prompter!.PromptAsync("Password for x:", CancellationToken.None);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(stage.IsSuspended);
+        Assert.True(connect.IsSuspended);
+        answerGate.SetResult("secret");
+
+        var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal("secret", answer);
         Assert.False(stage.IsExpired);
