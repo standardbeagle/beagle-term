@@ -160,6 +160,21 @@ public class TransportResolverTests
         Assert.False(_resolver.IsRemoteDaemon(config));
     }
 
+    // ---- TriggerReconnect ----
+
+    [Fact]
+    public void TriggerReconnect_KeyNoWorkspaceManagerOwns_ReturnsFalseSoCallerStillAcquires()
+    {
+        // The resolver must reach the WSL branch (cancel the old bootstrap) for a key the
+        // workspace manager does not know, and must NOT report "reconnect under way" — the
+        // caller (SmHandler) only acquires a bridge itself when this returns false.
+        using var workspace = new WorkspaceConnectionManager();
+        using var wsl = new WslConnectionManager();
+        var resolver = new TransportResolver(workspace, wsl);
+
+        Assert.False(resolver.TriggerReconnect("wsl://Ubuntu-test-not-connected"));
+    }
+
     // ---- Stub ----
 
     private sealed class StubBridgeManager : ISessionBridgeManager
