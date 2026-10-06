@@ -6,6 +6,7 @@
   import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { send, on } from '$lib/stores/messages';
   import { silenceDeadline } from '$lib/stores/rpc';
+  import { provesSessionGone } from '$lib/stores/agent-attempt';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -514,7 +515,11 @@
       // correlation as well as by id: the error may name only the request it answers.
       if (attachSessionId && unbound
           && (payload.sessionId === attachSessionId || payload.correlationId === sess.correlationId)) {
-        send('desktop:forgetAttachment', { id: attachSessionId });
+        // Only the host's typed proof ("session-gone") forgets the linkage; any other failure is
+        // "could not verify" and keeps it, so a transient blip cannot erase a recoverable chat.
+        if (provesSessionGone(payload as { code?: unknown })) {
+          send('desktop:forgetAttachment', { id: attachSessionId });
+        }
         replaying = false;
       }
 

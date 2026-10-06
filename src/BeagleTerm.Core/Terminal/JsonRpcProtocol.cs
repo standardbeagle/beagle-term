@@ -28,6 +28,13 @@ public static class JsonRpcProtocol
     public const int AuthFailed = -32001;
 
     /// <summary>
+    /// An attach named an agent session this daemon has no record of. The only code a client may
+    /// read as "gone" — every other attach failure is "could not verify" and must keep the
+    /// desktop's linkage.
+    /// </summary>
+    public const int SessionGone = -32030;
+
+    /// <summary>
     /// Attempts to parse a JSON-RPC request from a line of text.
     /// Returns null if parsing fails.
     /// </summary>

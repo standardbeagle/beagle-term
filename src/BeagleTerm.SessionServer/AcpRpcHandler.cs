@@ -695,7 +695,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var entry = _journal.Attach(sessionId, client.Id, out var replayAlreadyInFlight);
         if (entry is null)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+            await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),
                 _journal.DescribeMissing(sessionId), ct);
             return;
         }

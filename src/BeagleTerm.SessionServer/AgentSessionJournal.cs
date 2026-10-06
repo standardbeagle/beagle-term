@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
 
@@ -248,6 +249,22 @@ internal sealed class AgentSessionJournal
         // The journal believes it is alive while the live map disagrees: a genuine internal
         // inconsistency, and worth saying so rather than blaming the caller's id.
         return $"{_kind} session '{sessionId}' is recorded but not running on this session server";
+    }
+
+    /// <summary>
+    /// The JSON-RPC code an attach to a missing session answers with. Only an id this daemon has
+    /// no record of is <see cref="BeagleTerm.Terminal.JsonRpcProtocol.SessionGone"/> — the one proof a client may act
+    /// on by forgetting. A create still in flight, or a journal that disagrees with the live map,
+    /// is transient or internal, so it stays <see cref="BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams"/>.
+    /// </summary>
+    public int MissingCode(string sessionId)
+    {
+        lock (_entries)
+            if (_reservedCreates.ContainsKey(sessionId))
+                return BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams;
+        return _entries.ContainsKey(sessionId)
+            ? BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams
+            : BeagleTerm.Terminal.JsonRpcProtocol.SessionGone;
     }
 
     /// <summary>The client currently owning a session, or null when detached/unknown.</summary>

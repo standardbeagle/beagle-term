@@ -162,8 +162,12 @@ internal sealed class BridgeAiContext
         var response = await bridge.SendRequestAsync("copilot.attach", new { sessionId, correlationId }, ct);
 
         if (response.IsError)
+        {
+            if (response.Error!.Code == BeagleTerm.Terminal.JsonRpcProtocol.SessionGone)
+                throw new BeagleTerm.Acp.AgentSessionGoneException(response.Error.Message);
             throw new InvalidOperationException(
-                $"Remote copilot.attach failed: {response.Error!.Message} (code {response.Error.Code})");
+                $"Remote copilot.attach failed: {response.Error.Message} (code {response.Error.Code})");
+        }
     }
 
     public async Task<JsonElement?> ListCopilotModelsAsync(CancellationToken ct = default)
@@ -242,7 +246,11 @@ internal sealed class BridgeAiContext
         var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId }, ct);
 
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+        {
+            if (response.Error!.Code == BeagleTerm.Terminal.JsonRpcProtocol.SessionGone)
+                throw new BeagleTerm.Acp.AgentSessionGoneException(response.Error.Message);
+            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error.Message);
+        }
     }
 
     public async Task SendAcpMessageAsync(string sessionId, string content, CancellationToken ct = default)

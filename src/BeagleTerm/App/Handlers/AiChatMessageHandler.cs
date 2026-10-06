@@ -112,22 +112,52 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
+    /// How long a list or attach waits for a session manager that is not registered yet — the
+    /// same race <c>AcpMessageHandler.ContextWait</c> covers: on a reload restore sends
+    /// <c>createSession</c> (which registers the context) and the list back to back, and they
+    /// dispatch concurrently.
+    /// </summary>
+    internal TimeSpan ContextWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    private async Task<BridgeSessionContext?> ResolveRemoteContextAsync(string? sessionManagerId)
+    {
+        var remote = ResolveRemoteContext(sessionManagerId);
+        if (remote is not null || string.IsNullOrEmpty(sessionManagerId)) return remote;
+
+        var deadline = DateTime.UtcNow + ContextWait;
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+            remote = ResolveRemoteContext(sessionManagerId);
+            if (remote is not null) return remote;
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Reports the Copilot sessions a host is still holding, so a GUI that has just started can
     /// find what it left running. Answers with <c>copilot:sessions</c>, echoing the requested
     /// <c>sessionManagerId</c> so a caller with several hosts open can tell the replies apart —
     /// the same contract as <c>acp:list</c> / <c>acp:sessions</c>.
     ///
     /// <para>
-    /// A session with no bridge context answers an EMPTY list, not an error: in-GUI Copilot
-    /// sessions are children of the GUI and died with it, so there is genuinely nothing to
-    /// restore there.
+    /// A request that NAMES a session manager the GUI does not hold answers an ERROR, never an
+    /// empty list: restore reads an empty list as "these chats exited" and forgets their layout
+    /// rows, and "no context" is "could not verify", not "the host holds nothing". Only a request
+    /// that names no session manager at all answers empty — in-GUI Copilot sessions are children
+    /// of the GUI and died with it, so there is genuinely nothing to restore there.
     /// </para>
     /// </summary>
     private async Task HandleCopilotListAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
-        var remote = ResolveRemoteContext(sessionManagerId);
+        var remote = await ResolveRemoteContextAsync(sessionManagerId);
+        if (remote is null && !string.IsNullOrEmpty(sessionManagerId))
+        {
+            _sender.ReplyErrorAs("copilot:error", ids, UnknownSessionManagerError);
+            return;
+        }
 
         try
         {
@@ -178,15 +208,15 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
 
-        var remote = ResolveRemoteContext(sessionManagerId);
+        var remote = await ResolveRemoteContextAsync(sessionManagerId);
         if (remote is null)
         {
-            // Only bridge-owned sessions survive a reload; a session with no bridge has nothing
-            // to attach to. The frontend drops the desktop linkage on this error so the record
-            // does not come back every restart.
+            // Not proof the session is gone — the bridge may simply not be registered yet — so no
+            // `code`: the frontend keeps the desktop linkage and offers a retry.
             _sender.Send("copilot:error", new
             {
                 sessionId,
+                correlationId,
                 error = "Could not reattach to the Copilot session: no session bridge is available"
             });
             return;
@@ -202,10 +232,15 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAttachAsync failed: {ex}");
             _remoteSessions.TryRemove(sessionId, out _);
-            _sender.Send("copilot:error", new
+            // `code` is present ONLY when the host proved the session is gone; the chat forgets
+            // its desktop linkage on that and on nothing else.
+            _sender.Send("copilot:error", new Dictionary<string, object?>
             {
-                sessionId,
-                error = $"Could not reattach to the Copilot session: {ErrorSanitizer.ForClient(ex)}"
+                ["sessionId"] = sessionId,
+                ["correlationId"] = correlationId,
+                ["error"] = $"Could not reattach to the Copilot session: {ErrorSanitizer.ForClient(ex)}",
+                ["code"] = ex is BeagleTerm.Acp.AgentSessionGoneException
+                    ? BeagleTerm.Acp.AttachErrorCodes.SessionGone : null,
             });
         }
     }
@@ -417,6 +452,15 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             if (!CopilotNotificationMap.TryGetValue(e.Method, out var frontendType))
                 return;
             if (e.Params is not { } p)
+                return;
+            // A bridge is shared by every context on that host, and each context wires its own
+            // handler onto it, so N contexts would forward the same notification N times and the
+            // frontend would append every token N times. Forward only for the sessions THIS
+            // context owns; the daemon names the session in every copilot.* notification.
+            if (!p.TryGetProperty("sessionId", out var sidEl) || sidEl.ValueKind != JsonValueKind.String
+                || sidEl.GetString() is not { } notifiedSession
+                || !_remoteSessions.TryGetValue(notifiedSession, out var owner)
+                || !ReferenceEquals(owner, ctx))
                 return;
             try { _sender.Send(frontendType, JsonSerializer.Deserialize<object>(p.GetRawText())!); }
             catch (Exception ex) { DiagnosticLog.Log($"Failed to forward {e.Method}: {ex.Message}"); }
