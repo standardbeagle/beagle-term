@@ -7,222 +7,98 @@ sidebar_position: 5
 
 # AI Integration
 
-BeagleTerm integrates with AI assistants for enhanced productivity.
+BeagleTerm opens AI agents as chat panels beside your terminals. There are three agent
+commands (`/claude`, `/pilot`, `/acp`) and a handful of one-shot text commands
+(`/summarize`, `/explain`, ...). Type `/` in the command input to see everything that is
+available; the list shown there is generated from the same registry the commands dispatch from.
 
-## Claude CLI Integration
+## Agent chats
 
-### Overview
+| Command | Opens | Backed by |
+|---------|-------|-----------|
+| `/claude [prompt]` | Claude chat | The `claude` CLI, run on a PTY/pipe process |
+| `/pilot [prompt]` | Copilot chat | The GitHub Copilot SDK (`copilot` CLI) |
+| `/acp [agent [args]]` | ACP agent chat | Any Agent Client Protocol agent CLI |
 
-BeagleTerm provides full bidirectional streaming integration with the Claude CLI.
+Text after the command becomes the first prompt (`/claude Review my script`). There are no
+aliases (`/c`, `/cp`) and no `/copilot` command: the Copilot chat is `/pilot`.
 
-### Usage
+### Claude (`/claude`)
 
 ```powershell
-# Start interactive Claude session
 /claude
-
-# Ask a single question
 /claude "Review my PowerShell script for best practices"
-
-/claude "Write a function to parse CSV files"
-
-# Claude can execute commands
-/claude >
-ls -la
-pwd
 ```
 
-### Features
+BeagleTerm runs the Claude CLI and renders its JSON stream as a chat. The CLI must be installed
+and on the PATH of the machine the session runs on. In a WSL or SSH workspace the CLI runs on
+that host, not on the Windows GUI machine.
 
-- **Rich Output**: Claude's responses display with syntax highlighting
-- **Command Execution**: Claude can run commands with your approval
-- **File Editing**: Claude can read and modify files
-- **Streaming**: Real-time response streaming
-- **Session Memory**: Claude remembers context within session
+### Copilot (`/pilot`)
 
-### Configuration
-
-```kdl
-ai {
-    claude {
-        enabled true
-        command "claude"
-        stream true
-        workdir "."
-        auto-approve false
-        max-output 100000
-    }
-}
+```powershell
+/pilot
+/pilot "How do I filter an array in PowerShell?"
 ```
 
-### Commands
+Uses the GitHub Copilot SDK and the Copilot CLI's own sign-in; there is no API key or model
+setting in BeagleTerm. Set `BEAGLE_COPILOT_PATH` to point at a specific `copilot` binary.
+Tool calls and reasoning are shown in the chat as they happen.
+
+### ACP agents (`/acp`)
+
+```powershell
+/acp opencode
+/acp gemini
+```
+
+Everything after `/acp` is the agent CLI to attach to. BeagleTerm adds the agent's ACP
+activation flags for known agents (for example `opencode` runs `opencode acp`) and passes any
+flags you type verbatim. A bare `/acp` uses the `BEAGLE_ACP_COMMAND` environment variable, then
+the default agent (opencode).
+
+### Sessions survive the GUI
+
+Agent chats live in the session server, not in the window. Reloading the GUI or losing a VPN
+link detaches a chat rather than ending it, and a running agent keeps working. When you reconnect,
+the chat reattaches with its transcript replayed. If the session server itself restarted, the
+chat reopens read-only over the recorded conversation, with a Restart button that resumes the
+provider's session where it can. Closing the chat (the close button, not a reload) is what ends
+the agent.
+
+## Text commands
+
+These send the text after the command to an AI backend with a task-specific system prompt and
+stream the answer inline.
 
 | Command | Description |
 |---------|-------------|
-| `/claude` | Start Claude session |
-| `/claude <question>` | Ask single question |
-| `/c` | Alias for /claude |
-| `/c quit` | End Claude session |
+| `/summarize` | Summarize text |
+| `/explain` | Explain code, errors, or technical concepts |
+| `/fix` | Suggest fixes for errors or broken code |
+| `/translate` | Translate between programming or natural languages |
+| `/rewrite` | Rewrite or refactor code and text |
+| `/extract` | Extract structured data from text, logs, or JSON |
 
-### Session Management
+## Configuration
 
-```powershell
-# Claude session commands
-/claude /session list      # List all sessions
-/claude /session new       # Create new session
-/claude /session load 3    # Load session by ID
-/claude /session save     # Save current session
-/claude /session compact   # Compact memory
-/claude /session clear     # Clear session
-```
+Agent behaviour is configured with environment variables, not a config file:
 
-## GitHub Copilot Integration
-
-### Overview
-
-BeagleTerm integrates with GitHub Copilot SDK for chat-based AI assistance.
-
-### Usage
-
-```powershell
-# Start Copilot chat session
-/copilot
-
-# Ask a question
-/copilot "How do I filter an array in PowerShell?"
-```
-
-### Features
-
-- **Chat Interface**: Interactive chat with Copilot
-- **Tool Execution**: Copilot can suggest and execute commands
-- **Reasoning Display**: Shows Copilot's reasoning process
-- **Session Management**: Multiple chat sessions
-
-### Configuration
-
-```kdl
-ai {
-    copilot {
-        enabled true
-        api-key "${env:GITHUB_TOKEN}"
-        model "gpt-4"
-        temperature 0.7
-        max-tokens 4000
-    }
-}
-```
-
-### Commands
-
-| Command | Description |
-|---------|-------------|
-| `/copilot` | Start Copilot chat |
-| `/copilot <question>` | Ask single question |
-| `/cp` | Alias for /copilot |
-| `/cp new` | New chat session |
-| `/cp history` | Show chat history |
-
-### Tool Execution Tracking
-
-BeagleTerm displays Copilot's tool usage:
-
-```
-┌─────────────────────────────────────────────────────┐
-│  Copilot is thinking...                              │
-├─────────────────────────────────────────────────────┤
-│  🔧 Tool: bash                                       │
-│  Command: Get-ChildItem -Filter *.ps1 | Measure-Object │
-│  Status: ● Completed                                 │
-│  Output: 42 files                                    │
-├─────────────────────────────────────────────────────┤
-│  Reasoning: I'm analyzing your PowerShell scripts...  │
-└─────────────────────────────────────────────────────┘
-```
-
-## AI Command Reference
-
-### Claude Commands
-
-| Syntax | Description |
-|--------|-------------|
-| `/claude [text]` | Send message to Claude |
-| `/claude /help` | Show Claude help |
-| `/claude /approve` | Approve pending command |
-| `/claude /deny` | Deny pending command |
-| `/claude /exit` | End session |
-
-### Copilot Commands
-
-| Syntax | Description |
-|--------|-------------|
-| `/copilot [text]` | Send message to Copilot |
-| `/copilot /new` | Start new session |
-| `/copilot /continue` | Continue last conversation |
-| `/copilot /fix [file]` | Ask Copilot to fix file |
-| `/copilot /explain [code]` | Explain selected code |
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────┐
-│              Svelte Frontend                         │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ ChatPanel  │  │ SessionMgr  │  │ ToolDisplay │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├─────────────────────────────────────────────────────┤
-│              WebSocket Transport                    │
-├─────────────────────────────────────────────────────┐
-│              .NET Backend                            │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ ClaudeSess  │  │ CopilotSvc  │  │ EventRouter │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-├─────────────────────────────────────────────────────┤
-│              External Services                       │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  │
-│  │ Claude CLI  │  │ Copilot SDK │  │ GitHub API │  │
-│  └─────────────┘  └─────────────┘  └─────────────┘  │
-└─────────────────────────────────────────────────────┘
-```
+| Variable | Effect |
+|----------|--------|
+| `BEAGLE_ACP_COMMAND` | Agent CLI used by a bare `/acp` |
+| `BEAGLE_COPILOT_PATH` | Path to the `copilot` binary used by `/pilot` |
 
 ## Troubleshooting
 
-### Claude Not Connecting
+**Claude does not start.** Check that the CLI is installed where the session runs:
 
 ```powershell
-# Verify Claude CLI is installed
 claude --version
-
-# Check configuration
-Get-BeagleAIConfig
-
-# Test connection
-/claude --version
 ```
 
-### Copilot Authentication
+**Copilot will not authenticate.** Sign in with the Copilot CLI itself; BeagleTerm uses its
+credentials.
 
-```powershell
-# Verify GitHub token
-echo $env:GITHUB_TOKEN | Invoke-BeagleTestToken
-
-# Re-authenticate
-/copilot /reauth
-```
-
-### Session Issues
-
-```powershell
-# Clear session cache
-Remove-BeagleSessionCache
-
-# Reset all AI settings
-Reset-BeagleAISettings
-```
-
-## Best Practices
-
-1. **Use Claude for complex tasks**: Claude is better suited for multi-step operations
-2. **Use Copilot for quick help**: Copilot is faster for simple questions
-3. **Approve commands carefully**: Always review Claude's suggested commands
-4. **Use sessions for context**: Reuse sessions for related work
+**Unknown command.** A slash-shaped word that no command claims is reported as unknown with
+suggestions (`/copilot` suggests `/pilot`).
