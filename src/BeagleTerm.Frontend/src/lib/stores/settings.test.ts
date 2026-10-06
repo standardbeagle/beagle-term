@@ -1,0 +1,101 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { handlers, mockSend, mockToast, mockApply } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn(),
+  mockToast: vi.fn(),
+  mockApply: vi.fn()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: vi.fn((type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => handlers.get(type)?.delete(handler);
+  }),
+  discardQueued: vi.fn(),
+  onConnectionChange: vi.fn(() => () => {})
+}));
+vi.mock('$lib/stores/notifications.svelte', () => ({
+  notificationStore: { showToast: (...a: unknown[]) => mockToast(...a) }
+}));
+vi.mock('$lib/theme/theme.svelte', () => ({ themeStore: { setMode: vi.fn() } }));
+vi.mock('$lib/theme/typography.svelte', () => ({
+  typographyStore: { apply: (...a: unknown[]) => mockApply(...a) }
+}));
+
+import { settingsStore } from './settings.svelte';
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+/** Correlated `ui:pref:get` requests, keyed by pref key. */
+function gets(): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [type, p] of mockSend.mock.calls) {
+    if (type === 'ui:pref:get') out.set(p.key, p.correlationId);
+  }
+  return out;
+}
+
+const flush = () => vi.advanceTimersByTimeAsync(0);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  mockSend.mockClear();
+  mockToast.mockClear();
+  mockApply.mockClear();
+  settingsStore.cleanup();
+});
+
+afterEach(() => {
+  settingsStore.cleanup();
+  vi.useRealTimers();
+});
+
+describe('settingsStore initial load', () => {
+  it('keeps default typography when stored sizes are absent', async () => {
+    settingsStore.initialize();
+    for (const [key, id] of gets()) {
+      emit('ui:pref:value', { key, value: null, correlationId: id });
+    }
+    await flush();
+    expect(settingsStore.loaded).toBe(true);
+    expect(settingsStore.typography.uiSize).toBe(14);
+    expect(settingsStore.typography.terminalSize).toBe(14);
+    expect(settingsStore.typography.terminalLineHeight).toBe(1);
+  });
+
+  it('settles a failed key with its default so writes resume', async () => {
+    settingsStore.initialize();
+    const all = [...gets()];
+    expect(all.length).toBeGreaterThan(1);
+    const [[, failedId], ...rest] = all;
+    for (const [key, id] of rest) emit('ui:pref:value', { key, value: null, correlationId: id });
+    await flush();
+    expect(settingsStore.loaded).toBe(false);
+
+    emit('ui:pref:error', { error: 'boom', correlationId: failedId });
+    await flush();
+    expect(settingsStore.loaded).toBe(true);
+    expect(mockToast).toHaveBeenCalledTimes(1);
+
+    settingsStore.setInputPosition('top');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', expect.objectContaining({ value: 'top' }));
+  });
+
+  it('settles a key whose reply never comes after the silence deadline', async () => {
+    settingsStore.initialize();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(settingsStore.loaded).toBe(true);
+  });
+
+  it('ignores a reply that carries another request\'s id', async () => {
+    settingsStore.initialize();
+    emit('ui:pref:value', { key: 'settings.debug.diagnostics', value: '1', correlationId: 'other' });
+    await flush();
+    expect(settingsStore.debugDiagnostics).toBe(false);
+  });
+});

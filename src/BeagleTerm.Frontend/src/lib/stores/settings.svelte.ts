@@ -1,10 +1,11 @@
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
+import { correlationOf, tryRequest } from './rpc';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
 import {
-  DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, type Typography
+  DEFAULT_TYPOGRAPHY, clampFontSize, clampLineHeight, parseStoredNumber, type Typography
 } from '$lib/theme/typography';
 
 /**
@@ -59,12 +60,6 @@ const ALL_KEYS = [
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT
 ] as const;
 
-/** Parse a stored numeric preference, falling back rather than letting NaN reach the UI. */
-function num(value: string | null, fallback: number): number {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
 function createSettingsStore() {
   let inputPosition = $state<InputPosition>('bottom');
   let debugDiagnostics = $state(false);
@@ -82,6 +77,7 @@ function createSettingsStore() {
   let initialized = false;
   let loaded = $state(false);
   let unsubs: Array<() => void> = [];
+  let abort: AbortController | null = null;
 
   /**
    * Apply a stored typography value WITHOUT persisting it. The load path must never write back:
@@ -94,8 +90,45 @@ function createSettingsStore() {
     typographyStore.apply(typography);
   }
 
-  function persist(key: string, value: string) {
-    // Only write after the initial load, so we don't clobber the stored value with a
+  /** Apply one stored value to in-memory state. Never persists (see applyTypography). */
+  function applyStored(key: string, value: string | null) {
+    switch (key) {
+      case KEY_DEBUG_DIAGNOSTICS:
+        debugDiagnostics = value === '1';
+        break;
+      case KEY_INPUT_POSITION:
+        if (value === 'top' || value === 'bottom') inputPosition = value;
+        break;
+      case KEY_PSBASHRC_MODE:
+        if (value === 'none' || value === 'home' || value === 'path') psbashrcMode = value;
+        break;
+      case KEY_PSBASHRC_PATH:
+        if (value != null) psbashrcPath = value;
+        break;
+      case KEY_APPEARANCE:
+        if (value) { appearanceMode = value; themeStore.setMode(value); }
+        break;
+      case KEY_UI_FAMILY:
+        if (value) applyTypography({ uiFamily: value });
+        break;
+      case KEY_MONO_FAMILY:
+        if (value) applyTypography({ monoFamily: value });
+        break;
+      case KEY_UI_SIZE:
+        applyTypography({ uiSize: clampFontSize(parseStoredNumber(value, DEFAULT_TYPOGRAPHY.uiSize)) });
+        break;
+      case KEY_TERM_SIZE:
+        applyTypography({ terminalSize: clampFontSize(parseStoredNumber(value, DEFAULT_TYPOGRAPHY.terminalSize)) });
+        break;
+      case KEY_TERM_LINE_HEIGHT:
+        applyTypography({
+          terminalLineHeight: clampLineHeight(parseStoredNumber(value, DEFAULT_TYPOGRAPHY.terminalLineHeight))
+        });
+        break;
+    }
+  }
+
+  function persist(key: string, value: string) {    // Only write after the initial load, so we don't clobber the stored value with a
     // default before it has arrived.
     if (!loaded) return;
     send('ui:pref:set', { key, value });
@@ -170,61 +203,15 @@ function createSettingsStore() {
     initialize() {
       if (initialized) return;
       initialized = true;
+      loaded = false;
+      abort = new AbortController();
+      const signal = abort.signal;
 
-      const received = new Set<string>();
-      // This fires from a WebSocket on() callback, outside Svelte's event context, so $state
-      // mutations must be wrapped in flushSync or the DOM (and the `loaded` gate that unblocks
-      // persist) won't update until the next unrelated event. See .claude/rules/flush-sync.md.
-      unsubs.push(on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
-        if (!ALL_KEYS.includes(p.key as (typeof ALL_KEYS)[number])) return; // not one of ours
-        flushSync(() => {
-          switch (p.key) {
-            case KEY_DEBUG_DIAGNOSTICS:
-              debugDiagnostics = p.value === '1';
-              break;
-            case KEY_INPUT_POSITION:
-              if (p.value === 'top' || p.value === 'bottom') inputPosition = p.value;
-              break;
-            case KEY_PSBASHRC_MODE:
-              if (p.value === 'none' || p.value === 'home' || p.value === 'path') psbashrcMode = p.value;
-              break;
-            case KEY_PSBASHRC_PATH:
-              if (p.value != null) psbashrcPath = p.value;
-              break;
-            case KEY_APPEARANCE:
-              if (p.value) { appearanceMode = p.value; themeStore.setMode(p.value); }
-              break;
-            case KEY_UI_FAMILY:
-              if (p.value) applyTypography({ uiFamily: p.value });
-              break;
-            case KEY_MONO_FAMILY:
-              if (p.value) applyTypography({ monoFamily: p.value });
-              break;
-            case KEY_UI_SIZE:
-              applyTypography({ uiSize: clampFontSize(num(p.value, DEFAULT_TYPOGRAPHY.uiSize)) });
-              break;
-            case KEY_TERM_SIZE:
-              applyTypography({ terminalSize: clampFontSize(num(p.value, DEFAULT_TYPOGRAPHY.terminalSize)) });
-              break;
-            case KEY_TERM_LINE_HEIGHT:
-              applyTypography({
-                terminalLineHeight: clampLineHeight(num(p.value, DEFAULT_TYPOGRAPHY.terminalLineHeight))
-              });
-              break;
-          }
-          // Count every reply for one of our keys (even a null/invalid value counts as "answered")
-          // so `loaded` flips once the backend has responded to each get and persist stops
-          // dropping writes.
-          received.add(p.key);
-          if (received.size >= ALL_KEYS.length) loaded = true;
-        });
-      }));
-
-      // The backend answers a rejected get/set with `ui:pref:error`, and nothing listened: a
-      // setting that failed to save looked saved until the next launch. The error names no
-      // key, so the optimistic in-memory value is left alone — it IS what the user chose — and
-      // the failure is surfaced instead of vanishing.
+      // The backend answers a rejected set with `ui:pref:error` and no correlation id (a set has
+      // no reply to match). Failed GETs arrive correlated and are handled where they settle, so
+      // only uncorrelated errors toast here — otherwise one failure would report twice.
       unsubs.push(on<{ error?: string }>('ui:pref:error', (p) => {
+        if (correlationOf(p) !== null) return;
         const detail = p?.error ?? 'unknown error';
         console.error(`[settings] preference store error: ${detail}`);
         notificationStore.showToast(
@@ -235,10 +222,43 @@ function createSettingsStore() {
         );
       }));
 
-      for (const key of ALL_KEYS) send('ui:pref:get', { key });
-    },
+      // One correlated get per key. A reply is matched to ITS key by correlation id, and a key
+      // that fails (error, timeout, dropped link) is settled with its default rather than left
+      // pending: `loaded` gates every write, so one lost reply used to silence all persistence
+      // for the rest of the session with no indication why.
+      let settledCount = 0;
+      const settleKey = (key: string, value: string | null, failure?: string) => {
+        if (signal.aborted) return;
+        // Outside Svelte's event context (promise continuation), so $state mutations need
+        // flushSync or the `loaded` gate won't update. See .claude/rules/flush-sync.md.
+        if (failure === undefined) applyStored(key, value);
+        settledCount += 1;
+        if (settledCount >= ALL_KEYS.length) loaded = true;
+        flushSync();
+        if (failure !== undefined) {
+          console.error(`[settings] could not load ${key}: ${failure}`);
+          notificationStore.showToast(
+            'Setting not loaded',
+            `${failure} — using the default; changes will still be saved`,
+            'warning',
+            { groupKey: 'settings:load-failed' }
+          );
+        }
+      };
 
+      for (const key of ALL_KEYS) {
+        void tryRequest<{ key: string; value: string | null }>(
+          'ui:pref:get', { key },
+          { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal }
+        ).then((outcome) => {
+          if (outcome.ok) settleKey(key, outcome.value.value ?? null);
+          else if (outcome.error.code !== 'aborted') settleKey(key, null, outcome.error.message);
+        });
+      }
+    },
     cleanup() {
+      abort?.abort();
+      abort = null;
       for (const unsub of unsubs.splice(0)) unsub();
       initialized = false;
     },
