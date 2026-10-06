@@ -87,13 +87,38 @@ function keyOf(sessionManagerId: string, path: string): string {
   return `${sessionManagerId}${KEY_SEP}${path}`;
 }
 
-/** Directory portion of a path, handling both POSIX and Windows separators (remote hosts vary). */
-function parentDir(path: string): string | null {
-  const idx = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-  if (idx <= 0) return null;
-  return path.slice(0, idx);
+/**
+ * Directory portion of a path, handling both POSIX and Windows separators (remote hosts vary).
+ * Returns null only for a filesystem root, which has no parent. Roots keep their own form so the
+ * result matches a cached listing key: `/foo` -> `/`, `C:\foo` -> `C:\` (never the drive-relative
+ * `C:`), `\\host\share\foo` -> `\\host\share`.
+ */
+export function parentDir(path: string): string | null {
+  // Ignore a trailing separator on anything that is not itself a root (`/a/b/` is `/a/b`).
+  let p = path;
+  while (p.length > 1 && /[\\/]$/.test(p) && !/^[A-Za-z]:[\\/]$/.test(p)) p = p.slice(0, -1);
+
+  if (p === '/' || /^[A-Za-z]:[\\/]?$/.test(p)) return null; // POSIX root, drive root
+  const unc = /^[\\/]{2}[^\\/]+[\\/][^\\/]+$/.exec(p);
+  if (unc) return null; // \\host\share is the root of a UNC tree
+
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (idx < 0) return null;
+  if (idx === 0) return p[0]; // `/foo` -> `/`
+  const head = p.slice(0, idx);
+  if (/^[A-Za-z]:$/.test(head)) return head + p[idx]; // `C:\foo` -> `C:\`
+  return head;
 }
 
+/** Spellings a root directory may be cached under (`C:\` vs `C:`, `\\h\s` vs `\\h\s\`). */
+function dirAliases(dir: string): string[] {
+  if (/^[A-Za-z]:[\\/]?$/.test(dir)) return [dir[0] + ':\\', dir[0] + ':/', dir[0] + ':'];
+  if (/^[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?$/.test(dir)) {
+    const bare = dir.replace(/[\\/]$/, '');
+    return [bare, bare + '\\', bare + '/'];
+  }
+  return [dir];
+}
 /**
  * Cache + request coordinator for the `filetree` capability. A thin client over the server's
  * `filetree.*` RPCs (single-source-of-truth: no enumeration/watch logic is reimplemented here).
@@ -218,7 +243,9 @@ function createFileTreeStore() {
         const dir = parentDir(payload.path);
         const oldDir = payload.oldPath ? parentDir(payload.oldPath) : null;
         for (const d of new Set([dir, oldDir])) {
-          if (d && entriesByKey.has(keyOf(smId, d))) scheduleRelist(smId, d);
+          if (!d) continue;
+          const cached = dirAliases(d).find((a) => entriesByKey.has(keyOf(smId, a)));
+          if (cached !== undefined) scheduleRelist(smId, cached);
         }
       })
     );

@@ -52,6 +52,17 @@ export const FONT_SIZE_MAX = 32;
 export const LINE_HEIGHT_MIN = 0.8;
 export const LINE_HEIGHT_MAX = 2.5;
 
+/**
+ * Parse a stored numeric preference. Absent, blank and non-numeric values mean "use the default":
+ * `Number(null)` and `Number('')` are 0, which `clampFontSize` would turn into the 8px minimum
+ * for a setting the user never touched.
+ */
+export function parseStoredNumber(value: string | null | undefined, fallback: number): number {
+  if (value == null || value.trim() === '') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function clampFontSize(px: number): number {
   // NaN is not a magnitude, so it falls back; Infinity is one, so it clamps like anything else.
   // Number('') is 0 and Number('abc') is NaN, and stored preferences are strings, so both paths

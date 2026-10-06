@@ -33,7 +33,7 @@ function watchSends(): Array<{ sessionManagerId: string; path: string }> {
     .map(([, payload]) => payload as { sessionManagerId: string; path: string });
 }
 
-import { fileTreeStore, type FileTreeEntry } from './filetree.svelte';
+import { fileTreeStore, parentDir, type FileTreeEntry } from './filetree.svelte';
 
 const SM = 'sm-1';
 const DIR = '/home/user/project';
@@ -319,5 +319,64 @@ describe('fileTreeStore request lifecycle', () => {
 
     // The late response is ignored — the pruned key stays empty, preserving re-list-on-re-expand.
     expect(fileTreeStore.getEntries(SM, DIR)).toBeUndefined();
+  });
+});
+
+describe('parentDir', () => {
+  it('resolves POSIX paths, with `/` as the parent of a top-level entry', () => {
+    expect(parentDir('/foo')).toBe('/');
+    expect(parentDir('/foo/bar')).toBe('/foo');
+    expect(parentDir('/foo/bar/')).toBe('/foo');
+    expect(parentDir('/')).toBeNull();
+  });
+
+  it('keeps the drive root as `C:\\`, never the drive-relative `C:`', () => {
+    expect(parentDir('C:\\foo')).toBe('C:\\');
+    expect(parentDir('C:\\foo\\bar')).toBe('C:\\foo');
+    expect(parentDir('C:/foo')).toBe('C:/');
+    expect(parentDir('C:\\')).toBeNull();
+    expect(parentDir('C:')).toBeNull();
+  });
+
+  it('treats the share as the root of a UNC tree', () => {
+    expect(parentDir('\\\\host\\share\\foo')).toBe('\\\\host\\share');
+    expect(parentDir('\\\\host\\share\\foo\\bar')).toBe('\\\\host\\share\\foo');
+    expect(parentDir('\\\\host\\share')).toBeNull();
+  });
+});
+
+describe('fileTreeStore root invalidation', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    fileTreeStore.cleanup();
+    fileTreeStore.initialize();
+  });
+
+  const listCount = (path: string) =>
+    mockSend.mock.calls.filter(([t, p]) => t === 'filetree:list' && p.path === path).length;
+
+  it('a change directly under `/` re-lists the cached root', async () => {
+    await deliverListing(SM, '/');
+    mockSend.mockClear();
+    emit('filetree:event', { sessionId: SM, path: '/foo', changeType: 'created' });
+    await Promise.resolve();
+    expect(listCount('/')).toBe(1);
+  });
+
+  it('a change directly under a Windows drive root re-lists `C:\\`', async () => {
+    await deliverListing(SM, 'C:\\');
+    mockSend.mockClear();
+    emit('filetree:event', { sessionId: SM, path: 'C:\\foo', changeType: 'created' });
+    await Promise.resolve();
+    expect(listCount('C:\\')).toBe(1);
+  });
+
+  it('a rename out of the root invalidates the old parent too', async () => {
+    await deliverListing(SM, '/');
+    mockSend.mockClear();
+    emit('filetree:event', { sessionId: SM, path: '/a/x', oldPath: '/x', changeType: 'renamed' });
+    await Promise.resolve();
+    expect(listCount('/')).toBe(1);
   });
 });

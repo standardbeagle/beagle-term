@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  clampFontSize, clampLineHeight, typographyTokens, isFontAvailable,
+  clampFontSize, clampLineHeight, parseStoredNumber, typographyTokens, isFontAvailable,
   DEFAULT_TYPOGRAPHY, MONO_FONTS, UI_FONTS,
   FONT_SIZE_MIN, FONT_SIZE_MAX, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX
 } from './typography';
@@ -82,5 +82,22 @@ describe('font availability', () => {
     // vitest runs with environment: 'node', so there is no document here — the same path a
     // browser without document.fonts takes.
     expect(isFontAvailable('Definitely Not Installed 12345')).toBe(true);
+  });
+});
+
+describe('parseStoredNumber', () => {
+  it('treats absent, blank and non-numeric as the fallback, not zero', () => {
+    expect(parseStoredNumber(null, 14)).toBe(14);
+    expect(parseStoredNumber(undefined, 14)).toBe(14);
+    expect(parseStoredNumber('', 14)).toBe(14);
+    expect(parseStoredNumber('   ', 14)).toBe(14);
+    expect(parseStoredNumber('abc', 14)).toBe(14);
+    expect(clampFontSize(parseStoredNumber(null, 14))).toBe(14);
+  });
+
+  it('parses real values, including an explicit zero', () => {
+    expect(parseStoredNumber('18', 14)).toBe(18);
+    expect(parseStoredNumber('1.25', 1)).toBe(1.25);
+    expect(parseStoredNumber('0', 14)).toBe(0);
   });
 });

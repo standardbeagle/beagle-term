@@ -27,15 +27,19 @@ internal sealed class UiPreferencesHandler : IMessageHandler
 
     private void HandleGet(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var key = payload.TryGetProperty("key", out var keyEl) ? keyEl.GetString() : null;
         if (string.IsNullOrEmpty(key))
         {
-            _sender.Send("ui:pref:error", new { error = "ui:pref:get requires 'key'" });
+            _sender.ReplyErrorAs("ui:pref:error", ids, "ui:pref:get requires 'key'");
             return;
         }
 
         var value = _store.GetUiPreference(key);
-        _sender.Send("ui:pref:value", new { key, value });
+        // Echo the request's ids so a correlated caller (settingsStore's per-key load) can settle on
+        // exactly its own reply; uncorrelated listeners still key on `key`.
+        _sender.ReplyAs("ui:pref:value", ids,
+            new Dictionary<string, object?> { ["key"] = key, ["value"] = value });
     }
 
     private void HandleList()
