@@ -35,6 +35,13 @@ public sealed class PluginService
             ".beagleterm", "plugins.kdl");
     }
 
+    /// <summary>Test seam: scan an explicit directory instead of the user's profile.</summary>
+    internal PluginService(string pluginsDir, string configPath)
+    {
+        _pluginsDir = pluginsDir;
+        _configPath = configPath;
+    }
+
     public void ScanPlugins()
     {
         var discovered = new Dictionary<string, PluginManifest>();

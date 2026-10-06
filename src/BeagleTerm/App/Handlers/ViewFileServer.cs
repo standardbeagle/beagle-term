@@ -41,26 +41,30 @@ internal sealed class ViewFileServer
         }
 
         var query = context.Request.QueryString;
-        var filePath = query["path"];
-        var sessionId = query["session"];
+        var served = await ResolveAsync(query["path"], query["session"], sessionContextManager, cancellationToken);
+        await WriteResponseAsync(context, served, cancellationToken);
+        return true;
+    }
 
+    /// <summary>
+    /// Transport-neutral core of the session-file proxy: validate, then read the file through the
+    /// session's bridge (or the local disk when the session is unregistered). Shared by the HTTP
+    /// listener (dev server) and the packaged app's custom-scheme handler, so both serve identically.
+    /// </summary>
+    internal async Task<ServedContent> ResolveAsync(
+        string? filePath,
+        string? sessionId,
+        SessionContextManager sessionContextManager,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrEmpty(filePath))
-        {
-            await WriteErrorResponseAsync(context, 400, "Missing 'path' query parameter");
-            return true;
-        }
+            return ServedContent.Error(400, "Missing 'path' query parameter");
 
         if (string.IsNullOrEmpty(sessionId))
-        {
-            await WriteErrorResponseAsync(context, 400, "Missing 'session' query parameter");
-            return true;
-        }
+            return ServedContent.Error(400, "Missing 'session' query parameter");
 
         if (ViewMessageHandler.PathContainsTraversal(filePath))
-        {
-            await WriteErrorResponseAsync(context, 400, "Path contains invalid traversal sequence");
-            return true;
-        }
+            return ServedContent.Error(400, "Path contains invalid traversal sequence");
 
         try
         {
@@ -68,75 +72,52 @@ internal sealed class ViewFileServer
                 as BridgeSessionContext;
             if (sessionContext != null)
             {
-                await ServeBridgeFileAsync(context, sessionContext, filePath, cancellationToken);
+                var (content, mimeType, error) = await sessionContext.ServeFileAsync(filePath, cancellationToken);
+                return error != null
+                    ? ServedContent.Error(404, error)
+                    : ServedContent.Ok(content!, mimeType!);
             }
-            else
-            {
-                // Session not registered -- serve from local filesystem as fallback
-                await ServeLocalFileFromDiskAsync(context, filePath, cancellationToken);
-            }
+
+            // Session not registered -- serve from local filesystem as fallback
+            return await ServeLocalFileFromDiskAsync(filePath, cancellationToken);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ViewFileServer] HandleSessionFileRequestAsync failed: {ex}");
-            await WriteErrorResponseAsync(context, 500, ErrorSanitizer.ForClient(ex));
+            return ServedContent.Error(500, ErrorSanitizer.ForClient(ex));
         }
-
-        return true;
     }
 
-    private static async Task ServeBridgeFileAsync(
-        HttpListenerContext context,
-        BridgeSessionContext bridgeContext,
-        string filePath,
-        CancellationToken cancellationToken)
-    {
-        var (content, mimeType, error) = await bridgeContext.ServeFileAsync(filePath, cancellationToken);
-        if (error != null)
-        {
-            await WriteErrorResponseAsync(context, 404, error);
-            return;
-        }
-
-        await WriteFileResponseAsync(context, content!, mimeType!, cancellationToken);
-    }
-
-    private static async Task ServeLocalFileFromDiskAsync(
-        HttpListenerContext context,
+    private static async Task<ServedContent> ServeLocalFileFromDiskAsync(
         string filePath,
         CancellationToken cancellationToken)
     {
         filePath = Path.GetFullPath(filePath);
 
         if (!File.Exists(filePath))
-        {
-            await WriteErrorResponseAsync(context, 404, "File not found");
-            return;
-        }
+            return ServedContent.Error(404, "File not found");
 
         var info = new FileInfo(filePath);
         if (info.Length > MaxSessionFileSize)
-        {
-            await WriteErrorResponseAsync(context, 413, $"File exceeds {MaxSessionFileSize / (1024 * 1024)} MB limit");
-            return;
-        }
+            return ServedContent.Error(413, $"File exceeds {MaxSessionFileSize / (1024 * 1024)} MB limit");
 
         var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
-        var mimeType = MimeTypes.GetMimeType(filePath);
-
-        await WriteFileResponseAsync(context, bytes, mimeType, cancellationToken);
+        return ServedContent.Ok(bytes, MimeTypes.GetMimeType(filePath));
     }
 
-    private static async Task WriteFileResponseAsync(
-        HttpListenerContext context, byte[] content, string mimeType, CancellationToken cancellationToken)
+    private static async Task WriteResponseAsync(
+        HttpListenerContext context, ServedContent served, CancellationToken cancellationToken)
     {
-        context.Response.StatusCode = 200;
-        context.Response.ContentType = mimeType;
-        context.Response.ContentLength64 = content.Length;
-        // No Access-Control-Allow-Origin: responses are same-origin only. A cross-origin page
-        // must not be able to read these bytes even if it somehow reaches the endpoint.
-        context.Response.Headers.Add("Cache-Control", "no-store");
-        await context.Response.OutputStream.WriteAsync(content, cancellationToken);
+        context.Response.StatusCode = served.Status;
+        context.Response.ContentType = served.ContentType;
+        context.Response.ContentLength64 = served.Content.Length;
+        if (served.Status == 200)
+        {
+            // No Access-Control-Allow-Origin: responses are same-origin only. A cross-origin page
+            // must not be able to read these bytes even if it somehow reaches the endpoint.
+            context.Response.Headers.Add("Cache-Control", "no-store");
+        }
+        await context.Response.OutputStream.WriteAsync(served.Content, cancellationToken);
         context.Response.Close();
     }
 
@@ -149,4 +130,13 @@ internal sealed class ViewFileServer
         await context.Response.OutputStream.WriteAsync(bytes);
         context.Response.Close();
     }
+}
+
+/// <summary>A resolved response body: status, bytes and content type, independent of transport.</summary>
+internal readonly record struct ServedContent(int Status, byte[] Content, string ContentType)
+{
+    public static ServedContent Ok(byte[] content, string contentType) => new(200, content, contentType);
+
+    public static ServedContent Error(int status, string message) =>
+        new(status, System.Text.Encoding.UTF8.GetBytes(message), "text/plain");
 }
