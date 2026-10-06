@@ -141,6 +141,30 @@ public class BashTranspileTests : IDisposable
     }
 
     [Fact]
+    public async Task PsBashCmdlets_ComeFromTheEmbeddedModule_NotFromPSModulePath()
+    {
+        // The psm1 probes for its cmdlets with Get-Command, which autoloads from PSModulePath.
+        // A developer's (or user's) installed PsBash.Cmdlets used to win that lookup, and its
+        // newer runtime then failed against this process's PsBash.Transpiler. The host must
+        // register the embedded, version-matched cmdlets before the module asks.
+        var embeddedDir = Path.GetDirectoryName(PsBash.Core.Runtime.ModuleExtractor.ExtractEmbedded())!;
+        var outputs = new List<OutputBlock>();
+        var objects = new List<ObjectData>();
+        var errors = new List<string>();
+
+        await _host.ExecuteAsync(
+            "(Get-Command Invoke-BashBasename -CommandType Cmdlet).DLL",
+            output => outputs.Add(output),
+            obj => objects.Add(obj),
+            error => errors.Add(error));
+
+        var text = string.Join("\n", outputs.Select(o => o.Content)) + "\n" +
+                   string.Join("\n", objects.Select(o => o.DisplayName));
+        Assert.True(text.Contains(embeddedDir, StringComparison.OrdinalIgnoreCase),
+            $"Invoke-BashBasename loaded from `{text}`, expected under `{embeddedDir}`; errors: [{string.Join(" | ", errors)}]");
+    }
+
+    [Fact]
     public async Task ExecuteAsync_PowerShellCommand_StillWorks()
     {
         var outputs = new List<OutputBlock>();

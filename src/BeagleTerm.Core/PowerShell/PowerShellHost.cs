@@ -536,8 +536,22 @@ public sealed class PowerShellHost : IDisposable
             // Execution policy is already bypassed once, up front, by
             // EnsureExecutionPolicyBypass() in the constructor (Windows-only; a no-op on
             // Linux/macOS where the cmdlet is unsupported). Just import the runtime module.
+            // Register the embedded PsBash.Cmdlets binary FIRST, by path. The psm1 decides whether
+            // to load its companion dll with `Get-Command Invoke-BashBasename`, and that lookup
+            // AUTOLOADS from PSModulePath: a user-installed PsBash.Cmdlets (a newer local build)
+            // answered it, the embedded dll was never imported, and the user's cmdlets then failed
+            // against this process's older PsBash.Transpiler ("Could not load type
+            // 'PsBash.Core.RawBytes'"). With the version-matched cmdlets already loaded the lookup
+            // finds them and nothing is autoloaded.
+            var cmdletsDll = Path.Combine(Path.GetDirectoryName(modulePath)!, "PsBash.Cmdlets.dll");
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;
+            if (File.Exists(cmdletsDll))
+            {
+                ps.AddCommand("Import-Module").AddParameter("Name", cmdletsDll).AddParameter("Global");
+                ps.Invoke();
+                ps.Commands.Clear();
+            }
             ps.AddCommand("Import-Module").AddParameter("Name", modulePath);
             ps.Invoke();
             _psBashModuleLoaded = true;
