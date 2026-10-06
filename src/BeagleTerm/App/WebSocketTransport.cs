@@ -77,27 +77,7 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
                 }
                 else
                 {
-                    // Try custom HTTP handler first (e.g., plugin asset serving)
-                    var handled = false;
-                    if (HttpRequestHandler is not null)
-                    {
-                        handled = await HttpRequestHandler(context, cancellationToken);
-                    }
-
-                    if (!handled)
-                    {
-                        // Serve CORS preflight and basic info
-                        context.Response.StatusCode = 200;
-                        context.Response.Headers.Add("Access-Control-Allow-Origin", "*");
-                        context.Response.Headers.Add("Access-Control-Allow-Methods", "GET, OPTIONS");
-                        context.Response.Headers.Add("Access-Control-Allow-Headers", "*");
-
-                        var body = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"ws\":\"ws://localhost:" + _port + "\"}");
-                        context.Response.ContentType = "application/json";
-                        context.Response.ContentLength64 = body.Length;
-                        await context.Response.OutputStream.WriteAsync(body, cancellationToken);
-                        context.Response.Close();
-                    }
+                    TrackHttp(context, cancellationToken);
                 }
             }
             catch (HttpListenerException) when (cancellationToken.IsCancellationRequested)
@@ -115,6 +95,63 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
         }
 
         Console.WriteLine($"[WebSocketTransport] Accept loop exited (cancelled={cancellationToken.IsCancellationRequested})");
+    }
+
+    internal const int MaxConcurrentHttpRequests = 32;
+    private readonly ConcurrentDictionary<Task, byte> _httpInFlight = new();
+    private int _httpCount;
+
+    /// <summary>
+    /// Run an HTTP request off the accept loop, so one slow handler (asset serving, a stalled
+    /// client) cannot delay every later accept. Concurrency is bounded; beyond the cap the
+    /// request is answered 503 inline rather than queued. In-flight tasks are tracked for shutdown.
+    /// </summary>
+    private void TrackHttp(HttpListenerContext context, CancellationToken cancellationToken)
+    {
+        if (Interlocked.Increment(ref _httpCount) > MaxConcurrentHttpRequests)
+        {
+            Interlocked.Decrement(ref _httpCount);
+            try { context.Response.StatusCode = 503; context.Response.Close(); } catch { }
+            return;
+        }
+
+        var task = Task.Run(async () =>
+        {
+            try { await HandleHttpAsync(context, cancellationToken); }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error handling HTTP request: {ex.GetType().Name}: {ex.Message}");
+                try { context.Response.Abort(); } catch { }
+            }
+            finally { Interlocked.Decrement(ref _httpCount); }
+        });
+        _httpInFlight[task] = 0;
+        _ = task.ContinueWith(t => _httpInFlight.TryRemove(t, out _), TaskScheduler.Default);
+    }
+
+    private async Task HandleHttpAsync(HttpListenerContext context, CancellationToken cancellationToken)
+    {
+        // Try custom HTTP handler first (e.g., plugin asset serving)
+        var handled = false;
+        if (HttpRequestHandler is not null)
+        {
+            handled = await HttpRequestHandler(context, cancellationToken);
+        }
+
+        if (!handled)
+        {
+            // Serve CORS preflight and basic info
+            context.Response.StatusCode = 200;
+            context.Response.Headers.Add("Access-Control-Allow-Origin", "*");
+            context.Response.Headers.Add("Access-Control-Allow-Methods", "GET, OPTIONS");
+            context.Response.Headers.Add("Access-Control-Allow-Headers", "*");
+
+            var body = Encoding.UTF8.GetBytes("{\"status\":\"ok\",\"ws\":\"ws://localhost:" + _port + "\"}");
+            context.Response.ContentType = "application/json";
+            context.Response.ContentLength64 = body.Length;
+            await context.Response.OutputStream.WriteAsync(body, cancellationToken);
+            context.Response.Close();
+        }
     }
 
     /// <summary>
@@ -297,21 +334,10 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
         _cts?.Cancel();
 
-        foreach (var (_, state) in _clients)
-        {
-            try
-            {
-                if (state.Socket.State == WebSocketState.Open)
-                {
-                    await state.Socket.CloseAsync(WebSocketCloseStatus.NormalClosure,
-                        "Server shutting down", CancellationToken.None);
-                }
-            }
-            catch
-            {
-                // Ignore close errors during shutdown
-            }
-        }
+        await Task.WhenAll(_clients.Values.Select(c => CloseBoundedAsync(c.Socket)));
+
+        // In-flight HTTP handlers observe the cancelled token; give them a moment, then move on.
+        try { await Task.WhenAll(_httpInFlight.Keys).WaitAsync(CloseTimeout); } catch { }
 
         // Dispose all client state (releases SemaphoreSlim instances)
         foreach (var (_, state) in _clients)
@@ -319,6 +345,34 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
         _clients.Clear();
 
         try { _listener.Stop(); } catch (ObjectDisposedException) { }
+    }
+
+    internal static readonly TimeSpan CloseTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Closing handshake with a deadline: a peer that never answers the close frame would
+    /// otherwise hold shutdown forever. On expiry or fault the socket is aborted, which also
+    /// unblocks the client's single writer task (its send throws and it exits).
+    /// </summary>
+    internal static async Task CloseBoundedAsync(WebSocket socket, TimeSpan? timeout = null)
+    {
+        try
+        {
+            if (socket.State == WebSocketState.Open)
+            {
+                using var cts = new CancellationTokenSource(timeout ?? CloseTimeout);
+                await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Server shutting down", cts.Token);
+            }
+        }
+        catch
+        {
+            // Deadline or close error during shutdown: fall through to abort.
+        }
+        finally
+        {
+            if (socket.State is not (WebSocketState.Closed or WebSocketState.Aborted))
+                try { socket.Abort(); } catch { }
+        }
     }
 
     public void Dispose()
