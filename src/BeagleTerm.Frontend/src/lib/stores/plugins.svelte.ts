@@ -1,6 +1,7 @@
 import type { PluginManifest, PluginAPI } from '$lib/plugins/types';
 import { createPluginAPI } from '$lib/plugins/api';
-import type { Component } from 'svelte';
+import { flushSync, type Component } from 'svelte';
+import { on, send } from '$lib/stores/messages';
 
 /** A loaded (or loading) widget component from a plugin. */
 export interface LoadedWidget {
@@ -23,6 +24,11 @@ function createPluginRegistry() {
   const registeredPluginNames = $derived(Array.from(plugins.keys()));
   const registeredWidgetKinds = $derived(Array.from(widgets.keys()));
 
+  /** Per-plugin generation, bumped on every state change. Plain Map: never read reactively. */
+  const generations = new Map<string, number>();
+  const generationOf = (name: string) => generations.get(name) ?? 0;
+  const bumpGeneration = (name: string) => generations.set(name, generationOf(name) + 1);
+
   /**
    * Register a plugin from its manifest.
    * Creates a namespaced API and sets up widget entries (not yet loaded).
@@ -31,6 +37,7 @@ function createPluginRegistry() {
     if (plugins.has(manifest.name)) {
       unregisterPlugin(manifest.name);
     }
+    bumpGeneration(manifest.name);
 
     const newPlugins = new Map(plugins);
     newPlugins.set(manifest.name, manifest);
@@ -60,6 +67,7 @@ function createPluginRegistry() {
   function unregisterPlugin(name: string) {
     const manifest = plugins.get(name);
     if (!manifest) return;
+    bumpGeneration(name);
 
     const newWidgets = new Map(widgets);
     for (const kind of Object.keys(manifest.widgets)) {
@@ -81,7 +89,8 @@ function createPluginRegistry() {
    */
   function enablePlugin(name: string) {
     const manifest = plugins.get(name);
-    if (!manifest) return;
+    if (!manifest || manifest.enabled) return;
+    bumpGeneration(name);
 
     const updated = { ...manifest, enabled: true };
     plugins = new Map(plugins).set(name, updated);
@@ -106,6 +115,7 @@ function createPluginRegistry() {
   function disablePlugin(name: string) {
     const manifest = plugins.get(name);
     if (!manifest) return;
+    bumpGeneration(name);
 
     const updated = { ...manifest, enabled: false };
     plugins = new Map(plugins).set(name, updated);
@@ -149,8 +159,15 @@ function createPluginRegistry() {
 
     widgets = new Map(widgets).set(kind, { ...entry, loading: true, error: null });
 
+    // Any register/unregister/enable/disable of this plugin while the import is in flight bumps
+    // the generation; a result that arrives under an older one belongs to a plugin state that no
+    // longer exists and must not write back (it would resurrect a disabled widget).
+    const generation = generationOf(entry.pluginName);
+    const isStale = () => generationOf(entry.pluginName) !== generation;
+
     try {
       const module = await import(/* @vite-ignore */ widgetMeta.component);
+      if (isStale()) return;
       const component = module.default;
 
       if (!component) {
@@ -164,6 +181,7 @@ function createPluginRegistry() {
         pluginName: entry.pluginName,
       });
     } catch (err) {
+      if (isStale()) return;
       const message = err instanceof Error ? err.message : String(err);
       widgets = new Map(widgets).set(kind, {
         component: null,
@@ -174,7 +192,44 @@ function createPluginRegistry() {
     }
   }
 
+  /**
+   * Make the registry match a `plugins:list:result`: unregister plugins that are gone, register
+   * the rest. Re-registering resets a plugin's widget entries, which is also what a refresh wants.
+   */
+  function syncPlugins(list: PluginManifest[]) {
+    const incoming = new Set(list.map((p) => p.name));
+    for (const name of Array.from(plugins.keys())) {
+      if (!incoming.has(name)) unregisterPlugin(name);
+    }
+    for (const p of list) {
+      registerPlugin(p);
+    }
+  }
+
+  let unsubscribeList: (() => void) | null = null;
+
+  /**
+   * Bootstrap from app startup so plugin widgets resolve without the Plugins panel ever being
+   * opened. The panel only displays the list; this owns registration.
+   */
+  function initialize() {
+    cleanup();
+    unsubscribeList = on<{ plugins: PluginManifest[] }>('plugins:list:result', (payload) => {
+      syncPlugins(payload.plugins);
+      flushSync();
+    });
+    send('plugins:list', {});
+  }
+
+  function cleanup() {
+    unsubscribeList?.();
+    unsubscribeList = null;
+  }
+
   return {
+    initialize,
+    cleanup,
+    syncPlugins,
     get plugins() {
       return plugins;
     },

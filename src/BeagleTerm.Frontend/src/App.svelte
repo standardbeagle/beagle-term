@@ -36,6 +36,7 @@
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { connectionStore } from '$lib/stores/connection.svelte';
+  import { pluginRegistry } from '$lib/stores/plugins.svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { processStore as smProcessStore } from '$lib/stores/process.svelte';
@@ -312,6 +313,7 @@
     smProcessStore.initialize();
     portForwardStore.initialize();
     settingsStore.initialize();
+    pluginRegistry.initialize();
 
     function globalKeyDown(event: KeyboardEvent) {
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
@@ -439,6 +441,7 @@
       capabilityRegistry.cleanup();
       fileTreeStore.cleanup();
       settingsStore.cleanup();
+      pluginRegistry.cleanup();
       dockStore.cleanup();
       notificationStore.destroy();
     };
