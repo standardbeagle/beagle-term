@@ -19,6 +19,16 @@ public sealed class TerminalSocketClient : IAsyncDisposable
 
     private int _authenticated; // 0 = no, 1 = yes (lock-free via Volatile)
     private int _disposed;
+    private int _faulted; // a write failed: stop writing and release the socket, but Dispose must still run
+
+    /// <summary>Longest accepted request line once authenticated (chars).</summary>
+    public const int MaxLineChars = 1024 * 1024;
+
+    /// <summary>Longest accepted line before authentication: only an auth request fits here.</summary>
+    public const int MaxUnauthenticatedLineChars = 16 * 1024;
+
+    /// <summary>How long an unauthenticated client may stay silent before it is dropped.</summary>
+    public static readonly TimeSpan UnauthenticatedSilenceTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Unique identifier for this connection.
@@ -30,9 +40,12 @@ public sealed class TerminalSocketClient : IAsyncDisposable
     /// </summary>
     public bool IsAuthenticated => Volatile.Read(ref _authenticated) == 1;
 
-    public TerminalSocketClient(Socket socket, string? connectionId = null)
+    private readonly TimeSpan _unauthenticatedSilence;
+
+    public TerminalSocketClient(Socket socket, string? connectionId = null, TimeSpan? unauthenticatedSilence = null)
     {
         _socket = socket;
+        _unauthenticatedSilence = unauthenticatedSilence ?? UnauthenticatedSilenceTimeout;
         ConnectionId = connectionId ?? Guid.NewGuid().ToString("N");
         _stream = new NetworkStream(socket, ownsSocket: false);
         _reader = new StreamReader(_stream, leaveOpen: true);
@@ -73,9 +86,14 @@ public sealed class TerminalSocketClient : IAsyncDisposable
     /// </summary>
     public async Task<JsonRpcRequest?> ReadRequestAsync(CancellationToken cancellationToken = default)
     {
+        // Silence before auth is bounded: an idle connection must not hold a handler forever.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (!IsAuthenticated)
+            deadline.CancelAfter(_unauthenticatedSilence);
+
         try
         {
-            var line = await _reader.ReadLineAsync(cancellationToken);
+            var line = await ReadBoundedLineAsync(deadline.Token);
             if (line is null)
                 return null;
 
@@ -89,8 +107,39 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         {
             return null;
         }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
     }
 
+    /// <summary>
+    /// Frames a line by hand so a newline-less stream cannot grow the accumulation without bound
+    /// (<c>StreamReader.ReadLineAsync</c> has no limit). An over-long line ends the connection.
+    /// </summary>
+    private async Task<string?> ReadBoundedLineAsync(CancellationToken cancellationToken)
+    {
+        var limit = IsAuthenticated ? MaxLineChars : MaxUnauthenticatedLineChars;
+        var sb = new System.Text.StringBuilder();
+        var one = new char[1];
+        while (true)
+        {
+            var n = await _reader.ReadAsync(one.AsMemory(), cancellationToken);
+            if (n == 0)
+                return sb.Length == 0 ? null : sb.ToString();
+
+            if (one[0] == '\n')
+            {
+                if (sb.Length > 0 && sb[^1] == '\r')
+                    sb.Length--;
+                return sb.ToString();
+            }
+
+            if (sb.Length >= limit)
+                return null;
+            sb.Append(one[0]);
+        }
+    }
     /// <summary>
     /// Writes a JSON-RPC response to the client.
     /// </summary>
@@ -120,7 +169,7 @@ public sealed class TerminalSocketClient : IAsyncDisposable
 
     private async Task WriteLineAsync(string line, CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _disposed) == 1)
+        if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _faulted) == 1)
             return;
 
         await _writeLock.WaitAsync(cancellationToken);
@@ -130,16 +179,27 @@ public sealed class TerminalSocketClient : IAsyncDisposable
         }
         catch (IOException)
         {
-            Volatile.Write(ref _disposed, 1);
+            Fault();
         }
         catch (ObjectDisposedException)
         {
-            Volatile.Write(ref _disposed, 1);
+            Fault();
         }
         finally
         {
-            _writeLock.Release();
+            try { _writeLock.Release(); } catch (ObjectDisposedException) { }
         }
+    }
+
+    /// <summary>
+    /// A failed write ends the connection but is NOT disposal: DisposeAsync must still release
+    /// the stream, socket and semaphore. Shutting the socket down unblocks the pending read so the
+    /// owner's read loop exits and disposes.
+    /// </summary>
+    private void Fault()
+    {
+        Volatile.Write(ref _faulted, 1);
+        try { _socket.Shutdown(SocketShutdown.Both); } catch { /* ignore */ }
     }
 
     public async ValueTask DisposeAsync()
