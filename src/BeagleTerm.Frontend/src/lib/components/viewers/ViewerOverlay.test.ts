@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveViewer, buildSessionFileUrl } from './viewer-routing';
+import { resolveViewer, buildSessionFileUrl, iframeSandbox } from './viewer-routing';
 
 /**
  * Unit tests for ViewerOverlay viewer routing logic.
@@ -100,6 +100,21 @@ describe('resolveViewer', () => {
 
   it('routes unknown viewerType to external', () => {
     expect(resolveViewer('unknown', 'application/x-custom', 'file.dat')).toBe('external');
+  });
+});
+
+describe('iframeSandbox', () => {
+  it('is the empty sandbox for HTML/SVG/text: never scripts, never same-origin', () => {
+    for (const p of ['page.html', 'logo.svg', 'a.txt', 'x.htm']) {
+      expect(iframeSandbox(p)).toBe('');
+    }
+  });
+
+  it('never combines allow-scripts with allow-same-origin', () => {
+    for (const p of ['page.html', 'logo.svg', 'doc.pdf', 'a.txt']) {
+      const s = iframeSandbox(p) ?? '';
+      expect(s.includes('allow-scripts') && s.includes('allow-same-origin')).toBe(false);
+    }
   });
 });
 

@@ -1,21 +1,27 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
   import { onMount, flushSync } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { resolveViewer, buildSessionFileUrl } from './viewer-routing';
+  import { send } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
+  import { resolveViewer, buildSessionFileUrl, iframeSandbox } from './viewer-routing';
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import TreeViewer from './TreeViewer.svelte';
 
   interface Props {
     filePath: string;
+    /**
+     * The session manager of the viewer's durable owner (the process it was opened from), NOT the
+     * active tab's: a remote file must keep reading from its host after the user switches tabs.
+     * The parent keys this component on (owner, path), so neither changes under a live instance.
+     */
+    sessionId?: string | null;
     cache: ViewerCache | null;
     onCacheChange: (cache: ViewerCache | null) => void;
     onClose: () => void;
   }
 
-  let { filePath, cache, onCacheChange, onClose }: Props = $props();
+  let { filePath, sessionId = null, cache, onCacheChange, onClose }: Props = $props();
 
   function cachedResolvedViewer() {
     return (cache?.resolvedViewer as ViewerKind) ?? null;
@@ -30,54 +36,71 @@
   let resolvedViewer = $state<ViewerKind | null>(cachedResolvedViewer());
   let iframeUrl = $state(cachedIframeUrl());
 
-  const sessionId = $derived(desktopStore.activeSessionId);
   const fileName = $derived(baseName(filePath));
 
   function handleClose() {
     onClose();
   }
 
+  interface ViewInfo {
+    path: string;
+    exists?: boolean;
+    viewerType?: string;
+    mimeType?: string;
+    size?: number;
+    error?: string;
+  }
+
   onMount(() => {
+    const lifetime = new AbortController();
+    // Captured so a late reply is only ever applied for the request that asked for it.
+    const path = filePath;
+    const owner = sessionId;
+
     // If we already have cached viewer resolution, skip the fetch
-    if (cache?.resolvedViewer) return;
+    if (!cache?.resolvedViewer) {
+      void (async () => {
+        // Matched by correlation id (never by path: two viewers of the same path on different
+        // hosts would swap answers), bound to the owner's session, aborted when we unmount.
+        const outcome = await tryRequest<ViewInfo>(
+          'view:open',
+          { path, sessionId: owner ?? undefined },
+          { resultTypes: ['view:info'], errorTypes: [], signal: lifetime.signal, timeoutMs: 10_000 }
+        );
+        if (lifetime.signal.aborted) return;
 
-    const unsub = on<{
-      path: string;
-      exists?: boolean;
-      viewerType?: string;
-      mimeType?: string;
-      size?: number;
-      error?: string;
-    }>('view:info', (payload) => {
-      if (payload.path !== filePath) return;
-
-      unsub();
-
-      flushSync(() => {
         isLoading = false;
-
-        if (!payload.exists) {
-          error = payload.error || 'File not found';
+        if (!outcome.ok) {
+          error = outcome.error.code === 'timeout'
+            ? 'Timeout resolving file type'
+            : outcome.error.message;
+          flushSync();
           return;
         }
 
-        const mimeType = payload.mimeType ?? '';
-        const viewerType = payload.viewerType ?? 'binary';
-        const viewer = resolveViewer(viewerType, mimeType, filePath);
+        const payload = outcome.value;
+        if (!payload.exists) {
+          error = payload.error || 'File not found';
+          flushSync();
+          return;
+        }
+
+        const viewer = resolveViewer(payload.viewerType ?? 'binary', payload.mimeType ?? '', path);
 
         if (viewer === 'external') {
-          send('view:openExternal', { path: filePath, sessionId: sessionId ?? undefined });
+          send('view:openExternal', { path, sessionId: owner ?? undefined });
           onClose();
           return;
         }
 
         let url = '';
         if (viewer === 'iframe') {
-          url = buildSessionFileUrl(filePath, sessionId);
+          url = buildSessionFileUrl(path, owner);
           iframeUrl = url;
         }
 
         resolvedViewer = viewer;
+        flushSync();
 
         // Initialize cache with resolved viewer info
         onCacheChange({
@@ -88,24 +111,10 @@
           scrollTop: 0,
           expandedPaths: new Set<string>(),
         });
-      });
-    });
+      })();
+    }
 
-    send('view:open', { path: filePath, sessionId: sessionId ?? undefined });
-
-    const timeout = setTimeout(() => {
-      if (isLoading) {
-        unsub();
-        flushSync(() => {
-          isLoading = false;
-          error = 'Timeout resolving file type';
-        });
-      }
-    }, 10000);
-
-    return () => {
-      clearTimeout(timeout);
-    };
+    return () => lifetime.abort();
   });
 
   function handleKeydown(event: KeyboardEvent) {
@@ -159,7 +168,7 @@
           src={iframeUrl}
           title={fileName}
           class="viewer-iframe"
-          sandbox="allow-same-origin allow-scripts"
+          sandbox={iframeSandbox(filePath)}
         ></iframe>
       </div>
     {/if}

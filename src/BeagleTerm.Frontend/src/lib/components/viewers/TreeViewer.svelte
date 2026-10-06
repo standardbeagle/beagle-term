@@ -1,7 +1,7 @@
 <script lang="ts">
   import { baseName } from '$lib/utils/path-display';
-  import { onMount, onDestroy } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { onMount, onDestroy, flushSync } from 'svelte';
+  import { tryRequest } from '$lib/stores/rpc';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import TreeNode from './TreeNode.svelte';
   import { detectFormat, parseContent, buildTree, countNodes, formatSize } from './tree-utils';
@@ -107,49 +107,43 @@
     });
   }
 
-  function loadFile() {
+  // Aborted on destroy: a reply (or deadline) that lands after the viewer is gone must not touch it.
+  const lifetime = new AbortController();
+
+  async function loadFile() {
     isLoading = true;
     error = null;
 
-    const unsub = on<{
-      path: string;
+    // Matched by correlation id, bound to the owner's session. The parent keys this viewer on
+    // (owner, path), so both are fixed for the life of the instance.
+    const outcome = await tryRequest<{
       content?: string;
       mimeType?: string;
       truncated?: boolean;
       totalSize?: number;
-      error?: string;
-    }>('view:fileContent', (payload) => {
-      if (payload.path !== filePath) return;
+    }>(
+      'view:readFile',
+      { path: filePath, sessionId: sessionId ?? undefined },
+      { resultTypes: ['view:fileContent'], errorTypes: [], signal: lifetime.signal, timeoutMs: 15_000 }
+    );
+    if (lifetime.signal.aborted) return;
 
-      unsub();
-      isLoading = false;
+    isLoading = false;
+    if (!outcome.ok) {
+      error = outcome.error.code === 'timeout' ? 'Timeout loading file' : outcome.error.message;
+      flushSync();
+      return;
+    }
 
-      if (payload.error) {
-        error = payload.error;
-        return;
-      }
+    const payload = outcome.value;
+    content = payload.content ?? '';
+    mimeType = payload.mimeType ?? '';
+    truncated = payload.truncated ?? false;
+    totalSize = payload.totalSize ?? content.length;
 
-      content = payload.content ?? '';
-      mimeType = payload.mimeType ?? '';
-      truncated = payload.truncated ?? false;
-      totalSize = payload.totalSize ?? content.length;
-
-      parseAndBuild(content);
-      updateCache();
-    });
-
-    send('view:readFile', {
-      path: filePath,
-      sessionId: sessionId ?? undefined,
-    });
-
-    setTimeout(() => {
-      if (isLoading) {
-        unsub();
-        isLoading = false;
-        error = 'Timeout loading file';
-      }
-    }, 15000);
+    parseAndBuild(content);
+    flushSync();
+    updateCache();
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -188,6 +182,7 @@
   });
 
   onDestroy(() => {
+    lifetime.abort();
     window.removeEventListener('keydown', handleKeydown);
     treeContainer?.removeEventListener('scroll', handleScroll);
     updateCache();

@@ -85,7 +85,7 @@ export interface OverlayManager {
   openEditor(overlay: DesktopOverlayState, filePath: string, opts?: { draft?: string; ownerProcessId?: string | null }): void;
 
   /** Open a viewer for a file path. */
-  openViewer(overlay: DesktopOverlayState, filePath: string): void;
+  openViewer(overlay: DesktopOverlayState, filePath: string, opts?: { ownerProcessId?: string | null }): void;
 
   /**
    * Open the read-only SQLite browser on `path` (absolute on the owning session's host).
@@ -254,7 +254,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       id: `${kind}:${desktopId}`,
       kind,
       command: null,
-      ownerProcessId: kind === 'editor' ? overlayStates.get(desktopId)?.editorOwnerProcessId ?? null : null,
+      ownerProcessId: kind === 'editor'
+        ? overlayStates.get(desktopId)?.editorOwnerProcessId ?? null
+        : overlayStates.get(desktopId)?.viewerOwnerProcessId ?? null,
       sourceKind: null,
       sourceUri: null,
       payload: draft !== undefined ? { path, draft } : { path }
@@ -295,7 +297,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         if (restore.kind === 'editor') {
           openEditor(overlay, restore.path, { draft: restore.draft, ownerProcessId: restore.ownerProcessId ?? null });
         } else {
-          openViewer(overlay, restore.path);
+          openViewer(overlay, restore.path, { ownerProcessId: restore.ownerProcessId ?? null });
         }
       }
     }
@@ -384,6 +386,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   function closeViewer(overlay: DesktopOverlayState): void {
     overlay.viewerFilePath = null;
+    overlay.viewerOwnerProcessId = null;
     overlay.viewerCache = null;
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'viewer');
@@ -437,12 +440,23 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     if (desktopId) recordOverlay(desktopId, 'editor', filePath, draftForRecord);
   }
 
-  function openViewer(overlay: DesktopOverlayState, filePath: string): void {
-    if (overlay.viewerFilePath !== filePath) {
+  /**
+   * Open the viewer on `filePath`, bound to the process it was opened from (default: the
+   * desktop's foreground process) — never to whichever tab is active when it later loads. A
+   * different file OR owner is a different resource, so the resolved-viewer cache is dropped.
+   */
+  function openViewer(
+    overlay: DesktopOverlayState, filePath: string, opts: { ownerProcessId?: string | null } = {}
+  ): void {
+    const desktopId = desktopIdFor(overlay);
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    const ownerProcessId = opts.ownerProcessId !== undefined
+      ? opts.ownerProcessId : desktop?.foregroundProcessId ?? null;
+    if (overlay.viewerFilePath !== filePath || overlay.viewerOwnerProcessId !== ownerProcessId) {
       overlay.viewerCache = null;
     }
+    overlay.viewerOwnerProcessId = ownerProcessId;
     overlay.viewerFilePath = filePath;
-    const desktopId = desktopIdFor(overlay);
     if (desktopId) recordOverlay(desktopId, 'viewer', filePath);
   }
 
