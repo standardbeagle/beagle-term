@@ -103,4 +103,7 @@ public record DbQueryResult
     public string? Query { get; init; }
     public bool IsNonQuery { get; init; }
     public string? Error { get; init; }
+    /// <summary>True when rows were dropped to stay within the buffered-result cap.</summary>
+    public bool Truncated { get; init; }
+    public string? TruncationReason { get; init; }
 }

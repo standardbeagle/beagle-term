@@ -14,6 +14,12 @@ public sealed class DbService : IDisposable
     private readonly ConcurrentDictionary<string, (DbSession Session, DbConnection Connection)> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private string? _activeSession;
 
+    /// <summary>Maximum rows buffered by <see cref="ExecuteQueryAsync"/>; the result reports truncation.</summary>
+    internal int MaxResultRows { get; init; } = 10_000;
+
+    /// <summary>Approximate cap on buffered cell data (strings count 2 bytes/char).</summary>
+    internal long MaxResultBytes { get; init; } = 32L * 1024 * 1024;
+
     /// <summary>
     /// Creates a named connection, tests connectivity, and stores it in the registry.
     /// </summary>
@@ -97,7 +103,8 @@ public sealed class DbService : IDisposable
     /// Returns an error result on failure rather than throwing.
     /// </summary>
     public async Task<DbQueryResult> ExecuteQueryAsync(
-        string connectionName, string query, Dictionary<string, object?>? parameters = null, CancellationToken ct = default)
+        string connectionName, string query, Dictionary<string, object?>? parameters = null, CancellationToken ct = default,
+        int? timeoutSeconds = null)
     {
         var stopwatch = Stopwatch.StartNew();
 
@@ -111,13 +118,22 @@ public sealed class DbService : IDisposable
             };
         }
 
+        // Explicit timeout wins, else the session's configured one; <= 0 means no deadline.
+        var timeout = timeoutSeconds ?? entry.Session.Config.TimeoutSeconds;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (timeout > 0)
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeout));
+        var token = timeoutCts.Token;
+
         try
         {
             await using var command = entry.Connection.CreateCommand();
             command.CommandText = query;
+            if (timeout > 0)
+                command.CommandTimeout = timeout;
             ApplyParameters(command, parameters);
 
-            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
 
             var columns = new List<DbColumn>();
             for (var i = 0; i < reader.FieldCount; i++)
@@ -131,12 +147,28 @@ public sealed class DbService : IDisposable
             }
 
             var rows = new List<Dictionary<string, object?>>();
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            string? truncationReason = null;
+            long approxBytes = 0;
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
             {
+                if (rows.Count >= MaxResultRows)
+                {
+                    truncationReason = $"Result truncated at {MaxResultRows} rows";
+                    break;
+                }
+
                 var row = new Dictionary<string, object?>(columns.Count);
                 for (var i = 0; i < reader.FieldCount; i++)
                 {
-                    row[columns[i].Name] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                    var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                    approxBytes += EstimateValueBytes(value);
+                    row[columns[i].Name] = value;
+                }
+
+                if (approxBytes > MaxResultBytes && rows.Count > 0)
+                {
+                    truncationReason = $"Result truncated at about {MaxResultBytes} bytes ({rows.Count} rows)";
+                    break;
                 }
                 rows.Add(row);
             }
@@ -149,6 +181,18 @@ public sealed class DbService : IDisposable
                 Rows = rows,
                 RowCount = rows.Count,
                 Query = query,
+                ExecutionTime = stopwatch.Elapsed,
+                Truncated = truncationReason is not null,
+                TruncationReason = truncationReason,
+            };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        {
+            stopwatch.Stop();
+            return new DbQueryResult
+            {
+                Query = query,
+                Error = $"Query timed out after {timeout} seconds",
                 ExecutionTime = stopwatch.Elapsed,
             };
         }
@@ -407,6 +451,14 @@ public sealed class DbService : IDisposable
             connection.Dispose();
         _sessions.Clear();
     }
+
+    private static long EstimateValueBytes(object? value) => value switch
+    {
+        null => 0,
+        string s => 2L * s.Length,
+        byte[] b => b.Length,
+        _ => 8,
+    };
 
     private static void ApplyParameters(DbCommand command, Dictionary<string, object?>? parameters)
     {

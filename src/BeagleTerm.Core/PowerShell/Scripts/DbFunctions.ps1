@@ -5,7 +5,8 @@ function New-DbConnection {
         [string]$Name,
 
         [Parameter()]
-        [ValidateSet('SQLite','SqlServer','PostgreSQL','MySQL')]
+        # Only SQLite is implemented (DbService rejects the rest); widen this with the provider.
+        [ValidateSet('SQLite')]
         [string]$Provider = 'SQLite',
 
         [Parameter()]
@@ -180,11 +181,15 @@ function Invoke-Sql {
     if ($NonQuery) {
         $result = $svc.ExecuteNonQueryAsync($connName, $Query, $params, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
     } else {
-        $result = $svc.ExecuteQueryAsync($connName, $Query, $params, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        $timeoutArg = if ($PSBoundParameters.ContainsKey('Timeout')) { $Timeout } else { $null }
+        $result = $svc.ExecuteQueryAsync($connName, $Query, $params, [System.Threading.CancellationToken]::None, $timeoutArg).GetAwaiter().GetResult()
     }
 
     if ($result.Error) {
         Write-Error $result.Error
+    }
+    if ($result.Truncated) {
+        Write-Warning $result.TruncationReason
     }
 
     $colInfos = @()
@@ -212,6 +217,7 @@ function Invoke-Sql {
         Columns = $colInfos
         Rows = $rowData
         RowCount = $result.RowCount
+        Truncated = $result.Truncated
         AffectedRows = $result.AffectedRows
         ExecutionTime = $result.ExecutionTime.TotalMilliseconds.ToString('F1')
         Query = $result.Query

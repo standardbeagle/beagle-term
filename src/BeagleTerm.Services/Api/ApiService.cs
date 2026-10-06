@@ -19,12 +19,22 @@ public sealed class ApiService : IDisposable
         WriteIndented = false,
     };
 
+    /// <summary>Maximum bytes of response body buffered per request.</summary>
+    internal long MaxBodyBytes { get; init; } = 10L * 1024 * 1024;
+
+    /// <summary>Deadline for reading a response body once headers have arrived.</summary>
+    internal TimeSpan BodyReadTimeout { get; init; } = TimeSpan.FromSeconds(100);
+
+    /// <summary>Approximate cap on text retained across all history entries.</summary>
+    internal long MaxHistoryBytes { get; init; } = 32L * 1024 * 1024;
+
     private readonly HttpClient _httpClient;
     private readonly ConcurrentDictionary<string, ApiSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<ApiHistoryEntry> _history = new();
     private readonly Lock _historyLock = new();
     private string? _activeSessionName;
     private int _nextHistoryId;
+    private long _historyBytes;
 
     public ApiService() : this(new HttpClientHandler()) { }
 
@@ -139,14 +149,19 @@ public sealed class ApiService : IDisposable
         // Build the HttpRequestMessage
         using var httpRequest = new HttpRequestMessage(new HttpMethod(request.Method), uri);
 
-        // Apply session default headers first, then request headers (request wins on conflict)
+        // Merge session default headers with request headers case-insensitively
+        // (request wins on conflict) so an override replaces rather than appends.
+        var mergedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (session is not null)
         {
             foreach (var (key, value) in session.DefaultHeaders)
-                httpRequest.Headers.TryAddWithoutValidation(key, value);
+                mergedHeaders[key] = value;
         }
 
         foreach (var (key, value) in request.Headers)
+            mergedHeaders[key] = value;
+
+        foreach (var (key, value) in mergedHeaders)
             httpRequest.Headers.TryAddWithoutValidation(key, value);
 
         // Apply authentication
@@ -169,7 +184,20 @@ public sealed class ApiService : IDisposable
             var serverProcessingTime = sendStopwatch.Elapsed;
 
             var downloadStopwatch = Stopwatch.StartNew();
-            var rawBody = await httpResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string rawBody;
+            using (var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                bodyCts.CancelAfter(BodyReadTimeout);
+                try
+                {
+                    rawBody = await ReadBodyCappedAsync(httpResponse.Content, MaxBodyBytes, bodyCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    throw new TimeoutException(
+                        $"Response body not completed within {BodyReadTimeout.TotalSeconds:0.#}s");
+                }
+            }
             var contentDownloadTime = downloadStopwatch.Elapsed;
 
             totalStopwatch.Stop();
@@ -257,6 +285,7 @@ public sealed class ApiService : IDisposable
         lock (_historyLock)
         {
             _history.Clear();
+            _historyBytes = 0;
             _nextHistoryId = 0;
         }
     }
@@ -264,6 +293,39 @@ public sealed class ApiService : IDisposable
     public void Dispose()
     {
         _httpClient.Dispose();
+    }
+
+    /// <summary>
+    /// Reads the response body as a stream, failing as soon as it exceeds <paramref name="maxBytes"/>
+    /// rather than buffering an unbounded or endless body.
+    /// </summary>
+    private static async Task<string> ReadBodyCappedAsync(HttpContent content, long maxBytes, CancellationToken ct)
+    {
+        var declared = content.Headers.ContentLength;
+        if (declared > maxBytes)
+            throw new InvalidOperationException(
+                $"Response body is {declared} bytes, which exceeds the {maxBytes}-byte limit");
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > maxBytes)
+                throw new InvalidOperationException(
+                    $"Response body exceeded the {maxBytes}-byte limit");
+            buffer.Write(chunk, 0, read);
+        }
+
+        var encoding = Encoding.UTF8;
+        var charset = content.Headers.ContentType?.CharSet?.Trim('"');
+        if (!string.IsNullOrEmpty(charset))
+        {
+            try { encoding = Encoding.GetEncoding(charset); }
+            catch (ArgumentException) { }
+        }
+        return encoding.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     private static Uri? ResolveUri(string requestUri, ApiSession? session)
@@ -299,7 +361,10 @@ public sealed class ApiService : IDisposable
 
             case ApiAuthStrategy.ApiKey when auth.ApiKeyName is not null && auth.ApiKeyValue is not null:
                 if (auth.ApiKeyLocation == ApiKeyLocation.Header)
+                {
+                    request.Headers.Remove(auth.ApiKeyName);
                     request.Headers.TryAddWithoutValidation(auth.ApiKeyName, auth.ApiKeyValue);
+                }
                 // Query location is handled in SendAsync before HttpRequestMessage creation
                 break;
         }
@@ -318,11 +383,26 @@ public sealed class ApiService : IDisposable
             };
 
             if (_history.Count >= MaxHistoryEntries)
-                _history.RemoveAt(0);
+                RemoveOldestHistory();
 
             _history.Add(entry);
+            _historyBytes += EstimateBytes(entry);
+
+            // Evict oldest until under the byte budget, always keeping the newest entry
+            while (_history.Count > 1 && _historyBytes > MaxHistoryBytes)
+                RemoveOldestHistory();
         }
     }
+
+    private void RemoveOldestHistory()
+    {
+        _historyBytes -= EstimateBytes(_history[0]);
+        _history.RemoveAt(0);
+    }
+
+    // Text is held as UTF-16, so two bytes per char; request and response bodies dominate.
+    private static long EstimateBytes(ApiHistoryEntry entry) =>
+        2L * ((entry.Response.RawBody?.Length ?? 0) + (entry.Request.Body?.Length ?? 0));
 
     private static ApiResponse CreateErrorResponse(ApiRequest request, int statusCode, string error)
     {
