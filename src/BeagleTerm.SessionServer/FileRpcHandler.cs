@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -242,7 +243,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 Directory.CreateDirectory(directory);
 
             if (BeforeWriteForTest is { } beforeWrite) await beforeWrite(resolved);
-            await File.WriteAllBytesAsync(resolved, bytes, cancellationToken);
+            await AtomicFile.WriteAllBytesAsync(resolved, bytes, cancellationToken);
             await client.WriteResponseAsync(request.Id,
                 new { success = true, path = resolved }, cancellationToken);
         }
