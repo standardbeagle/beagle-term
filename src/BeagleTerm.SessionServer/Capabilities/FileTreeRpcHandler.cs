@@ -196,7 +196,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// still wedged — the slot is counted lost rather than held until the mount answers, which
     /// for a dead one is never.
     /// </summary>
-    private async Task<T> RunNativeAsync<T>(CancellationToken connectionToken,
+    internal async Task<T> RunNativeAsync<T>(CancellationToken connectionToken,
         Func<CancellationToken, T> compute)
     {
         connectionToken.ThrowIfCancellationRequested();
@@ -232,11 +232,21 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             throw;
         }
 
+        // 0 = undecided, 1 = work finished first (its result goes to the caller), 2 = the caller
+        // gave up first (a result produced later has no owner and must be disposed here).
+        var resultState = 0;
         _inFlight[id] = work;
         _ = work.ContinueWith(t =>
         {
             // Observe faults even when the request already returned a timeout or disconnected.
             _ = t.Exception;
+            if (t.IsCompletedSuccessfully &&
+                Interlocked.CompareExchange(ref resultState, 1, 0) == 2 &&
+                t.Result is IDisposable orphan)
+            {
+                // A watcher constructed after the deadline was never registered by anyone.
+                try { orphan.Dispose(); } catch { }
+            }
             cts.Dispose();
             _inFlight.TryRemove(id, out _);
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -252,7 +262,10 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         timeoutCts.Cancel(); // stop the timer (whichever side won)
 
         // If the work finished as the timeout's cancellation raced in, the work's answer stands.
-        if (winner != work && !work.IsCompleted)
+        // The abandon claim is a compare-and-swap against the continuation's: exactly one side
+        // owns a late result, so it is either returned or disposed, never dropped.
+        if (winner != work && !work.IsCompleted &&
+            Interlocked.CompareExchange(ref resultState, 2, 0) == 0)
         {
             if (connectionToken.IsCancellationRequested)
                 throw new OperationCanceledException();

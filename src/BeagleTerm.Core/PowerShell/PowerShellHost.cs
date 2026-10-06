@@ -127,8 +127,21 @@ public sealed class PowerShellHost : IDisposable
                 iss.EnvironmentVariables.Add(new SessionStateVariableEntry(key, value, null));
         }
 
-        _runspace = RunspaceFactory.CreateRunspace(iss);
-        _runspace.Open();
+        // The host owns the registered services from here on: a service that holds a socket or a
+        // DB connection (ApiService, DbService) must go down with the runspace that held it, and
+        // a constructor that throws gives the caller no instance to dispose them through.
+        _ownedServices = services?.Select(s => s.Service).OfType<IDisposable>().ToArray() ?? [];
+
+        try
+        {
+            _runspace = RunspaceFactory.CreateRunspace(iss);
+            _runspace.Open();
+        }
+        catch
+        {
+            DisposeOwnedServices();
+            throw;
+        }
         var openMs = Split();
 
         // Everything below can throw (module extraction, function injection, rc sourcing).
@@ -210,7 +223,18 @@ public sealed class PowerShellHost : IDisposable
         {
             try { _runspace.Close(); } catch { }
             _runspace.Dispose();
+            DisposeOwnedServices();
             throw;
+        }
+    }
+
+    private readonly IDisposable[] _ownedServices;
+
+    private void DisposeOwnedServices()
+    {
+        foreach (var service in _ownedServices)
+        {
+            try { service.Dispose(); } catch { }
         }
     }
 
@@ -812,5 +836,6 @@ public sealed class PowerShellHost : IDisposable
 
         try { _runspace.Close(); } catch { }
         _runspace.Dispose();
+        DisposeOwnedServices();
     }
 }
