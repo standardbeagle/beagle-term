@@ -116,6 +116,65 @@ export function parseClaudeOutputLines(data: string): unknown[] {
   return results;
 }
 
+/**
+ * Stateful parser for a chunked byte stream of the CLI's output.
+ *
+ * Output arrives in arbitrary chunks (PTY reads, ring replay slices), so a record — and even a
+ * single multi-byte UTF-8 character — can be cut anywhere. Decoding each chunk with a fresh
+ * TextDecoder turns a split character into U+FFFD, and parsing each chunk on its own discards
+ * both halves of a split record. One parser must therefore live as long as the stream: it
+ * decodes with `{ stream: true }` and holds the unterminated tail until its newline arrives.
+ * Live delivery and replay each use one parser for the whole stream.
+ *
+ * Control sequences are stripped per COMPLETE line, so one split across chunks is still seen
+ * whole. CR/LF handling is the same as `parseClaudeOutputLines` (a trailing CR is trimmed).
+ */
+export interface ClaudeOutputParser {
+  /** Feeds the next chunk; returns the records it completed. */
+  push(chunk: Uint8Array): unknown[];
+  /** End of stream: parses whatever unterminated tail remains. */
+  flush(): unknown[];
+}
+
+export function createClaudeOutputParser(): ClaudeOutputParser {
+  const decoder = new TextDecoder();
+  let tail = '';
+
+  const parseLine = (raw: string): unknown[] => {
+    const trimmed = stripAnsi(raw).trim();
+    if (!trimmed) return [];
+    try {
+      return [JSON.parse(trimmed)];
+    } catch {
+      return []; // non-JSON noise
+    }
+  };
+
+  return {
+    push(chunk) {
+      tail += decoder.decode(chunk, { stream: true });
+      const lines = tail.split('\n');
+      tail = lines.pop() ?? '';
+      const results = lines.flatMap(parseLine);
+      // A complete object with no newline yet (the CLI flushed the record, the terminator is
+      // still to come) is delivered now rather than held; a truncated one cannot parse.
+      if (tail.trim()) {
+        const eager = parseLine(tail);
+        if (eager.length === 1 && typeof eager[0] === 'object' && eager[0] !== null) {
+          results.push(eager[0]);
+          tail = '';
+        }
+      }
+      return results;
+    },
+    flush() {
+      const rest = tail + decoder.decode();
+      tail = '';
+      return parseLine(rest);
+    },
+  };
+}
+
 export interface ClaudeInputTarget {
   protocol: 'process' | 'legacy';
   processId?: string;
