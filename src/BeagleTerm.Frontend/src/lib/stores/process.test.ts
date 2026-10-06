@@ -521,7 +521,7 @@ describe('processStore', () => {
   });
 
   describe('sendInput', () => {
-    it('sends process:input with processId and base64-encoded data', () => {
+    it('sends process:input with processId, base64 data and the process\'s own session manager', () => {
       processStore.spawnProcess('sm-1', 'bash', 80, 24);
       const correlationId = mockSend.mock.calls[0][1].correlationId;
       emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
@@ -529,7 +529,26 @@ describe('processStore', () => {
 
       processStore.sendInput('proc-1', 'ls -la\n');
 
-      expect(mockSend).toHaveBeenCalledWith('process:input', { processId: 'proc-1', data: b64('ls -la\n') });
+      // Inferred from the process record: omitting it routes to the DEFAULT session manager.
+      expect(mockSend).toHaveBeenCalledWith('process:input', {
+        processId: 'proc-1',
+        data: b64('ls -la\n'),
+        sessionManagerId: 'sm-1'
+      });
+    });
+
+    it('lets an explicit session manager id override the recorded one', () => {
+      processStore.adoptProcess('proc-9', 'sm-recorded', 'claude');
+      mockSend.mockClear();
+
+      processStore.sendInput('proc-9', 'x', 'sm-explicit');
+
+      expect(mockSend.mock.calls[0][1].sessionManagerId).toBe('sm-explicit');
+    });
+
+    it('omits the id only for a process it has never heard of and was not told about', () => {
+      processStore.sendInput('ghost', 'x');
+      expect(mockSend.mock.calls[0][1]).toEqual({ processId: 'ghost', data: b64('x') });
     });
 
     /**
@@ -595,7 +614,11 @@ describe('processStore', () => {
 
       processStore.sendInput(procId, 'ls\r');
 
-      expect(mockSend).toHaveBeenCalledWith('process:input', { processId: procId, data: b64('ls\r') });
+      expect(mockSend).toHaveBeenCalledWith('process:input', {
+        processId: procId,
+        data: b64('ls\r'),
+        sessionManagerId: 'sm-1'
+      });
     });
 
     it('sends resize via resizeProcess after spawn', () => {

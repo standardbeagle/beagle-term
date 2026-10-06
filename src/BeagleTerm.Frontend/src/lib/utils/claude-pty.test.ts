@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   shouldUseProcessProtocol,
   parseClaudeOutputLines,
+  createClaudeOutputParser,
   resolveInputTarget,
   buildClaudeSpawnArgs,
   buildClaudeUserMessage,
@@ -179,11 +180,11 @@ describe('claude-pty', () => {
       expect(results).toHaveLength(2);
     });
 
-    it('skips non-JSON lines without throwing', () => {
-      const data = 'not json\n{"type":"system"}\npartial {broken\n';
-      const results = parseClaudeOutputLines(data);
-      expect(results).toHaveLength(1);
-      expect((results[0] as any).type).toBe('system');
+    it('skips non-JSON noise lines without throwing', () => {
+      // Whole-string parsing is only for complete input; a record cut across chunks is the
+      // stateful parser's job (see createClaudeOutputParser below), never "skipped as partial".
+      const results = parseClaudeOutputLines('not json\n{"type":"system"}\nplain text\n');
+      expect(results).toEqual([{ type: 'system' }]);
     });
 
     it('returns empty array for empty input', () => {
@@ -206,6 +207,73 @@ describe('claude-pty', () => {
       expect(results).toHaveLength(1);
       const msg = results[0] as any;
       expect(msg.message.content[0].text).toBe('hello');
+    });
+  });
+
+  describe('createClaudeOutputParser (chunked stream)', () => {
+    const enc = new TextEncoder();
+    const records = [
+      { type: 'system', subtype: 'init', model: 'claude-4' },
+      { type: 'assistant', message: { content: [{ type: 'text', text: 'héllo wörld 世界 \u{1F600} done' }] } },
+      { type: 'result', total_cost_usd: 0.01 },
+    ];
+    // CRLF endings and an ANSI burst, as a PTY-era stream carries them.
+    const stream = enc.encode(
+      '\u001b[?25l\u001b[2J' + records.map((r) => JSON.stringify(r)).join('\r\n') + '\r\n'
+    );
+
+    function feed(cuts: number[]): unknown[] {
+      const parser = createClaudeOutputParser();
+      const out: unknown[] = [];
+      let prev = 0;
+      for (const cut of [...cuts, stream.length]) {
+        out.push(...parser.push(stream.slice(prev, cut)));
+        prev = cut;
+      }
+      out.push(...parser.flush());
+      return out;
+    }
+
+    it('yields every record when the stream arrives whole', () => {
+      expect(feed([])).toEqual(records);
+    });
+
+    it('yields every record when split at EVERY single byte offset (incl. mid-multibyte)', () => {
+      for (let cut = 1; cut < stream.length; cut++) {
+        expect(feed([cut])).toEqual(records);
+      }
+    });
+
+    it('yields every record when delivered one byte at a time', () => {
+      const all = Array.from({ length: stream.length - 1 }, (_, i) => i + 1);
+      expect(feed(all)).toEqual(records);
+    });
+
+    it('splits inside a multibyte character without producing U+FFFD', () => {
+      const emoji = enc.encode(JSON.stringify({ t: '\u{1F600}' }) + '\n');
+      const mid = emoji.indexOf(0xf0) + 2; // 2 of the emoji's 4 bytes
+      const parser = createClaudeOutputParser();
+      expect(parser.push(emoji.slice(0, mid))).toEqual([]);
+      expect(parser.push(emoji.slice(mid))).toEqual([{ t: '\u{1F600}' }]);
+    });
+
+    it('holds an unterminated record until its newline, then delivers it once', () => {
+      const parser = createClaudeOutputParser();
+      expect(parser.push(enc.encode('{"type":"res'))).toEqual([]);
+      expect(parser.push(enc.encode('ult"}'))).toEqual([{ type: 'result' }]);
+      expect(parser.push(enc.encode('\n'))).toEqual([]);
+    });
+
+    it('does not strip a control sequence that is split across chunks', () => {
+      const parser = createClaudeOutputParser();
+      expect(parser.push(enc.encode('\u001b[?2'))).toEqual([]);
+      expect(parser.push(enc.encode('5l{"type":"system"}\n'))).toEqual([{ type: 'system' }]);
+    });
+
+    it('flush drops a tail that never completed instead of throwing', () => {
+      const parser = createClaudeOutputParser();
+      expect(parser.push(enc.encode('{"type":"sys'))).toEqual([]);
+      expect(parser.flush()).toEqual([]);
     });
   });
 

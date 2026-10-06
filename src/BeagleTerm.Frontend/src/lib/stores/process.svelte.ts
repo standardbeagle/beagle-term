@@ -307,7 +307,10 @@ function createProcessStore() {
     // Session server expects base64-encoded bytes in process.input
     const base64 = bytesToBase64(new TextEncoder().encode(data));
     const payload: Record<string, string> = { processId, data: base64 };
-    if (sessionManagerId) payload.sessionManagerId = sessionManagerId;
+    // An explicit id wins; otherwise the process's own manager. Omitting both makes the backend
+    // route to the DEFAULT session manager, i.e. a remote process's input lands on the wrong host.
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
+    if (smId) payload.sessionManagerId = smId;
     send('process:input', payload);
   }
 
