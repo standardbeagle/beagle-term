@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { handlers, mockSend, mockGetSessionManager } = vi.hoisted(() => ({
+const { handlers, mockSend, mockGetSessionManager, mockDisconnect } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
+  mockDisconnect: vi.fn(),
   mockGetSessionManager: vi.fn((..._args: any[]): any => undefined)
 }));
 
@@ -32,6 +33,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     reconnect: vi.fn(),
+    disconnect: (...args: unknown[]) => mockDisconnect(...args),
   }
 }));
 
@@ -308,6 +310,108 @@ describe('killProcess sm:disconnect sharing guard', () => {
     const proc = procsOf('d1').find((p) => p.type === 'pty');
     expect(proc).toBeDefined();
     expect(proc!.id).toBe(sessionKey);
+  });
+});
+
+describe('a pending connection that completes after it was cancelled', () => {
+  let resolveConnect: (v: { sessionManagerId: string }) => void;
+
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockDisconnect.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset();
+    mockCreateSessionManager.mockReturnValue(
+      new Promise((res) => { resolveConnect = res; })
+    );
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [
+        { id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] },
+        { id: 'd2', name: 'Desktop 2', sortOrder: 1, isActive: false, processes: [] }
+      ]
+    }));
+  });
+
+  async function settle() {
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  it('does not open a tab for a killed stub, and disconnects the manager it created', async () => {
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const stub = desktopStore.desktops.find((d) => d.id === 'd1')!.processes[0];
+    desktopStore.killProcess('d1', stub.id);
+    mockSend.mockClear();
+
+    resolveConnect({ sessionManagerId: 'sm-late' });
+    await settle();
+
+    expect(mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab')).toBeUndefined();
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-late');
+    expect(desktopStore.desktops.find((d) => d.id === 'd1')!.processes).toHaveLength(0);
+  });
+
+  it('keeps a manager another process already shares', async () => {
+    setupSessionManager('sm-late', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess('d2', 'sm-late');
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const stub = desktopStore.desktops.find((d) => d.id === 'd1')!.processes[0];
+    desktopStore.killProcess('d1', stub.id);
+
+    resolveConnect({ sessionManagerId: 'sm-late' });
+    await settle();
+
+    expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('still opens the tab when the stub survived', async () => {
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+
+    resolveConnect({ sessionManagerId: 'sm-ok' });
+    await settle();
+
+    expect(mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab')![1])
+      .toMatchObject({ sessionManagerId: 'sm-ok' });
+    expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
+  it('disconnects a local manager whose desktop was closed while it connected', async () => {
+    desktopStore.createPowerShellProcess('d2');
+    desktopStore.closeDesktop('d2');
+
+    resolveConnect({ sessionManagerId: 'sm-local-late' });
+    await settle();
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-local-late');
+    expect(mockSend.mock.calls.find((c) => c[0] === 'createSession')).toBeUndefined();
+  });
+});
+
+describe('closing the last desktop', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{ id: 'only', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }]
+    }));
+  });
+
+  it('stands up a replacement tab and names it to the backend, leaving a valid active id', () => {
+    desktopStore.closeDesktop('only');
+
+    expect(desktopStore.desktops).toHaveLength(1);
+    const replacement = desktopStore.desktops[0];
+    expect(replacement.id).not.toBe('only');
+    expect(desktopStore.activeDesktopId).toBe(replacement.id);
+    expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['only']);
+
+    const close = mockSend.mock.calls.find((c) => c[0] === 'desktop:close')![1];
+    expect(close).toEqual({ id: 'only', replacementId: replacement.id, replacementName: replacement.name });
   });
 });
 
