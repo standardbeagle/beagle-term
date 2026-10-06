@@ -804,12 +804,16 @@ public sealed class AcpService : IAsyncDisposable
         var sb = new StringBuilder();
         var lineNo = 0;
         using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        string? line;
-        while (remaining > 0 && (line = await reader.ReadLineAsync().ConfigureAwait(false)) is not null)
+        // The limit is enforced while consuming: a skipped line is discarded unstored, and a
+        // requested one is capped at the budget, so no line is ever materialized whole.
+        var lines = new BeagleTerm.Utilities.BoundedLineReader(reader, (int)(MaxFsBytes / sizeof(char)));
+        while (remaining > 0 && await lines.ReadLineAsync(keep: lineNo + 1 >= first).ConfigureAwait(false) is { } bounded)
         {
             lineNo++;
             if (lineNo < first) continue;
-            sb.Append(line).Append('\n');
+            if (bounded.Overflowed)
+                throw new InvalidOperationException($"requested range exceeds the {MaxFsBytes} byte limit");
+            sb.Append(bounded.Text).Append('\n');
             remaining--;
             if ((long)sb.Length * sizeof(char) > MaxFsBytes)
                 throw new InvalidOperationException($"requested range exceeds the {MaxFsBytes} byte limit");

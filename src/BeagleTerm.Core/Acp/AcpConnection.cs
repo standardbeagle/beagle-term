@@ -397,14 +397,18 @@ internal sealed class AcpConnection : IDisposable
         }
     }
 
+    private const int MaxStderrLineChars = 16 * 1024;
+
     private async Task DrainStderrAsync()
     {
         try
         {
-            string? line;
-            while ((line = await _process.StandardError.ReadLineAsync().ConfigureAwait(false)) != null)
+            // Capped while reading: a newline-less stderr stream must not grow a line without bound.
+            var lines = new BeagleTerm.Utilities.BoundedLineReader(_process.StandardError, MaxStderrLineChars);
+            while (await lines.ReadLineAsync().ConfigureAwait(false) is { } bounded)
             {
-                if (line.Length > 0) AcpLog($"agent stderr: {line}");
+                if (bounded.Text.Length > 0)
+                    AcpLog($"agent stderr: {bounded.Text}{(bounded.Overflowed ? " [truncated]" : "")}");
             }
         }
         catch { /* process ended */ }
