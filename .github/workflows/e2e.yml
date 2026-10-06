@@ -4,6 +4,13 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "third_party/XTerm.NET/**"
+      - "scripts/**"
+      - "Directory.Build.props"
+      - "Directory.Build.targets"
+      - "Directory.Packages.props"
+      - "global.json"
+      - "nuget.config"
       - "tests/playwright/**"
       - ".github/workflows/e2e.yml"
   workflow_dispatch:
@@ -52,10 +59,35 @@ jobs:
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
-      - name: Run Playwright E2E tests
+      # Batched, like `tman e2e` (scripts/run-e2e.ps1): a long single Playwright process runs
+      # against one backend whose runspaces accumulate until session construction stops working
+      # while /health still answers 200 (past ~70 tests, failures at 1-2ms that pass on a fresh
+      # backend). scripts/run-e2e.ps1 itself cannot be used here — it drives ALREADY-RUNNING dev
+      # servers and restarts them through `tman`, whereas in CI Playwright's own webServer
+      # starts the backend per process (reuseExistingServer: false). So the equivalent of
+      # "restart the backend between batches" is simply one Playwright process per batch.
+      # BEAGLE_PLAYWRIGHT_BUILD_ROOT is pinned so the remote-deploy payloads built by global
+      # setup in the first batch are reused (BEAGLE_SKIP_SESSION_SERVER_BUILD) by the rest.
+      - name: Run Playwright E2E tests (batched)
+        shell: pwsh
         env:
           CI: "true"
-        run: pnpm --dir tests/playwright test
+          BEAGLE_E2E_BATCH: "8"
+        run: |
+          $env:BEAGLE_PLAYWRIGHT_BUILD_ROOT = Join-Path $env:RUNNER_TEMP 'beagle-term-playwright'
+          $batchSize = [int]$env:BEAGLE_E2E_BATCH
+          $specs = Get-ChildItem tests/playwright/tests -Filter '*.spec.ts' |
+                   Sort-Object Name | ForEach-Object { "tests/$($_.Name)" }
+          if ($specs.Count -eq 0) { Write-Error 'no spec files found'; exit 1 }
+          $failed = 0
+          for ($i = 0; $i -lt $specs.Count; $i += $batchSize) {
+              $batch = $specs[$i..([Math]::Min($i + $batchSize - 1, $specs.Count - 1))]
+              if ($i -gt 0) { $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true' }
+              Write-Host "[e2e] batch $([int]($i / $batchSize) + 1): $($batch -join ' ')"
+              pnpm --dir tests/playwright exec playwright test @batch
+              if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -gt 0) { Write-Host "[e2e] $failed batch(es) failed"; exit 1 }
 
       - name: Upload Playwright report
         if: always()
