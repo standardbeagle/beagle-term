@@ -123,53 +123,24 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
     }
 
     [Fact]
-    public async Task LocalFile_ReturnsContent()
+    public async Task UnknownSession_FailsClosed_AndNeverReadsLocalFile()
     {
         var tmpFile = Path.GetTempFileName();
         try
         {
-            var content = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
-            File.WriteAllBytes(tmpFile, content);
-            var pngFile = tmpFile + ".png";
-            File.Move(tmpFile, pngFile);
-            tmpFile = pngFile;
+            File.WriteAllText(tmpFile, "local secret");
 
             var response = await _client.GetAsync(
-                $"/session-file?path={Uri.EscapeDataString(tmpFile)}&session=default");
+                $"/session-file?path={Uri.EscapeDataString(tmpFile)}&session=never-registered");
 
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Equal("image/png", response.Content.Headers.ContentType?.MediaType);
-            var body = await response.Content.ReadAsByteArrayAsync();
-            Assert.Equal(content, body);
-        }
-        finally
-        {
-            if (File.Exists(tmpFile)) File.Delete(tmpFile);
-        }
-    }
-
-    [Fact]
-    public async Task LocalTextFile_ReturnsCorrectMimeType()
-    {
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "hello world");
-            var txtFile = tmpFile + ".txt";
-            File.Move(tmpFile, txtFile);
-            tmpFile = txtFile;
-
-            var response = await _client.GetAsync(
-                $"/session-file?path={Uri.EscapeDataString(tmpFile)}&session=default");
-
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.Equal("text/plain", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
             var body = await response.Content.ReadAsStringAsync();
-            Assert.Equal("hello world", body);
+            Assert.DoesNotContain("local secret", body);
+            Assert.Empty(_bridgeManager.Bridge.SentRequests);
         }
         finally
         {
-            if (File.Exists(tmpFile)) File.Delete(tmpFile);
+            File.Delete(tmpFile);
         }
     }
 
@@ -224,23 +195,18 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task ResponseHeaders_DenyCorsAndIncludeCacheControl()
     {
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "test");
+        var sessionId = "headers-session";
+        _contextManager.RegisterBridgeSession(sessionId, new WslTransportConfig { Distro = "Ubuntu" });
+        var resultJson = JsonSerializer.Serialize(new { content = Convert.ToBase64String([1, 2]), mimeType = "text/plain", size = 2 });
+        _bridgeManager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
-            var response = await _client.GetAsync(
-                $"/session-file?path={Uri.EscapeDataString(tmpFile)}&session=default");
+        var response = await _client.GetAsync($"/session-file?path=/tmp/x.txt&session={sessionId}");
 
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
-            Assert.True(response.Headers.Contains("Cache-Control"));
-            Assert.Equal("no-store", response.Headers.GetValues("Cache-Control").First());
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+        Assert.True(response.Headers.Contains("Cache-Control"));
+        Assert.Equal("no-store", response.Headers.GetValues("Cache-Control").First());
     }
 
     private static int FindFreePort()

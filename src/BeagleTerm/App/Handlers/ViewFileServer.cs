@@ -10,15 +10,10 @@ namespace BeagleTerm.App.Handlers;
 internal sealed class ViewFileServer
 {
     /// <summary>
-    /// Maximum file size for the session-file proxy (50 MB).
-    /// </summary>
-    private const long MaxSessionFileSize = 50L * 1024 * 1024;
-
-    /// <summary>
     /// Handle an HTTP request for a session file proxy.
     /// Expected URL: /session-file?path=<path>&amp;session=<id>
-    /// For remote sessions, proxies through the session bridge's file.serve RPC.
-    /// For local sessions, reads the file directly from disk.
+    /// Every session (local included) is a bridge context and is served through the bridge's
+    /// file.serve RPC; an unknown session id is an error, never a local read.
     /// </summary>
     public async Task<bool> HandleSessionFileRequestAsync(
         HttpListenerContext context,
@@ -72,8 +67,11 @@ internal sealed class ViewFileServer
             }
             else
             {
-                // Session not registered -- serve from local filesystem as fallback
-                await ServeLocalFileFromDiskAsync(context, filePath, cancellationToken);
+                // The request NAMED a session the GUI does not hold (closed tab, restarted daemon,
+                // a forged id). Fail closed: reading the GUI machine's disk instead would hand a
+                // remote session's viewer a local file, and let any page that can guess an id
+                // read local files. Local sessions are registered bridge contexts too.
+                await WriteErrorResponseAsync(context, 404, "Session not found");
             }
         }
         catch (Exception ex)
@@ -99,32 +97,6 @@ internal sealed class ViewFileServer
         }
 
         await WriteFileResponseAsync(context, content!, mimeType!, cancellationToken);
-    }
-
-    private static async Task ServeLocalFileFromDiskAsync(
-        HttpListenerContext context,
-        string filePath,
-        CancellationToken cancellationToken)
-    {
-        filePath = Path.GetFullPath(filePath);
-
-        if (!File.Exists(filePath))
-        {
-            await WriteErrorResponseAsync(context, 404, "File not found");
-            return;
-        }
-
-        var info = new FileInfo(filePath);
-        if (info.Length > MaxSessionFileSize)
-        {
-            await WriteErrorResponseAsync(context, 413, $"File exceeds {MaxSessionFileSize / (1024 * 1024)} MB limit");
-            return;
-        }
-
-        var bytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
-        var mimeType = MimeTypes.GetMimeType(filePath);
-
-        await WriteFileResponseAsync(context, bytes, mimeType, cancellationToken);
     }
 
     private static async Task WriteFileResponseAsync(

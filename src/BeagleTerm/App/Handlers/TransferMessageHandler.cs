@@ -126,7 +126,11 @@ internal sealed class TransferMessageHandler : IMessageHandler
                 ["transferId"] = transferId, ["operation"] = "upload", ["direction"] = "upload",
                 ["fileName"] = label, ["filename"] = label, ["totalBytes"] = totalBytes,
                 ["files"] = files, ["targetDir"] = targetDir, ["host"] = context.Host,
-                ["correlationId"] = ids.CorrelationId
+                ["correlationId"] = ids.CorrelationId,
+                ["retry"] = RetryDescriptor("transfer:uploadTree", new Dictionary<string, object?>
+                {
+                    ["localPaths"] = localPaths, ["targetDir"] = targetDir, ["sessionManagerId"] = sessionKey
+                })
             });
 
             var sw = Stopwatch.StartNew();
@@ -208,7 +212,11 @@ internal sealed class TransferMessageHandler : IMessageHandler
         {
             var context = _contextResolver(sessionId);
             var hostLabel = context.Host ?? "remote";
-            await DownloadViaSessionBridge(transferId, path, localPath, hostLabel, context, cts.Token);
+            var retry = RetryDescriptor("transfer:download", new Dictionary<string, object?>
+            {
+                ["path"] = path, ["localPath"] = localPath, ["sessionId"] = sessionId
+            });
+            await DownloadViaSessionBridge(transferId, path, localPath, hostLabel, context, retry, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -259,7 +267,11 @@ internal sealed class TransferMessageHandler : IMessageHandler
             }
 
             var context = _contextResolver(sessionId);
-            await UploadViaSessionBridge(transferId, localPath, remotePath, context, cts.Token);
+            var retry = RetryDescriptor("transfer:upload", new Dictionary<string, object?>
+            {
+                ["localPath"] = localPath, ["remotePath"] = remotePath, ["sessionId"] = sessionId
+            });
+            await UploadViaSessionBridge(transferId, localPath, remotePath, context, retry, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -292,17 +304,18 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// Downloads a file from a remote host via the session bridge RPC.
     /// </summary>
     private async Task DownloadViaSessionBridge(string transferId, string remotePath,
-        string? localPath, string hostLabel, ISessionContext context, CancellationToken ct)
+        string? localPath, string hostLabel, ISessionContext context, object retry, CancellationToken ct)
     {
         var fileName = GetRemoteFileName(remotePath);
         var destDir = localPath ?? Path.Combine(DefaultTransferDir, SanitizeHostLabel(hostLabel));
 
         EnsureDirectoryExists(destDir);
-        var destPath = ResolveCollision(Path.Combine(destDir, fileName));
 
-        _sender.Send("transfer:started", new
+        // Dictionary, not an anonymous type: `fileName`/`filename` differ only by case.
+        _sender.Send("transfer:started", new Dictionary<string, object?>
         {
-            transferId, operation = "download", fileName, totalBytes = (long?)null
+            ["transferId"] = transferId, ["operation"] = "download", ["direction"] = "download",
+            ["fileName"] = fileName, ["filename"] = fileName, ["totalBytes"] = null, ["retry"] = retry
         });
 
         var sw = Stopwatch.StartNew();
@@ -316,7 +329,9 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         ct.ThrowIfCancellationRequested();
 
-        await WriteLocalBytesAsync(destPath, bytes, ct);
+        // The name is reserved and written in one step: picking a free name first and writing
+        // later let two concurrent downloads of the same file choose the same name and overwrite.
+        var destPath = await WriteUniqueLocalFileAsync(Path.Combine(destDir, fileName), bytes, ct);
         sw.Stop();
 
         _sender.Send("transfer:progress", new
@@ -328,7 +343,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         _sender.Send("transfer:complete", new
         {
             transferId, filesTransferred = 1, totalSize = (long)bytes.Length,
-            duration = sw.ElapsedMilliseconds, localPath = destPath
+            bytesTransferred = (long)bytes.Length, duration = sw.ElapsedMilliseconds, localPath = destPath
         });
     }
 
@@ -336,7 +351,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// Uploads a local file to a remote host via the session bridge RPC.
     /// </summary>
     private async Task UploadViaSessionBridge(string transferId, string localPath,
-        string? remotePath, ISessionContext context, CancellationToken ct)
+        string? remotePath, ISessionContext context, object retry, CancellationToken ct)
     {
         var fileName = Path.GetFileName(localPath);
         await using var source = new FileStream(localPath, FileMode.Open, FileAccess.Read,
@@ -348,9 +363,10 @@ internal sealed class TransferMessageHandler : IMessageHandler
             return;
         }
 
-        _sender.Send("transfer:started", new
+        _sender.Send("transfer:started", new Dictionary<string, object?>
         {
-            transferId, operation = "upload", fileName, totalBytes
+            ["transferId"] = transferId, ["operation"] = "upload", ["direction"] = "upload",
+            ["fileName"] = fileName, ["filename"] = fileName, ["totalBytes"] = totalBytes, ["retry"] = retry
         });
 
         var sw = Stopwatch.StartNew();
@@ -386,9 +402,17 @@ internal sealed class TransferMessageHandler : IMessageHandler
         _sender.Send("transfer:complete", new
         {
             transferId, filesTransferred = 1, totalSize = totalBytes,
-            duration = sw.ElapsedMilliseconds, localPath = resolvedPath ?? targetPath
+            bytesTransferred = totalBytes, duration = sw.ElapsedMilliseconds, localPath = resolvedPath ?? targetPath
         });
     }
+
+    /// <summary>
+    /// The complete request a transfer was started from, echoed on <c>transfer:started</c> so the
+    /// frontend's Retry can replay it: the store only ever sees the started/progress/error
+    /// stream, never the request, so it cannot rebuild one from a filename.
+    /// </summary>
+    private static object RetryDescriptor(string type, Dictionary<string, object?> payload)
+        => new { type, payload };
 
     /// <summary>
     /// Get the session context for the given session ID, or the default local context.
@@ -423,10 +447,46 @@ internal sealed class TransferMessageHandler : IMessageHandler
     }
 
     /// <summary>
-    /// Writes bytes to a file on the local GUI machine's filesystem.
+    /// Writes bytes to a NEW file on the local GUI machine, taking the first free name from
+    /// <paramref name="path"/> / "name (1)" / "name (2)" ... by creating it with
+    /// <see cref="FileMode.CreateNew"/>, so a concurrent writer can never be handed the same
+    /// name. Returns the path actually written; a partial file is removed on failure.
     /// </summary>
-    private static Task WriteLocalBytesAsync(string path, byte[] bytes, CancellationToken ct)
-        => File.WriteAllBytesAsync(path, bytes, ct);
+    internal static async Task<string> WriteUniqueLocalFileAsync(string path, byte[] bytes, CancellationToken ct)
+    {
+        var dir = Path.GetDirectoryName(path) ?? ".";
+        var name = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+
+        for (var i = 0; ; i++)
+        {
+            var candidate = i == 0 ? path
+                : i < 1000 ? Path.Combine(dir, $"{name} ({i}){ext}")
+                : Path.Combine(dir, $"{name}-{Guid.NewGuid():N}{ext}");
+            FileStream stream;
+            try
+            {
+                stream = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    4096, FileOptions.Asynchronous);
+            }
+            catch (IOException) when (File.Exists(candidate))
+            {
+                continue; // lost the race for this name (or it already existed) -- try the next
+            }
+
+            try
+            {
+                await using (stream)
+                    await stream.WriteAsync(bytes, ct);
+                return candidate;
+            }
+            catch
+            {
+                try { File.Delete(candidate); } catch { /* best effort */ }
+                throw;
+            }
+        }
+    }
 
     /// <summary>
     /// Ensures a directory exists on the local GUI machine.

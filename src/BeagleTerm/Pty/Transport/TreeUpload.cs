@@ -57,6 +57,18 @@ public static class LocalTreeWalker
 {
     public readonly record struct Node(string FullPath, bool IsDirectory);
 
+    /// <summary>
+    /// True when <paramref name="path"/> is itself a symlink / junction / reparse point (judged on
+    /// the entry, not its target). A dropped ROOT that is a link must be skipped like any link
+    /// inside the tree: <see cref="Walk"/> only vets the entries it enumerates, so a linked root
+    /// would otherwise be walked as if it were the dropped tree.
+    /// </summary>
+    public static bool IsLink(string path)
+    {
+        try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return false; }
+    }
+
     public static IEnumerable<Node> Walk(string dir, List<string> skippedLinks, CancellationToken ct)
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
@@ -91,6 +103,11 @@ public static class LocalTreeInventory
         foreach (var path in localPaths)
         {
             ct.ThrowIfCancellationRequested();
+            if (LocalTreeWalker.IsLink(path))
+            {
+                skippedLinks.Add(path);
+                continue;
+            }
             if (Directory.Exists(path))
             {
                 foreach (var node in LocalTreeWalker.Walk(path, skippedLinks, ct))
@@ -149,6 +166,16 @@ public static class LocalTreeCopy
             var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
             var target = Path.Combine(destinationDir, name);
 
+            if (LocalTreeWalker.IsLink(source))
+            {
+                skippedLinks.Add(source);
+                continue;
+            }
+            // Every path written below is vetted against links already sitting in the destination:
+            // File.Create / CreateDirectory follow an existing symlink or junction, so a link at
+            // `<dest>/<name>` (or any level under it) would redirect the copy outside the chosen directory.
+            EnsureNoDestinationLinks(destinationDir, target);
+
             if (Directory.Exists(source))
             {
                 Directory.CreateDirectory(target);
@@ -159,6 +186,7 @@ public static class LocalTreeCopy
                 {
                     ct.ThrowIfCancellationRequested();
                     var rel = Path.GetRelativePath(source, node.FullPath);
+                    EnsureNoDestinationLinks(target, Path.Combine(target, rel));
                     if (node.IsDirectory)
                     {
                         Directory.CreateDirectory(Path.Combine(target, rel));
@@ -182,6 +210,25 @@ public static class LocalTreeCopy
         }
 
         return new TreeUploadResult(files, moved, "copy", skippedLinks);
+    }
+
+    /// <summary>
+    /// Throws when any existing component of <paramref name="path"/> below <paramref name="root"/>
+    /// is a symlink / junction / reparse point. <paramref name="root"/> itself is the user's chosen
+    /// directory and may legitimately be (or sit behind) a link; everything created under it must not be.
+    /// </summary>
+    private static void EnsureNoDestinationLinks(string root, string path)
+    {
+        var current = root;
+        foreach (var part in Path.GetRelativePath(root, path)
+                     .Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            if (!File.Exists(current) && !Directory.Exists(current) && !LocalTreeWalker.IsLink(current))
+                return; // nothing here yet: it will be created as a real entry
+            if (LocalTreeWalker.IsLink(current))
+                throw new IOException("Destination contains a symbolic link or junction; refusing to write through it");
+        }
     }
 
     private static string ResolveCopyPath(string path)
@@ -232,6 +279,11 @@ public static class TarTreeStreamer
             {
                 ct.ThrowIfCancellationRequested();
                 var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
+                if (LocalTreeWalker.IsLink(source))
+                {
+                    skippedLinks.Add(source);
+                    continue;
+                }
                 if (Directory.Exists(source))
                 {
                     await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.Directory, name + "/"), ct);

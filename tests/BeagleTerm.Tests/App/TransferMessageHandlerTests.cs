@@ -284,6 +284,81 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
+    public async Task WriteUniqueLocalFile_ConcurrentWritersNeverShareAName()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-unique-").FullName;
+        try
+        {
+            var target = Path.Combine(dir, "same.bin");
+            var payloads = Enumerable.Range(0, 24).Select(i => new byte[] { (byte)i, (byte)i, (byte)i }).ToArray();
+
+            var written = await Task.WhenAll(payloads
+                .Select(p => Task.Run(() => TransferMessageHandler.WriteUniqueLocalFileAsync(target, p, CancellationToken.None)))
+                .ToArray()).WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Equal(payloads.Length, written.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            Assert.Equal(payloads.Length, Directory.GetFiles(dir).Length);
+            // Every payload survived intact in exactly one file: nothing was overwritten.
+            var onDisk = Directory.GetFiles(dir).Select(f => File.ReadAllBytes(f)[0]).Order().ToArray();
+            Assert.Equal(Enumerable.Range(0, 24).Select(i => (byte)i).ToArray(), onDisk);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public async Task WriteUniqueLocalFile_ExistingFile_IsNeverOverwritten()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-unique-").FullName;
+        try
+        {
+            var target = Path.Combine(dir, "keep.txt");
+            await File.WriteAllTextAsync(target, "original");
+
+            var written = await TransferMessageHandler.WriteUniqueLocalFileAsync(target, [1, 2, 3], CancellationToken.None);
+
+            Assert.NotEqual(target, written);
+            Assert.Equal("original", await File.ReadAllTextAsync(target));
+            Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(written));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleFileTransfer_WireContract_CompleteCarriesBothSpellings_AndStartedCarriesRetry(bool upload)
+    {
+        var root = Directory.CreateTempSubdirectory("beagle-wire-").FullName;
+        try
+        {
+            var source = Path.Combine(root, "w.bin");
+            var destination = Path.Combine(root, "dest");
+            await File.WriteAllBytesAsync(source, new byte[100]);
+            if (upload)
+                await Dispatch("transfer:upload", new { localPath = source, remotePath = Path.Combine(destination, "w.bin"), sessionId = "s-1" });
+            else
+                await Dispatch("transfer:download", new { path = source, localPath = destination, sessionId = "s-1" });
+
+            var started = Assert.Single(GetMessages(), m => m.Type == "transfer:started").Payload;
+            Assert.Equal("w.bin", started.GetProperty("fileName").GetString());
+            Assert.Equal("w.bin", started.GetProperty("filename").GetString());
+            Assert.Equal(upload ? "upload" : "download", started.GetProperty("direction").GetString());
+            var retry = started.GetProperty("retry");
+            Assert.Equal(upload ? "transfer:upload" : "transfer:download", retry.GetProperty("type").GetString());
+            var replay = retry.GetProperty("payload");
+            Assert.Equal("s-1", replay.GetProperty("sessionId").GetString());
+            Assert.Equal(upload ? source : source, replay.GetProperty(upload ? "localPath" : "path").GetString());
+            Assert.Equal(upload ? Path.Combine(destination, "w.bin") : destination,
+                replay.GetProperty(upload ? "remotePath" : "localPath").GetString());
+
+            var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete").Payload;
+            Assert.Equal(100, complete.GetProperty("totalSize").GetInt64());
+            Assert.Equal(100, complete.GetProperty("bytesTransferred").GetInt64());
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
     public async Task Upload_EmptyPath_ReturnsError()
     {
         await Dispatch("transfer:upload", new { localPath = "" });
