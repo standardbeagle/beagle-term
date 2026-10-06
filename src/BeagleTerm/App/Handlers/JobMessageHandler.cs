@@ -1,153 +1,185 @@
 using System.Text.Json;
-using BeagleTerm.PowerShell;
+using BeagleTerm.App.Capabilities;
 
 namespace BeagleTerm.App.Handlers;
 
+/// <summary>
+/// Background-job controls (<c>listJobs</c>, <c>getJobOutput</c>, <c>stopJob</c>, <c>removeJob</c>).
+///
+/// <para>
+/// Jobs belong to a session manager, and the managers the user types into live in the session
+/// server — that is where <c>Start-Job</c> runs and where <c>job:discovered</c> comes from. These
+/// handlers used to act on the GUI process's own <c>JobManager</c>, a different object that never
+/// held those jobs: a job the daemon announced showed in the sidebar and could not be read,
+/// stopped or removed, and a list reload came back without it. Every request here now names its
+/// session manager (<c>sessionManagerId</c>) and is forwarded to THAT manager's host
+/// (<see cref="SessionRuntimeProxy"/>); the frontend stamps each job with the manager that
+/// announced it. A request with no manager id addresses the default one, except <c>listJobs</c>,
+/// which with no id lists every connected manager (one <c>job:list</c> per manager).
+/// </para>
+/// </summary>
 internal sealed class JobMessageHandler : IMessageHandler
 {
     private readonly MessageSender _sender;
-    private readonly SessionManager _sessionManager;
+    private readonly SessionManagerBridgeResolver _resolver;
 
-    public JobMessageHandler(MessageSender sender, SessionManager sessionManager)
+    public JobMessageHandler(MessageSender sender, SessionManagerBridgeResolver resolver)
     {
         _sender = sender;
-        _sessionManager = sessionManager;
+        _resolver = resolver;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("listJobs", _ => { HandleListJobs(); return Task.CompletedTask; });
-        register("getJobOutput", p => { HandleGetJobOutput(p); return Task.CompletedTask; });
-        register("stopJob", p => { HandleStopJob(p); return Task.CompletedTask; });
-        register("removeJob", p => { HandleRemoveJob(p); return Task.CompletedTask; });
+        register("listJobs", HandleListJobsAsync);
+        register("getJobOutput", HandleGetJobOutputAsync);
+        register("stopJob", HandleStopJobAsync);
+        register("removeJob", HandleRemoveJobAsync);
     }
 
-    private void HandleListJobs()
+    private async Task HandleListJobsAsync(JsonElement payload)
     {
-        var jobManager = _sessionManager.JobManager;
-        var jobs = jobManager.GetJobs().Select(job => new
+        var ids = RequestIds.From(payload);
+        if (ids.RoutingSessionId is { } named)
         {
-            id = job.Id,
-            instanceId = job.InstanceId.ToString(),
-            name = job.Name,
-            state = job.State.ToString(),
-            hasMoreData = job.HasMoreData,
-            command = job.Command,
-            startTime = job.StartTime,
-            endTime = job.EndTime
+            var error = await ListOneAsync(named);
+            if (error is not null) _sender.ReplyError("listJobs", ids, error);
+            return;
+        }
+
+        // No manager named: every connected manager's jobs, each list tagged with its owner so
+        // the frontend replaces one manager's jobs without touching another's. A manager that
+        // cannot answer is skipped — one unreachable host must not blank the others.
+        var managers = _resolver.AllManagerIds();
+        var errors = await Task.WhenAll(managers.Select(ListOneAsync));
+        for (var i = 0; i < managers.Count; i++)
+        {
+            if (errors[i] is { } err)
+                DiagnosticLog.Log($"[JobMessageHandler] listJobs skipped {managers[i]}: {err}");
+        }
+    }
+
+    /// <summary>Lists one manager's jobs onto <c>job:list</c>. Returns an error message, or null on success.</summary>
+    private async Task<string?> ListOneAsync(string sessionManagerId)
+    {
+        try
+        {
+            var proxy = await _resolver.GetProxyAsync(sessionManagerId);
+            var result = await proxy.ListJobsAsync();
+            if (result.Value is not { } value) return result.Error ?? "Failed to list jobs";
+
+            var jobs = value.TryGetProperty("jobs", out var jobsEl) && jobsEl.ValueKind == JsonValueKind.Array
+                ? JsonSerializer.Deserialize<List<Dictionary<string, object?>>>(jobsEl.GetRawText()) ?? []
+                : [];
+            foreach (var job in jobs) job["sessionManagerId"] = sessionManagerId;
+
+            _sender.Send("job:list", new { sessionManagerId, jobs });
+            return null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            return ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[JobMessageHandler] listJobs failed for {sessionManagerId}: {ex}");
+            return ErrorSanitizer.ForClient(ex);
+        }
+    }
+
+    private async Task HandleGetJobOutputAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var keep = payload.TryGetProperty("keep", out var keepEl) && keepEl.ValueKind == JsonValueKind.True;
+
+        await WithJobAsync("getJobOutput", payload, ids, async (proxy, instanceId) =>
+        {
+            var result = await proxy.GetJobOutputAsync(instanceId, keep);
+            if (result.Value is not { } value)
+            {
+                _sender.ReplyError("getJobOutput", ids, result.Error ?? $"Failed to get output for job: {instanceId}");
+                return;
+            }
+
+            var fields = JsonSerializer.Deserialize<Dictionary<string, object?>>(value.GetRawText()) ?? [];
+            fields["sessionManagerId"] = proxy.SessionManagerId;
+            fields.TryAdd("instanceId", instanceId);
+            _sender.Send("job:output", fields);
         });
-
-        _sender.Send("job:list", new { jobs });
     }
 
-    private void HandleGetJobOutput(JsonElement payload)
+    private async Task HandleStopJobAsync(JsonElement payload)
     {
-        var jobManager = _sessionManager.JobManager;
-
-        int? jobId = null;
-        if (payload.TryGetProperty("id", out var idElement))
+        var ids = RequestIds.From(payload);
+        await WithJobAsync("stopJob", payload, ids, async (proxy, instanceId) =>
         {
-            jobId = idElement.GetInt32();
-        }
-        else if (payload.TryGetProperty("instanceId", out var instanceIdElement))
-        {
-            var instanceId = instanceIdElement.GetString()!;
-            if (Guid.TryParse(instanceId, out var guid))
+            var result = await proxy.StopJobAsync(instanceId);
+            if (result.Value is not { } value)
             {
-                var job = jobManager.GetJobByInstanceId(guid);
-                jobId = job?.Id;
+                _sender.ReplyError("stopJob", ids, result.Error ?? "Failed to stop job");
+                return;
             }
-        }
 
-        if (jobId == null)
-        {
-            _sender.ReplyError("getJobOutput", RequestIds.From(payload), "Job not found");
-            return;
-        }
-
-        var keep = payload.TryGetProperty("keep", out var keepElement) && keepElement.GetBoolean();
-        var output = jobManager.ReceiveJob(jobId.Value, keep);
-
-        if (output != null)
-        {
-            var job = jobManager.GetJob(jobId.Value);
-            _sender.Send("job:output", new
+            _sender.Send("job:stopped", new
             {
-                instanceId = job?.InstanceId.ToString() ?? "",
-                output = output.Output,
-                errors = output.Errors,
-                warnings = output.Warnings,
-                hasMoreData = output.HasMoreData,
-                // Non-zero => this is the retained head, not the whole job output.
-                droppedCount = output.DroppedCount
+                sessionManagerId = proxy.SessionManagerId,
+                instanceId,
+                success = value.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True
             });
-        }
-        else
-        {
-            _sender.ReplyError("getJobOutput", RequestIds.From(payload), $"Failed to get output for job: {jobId}");
-        }
+        });
     }
 
-    private void HandleStopJob(JsonElement payload)
+    private async Task HandleRemoveJobAsync(JsonElement payload)
     {
-        var jobManager = _sessionManager.JobManager;
+        var ids = RequestIds.From(payload);
+        var force = payload.TryGetProperty("force", out var forceEl) && forceEl.ValueKind == JsonValueKind.True;
 
-        int? jobId = null;
-        if (payload.TryGetProperty("id", out var idElement))
+        await WithJobAsync("removeJob", payload, ids, async (proxy, instanceId) =>
         {
-            jobId = idElement.GetInt32();
-        }
-        else if (payload.TryGetProperty("instanceId", out var instanceIdElement))
-        {
-            var instanceId = instanceIdElement.GetString()!;
-            if (Guid.TryParse(instanceId, out var guid))
+            var result = await proxy.RemoveJobAsync(instanceId, force);
+            if (result.Value is not { } value)
             {
-                var job = jobManager.GetJobByInstanceId(guid);
-                jobId = job?.Id;
+                _sender.ReplyError("removeJob", ids, result.Error ?? "Failed to remove job");
+                return;
             }
-        }
 
-        if (jobId == null)
+            _sender.Send("job:removed", new
+            {
+                sessionManagerId = proxy.SessionManagerId,
+                instanceId,
+                success = value.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True
+            });
+        });
+    }
+
+    /// <summary>
+    /// Resolves the job's owning manager and runs <paramref name="action"/> against it, answering
+    /// every failure on <c>{method}:error</c> with the request's ids rather than dropping it.
+    /// </summary>
+    private async Task WithJobAsync(string method, JsonElement payload, RequestIds ids,
+        Func<SessionRuntimeProxy, string, Task> action)
+    {
+        var instanceId = payload.TryGetProperty("instanceId", out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString() : null;
+        if (!Guid.TryParse(instanceId, out _))
         {
-            _sender.ReplyError("stopJob", RequestIds.From(payload), "Job not found");
+            _sender.ReplyError(method, ids, "Job not found");
             return;
         }
 
-        var success = jobManager.StopJob(jobId.Value);
-        var job2 = jobManager.GetJob(jobId.Value);
-        _sender.Send("job:stopped", new { instanceId = job2?.InstanceId.ToString() ?? "", success });
-    }
-
-    private void HandleRemoveJob(JsonElement payload)
-    {
-        var jobManager = _sessionManager.JobManager;
-
-        int? jobId = null;
-        if (payload.TryGetProperty("id", out var idElement))
+        try
         {
-            jobId = idElement.GetInt32();
+            var proxy = await _resolver.GetProxyAsync(_resolver.Resolve(ids));
+            await action(proxy, instanceId!);
         }
-        else if (payload.TryGetProperty("instanceId", out var instanceIdElement))
+        catch (InvalidOperationException ex)
         {
-            var instanceId = instanceIdElement.GetString()!;
-            if (Guid.TryParse(instanceId, out var guid))
-            {
-                var job = jobManager.GetJobByInstanceId(guid);
-                jobId = job?.Id;
-            }
+            _sender.ReplyError(method, ids, ex.Message);
         }
-
-        if (jobId == null)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _sender.ReplyError("removeJob", RequestIds.From(payload), "Job not found");
-            return;
+            DiagnosticLog.Log($"[JobMessageHandler] {method} failed: {ex}");
+            _sender.ReplyError(method, ids, ErrorSanitizer.ForClient(ex));
         }
-
-        var force = payload.TryGetProperty("force", out var forceElement) && forceElement.GetBoolean();
-        var job2 = jobManager.GetJob(jobId.Value);
-        var instanceIdStr = job2?.InstanceId.ToString() ?? "";
-        var success = jobManager.RemoveJob(jobId.Value, force);
-
-        _sender.Send("job:removed", new { instanceId = instanceIdStr, success });
     }
 }

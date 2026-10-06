@@ -23,6 +23,11 @@
   let jobOutputs = $state<Map<string, { output: unknown[]; errors: string[]; warnings: string[]; dropped: number }>>(new Map());
   let loadingJobOutputs = $state<Set<string>>(new Set());
 
+  // Jobs belong to the session manager that announced them; every control is addressed to it.
+  function ownerOf(instanceId: string): string | undefined {
+    return jobs.find((j) => j.instanceId === instanceId)?.sessionManagerId;
+  }
+
   function isJobRunning(state: string): boolean {
     return state === 'Running' || state === 'NotStarted';
   }
@@ -47,7 +52,10 @@
   onMount(() => {
     const unsubs = [
       on<JobListPayload>('job:list', (payload) => {
-        jobs = payload.jobs;
+        // One list per owning session manager: replace that manager's jobs only.
+        const owner = payload.sessionManagerId;
+        const incoming = payload.jobs.map((j) => ({ ...j, sessionManagerId: j.sessionManagerId ?? owner }));
+        jobs = owner ? [...jobs.filter((j) => j.sessionManagerId !== owner), ...incoming] : incoming;
       }),
       on<JobDiscoveredPayload>('job:discovered', (payload) => {
         if (!jobs.find((j) => j.instanceId === payload.instanceId)) {
@@ -61,7 +69,8 @@
               hasMoreData: payload.hasMoreData,
               command: payload.command,
               startTime: payload.startTime,
-              endTime: payload.endTime
+              endTime: payload.endTime,
+              sessionManagerId: payload.sessionManagerId ?? payload.sessionId
             }
           ];
         }
@@ -106,7 +115,7 @@
         jobs = jobs.map((j) => (j.instanceId === payload.instanceId ? { ...j, hasMoreData: true } : j));
         if (expandedJobId === payload.instanceId && !loadingJobOutputs.has(payload.instanceId)) {
           loadingJobOutputs = new Set([...loadingJobOutputs, payload.instanceId]);
-          send('getJobOutput', { instanceId: payload.instanceId, keep: false });
+          send('getJobOutput', { instanceId: payload.instanceId, keep: false, sessionManagerId: ownerOf(payload.instanceId) });
         }
       })
     ];
@@ -125,22 +134,22 @@
       onExpandSection('job');
       if (!jobOutputs.has(instanceId)) {
         loadingJobOutputs = new Set([...loadingJobOutputs, instanceId]);
-        send('getJobOutput', { instanceId, keep: true });
+        send('getJobOutput', { instanceId, keep: true, sessionManagerId: ownerOf(instanceId) });
       }
     }
   }
 
   function refreshOutput(instanceId: string) {
     loadingJobOutputs = new Set([...loadingJobOutputs, instanceId]);
-    send('getJobOutput', { instanceId, keep: true });
+    send('getJobOutput', { instanceId, keep: true, sessionManagerId: ownerOf(instanceId) });
   }
 
   function stopJob(instanceId: string) {
-    send('stopJob', { instanceId });
+    send('stopJob', { instanceId, sessionManagerId: ownerOf(instanceId) });
   }
 
   function removeJob(instanceId: string, force: boolean = false) {
-    send('removeJob', { instanceId, force });
+    send('removeJob', { instanceId, force, sessionManagerId: ownerOf(instanceId) });
     if (expandedJobId === instanceId) {
       expandedJobId = null;
     }

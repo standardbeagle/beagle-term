@@ -22,9 +22,13 @@ export interface PowerShellJob {
   command?: string;
   startTime?: string;
   endTime?: string;
+  /** The session manager that owns this job; controls are addressed to it. */
+  sessionManagerId?: string;
 }
 
 export interface JobDiscoveredPayload {
+  sessionManagerId?: string;
+  sessionId?: string;
   id: number;
   instanceId: string;
   name: string;
@@ -60,6 +64,7 @@ export interface JobOutputPayload {
 }
 
 export interface JobListPayload {
+  sessionManagerId?: string;
   jobs: PowerShellJob[];
 }
 

@@ -141,6 +141,9 @@ public sealed class MessageRouter : IDisposable
         _pluginsHandler = new PluginsHandler(_dispatcher.Sender, _services.PluginService, _sessionManager);
         _smHandler = new SmHandler(_dispatcher.Sender, _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry, _services.SessionStore);
         _processHandler = new ProcessHandler(_dispatcher.Sender, _services.LocalBridgeManager, _sessionTransportRegistry, transportResolver);
+        // Jobs and modules are a session manager's own state: ask the host that owns it.
+        var runtimeResolver = new SessionManagerBridgeResolver(
+            _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
         _terminalHandler = new TerminalExecutionHandler(
             _dispatcher.Sender, _sessionManager, _services.SessionContextManager,
             _services.BackgroundManager, _services.PtySessionManager, _services.NotificationService,
@@ -179,7 +182,7 @@ public sealed class MessageRouter : IDisposable
             // isn't sent to IDs the new backend never heard of.
             new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager),
 
-            new ModuleMessageHandler(_dispatcher.Sender, _sessionManager),
+            new ModuleMessageHandler(_dispatcher.Sender, runtimeResolver),
 
             new FileMessageHandler(_dispatcher.Sender, _sessionManager, _services.SessionContextManager),
 
@@ -193,7 +196,7 @@ public sealed class MessageRouter : IDisposable
                 _dispatcher.Sender, _sessionManager, _services.AcpService,
                 _services.SessionContextManager),
 
-            new JobMessageHandler(_dispatcher.Sender, _sessionManager),
+            new JobMessageHandler(_dispatcher.Sender, runtimeResolver),
 
             new ViewMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
