@@ -479,12 +479,12 @@ public sealed class SmStopTests : IAsyncLifetime
     {
         var connectGates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_connectGates");
         var keyByManager = Field<ConcurrentDictionary<string, string>>(_handler, "_connectKeyByManager");
-        var execGates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_sessionExecGates");
+        var execGates = Field<ConcurrentDictionary<string, ExecQueue>>(_handler, "_execQueues");
         var failedStops = Field<ConcurrentDictionary<string, byte>>(_handler, "_failedStops");
 
         connectGates["key:idle"] = new SemaphoreSlim(1, 1);
         keyByManager["m-idle"] = "key:idle";
-        execGates["m-idle"] = new SemaphoreSlim(1, 1);
+        execGates["m-idle"] = new ExecQueue();
         failedStops["m-idle"] = 0;
 
         var held = new SemaphoreSlim(1, 1);

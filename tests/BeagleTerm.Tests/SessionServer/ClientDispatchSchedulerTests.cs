@@ -460,6 +460,19 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void NetWatchAndUnwatchShareOneChain_ListenersStayUnordered()
+    {
+        // watch then unwatch must apply in that order or the poller unwatch missed leaks.
+        var watch = DispatchOrdering.KeyFor(Request("net.watch", "{}"), true);
+        var unwatch = DispatchOrdering.KeyFor(Request("net.unwatch", "{}"), true);
+        var listeners = DispatchOrdering.KeyFor(Request("net.listeners", "{}"), true);
+
+        Assert.NotNull(watch);
+        Assert.Equal(watch, unwatch);
+        Assert.Null(listeners);
+    }
+
+    [Fact]
     public void ANewTabsConnectIsNotOnAnAgentsChain()
     {
         // The property the original hang was about: a new tab must not queue behind a stuck

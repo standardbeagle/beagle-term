@@ -22,15 +22,18 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // connectionUri) so a client cannot pass sessionKey="ssh://host" and collide with a
     // URI-keyed slot. The prefix is applied at EVERY read/write of this dictionary.
     private readonly ConcurrentDictionary<string, string> _reattachIndex;
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _runningExecutions = new();
-    // Per-session exec gate. sm.exec serializes on the session's runspace anyway (via
-    // SessionManagerInstance._execGate), but that gate is internal and gives no signal about
-    // WHICH executionId currently owns the pipeline. This gate makes that observable: the
-    // execution holding it is the one running on the runspace, recorded in
-    // _runningExecutionBySession so sm.cancel can distinguish "stop the running pipeline"
-    // from "drop a still-queued execution".
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _sessionExecGates = new();
-    // sessionId -> the executionId currently holding its session's exec gate (running on the runspace).
+    // Every accepted execution (queued or running), bound to the manager it was submitted to so a
+    // targeted sm.cancel can be checked against the manager the caller names.
+    private sealed record ExecutionRecord(string SessionId, CancellationTokenSource Cts);
+    private readonly ConcurrentDictionary<string, ExecutionRecord> _runningExecutions = new();
+    // Per-manager command queue: bounded and FIFO (see ExecQueue). sm.exec serializes on the
+    // session's runspace anyway (via SessionManagerInstance._execGate), but that gate is internal,
+    // unordered, and gives no signal about WHICH executionId currently owns the pipeline. The
+    // queue's single drain loop makes that observable: the execution it is running is recorded in
+    // _runningExecutionBySession so sm.cancel can distinguish "stop the running pipeline" from
+    // "drop a still-queued execution".
+    private readonly ConcurrentDictionary<string, ExecQueue> _execQueues = new();
+    // sessionId -> the executionId the queue is currently running on the runspace.
     private readonly ConcurrentDictionary<string, string> _runningExecutionBySession = new();
     private readonly ConcurrentDictionary<string, byte> _jobEventsWired = new();
     // Per-index-key sm.connect gate: makes check-build-publish atomic for one reattach key so
@@ -453,6 +456,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours to
+        // run commands on (its holder id travels in the error data, for an informed `force`). A
+        // DETACHED manager has no holder and stays usable by anyone, as it is for stop.
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
+            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
+
         // cwd is applied INSIDE the command's turn on the runspace (ExecuteAsync syncCwd), not
         // here: here is before the exec gate, and a second command typed while the first runs
         // would put its Set-Location on a busy runspace.
@@ -461,25 +470,69 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // A connection owns the request, not the running command. sm.cancel or manager disposal
         // ends execution; losing this bridge must leave it available to the next bridge.
         var execCts = new CancellationTokenSource();
-        _runningExecutions.TryAdd(executionId, execCts);
+        _runningExecutions.TryAdd(executionId, new ExecutionRecord(sessionId, execCts));
+
+        // The queued work waits for the acknowledgement so its first sm.output can never reach the
+        // client before the executionId it belongs to. Result: whether the ack went out.
+        var acked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Admission is decided HERE, before the ack, so a full queue is an error the client sees
+        // rather than a command silently dropped. Enqueue order is request order: the dispatcher
+        // runs one sm.exec per manager at a time (DispatchOrdering), and Enqueue happens inside it.
+        ExecQueue.EnqueueResult admitted;
+        while (true)
+        {
+            var queue = _execQueues.GetOrAdd(sessionId, _ => new ExecQueue());
+            admitted = queue.Enqueue(() => RunExecutionAsync(
+                sm, sessionId, executionId, command, cwd, bashMode, execCts, acked.Task));
+            if (admitted != ExecQueue.EnqueueResult.Retired) break;
+            // Lost a race with ForgetSessionState retiring an idle queue: take a fresh one.
+            _execQueues.TryRemove(new KeyValuePair<string, ExecQueue>(sessionId, queue));
+        }
+
+        if (admitted == ExecQueue.EnqueueResult.Full)
+        {
+            _runningExecutions.TryRemove(executionId, out _);
+            execCts.Dispose();
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "Command queue is full",
+                    new { sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity },
+                    cancellationToken);
+            return;
+        }
 
         try
         {
             if (!request.IsNotification)
                 await client.WriteResponseAsync(request.Id,
                     new { sessionId, executionId }, cancellationToken);
+            acked.TrySetResult(true);
         }
         catch
         {
-            _runningExecutions.TryRemove(executionId, out _);
-            execCts.Dispose();
+            // Never reported to the client: the queued item sees `false` and drops itself.
+            acked.TrySetResult(false);
             throw;
         }
+    }
 
-        _ = Task.Run(async () =>
-        {
+    /// <summary>
+    /// One queued execution, run by its manager's <see cref="ExecQueue"/> drain loop (so never
+    /// beside another execution for the same manager). Owns its own completion reporting.
+    /// </summary>
+    private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
+        string command, string? cwd, bool bashMode, CancellationTokenSource execCts, Task<bool> ackTask)
+    {
           try
           {
+            if (!await ackTask)
+            {
+                // The ack write failed: nobody knows this executionId, so do not run it.
+                _runningExecutions.TryRemove(executionId, out _);
+                execCts.Dispose();
+                return;
+            }
             var console = sm.Console;
             try
             {
@@ -487,15 +540,17 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     ? sm.TranspileBash(command) ?? command
                     : command;
 
-                // Serialize per session and record the running executionId. A queued execution
-                // waits here; if sm.cancel cancels its CTS meanwhile, WaitAsync throws and the
-                // execution no-ops without ever touching the runspace (falls to the
-                // OperationCanceledException handler below). Only the gate holder is recorded in
-                // _runningExecutionBySession, so sm.cancel stops the pipeline for the running one
-                // and merely drops a queued one.
-                var execGate = _sessionExecGates.GetOrAdd(sessionId, _ => new SemaphoreSlim(1, 1));
-                await execGate.WaitAsync(execCts.Token);
+                // A queued execution whose sm.cancel arrived while it waited no-ops here without
+                // ever touching the runspace (falls to the OperationCanceledException handler
+                // below). Only the running execution is recorded in _runningExecutionBySession, so
+                // sm.cancel stops the pipeline for the running one and merely drops a queued one.
+                execCts.Token.ThrowIfCancellationRequested();
                 _runningExecutionBySession[sessionId] = executionId;
+                // Captured while this execution still owns the runspace: anything read after the
+                // turn ends can belong to whatever ran next. Declared out here so the completion
+                // notification below reports THIS command's values.
+                int exitCode;
+                string completedCwd;
                 try
                 {
                 // The boundary the transcript is rebuilt from: without this the history is a
@@ -541,24 +596,25 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     execCts.Token,
                     syncCwd: cwd);
 
-                console.AppendComplete(sm.LastExitCode, executionId);
+                // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0:
+                // a native command that fails nonzero without throwing (e.g. `git push`) must
+                // report its actual code, while a successful cmdlet still reports 0.
+                exitCode = sm.LastExitCode;
+                completedCwd = sm.Cwd;
+                console.AppendComplete(exitCode, executionId);
                 }
                 finally
                 {
                     _runningExecutionBySession.TryRemove(
                         new KeyValuePair<string, string>(sessionId, executionId));
-                    execGate.Release();
                 }
 
                 var complete = JsonRpcProtocol.SerializeNotification("sm.complete", new
                 {
                     sessionId,
                     executionId,
-                    // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0:
-                    // a native command that fails nonzero without throwing (e.g. `git push`) must
-                    // report its actual code, while a successful cmdlet still reports 0.
-                    exitCode = sm.LastExitCode,
-                    cwd = sm.Cwd
+                    exitCode,
+                    cwd = completedCwd
                 });
                 await sm.SendNotificationAsync(complete);
             }
@@ -614,7 +670,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             // of letting the work-item fault unobserved (client just won't get sm.complete).
             ServerLog.Log($"sm.exec work-item for {sessionId}/{executionId} faulted after dispatch: {fault.GetType().Name}: {fault.Message}");
           }
-        });
     }
 
     private async Task HandleSmCancel(ServerClient client, JsonRpcRequest request,
@@ -623,26 +678,39 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
         var executionId = request.GetStringParam("executionId");
 
+        // Cancelling is destructive to someone's work, so it is guarded as sm.stop is: another
+        // live window's manager is refused. Checked against the manager the caller NAMES (or its
+        // own default), whichever form of cancel follows.
+        _sessionManagers.TryGetValue(sessionId, out var target);
+        if (target is not null && await OwnershipGuard.RefuseIfForeignAsync(client, request,
+            target.DisconnectedAt is null ? target.ClientId : null, cancellationToken)) return;
+
         if (!string.IsNullOrEmpty(executionId))
         {
             // Targeted cancel: cancel exactly this execution's CTS. If it is the one currently
             // running the runspace pipeline, also stop the pipeline; if it is still queued, the
             // CTS cancel alone makes it no-op when dequeued -- we must NOT call sm.Cancel(), which
             // would stop the DIFFERENT execution actually running on the shared runspace.
-            if (_runningExecutions.TryGetValue(executionId, out var cts))
-                await cts.CancelAsync();
-
-            if (_runningExecutionBySession.TryGetValue(sessionId, out var runningId)
-                && runningId == executionId
-                && _sessionManagers.TryGetValue(sessionId, out var sm))
+            // An execution belongs to ONE manager: an id submitted to another manager is not
+            // found here, so a caller cannot cancel it by naming a manager it may act on.
+            if (_runningExecutions.TryGetValue(executionId, out var record)
+                && string.Equals(record.SessionId, sessionId, StringComparison.Ordinal))
             {
-                sm.Cancel();
+                try { await record.Cts.CancelAsync(); }
+                catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
+
+                if (target is not null
+                    && _runningExecutionBySession.TryGetValue(sessionId, out var runningId)
+                    && runningId == executionId)
+                {
+                    target.Cancel();
+                }
             }
         }
-        else if (_sessionManagers.TryGetValue(sessionId, out var sm))
+        else if (target is not null)
         {
             // Untargeted cancel (no executionId): stop whatever is currently running.
-            sm.Cancel();
+            target.Cancel();
         }
 
         if (!request.IsNotification)
@@ -968,8 +1036,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // Only an IDLE exec gate is dropped: a held one still has an execution (or a queue behind
         // it) that will release it, and removing it now would let a new exec for a recycled id
         // (the client-default id is the client's own, and is reused) run beside that one.
-        if (_sessionExecGates.TryGetValue(sessionManagerId, out var execGate) && execGate.CurrentCount == 1)
-            _sessionExecGates.TryRemove(new KeyValuePair<string, SemaphoreSlim>(sessionManagerId, execGate));
+        if (_execQueues.TryGetValue(sessionManagerId, out var execQueue) && execQueue.TryRetire())
+            _execQueues.TryRemove(new KeyValuePair<string, ExecQueue>(sessionManagerId, execQueue));
         _jobEventsWired.TryRemove(sessionManagerId, out _);
         _failedStops.TryRemove(sessionManagerId, out _);
 
@@ -991,7 +1059,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
     /// <summary>Test seam: sizes of the per-manager maps ForgetSessionState prunes.</summary>
     internal (int ExecGates, int ConnectGates, int FailedStops, int JobEventsWired) StateCountsForTest
-        => (_sessionExecGates.Count, _connectGates.Count, _failedStops.Count, _jobEventsWired.Count);
+        => (_execQueues.Count,_connectGates.Count, _failedStops.Count, _jobEventsWired.Count);
 
     private async Task HandleSmGetCompletions(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
