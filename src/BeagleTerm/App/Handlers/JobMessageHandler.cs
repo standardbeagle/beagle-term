@@ -76,9 +76,9 @@ internal sealed class JobMessageHandler : IMessageHandler
             _sender.Send("job:list", new { sessionManagerId, jobs });
             return null;
         }
-        catch (InvalidOperationException ex)
+        catch (SessionRuntimeUnavailableException ex)
         {
-            return ex.Message;
+            return ErrorSanitizer.ForClient(ex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -172,9 +172,9 @@ internal sealed class JobMessageHandler : IMessageHandler
             var proxy = await _resolver.GetProxyAsync(_resolver.Resolve(ids));
             await action(proxy, instanceId!);
         }
-        catch (InvalidOperationException ex)
+        catch (SessionRuntimeUnavailableException ex)
         {
-            _sender.ReplyError(method, ids, ex.Message);
+            _sender.ReplyError(method, ids, ErrorSanitizer.ForClient(ex));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -28,7 +28,7 @@ public class NetWatchTests
             var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var calls = Enumerable.Range(0, 64).Select(i => Task.Run(async () =>
             {
-                await start.Task;
+                await start.Task.WaitAsync(TimeSpan.FromSeconds(30));
                 await handler.HandleAsync("net.watch", client,
                     new JsonRpcRequest((long)i + 1, "net.watch", JsonSerializer.SerializeToElement(new { })),
                     CancellationToken.None);

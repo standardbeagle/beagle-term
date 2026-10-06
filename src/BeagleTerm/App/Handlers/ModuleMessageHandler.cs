@@ -56,9 +56,9 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             var fields = JsonSerializer.Deserialize<Dictionary<string, object?>>(value.GetRawText()) ?? [];
             _sender.Send("modules:list:result", fields);
         }
-        catch (InvalidOperationException ex)
+        catch (SessionRuntimeUnavailableException ex)
         {
-            _sender.Send("modules:list:result", new { modules = Array.Empty<object>(), error = ex.Message });
+            _sender.Send("modules:list:result", new { modules = Array.Empty<object>(), error = ErrorSanitizer.ForClient(ex) });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -80,9 +80,9 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             var result = await proxy.ImportModuleAsync(name, version);
             SendOperationResult("modules:import:result", name, result);
         }
-        catch (InvalidOperationException ex)
+        catch (SessionRuntimeUnavailableException ex)
         {
-            _sender.Send("modules:import:result", new { name, success = false, error = ex.Message });
+            _sender.Send("modules:import:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -101,9 +101,9 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             var result = await proxy.UpdateModuleAsync(name);
             SendOperationResult("modules:update:result", name, result);
         }
-        catch (InvalidOperationException ex)
+        catch (SessionRuntimeUnavailableException ex)
         {
-            _sender.Send("modules:update:result", new { name, success = false, error = ex.Message });
+            _sender.Send("modules:update:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -125,9 +125,9 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             var result = await proxy.RemoveModuleAsync(name, version);
             SendOperationResult("modules:remove:result", name, result);
         }
-        catch (InvalidOperationException ex)
+        catch (SessionRuntimeUnavailableException ex)
         {
-            _sender.Send("modules:remove:result", new { name, success = false, error = ex.Message });
+            _sender.Send("modules:remove:result", new { name, success = false, error = ErrorSanitizer.ForClient(ex) });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

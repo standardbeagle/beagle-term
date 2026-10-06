@@ -35,7 +35,7 @@ public class ExecQueueTests
             if (n == 0)
             {
                 headStarted.SetResult();
-                await headRelease.Task;
+                await headRelease.Task.WaitAsync(Bound);
             }
             else await Task.Yield();
             Interlocked.Decrement(ref concurrent);
@@ -63,7 +63,7 @@ public class ExecQueueTests
         var headRelease = NewGate();
         var ran = 0;
 
-        queue.Enqueue(async () => { headStarted.SetResult(); await headRelease.Task; });
+        queue.Enqueue(async () => { headStarted.SetResult(); await headRelease.Task.WaitAsync(Bound); });
         await headStarted.Task.WaitAsync(Bound);
 
         var last = NewGate();
@@ -97,7 +97,7 @@ public class ExecQueueTests
         var queue = new ExecQueue();
         var gate = NewGate();
         var after = NewGate();
-        queue.Enqueue(async () => { await gate.Task; throw new InvalidOperationException("boom"); });
+        queue.Enqueue(async () => { await gate.Task.WaitAsync(Bound); throw new InvalidOperationException("boom"); });
         queue.Enqueue(() => { after.SetResult(); return Task.CompletedTask; });
         gate.SetResult();
         await after.Task.WaitAsync(Bound);
@@ -110,7 +110,7 @@ public class ExecQueueTests
         var started = NewGate();
         var release = NewGate();
         var finished = NewGate();
-        queue.Enqueue(async () => { started.SetResult(); await release.Task; finished.SetResult(); });
+        queue.Enqueue(async () => { started.SetResult(); await release.Task.WaitAsync(Bound); finished.SetResult(); });
         await started.Task.WaitAsync(Bound);
 
         Assert.False(queue.TryRetire());   // running

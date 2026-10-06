@@ -38,21 +38,21 @@ internal sealed class SessionManagerBridgeResolver
     public IReadOnlyList<string> AllManagerIds() => [.. _registry.GetAll().Select(e => e.SessionManagerId)];
 
     /// <summary>
-    /// The proxy for <paramref name="sessionManagerId"/>. Throws <see cref="InvalidOperationException"/>
+    /// The proxy for <paramref name="sessionManagerId"/>. Throws <see cref="SessionRuntimeUnavailableException"/>
     /// with a client-safe message when there is no such manager or its bridge is unavailable.
     /// </summary>
     public async Task<SessionRuntimeProxy> GetProxyAsync(string? sessionManagerId, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(sessionManagerId))
-            throw new InvalidOperationException("No session is connected");
+            throw new SessionRuntimeUnavailableException("No session is connected");
 
         if (!_registry.TryGet(sessionManagerId, out var config))
-            throw new InvalidOperationException("Unknown session");
+            throw new SessionRuntimeUnavailableException("Unknown session");
 
         var manager = config is LocalTransportConfig
             ? _localBridgeManager
             : _transportResolver.GetBridgeManager(config)
-              ?? throw new InvalidOperationException("Session bridge not available");
+              ?? throw new SessionRuntimeUnavailableException("Session bridge not available");
 
         try
         {
@@ -62,7 +62,17 @@ internal sealed class SessionManagerBridgeResolver
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             DiagnosticLog.Log($"[SessionManagerBridgeResolver] bridge unavailable for {sessionManagerId}: {ex}");
-            throw new InvalidOperationException("Session bridge not available", ex);
+            throw new SessionRuntimeUnavailableException("Session bridge not available", ex);
         }
     }
+}
+
+/// <summary>
+/// The session manager a request names cannot be reached. Its message is one of a few fixed,
+/// client-safe strings written above, so <see cref="ErrorSanitizer"/> forwards it verbatim.
+/// </summary>
+internal sealed class SessionRuntimeUnavailableException : Exception
+{
+    public SessionRuntimeUnavailableException(string message) : base(message) { }
+    public SessionRuntimeUnavailableException(string message, Exception inner) : base(message, inner) { }
 }

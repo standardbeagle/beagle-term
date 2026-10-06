@@ -32,7 +32,6 @@ R4::tests/BeagleTerm.Tests/PowerShell/Git/GitServiceTests.cs::proc.WaitForExit()
 R4::tests/BeagleTerm.Tests/Pty/LocalSessionBridgeManagerReconnectTests.cs::await gate.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
 R4::tests/BeagleTerm.Tests/Pty/SessionBridgeTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
 R4::tests/BeagleTerm.Tests/Pty/SessionBridgeTests.cs::var sentLine = await remoteReader.ReadLineAsync()  # debt: reads a reply the test just requested over a local socket/pipe; a missed reply is named by blame-hang (4m), not bounded here
-R4::tests/BeagleTerm.Tests/Services/GitWorktreeStateTests.cs::process!.WaitForExit()  # debt: short-lived child process that exits on its own; a hang would be named by blame-hang (4m)
 R4::tests/BeagleTerm.Tests/SessionServer/AcpJournalRegressionTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
 R4::tests/BeagleTerm.Tests/SessionServer/BlockingRequestIsolationTests.cs::await blocking.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits
 R4::tests/BeagleTerm.Tests/SessionServer/ClientDispatchSchedulerTests.cs::await release.Task  # debt: deliberate hold inside a fake handler; the test releases it and bounds its own waits

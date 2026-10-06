@@ -52,6 +52,9 @@ internal static class ErrorSanitizer
         typeof(BeagleTerm.Acp.AcpUserFacingException),
         // The daemon's "session '<id>' not found" — the id is the one the client sent.
         typeof(BeagleTerm.Acp.AgentSessionGoneException),
+        // "No session is connected" / "Unknown session" / "Session bridge not available" — fixed
+        // strings thrown only by SessionManagerBridgeResolver.
+        typeof(BeagleTerm.App.Handlers.SessionRuntimeUnavailableException),
     };
 
     /// <summary>

@@ -148,7 +148,11 @@ public sealed class GitWorktreeStateTests : IDisposable
         // Read both streams concurrently: an unread redirected pipe can fill and stall git.
         var stdout = process!.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        if (!process.WaitForExit(60_000))
+        {
+            try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+            throw new TimeoutException("git did not exit within 60s");
+        }
         _lastGitOutput = $"exit {process.ExitCode}; stdout: {stdout.Result.Trim()}; stderr: {stderr.Result.Trim()}";
         return process.ExitCode;
     }
