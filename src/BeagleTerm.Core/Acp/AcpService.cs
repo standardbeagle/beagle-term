@@ -766,7 +766,7 @@ public sealed class AcpService : IAsyncDisposable
                     throw new InvalidOperationException($"content exceeds the {MaxFsBytes} byte limit");
                 var dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                await File.WriteAllTextAsync(path, content).ConfigureAwait(false);
+                await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, content).ConfigureAwait(false);
                 return null;
             }
 
