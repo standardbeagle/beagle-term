@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick, flushSync } from 'svelte';
   import { send, on } from '$lib/stores/messages';
-  import { silenceDeadline } from '$lib/stores/rpc';
+  import { createAttemptHolder, provesSessionGone } from '$lib/stores/agent-attempt';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -105,32 +106,76 @@
 
   /** See AcpChat: set when `copilot:attached` says the transcript is a previous daemon's. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
-  let clearAttachDeadline: (() => void) | null = null;
+  /** Silence budget for a create — see CREATE_SILENCE_MS in AcpChat (a cold remote start is slow). */
+  const CREATE_SILENCE_MS = 60_000;
 
-  function settleAttach() {
-    clearAttachDeadline?.();
-    clearAttachDeadline = null;
-  }
+  // One pending create-or-attach at a time. Beginning a new attempt disposes the old one, so a
+  // retry cannot leave a deadline timer and its progress subscription behind.
+  const attempts = createAttemptHolder();
+  const settleAttach = () => attempts.settle();
+
+  /**
+   * True from an attach until the host's closing `copilot:attached`. Replayed events are HISTORY:
+   * an `exited` in there says the session ended at some point, not that it is gone now, and
+   * forgetting the desktop linkage on it erased a recovered chat the first time it was opened.
+   * What is live is stated once, at the end.
+   */
+  let replaying = false;
 
   /**
    * Reattach: the session is already running on its host. The daemon answers with
    * `copilot:created` bound to this correlation id, then replays everything it produced while
-   * detached. If it answers neither that nor `copilot:error`, the deadline turns an eternal
-   * "Starting…" into a stated failure with a Retry — and never into a forgotten attachment.
+   * detached. If it answers neither that nor `copilot:error`, the deadline (or the transport
+   * link dropping) turns an eternal "Starting…" into a stated failure with a Retry — and never
+   * into a forgotten attachment.
    */
   function sendAttach(sess: AiChatSession, sessionId: string) {
     reattachFailure = null;
-    settleAttach();
+    replaying = true;
     send('copilot:attach', { sessionId, correlationId: sess.correlationId, sessionManagerId });
-    clearAttachDeadline = silenceDeadline(sess.correlationId, ATTACH_SILENCE_MS, () => {
-      clearAttachDeadline = null;
-      flushSync(() => {
-        sess.updateStatus('Could not reattach', sess.lastResponse);
-        reattachFailure = {
-          message: 'Could not reattach this chat — the host did not answer.',
-          onRetry: () => sendAttach(sess, sessionId)
-        };
-      });
+    attempts.begin({
+      correlationId: sess.correlationId,
+      timeoutMs: ATTACH_SILENCE_MS,
+      onSilence: () => {
+        settleAttach();
+        replaying = false;
+        flushSync(() => {
+          sess.updateStatus('Could not reattach', sess.lastResponse);
+          reattachFailure = {
+            message: 'Could not reattach this chat — the host did not answer.',
+            // A fresh id per attempt: the abandoned attempt's late answer (the daemon serialises
+            // attaches, so its whole replay still arrives) must not bind this one — see AcpChat.
+            onRetry: () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); }
+          };
+        });
+      }
+    });
+  }
+
+  /** A create that is neither answered nor refused must end in a stated failure, not "Starting…". */
+  function sendCreate(sess: AiChatSession) {
+    reattachFailure = null;
+    send('copilot:create', {
+      initialPrompt,
+      model: selectedModel || model,
+      correlationId: sess.correlationId,
+      sessionManagerId,
+      resumeSessionId,
+    });
+    attempts.begin({
+      correlationId: sess.correlationId,
+      timeoutMs: CREATE_SILENCE_MS,
+      onSilence: () => {
+        settleAttach();
+        flushSync(() => {
+          sess.updateStatus('Could not start', sess.lastResponse);
+          reattachFailure = {
+            message: 'Copilot did not start — the host did not answer.',
+            // Fresh id, so the abandoned attempt's late `created` cannot bind this chat.
+            onRetry: () => { sess.renewCorrelationId(); sendCreate(sess); }
+          };
+        });
+      }
     });
   }
 
@@ -221,9 +266,11 @@
 
     const unsubExited = on<{ sessionId: string }>('copilot:exited', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
-      // The session is gone, so there is nothing left to restore. Drop the desktop linkage now
-      // rather than leaving a record a future reload would try (and fail) to reattach.
-      send('desktop:forgetAttachment', { id: payload.sessionId });
+      // A LIVE exit means the session is gone, so there is nothing left to restore: drop the
+      // desktop linkage now rather than leaving a record a future reload would try (and fail) to
+      // reattach. A REPLAYED exit is history — the closing `copilot:attached` says what is true
+      // now, and reconciles the linkage there.
+      if (!replaying) send('desktop:forgetAttachment', { id: payload.sessionId });
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -243,7 +290,24 @@
       sessionId: string; exited?: boolean; recovered?: boolean;
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
-      if (!payload.recovered && !payload.exited) return;
+      replaying = false;
+      if (!payload.recovered && !payload.exited) {
+        // Live after all. A replayed `exited` (an earlier turn's agent, say) may have marked the
+        // chat disconnected on its way past; the snapshot is the authority.
+        if (!sess.isConnected) {
+          flushSync(() => {
+            sess.isConnected = true;
+            sess.updateStatus(sess.isProcessing ? 'Responding...' : 'Ready', sess.lastResponse);
+          });
+        }
+        return;
+      }
+      // Reconcile the linkage from the snapshot. An exited agent with no transcript to reopen is
+      // the same as a live exit (nothing left to restore); a recovered chat is KEPT — closing it
+      // is what retires the record, and forgetting here made it vanish on the next reload.
+      if (payload.exited && !payload.recovered) {
+        send('desktop:forgetAttachment', { id: payload.sessionId });
+      }
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         if (payload.recovered) {
@@ -266,15 +330,32 @@
       });
     });
 
-    const unsubError = on<CopilotErrorPayload & { correlationId?: string }>('copilot:error', (payload) => {
+    const unsubError = on<CopilotErrorPayload & { correlationId?: string; code?: string }>('copilot:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
+      const unboundAttach = !!attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId;
       settleAttach();
+      if (unboundAttach) replaying = false;
 
-      // A reattach that failed names a session the host no longer has — it died between the
-      // liveness check and this call. Drop the desktop linkage so the next reload does not try
-      // it again; without this a dead record reopens a broken chat on every restart.
-      if (attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId) {
-        send('desktop:forgetAttachment', { id: attachSessionId });
+      if (unboundAttach) {
+        if (provesSessionGone(payload)) {
+          // The host PROVED it holds no such session (a typed code, not an error string): drop
+          // the desktop linkage so the next reload does not try it again.
+          send('desktop:forgetAttachment', { id: attachSessionId });
+        } else if (sessionManagerId) {
+          // Any other failure is "could not verify" — a bridge not yet registered, a transport
+          // blip. The linkage is KEPT; the loss is reported with a retry instead.
+          const sessionId = attachSessionId!;
+          const retry = () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); };
+          reattachFailure = { message: payload.error, onRetry: retry };
+          interruptions.report({
+            sessionManagerId,
+            sessionIds: [sessionId],
+            reason: 'unverified',
+            what: '/copilot agent chat',
+            detail: payload.error,
+            retry
+          });
+        }
       }
 
       // flushSync: appends an error message from a WS handler — paint now.
@@ -362,6 +443,7 @@
 
     const unsubBridgeFailed = on<{ correlationId?: string; provider?: string; reason?: string }>('copilot:bridgeFailed', (payload) => {
       if (payload.correlationId !== sess.correlationId) return;
+      settleAttach();
       // flushSync: bridge-failure fallback UI mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isProcessing = false;
@@ -379,13 +461,7 @@
       sendAttach(sess, attachSessionId);
       send('copilot:listModels', {});
     } else {
-      send('copilot:create', {
-        initialPrompt,
-        model: selectedModel || model,
-        correlationId: sess.correlationId,
-        sessionManagerId,
-        resumeSessionId,
-      });
+      sendCreate(sess);
       send('copilot:listModels', {});
     }
 

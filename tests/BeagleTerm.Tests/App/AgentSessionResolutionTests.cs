@@ -165,6 +165,98 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(AiChatMessageHandler.ListFailedError, payload.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// F007: a Copilot list for a session manager the GUI does not hold used to answer an EMPTY
+    /// successful list, which restore reads as "these chats exited" and forgets their rows.
+    /// </summary>
+    [Fact]
+    public async Task CopilotList_UnknownSessionManager_RepliesErrorRatherThanAnEmptyList()
+    {
+        _aiChatHandler.ContextWait = TimeSpan.Zero;
+
+        var (type, payload) = await SingleReplyFor("copilot:list",
+            """{ "sessionManagerId": "sm-gone", "correlationId": "corr-l3" }""");
+
+        Assert.Equal("copilot:error", type);
+        Assert.Equal("corr-l3", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(AiChatMessageHandler.UnknownSessionManagerError, payload.GetProperty("error").GetString());
+    }
+
+    // -- F006: only a typed "gone" may be read as gone -------------------------
+
+    private void FailNextRpcWith(int code, string message)
+        => _bridgeManager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, null, new JsonRpcError(code, message)));
+
+    [Theory]
+    [InlineData("acp:attach", "acp:error")]
+    [InlineData("copilot:attach", "copilot:error")]
+    public async Task Attach_TypedSessionGone_CarriesTheGoneCode(string method, string errorType)
+    {
+        FailNextRpcWith(JsonRpcProtocol.SessionGone, "session 'x-1' not found on this session server");
+
+        var (type, payload) = await SingleReplyFor(method, """
+        { "sessionManagerId": "wsl-1", "sessionId": "x-1", "correlationId": "corr-g1" }
+        """);
+
+        Assert.Equal(errorType, type);
+        Assert.Equal("session-gone", payload.GetProperty("code").GetString());
+        Assert.Equal("corr-g1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Theory]
+    [InlineData("acp:attach", "acp:error")]
+    [InlineData("copilot:attach", "copilot:error")]
+    public async Task Attach_TransientFailure_CarriesNoGoneCode(string method, string errorType)
+    {
+        FailNextRpcWith(JsonRpcProtocol.InternalError, "channel closed");
+
+        var (type, payload) = await SingleReplyFor(method, """
+        { "sessionManagerId": "wsl-1", "sessionId": "x-1", "correlationId": "corr-g2" }
+        """);
+
+        Assert.Equal(errorType, type);
+        Assert.NotEqual("session-gone",
+            payload.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
+                ? code.GetString() : null);
+    }
+
+    [Fact]
+    public async Task CopilotAttach_UnknownSessionManager_CarriesNoGoneCode()
+    {
+        _aiChatHandler.ContextWait = TimeSpan.Zero;
+
+        var (type, payload) = await SingleReplyFor("copilot:attach", """
+        { "sessionManagerId": "sm-gone", "sessionId": "x-1", "correlationId": "corr-g3" }
+        """);
+
+        Assert.Equal("copilot:error", type);
+        Assert.False(payload.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String);
+    }
+
+    // -- F008: a shared bridge must not fan one notification out per context ----
+
+    [Fact]
+    public async Task Copilot_TwoContextsOnOneBridge_ForwardEachNotificationOnce()
+    {
+        _contextManager.RegisterBridgeSession("wsl-2", new WslTransportConfig { Distro = "Ubuntu" });
+
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-1", "sessionId": "c-1", "correlationId": "a" }""").RootElement);
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-2", "sessionId": "c-2", "correlationId": "b" }""").RootElement);
+        _transport.Messages.Clear();
+
+        _bridgeManager.Bridge.SimulateNotification("copilot.delta", new { sessionId = "c-1", content = "tok" });
+
+        var forwarded = _transport.Messages
+            .Select(m => JsonDocument.Parse(m).RootElement)
+            .Where(r => r.GetProperty("type").GetString() == "copilot:delta")
+            .ToList();
+        Assert.Single(forwarded);
+        Assert.Equal("c-1", forwarded[0].GetProperty("payload").GetProperty("sessionId").GetString());
+    }
+
     // -- daemonInstanceId travels verbatim, or not at all ----------------------
 
     [Theory]

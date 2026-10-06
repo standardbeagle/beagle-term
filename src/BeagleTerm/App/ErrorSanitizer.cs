@@ -50,6 +50,8 @@ internal static class ErrorSanitizer
         // authentication instructions, the command the user typed and could not be found, a
         // turn already in progress. See the type's remarks for what its message may contain.
         typeof(BeagleTerm.Acp.AcpUserFacingException),
+        // The daemon's "session '<id>' not found" — the id is the one the client sent.
+        typeof(BeagleTerm.Acp.AgentSessionGoneException),
     };
 
     /// <summary>

@@ -658,7 +658,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         var entry = _journal.Attach(sessionId, client.Id);
         if (entry is null)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+            await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),
                 _journal.DescribeMissing(sessionId), cancellationToken);
             return;
         }

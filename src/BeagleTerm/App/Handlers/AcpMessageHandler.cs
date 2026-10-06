@@ -392,11 +392,14 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         {
             DiagnosticLog.Log($"[AcpMessageHandler] HandleAttachAsync failed: {ex}");
             _sessionHosts.TryRemove(sessionId, out _);
-            _sender.Send("acp:error", new
+            // `code` is present ONLY when the host proved the session is gone; the chat forgets
+            // its desktop linkage on that and on nothing else.
+            _sender.Send("acp:error", new Dictionary<string, object?>
             {
-                sessionId,
-                correlationId,
-                error = $"Could not reattach to the agent session: {ErrorSanitizer.ForClient(ex)}"
+                ["sessionId"] = sessionId,
+                ["correlationId"] = correlationId,
+                ["error"] = $"Could not reattach to the agent session: {ErrorSanitizer.ForClient(ex)}",
+                ["code"] = ex is AgentSessionGoneException ? AttachErrorCodes.SessionGone : null,
             });
         }
     }

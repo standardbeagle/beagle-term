@@ -35,3 +35,20 @@ public sealed class AcpUserFacingException : Exception
     public AcpUserFacingException(string message) : base(message) { }
     public AcpUserFacingException(string message, Exception? inner) : base(message, inner) { }
 }
+
+/// <summary>
+/// The host answered an attach with a typed "no such session" (<c>JsonRpcProtocol.SessionGone</c>).
+/// Distinct from every other attach failure on purpose: a client forgets a desktop's chat linkage
+/// ONLY on this, because a transient failure is "could not verify", never "gone". The message is
+/// the daemon's, which names only the session id the client itself sent.
+/// </summary>
+public static class AttachErrorCodes
+{
+    /// <summary>The <c>code</c> on an <c>acp:error</c>/<c>copilot:error</c> that proves the session is gone.</summary>
+    public const string SessionGone = "session-gone";
+}
+
+public sealed class AgentSessionGoneException : Exception
+{
+    public AgentSessionGoneException(string message) : base(message) { }
+}
