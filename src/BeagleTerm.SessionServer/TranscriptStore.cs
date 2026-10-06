@@ -78,6 +78,19 @@ internal sealed class TranscriptStore : IAsyncDisposable
         TimeSpan.FromDays(Math.Clamp(ParseEnvLong("BEAGLE_TRANSCRIPT_RETENTION_DAYS", 7), 1, 365));
     private const int QueueCapacity = 65536;
 
+    /// <summary>
+    /// Bytes of APPEND payload the queue may hold. The queue's operation bound alone admits
+    /// 65536 appends of up to <see cref="MaxLineBytes"/> each — hundreds of GB — so a stalled writer
+    /// (a slow disk, a wedged mount) turned a PTY read loop's output into heap. Appends past this
+    /// are dropped and counted, never blocked on.
+    /// </summary>
+    internal static readonly long MaxQueuedAppendBytes = ParseEnvLong("BEAGLE_TRANSCRIPT_QUEUE_BYTES", 32L * 1024 * 1024);
+    /// <summary>
+    /// Bytes of control payload (reset lines) the queue may hold. A separate budget from
+    /// appends so a flood of appends can never starve a flush, header, reset or delete of room.
+    /// </summary>
+    internal static readonly long MaxQueuedControlBytes = 2 * MaxQueuedAppendBytes;
+
     private static readonly JsonSerializerOptions HeaderJson = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -91,11 +104,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private readonly Channel<Op> _queue;
     private readonly Task _writer;
     private readonly Dictionary<string, long> _sizes = new(StringComparer.Ordinal);
+    private readonly long _maxQueuedAppendBytes;
+    private readonly long _maxQueuedControlBytes;
+    private long _queuedAppendBytes;
+    private long _queuedControlBytes;
     private long _dropped;
     private int _disposed;
 
-    private abstract record Op;
-    private sealed record AppendOp(string Path, string Line) : Op;
+    /// <summary>Queued payload bytes the op holds; released when the writer has finished with it.</summary>
+    private abstract record Op
+    {
+        public long Weight { get; init; }
+    }
+
+    /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
+    private sealed record AppendOp(string Path, byte[] Bytes) : Op;
     private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines) : Op;
     private sealed record DeleteOp(string Path) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
@@ -105,14 +128,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
         List<RecoveredTranscript> Partial) : Op;
 
     public string Root => _root;
-    /// <summary>Appends refused by the size limit, full queue, or closed store. Diagnostic only.</summary>
+    /// <summary>Appends refused by the size limit, byte budget, full queue, or closed store. Diagnostic only.</summary>
     public long DroppedWrites => Interlocked.Read(ref _dropped);
 
+    /// <summary>Payload bytes currently queued behind the writer. Test seam.</summary>
+    internal long QueuedAppendBytes => Interlocked.Read(ref _queuedAppendBytes);
+    internal long QueuedControlBytes => Interlocked.Read(ref _queuedControlBytes);
+
     public TranscriptStore(string root, long? maxFileBytes = null, int queueCapacity = QueueCapacity,
-        Func<string, Stream>? openRead = null, int maxTrackedSizes = MaxTrackedSizes)
+        Func<string, Stream>? openRead = null, int maxTrackedSizes = MaxTrackedSizes,
+        long? maxQueuedAppendBytes = null, long? maxQueuedControlBytes = null)
     {
         _root = root;
         _maxFileBytes = maxFileBytes ?? MaxFileBytes;
+        _maxQueuedAppendBytes = maxQueuedAppendBytes ?? MaxQueuedAppendBytes;
+        _maxQueuedControlBytes = maxQueuedControlBytes ?? MaxQueuedControlBytes;
         _openRead = openRead ?? (path => File.OpenRead(path));
         _maxTrackedSizes = Math.Max(1, maxTrackedSizes);
         _queue = Channel.CreateBounded<Op>(new BoundedChannelOptions(queueCapacity)
@@ -153,21 +183,36 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     /// <summary>Starts a transcript: (re)creates the file holding only its header.</summary>
     public void Begin(string kind, string key, TranscriptHeader header)
-        => Enqueue(new ResetOp(PathFor(kind, key), SerializeHeader(header with { Kind = kind, Key = key }), []));
+        => Reset(kind, key, header, []);
 
     /// <summary>Rewrites a transcript wholesale: header plus <paramref name="lines"/>.</summary>
     public void Reset(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines)
-        => Enqueue(new ResetOp(PathFor(kind, key), SerializeHeader(header with { Kind = kind, Key = key }), lines));
+    {
+        var serialized = SerializeHeader(header with { Kind = kind, Key = key });
+        long weight = Encoding.UTF8.GetByteCount(serialized);
+        foreach (var l in lines) weight += Encoding.UTF8.GetByteCount(l);
+        Enqueue(new ResetOp(PathFor(kind, key), serialized, lines) { Weight = weight });
+    }
 
     /// <summary>Appends one line. A line containing a newline is stored escaped, never split.</summary>
     public void Append(string kind, string key, string line)
     {
-        if (line.Length > MaxLineBytes / sizeof(char) && Encoding.UTF8.GetByteCount(line) > MaxLineBytes)
+        // Every UTF-16 unit encodes to at least one UTF-8 byte, so a line longer than the limit in
+        // chars is over it in bytes without being encoded. Anything shorter is measured in its final
+        // serialized form (escaped, newline-terminated): a char count under the limit says nothing
+        // about bytes, since one char is up to three.
+        if (line.Length > MaxLineBytes)
         {
             Interlocked.Increment(ref _dropped);
             return;
         }
-        Enqueue(new AppendOp(PathFor(kind, key), line));
+        var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
+        if (bytes.Length > MaxLineBytes || bytes.Length > _maxFileBytes)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
     }
 
     public void Delete(string kind, string key) => Enqueue(new DeleteOp(PathFor(kind, key)));
@@ -312,8 +357,25 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     private void Enqueue(Op op)
     {
-        if (Volatile.Read(ref _disposed) == 0 && _queue.Writer.TryWrite(op)) return;
-        if (op is AppendOp)
+        var isAppend = op is AppendOp;
+        var queueFull = false;
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            // Appends and controls draw on separate byte budgets: a flood of appends exhausts only
+            // its own, so a flush/reset/header/delete is never refused for want of bytes it was
+            // promised. The reservation is taken before the write and returned on any refusal.
+            ref var queued = ref (isAppend ? ref _queuedAppendBytes : ref _queuedControlBytes);
+            var limit = isAppend ? _maxQueuedAppendBytes : _maxQueuedControlBytes;
+            if (Interlocked.Add(ref queued, op.Weight) <= limit)
+            {
+                if (_queue.Writer.TryWrite(op)) return;
+                queueFull = true;
+            }
+            Interlocked.Add(ref queued, -op.Weight);
+            if (!queueFull && !isAppend && Volatile.Read(ref _disposed) == 0)
+                throw new InvalidOperationException("Transcript queue byte budget exceeded; control operation was not accepted");
+        }
+        if (isAppend)
         {
             Interlocked.Increment(ref _dropped);
             return;
@@ -321,6 +383,13 @@ internal sealed class TranscriptStore : IAsyncDisposable
         // Controls never disappear silently and never wait behind an unbounded list of producers.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
         throw new InvalidOperationException("Transcript queue is full; control operation was not accepted");
+    }
+
+    private void Release(Op op)
+    {
+        if (op.Weight == 0) return;
+        if (op is AppendOp) Interlocked.Add(ref _queuedAppendBytes, -op.Weight);
+        else Interlocked.Add(ref _queuedControlBytes, -op.Weight);
     }
 
     private static string SerializeHeader(TranscriptHeader header) => JsonSerializer.Serialize(header, HeaderJson);
@@ -415,6 +484,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     }
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
                 }
+                finally { Release(op); }
             }
         }
     }
@@ -462,12 +532,19 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     // unreadable anyway, and resurrecting a deleted transcript is the bug.
                     return;
                 }
-                var bytes = Encoding.UTF8.GetBytes(Escape(append.Line) + "\n");
+                var bytes = append.Bytes;
                 if (size + bytes.Length > _maxFileBytes)
                 {
-                    Compact(append.Path);
+                    // Compact leaves room for the incoming record rather than assuming that
+                    // halving the file does.
+                    Compact(append.Path, bytes.Length);
                     size = SizeOf(append.Path);
                     if (size < 0) return;
+                    if (size + bytes.Length > _maxFileBytes)
+                    {
+                        Interlocked.Increment(ref _dropped);
+                        return;
+                    }
                 }
                 using (var fs = new FileStream(append.Path, FileMode.Append, FileAccess.Write, FileShare.Read))
                     fs.Write(bytes);
@@ -503,27 +580,31 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return info.Length;
     }
 
-    private void WriteWhole(string path, string header, IReadOnlyList<string> lines)
+    private void WriteWhole(string path, string header, IReadOnlyList<string> lines, long reserve = 0)
     {
         var dir = Path.GetDirectoryName(path)!;
         EnsureDirectory(dir);
         var temp = path + ".tmp";
         long written;
         using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        using (var w = new StreamWriter(fs, new UTF8Encoding(false)))
+        using (var w = new StreamWriter(fs, new UTF8Encoding(false)) { NewLine = "\n" })
         {
             w.WriteLine(header);
             // Keep the newest lines that fit the cap; the oldest are the ones a reader misses least.
-            var budget = _maxFileBytes - Encoding.UTF8.GetByteCount(header) - 1;
+            // Budgeted on what is WRITTEN — the escaped line plus its newline — not on the raw line:
+            // escaping grows a line, and the platform's NewLine is not one byte on Windows.
+            var budget = _maxFileBytes - Encoding.UTF8.GetByteCount(header) - 1 - reserve;
             var start = 0;
             long total = 0;
+            var escaped = new string[lines.Count];
             for (var i = lines.Count - 1; i >= 0; i--)
             {
-                var len = Encoding.UTF8.GetByteCount(lines[i]) + 1;
+                escaped[i] = Escape(lines[i]);
+                var len = Encoding.UTF8.GetByteCount(escaped[i]) + 1;
                 if (total + len > budget) { start = i + 1; break; }
                 total += len;
             }
-            for (var i = start; i < lines.Count; i++) w.WriteLine(Escape(lines[i]));
+            for (var i = start; i < lines.Count; i++) w.WriteLine(escaped[i]);
             w.Flush();
             written = fs.Length;
         }
@@ -533,13 +614,13 @@ internal sealed class TranscriptStore : IAsyncDisposable
     }
 
     /// <summary>Rewrites a file that hit the cap keeping its header and the newer half of its lines.</summary>
-    private void Compact(string path)
+    private void Compact(string path, long reserve = 0)
     {
         var current = ReadFile(path);
         if (current is null) { _sizes.Remove(path); return; }
         var keepFrom = current.Lines.Count / 2;
         var kept = current.Lines.Skip(keepFrom).ToList();
-        WriteWhole(path, SerializeHeader(current.Header), kept);
+        WriteWhole(path, SerializeHeader(current.Header), kept, reserve);
     }
 
     private static void EnsureDirectory(string dir)
