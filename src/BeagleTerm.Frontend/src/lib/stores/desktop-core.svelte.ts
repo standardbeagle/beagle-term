@@ -16,7 +16,7 @@ import type { DesktopContext } from './desktop-shared';
 
 // --- Desktop construction ---
 
-function nextDesktopName(desktops: Desktop[]): string {
+function nextDesktopName(desktops: { name: string }[]): string {
   const existingNames = new Set(desktops.map((d) => d.name));
   let n = desktops.length + 1;
   while (existingNames.has(`Desktop ${n}`)) n++;
@@ -86,9 +86,20 @@ export function createDesktopCore(ctx: DesktopContext) {
     if (idx === -1) return;
     const detaching = desktops[idx];
 
+    // The window always has a tab. Closing the last one stands up its replacement HERE and names
+    // it to the backend, which would otherwise mint a replacement of its own — and nothing
+    // consumes the desktop:layout broadcast that announces it, so the GUI was left with no
+    // desktops and a stale active id (or, if it tolerated that, with an id the backend never
+    // heard of).
+    const replacement = desktops.length === 1
+      ? makeDesktop(nextDesktopName([...desktops, ...ctx.getDetachedDesktops()]))
+      : null;
+
     flushSync(() => {
-      const updated = desktops.filter((d) => d.id !== id);
-      if (ctx.getActiveDesktopId() === id && updated.length > 0) {
+      const updated = replacement ? [replacement] : desktops.filter((d) => d.id !== id);
+      if (replacement) {
+        ctx.setActiveDesktopId(replacement.id);
+      } else if (ctx.getActiveDesktopId() === id && updated.length > 0) {
         const newIdx = Math.min(idx, updated.length - 1);
         ctx.setActiveDesktopId(updated[newIdx].id);
         send('desktop:setActive', { id: updated[newIdx].id });
@@ -109,7 +120,9 @@ export function createDesktopCore(ctx: DesktopContext) {
       ]);
     });
 
-    send('desktop:close', { id });
+    send('desktop:close', replacement
+      ? { id, replacementId: replacement.id, replacementName: replacement.name }
+      : { id });
   }
 
   /**

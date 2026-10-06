@@ -144,7 +144,9 @@ internal sealed class LayoutHandler : IMessageHandler
     private void HandleDetach(JsonElement p)
     {
         var id = Str(p, "id");
-        if (id is not null) _layout.DetachDesktop(id);
+        // replacementId/replacementName: the stand-in tab the GUI rendered when this was its last
+        // one, so the backend's replacement is that desktop rather than a second, unknown one.
+        if (id is not null) _layout.DetachDesktop(id, Str(p, "replacementId"), Str(p, "replacementName"));
     }
 
     /// <summary>Allowlisted <c>desktop:reattach:error</c> messages — both echo nothing but the outcome.</summary>
