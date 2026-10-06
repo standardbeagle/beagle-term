@@ -106,6 +106,8 @@ internal sealed class PowerShellExecutionEngine
             {
                 var collection = (PSDataCollection<ErrorRecord>)sender!;
                 var error = collection[e.Index];
+                // Release after delivery; the stream would otherwise hold every record until disposal.
+                collection.RemoveAt(e.Index);
                 onError(FormatError(error));
             };
 
@@ -113,6 +115,8 @@ internal sealed class PowerShellExecutionEngine
             {
                 var collection = (PSDataCollection<WarningRecord>)sender!;
                 var warning = collection[e.Index];
+                // Release after delivery; the stream would otherwise hold every record until disposal.
+                collection.RemoveAt(e.Index);
                 onOutput(new OutputBlock
                 {
                     Content = warning.Message,
@@ -124,6 +128,8 @@ internal sealed class PowerShellExecutionEngine
             {
                 var collection = (PSDataCollection<VerboseRecord>)sender!;
                 var verbose = collection[e.Index];
+                // Release after delivery; the stream would otherwise hold every record until disposal.
+                collection.RemoveAt(e.Index);
                 onOutput(new OutputBlock
                 {
                     Content = verbose.Message,
@@ -135,6 +141,8 @@ internal sealed class PowerShellExecutionEngine
             {
                 var collection = (PSDataCollection<DebugRecord>)sender!;
                 var debug = collection[e.Index];
+                // Release after delivery; the stream would otherwise hold every record until disposal.
+                collection.RemoveAt(e.Index);
                 onOutput(new OutputBlock
                 {
                     Content = debug.Message,
@@ -146,6 +154,8 @@ internal sealed class PowerShellExecutionEngine
             {
                 var collection = (PSDataCollection<InformationRecord>)sender!;
                 var info = collection[e.Index];
+                // Release after delivery; the stream would otherwise hold every record until disposal.
+                collection.RemoveAt(e.Index);
                 onOutput(new OutputBlock
                 {
                     Content = info.MessageData?.ToString() ?? "",
