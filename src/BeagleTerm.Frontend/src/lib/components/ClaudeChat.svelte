@@ -1,6 +1,6 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
-  import { on, send } from '$lib/stores/messages';
+  import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { silenceDeadline, tryRequest } from '$lib/stores/rpc';
   import { processStore } from '$lib/stores/process.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
@@ -13,11 +13,12 @@
   } from '$lib/utils/claude-messages';
   import type { ClaudeStreamMessage } from '$lib/utils/claude-messages';
   import {
-    parseClaudeOutputLines,
+    createClaudeOutputParser,
     buildClaudeSpawnArgs,
     buildClaudeUserMessage,
     CLAUDE_INPUT_EOL,
   } from '$lib/utils/claude-pty';
+  import type { ClaudeOutputParser } from '$lib/utils/claude-pty';
   import AiChat from '$lib/components/AiChat.svelte';
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
@@ -121,13 +122,17 @@
     }
 
     flushSync(() => {
+      // One parser for the whole transcript: chunk boundaries fall anywhere, mid-record and
+      // mid-character, and the parser is what stitches them back together.
+      const parser = createClaudeOutputParser();
       for (const chunk of result.chunks ?? []) {
         try {
-          parseOutputLines(Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0)), helpers);
+          parseOutputLines(parser, Uint8Array.from(atob(chunk), (c) => c.charCodeAt(0)), helpers);
         } catch {
           // One undecodable chunk does not cost the transcript.
         }
       }
+      parseOutputLines(parser, null, helpers);
       // Whatever the parser left streaming is history: nothing will finish it.
       sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
       sess.isConnected = false;
@@ -159,6 +164,9 @@
 
   /** Silence budget for a reattach — see the same constant in AcpChat/CopilotChat. */
   const ATTACH_SILENCE_MS = 20_000;
+
+  /** Silence budget for a spawn. Heartbeat ticks restart it, so only genuine silence expires it. */
+  const SPAWN_SILENCE_MS = 30_000;
 
   /** Set when an attach was neither confirmed nor refused — rendered by AiChat with a Retry. */
   let reattachFailure = $state<{ message: string; onRetry: () => void } | null>(null);
@@ -212,7 +220,9 @@
 
   function sendResponse(content: string): boolean {
     if (!processId) return false;
-    processStore.sendInput(processId, content);
+    // Name the owning session manager: without it the backend routes to the DEFAULT one, which
+    // sends a remote/non-default chat's prompts and permission answers to the wrong daemon.
+    processStore.sendInput(processId, content, sessionManagerId);
     return true;
   }
 
@@ -347,9 +357,13 @@
     }
   }
 
-  function parseOutputLines(data: Uint8Array, helpers: AiChatHelpers) {
-    const text = new TextDecoder().decode(data);
-    for (const raw of parseClaudeOutputLines(text)) {
+  /**
+   * Feeds one chunk (or, with no data, the end of the stream) through the stream's parser. The
+   * parser carries the decoder and the unterminated tail between chunks — a record or a UTF-8
+   * character cut by a chunk boundary is completed by the next one, not lost.
+   */
+  function parseOutputLines(parser: ClaudeOutputParser, data: Uint8Array | null, helpers: AiChatHelpers) {
+    for (const raw of data ? parser.push(data) : parser.flush()) {
       processClaudeJson(classifyClaudeMessage(raw), helpers);
     }
   }
@@ -374,6 +388,8 @@
         recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId);
       }
 
+      // One parser per bound stream (live and ring replay arrive on the same callback).
+      const parser = createClaudeOutputParser();
       unsubProcessOutput = processStore.onOutput(pid, (data) => {
         // The first byte off the pipe IS the confirmation: a pipes process has no screen, so its
         // attach is answered by the ring replay itself. Whichever proof arrives first — this or
@@ -382,12 +398,39 @@
         // flushSync: streamed Claude tokens arrive off a WS-driven output callback, so every
         // session.messages/status mutation in parseOutputLines must paint live, not on next click.
         flushSync(() => {
-          parseOutputLines(data, helpers);
+          parseOutputLines(parser, data, helpers);
         });
       });
     }
 
     let spawnCorrelationId: string | null = null;
+    let clearSpawnDeadline: (() => void) | null = null;
+    let unsubSpawnLink: (() => void) | null = null;
+
+    /** The spawn is answered (spawned or refused), or abandoned: stop budgeting it. */
+    function settleSpawn() {
+      clearSpawnDeadline?.();
+      clearSpawnDeadline = null;
+      unsubSpawnLink?.();
+      unsubSpawnLink = null;
+    }
+
+    /** No reply and no progress within the budget, or the link dropped: say so, don't wait. */
+    function failSpawn(message: string) {
+      if (processId) return;
+      settleSpawn();
+      flushSync(() => {
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        sess.updateStatus('Failed to start', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(),
+          role: 'system',
+          content: message,
+          timestamp: new Date()
+        }];
+      });
+    }
     if (attachProcessId && recovered) {
       // Not adopted, not attached: there is no process. The id is bound only so the close path
       // knows which stream and which record to forget; the session stays disconnected.
@@ -441,6 +484,17 @@
         // that with a command-line prompt makes it answer once and exit rather than hold a chat.
         false
       );
+      // The request lifecycle every other RPC has: a deadline on SILENCE (the backend's
+      // `rpc:progress` heartbeat restarts it, so a slow cold connect is not a dead one), and
+      // settlement when the GUI link drops. Without it a lost reply sat on "Starting..." forever.
+      clearSpawnDeadline = silenceDeadline(spawnCorrelationId, SPAWN_SILENCE_MS, () => {
+        failSpawn('Could not start Claude: no reply from the session server.');
+      });
+      unsubSpawnLink = onConnectionChange((change) => {
+        if (change.status === 'disconnected') {
+          failSpawn('Could not start Claude: the connection to the backend dropped.');
+        }
+      });
     }
 
     // The daemon's answer to process:attach. Its payload is the raw daemon result, so it is
@@ -454,6 +508,7 @@
 
     const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
       if (!spawnCorrelationId || payload.correlationId !== spawnCorrelationId) return;
+      settleSpawn();
       // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
       // processId is a plain local (not $state); assign it outside flushSync.
       bindProcess(payload.processId);
@@ -520,7 +575,8 @@
     // Match on correlationId so only the chat that requested this spawn reacts.
     const unsubError = on<{ error: string; correlationId?: string }>('process:error', (payload) => {
       if (processId) return;
-      if (payload.correlationId !== spawnCorrelationId) return;
+      if (!spawnCorrelationId || payload.correlationId !== spawnCorrelationId) return;
+      settleSpawn();
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -537,6 +593,7 @@
 
     return () => {
       settleAttach();
+      settleSpawn();
       unsubAttached();
       unsubSpawned();
       unsubExited();

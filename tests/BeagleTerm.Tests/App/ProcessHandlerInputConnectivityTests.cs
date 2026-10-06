@@ -70,6 +70,21 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Equal(new[] { "process.input" }, bridge.Sent);
     }
 
+    [Theory]
+    [InlineData("process:input", """{ "sessionManagerId": "sm-unknown", "processId": "p1", "data": "x" }""")]
+    [InlineData("process:resize", """{ "sessionManagerId": "sm-unknown", "processId": "p1", "cols": 80, "rows": 24 }""")]
+    public async Task UnknownSessionManager_InputAndResize_AreRefused_NotRoutedToTheLocalDefault(string route, string payload)
+    {
+        var local = new ProbeManager(live: new RecordingBridge());
+        var routes = Routes(local, new ProbeManager(live: null));
+
+        await routes[route](Json(payload)).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("unknown-session-manager", error.Payload.GetProperty("code").GetString());
+        Assert.Equal(0, local.ConnectCalls);
+    }
+
     [Fact]
     public async Task LocalDaemonDown_Input_DoesNotRespawnIt()
     {

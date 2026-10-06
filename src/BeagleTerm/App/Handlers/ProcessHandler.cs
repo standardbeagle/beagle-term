@@ -134,6 +134,21 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task<ISessionBridge?> GetConnectedBridgeForInputAsync(string? sessionManagerId, string? processId)
     {
+        // A NAMED manager this backend does not know is refused, never defaulted: falling through
+        // to the local bridge would deliver a remote chat's prompt or permission answer to the
+        // wrong daemon (a stale id after a backend restart looks exactly like this).
+        if (!string.IsNullOrEmpty(sessionManagerId) && !_registry.TryGet(sessionManagerId, out _))
+        {
+            DiagnosticLog.Log($"[ProcessHandler] refused input/resize for {processId}: unknown session manager {sessionManagerId}");
+            _sender.Send("process:error", new
+            {
+                error = "Unknown session server; input was not delivered",
+                code = "unknown-session-manager",
+                sessionManagerId
+            });
+            return null;
+        }
+
         ISessionBridgeManager manager = _localBridgeManager;
         TransportConfig config = new LocalTransportConfig();
         if (sessionManagerId != null &&
