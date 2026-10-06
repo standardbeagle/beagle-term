@@ -1745,14 +1745,14 @@ Same for PTY:
 **Resource considerations:**
 - xterm.js Terminal instances use significant memory (~2MB per instance with scrollback)
 - Destroying them on tab hide and recreating on show keeps memory bounded
-- But: recreation must be fast (<100ms) or tab switching feels laggy
+- But: recreation must be fast (under 100ms) or tab switching feels laggy
 - xterm.js serialization addon can save/restore buffer state efficiently
 
 **Acceptance criteria:**
 - [ ] DOM node count does not grow linearly with number of hidden tabs
 - [ ] xterm.js instances destroyed on tab hide
 - [ ] xterm.js restored from serialized buffer on tab show (not blank)
-- [ ] Tab switch latency <200ms even with 10 hidden tabs
+- [ ] Tab switch latency under 200ms even with 10 hidden tabs
 - [ ] Memory usage bounded: 10 tabs shouldn't use 10x the memory of 1 tab
 - [ ] Server-side sessions unaffected by tab visibility
 

@@ -51,6 +51,21 @@ public class WslConnectionIntegrationTests : IAsyncLifetime
         new(ProbeWslAsync, LazyThreadSafetyMode.ExecutionAndPublication);
 
     /// <summary>
+    /// WSL installed AND a distro that answers. <c>wsl --status</c> exits 0 on a runner with the
+    /// WSL feature but no distribution (GitHub's windows-latest), so <see cref="IsWindowsWithWsl"/>
+    /// alone lets a test through that can only fail with "no installed distributions".
+    /// </summary>
+    public static bool IsWindowsWithWslDistro
+    {
+        get
+        {
+            if (!IsWindowsWithWsl) return false;
+            try { return RunWslExeAsync(TimeSpan.FromSeconds(30), "-e", "sh", "-c", "exit 0").GetAwaiter().GetResult() == 0; }
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
     /// Cheap installed-check used by other classes (MultiSessionIsolationTests). Bounded, and the
     /// wsl.exe it starts is killed on timeout instead of being left behind.
     /// </summary>

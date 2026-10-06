@@ -159,15 +159,19 @@ public class AcpServiceLifecycleTests
     public async Task StrictClose_FailureRetainsAgent_UntilConfirmedExit(string failure)
     {
         var command = ResolveMockCommand();
+        var startupBudget = Timeout;
         if (failure == "eof" && OperatingSystem.IsWindows())
         {
+            // pwsh cold start plus Add-Type's in-process C# compile runs before the fixture reads
+            // its first line; on a loaded CI runner that exceeds the 15s the node mock needs.
+            startupBudget = TimeSpan.FromSeconds(90);
             var fixture = Path.Combine(Path.GetDirectoryName(MockAcpScript)!, "mock-acp-eof.ps1");
             command = $"pwsh -NoProfile -File \"{fixture}\"";
         }
         Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
         var elapsed = Stopwatch.StartNew();
         await using var svc = new AcpService(message => _output.WriteLine($"+{elapsed.ElapsedMilliseconds}ms {message}"));
-        await svc.CreateSessionAsync(null, Cwd, command, "strict", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.CreateSessionAsync(null, Cwd, command, "strict", sendInitialPrompt: false).WaitAsync(startupBudget);
         var sessions = (System.Collections.IDictionary)typeof(AcpService)
             .GetField("_sessions", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(svc)!;
         var session = sessions["strict"]!;

@@ -234,7 +234,7 @@ public class WslMultiSessionIsolationTests
     [SkippableFact]
     public async Task TwoWslSessions_HaveIsolatedVariablesAndSurviveReattach()
     {
-        Skip.IfNot(WslConnectionIntegrationTests.IsWindowsWithWsl, "WSL not available on this host");
+        Skip.IfNot(WslConnectionIntegrationTests.IsWindowsWithWslDistro, "WSL with a responding distro not available on this host");
 
         var idA = $"wsl-iso-a-{Guid.NewGuid():N}";
         var idB = $"wsl-iso-b-{Guid.NewGuid():N}";
