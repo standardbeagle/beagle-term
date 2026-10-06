@@ -68,6 +68,8 @@ export interface DesktopOverlayState {
   editorDirty: boolean;
   // File viewer overlay (/view command)
   viewerFilePath: string | null;
+  // The desktop process the viewer was opened from: its durable owner, resolved to a session at use
+  viewerOwnerProcessId: string | null;
   // Viewer cached state (survives component remounts)
   viewerCache: ViewerCache | null;
   // Database browser overlay (/db command, a listing's "Database" action)
@@ -202,6 +204,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   let _editorContent = $state<string | null>(null);
   let _editorDirty = $state(false);
   let _viewerFilePath = $state<string | null>(null);
+  let _viewerOwnerProcessId = $state<string | null>(null);
   let _viewerCache = $state<ViewerCache | null>(null);
   let _database = $state<DatabaseOverlayTarget | null>(null);
   let _iframeState = $state<IframeRequestPayload | null>(null);
@@ -343,6 +346,8 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     set editorDirty(v) { _editorDirty = v; },
     get viewerFilePath() { return _viewerFilePath; },
     set viewerFilePath(v) { _viewerFilePath = v; },
+    get viewerOwnerProcessId() { return _viewerOwnerProcessId; },
+    set viewerOwnerProcessId(v) { _viewerOwnerProcessId = v; },
     get viewerCache() { return _viewerCache; },
     set viewerCache(v) { _viewerCache = v; },
     get database() { return _database; },

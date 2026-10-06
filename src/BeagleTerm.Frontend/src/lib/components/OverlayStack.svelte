@@ -75,6 +75,8 @@
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
+  const viewerSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
+    ?.processes.find((p) => p.id === overlay.viewerOwnerProcessId)?.sessionManagerId ?? null);
   const editorSessionId = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
     ?.processes.find((p) => p.id === overlay.editorOwnerProcessId)?.sessionManagerId ?? null);
 
@@ -383,12 +385,17 @@
 <!-- File Viewer overlay (for /view command) -->
 {#if overlay.viewerFilePath}
   <div class="overlay-layer viewer-layer">
+    <!-- Keyed by its DURABLE binding, like the editor: a new file or owner is a new request, and
+         the old instance's destroy aborts its in-flight load. -->
+    {#key `${overlay.viewerOwnerProcessId}:${overlay.viewerFilePath}`}
     <ViewerOverlay
       filePath={overlay.viewerFilePath}
+      sessionId={viewerSessionId}
       cache={overlay.viewerCache}
       onCacheChange={(cache) => { overlay.viewerCache = cache; }}
       onClose={() => overlayManager.closeViewer(overlay)}
     />
+    {/key}
   </div>
 {/if}
 

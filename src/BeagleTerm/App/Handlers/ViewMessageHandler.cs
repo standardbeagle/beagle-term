@@ -49,15 +49,17 @@ internal sealed class ViewMessageHandler : IMessageHandler
     private async Task HandleViewOpen(JsonElement payload)
     {
         var path = payload.GetProperty("path").GetString()!;
-        var sessionId = RequestIds.From(payload).RoutingSessionId;
+        var ids = RequestIds.From(payload);
+        var sessionId = ids.RoutingSessionId;
 
         try
         {
             // The overlay waits on view:info and nothing else — a rejection on view:open:error
             // left it spinning until its own timer. Same shape as every other view:open failure.
+            // Every reply echoes the request's ids: the overlay matches on correlationId, not path.
             if (ValidatePath(path) is { } invalid)
             {
-                _sender.Send("view:info", new { path, exists = false, error = invalid });
+                _sender.ReplyAs("view:info", ids, Fields(("path", path), ("exists", false), ("error", invalid)));
                 return;
             }
 
@@ -66,33 +68,41 @@ internal sealed class ViewMessageHandler : IMessageHandler
 
             if (!exists)
             {
-                _sender.Send("view:info", new { path, exists = false, error = error ?? "File not found" });
+                _sender.ReplyAs("view:info", ids,
+                    Fields(("path", path), ("exists", false), ("error", error ?? "File not found")));
                 return;
             }
 
             var mimeType = MimeTypes.GetMimeType(path);
             var viewerType = GetViewerType(mimeType);
 
-            _sender.Send("view:info", new
-            {
-                path,
-                mimeType,
-                size,
-                viewerType,
-                exists = true
-            });
+            _sender.ReplyAs("view:info", ids, Fields(
+                ("path", path),
+                ("mimeType", mimeType),
+                ("size", size),
+                ("viewerType", viewerType),
+                ("exists", true)));
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ViewMessageHandler] HandleViewOpen failed: {ex}");
-            _sender.Send("view:info", new { path, exists = false, error = ErrorSanitizer.ForClient(ex) });
+            _sender.ReplyAs("view:info", ids,
+                Fields(("path", path), ("exists", false), ("error", ErrorSanitizer.ForClient(ex))));
         }
+    }
+
+    private static Dictionary<string, object?> Fields(params (string Key, object? Value)[] pairs)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (key, value) in pairs) fields[key] = value;
+        return fields;
     }
 
     private async Task HandleViewReadFile(JsonElement payload)
     {
         var path = payload.GetProperty("path").GetString()!;
-        var sessionId = RequestIds.From(payload).RoutingSessionId;
+        var ids = RequestIds.From(payload);
+        var sessionId = ids.RoutingSessionId;
         var maxSize = payload.TryGetProperty("maxSize", out var msEl) ? msEl.GetInt64() : DefaultMaxTextSize;
 
         try
@@ -102,7 +112,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
             // to would leave the viewer spinning. Same reasoning as view:open / view:info.
             if (ValidatePath(path) is { } invalid)
             {
-                _sender.Send("view:fileContent", new { path, error = invalid });
+                _sender.ReplyAs("view:fileContent", ids, Fields(("path", path), ("error", invalid)));
                 return;
             }
             var resolvedPath = path;
@@ -112,24 +122,22 @@ internal sealed class ViewMessageHandler : IMessageHandler
 
             if (error != null)
             {
-                _sender.Send("view:fileContent", new { path, error });
+                _sender.ReplyAs("view:fileContent", ids, Fields(("path", path), ("error", error)));
                 return;
             }
 
             var mimeType = MimeTypes.GetMimeType(path);
-            _sender.Send("view:fileContent", new
-            {
-                path,
-                content,
-                mimeType,
-                truncated,
-                totalSize
-            });
+            _sender.ReplyAs("view:fileContent", ids, Fields(
+                ("path", path),
+                ("content", content),
+                ("mimeType", mimeType),
+                ("truncated", truncated),
+                ("totalSize", totalSize)));
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ViewMessageHandler] HandleViewReadFile failed: {ex}");
-            _sender.Send("view:fileContent", new { path, error = ErrorSanitizer.ForClient(ex) });
+            _sender.ReplyAs("view:fileContent", ids, Fields(("path", path), ("error", ErrorSanitizer.ForClient(ex))));
         }
     }
 
