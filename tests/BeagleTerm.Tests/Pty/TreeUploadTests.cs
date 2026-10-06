@@ -176,6 +176,72 @@ public sealed class TreeUploadTests : IDisposable
         finally { Directory.Delete(loop); }
     }
 
+    [SkippableFact]
+    public async Task LocalCopy_DestinationDescendantLink_IsRefusedAndNothingEscapes()
+    {
+        // <dst>/src is a pre-existing link to a directory OUTSIDE dst: File.Create would follow it.
+        var src = MakeTree();
+        var dst = Path.Combine(_root, "dst");
+        var outside = Path.Combine(_root, "outside");
+        Directory.CreateDirectory(dst);
+        Directory.CreateDirectory(outside);
+        var link = Path.Combine(dst, "src");
+        try { Directory.CreateSymbolicLink(link, outside); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Directory symbolic link creation is unavailable"); }
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() =>
+                LocalTreeCopy.CopyAsync([src], dst, null, CancellationToken.None));
+            Assert.Empty(Directory.GetFileSystemEntries(outside));
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    [SkippableFact]
+    public async Task LocalCopy_DestinationNestedFileLink_IsRefusedAndTargetUntouched()
+    {
+        var src = MakeTree();
+        var dst = Path.Combine(_root, "dst");
+        Directory.CreateDirectory(Path.Combine(dst, "src"));
+        var victim = Path.Combine(_root, "victim.txt");
+        File.WriteAllText(victim, "original");
+        var link = Path.Combine(dst, "src", "a.txt");
+        try { File.CreateSymbolicLink(link, victim); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Symbolic link creation is unavailable"); }
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() =>
+                LocalTreeCopy.CopyAsync([src], dst, null, CancellationToken.None));
+            Assert.Equal("original", File.ReadAllText(victim));
+        }
+        finally { File.Delete(link); }
+    }
+
+    [SkippableFact]
+    public async Task LocalCopy_LinkedSourceRoot_IsSkippedNotWalked()
+    {
+        var real = MakeTree();
+        var rootLink = Path.Combine(_root, "rootlink");
+        try { Directory.CreateSymbolicLink(rootLink, real); }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        { Skip.If(true, "Directory symbolic link creation is unavailable"); }
+        var dst = Path.Combine(_root, "dst");
+        try
+        {
+            var (files, _, skipped) = LocalTreeInventory.Measure([rootLink]);
+            Assert.Equal(0, files);
+            Assert.Contains(rootLink, skipped);
+
+            var result = await LocalTreeCopy.CopyAsync([rootLink], dst, null, CancellationToken.None);
+            Assert.Equal(0, result.FilesTransferred);
+            Assert.Contains(rootLink, result.SkippedLinks);
+            Assert.False(Directory.Exists(Path.Combine(dst, "rootlink")));
+        }
+        finally { Directory.Delete(rootLink); }
+    }
+
     [Fact]
     public async Task LocalCopy_CancelledDirectoryOnlyTree_DoesNotCreateDestination()
     {
