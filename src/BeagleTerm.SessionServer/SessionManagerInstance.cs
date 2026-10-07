@@ -1923,11 +1923,13 @@ internal sealed class ManagedProcess : IDisposable
                 stale = true;
             }
 
-            if (Model.State == ProcessModelState.Running)
-            {
-                if (!stale) return false; // someone live already holds it
-            }
-            else if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+            // Ownership is checked independently of state: Background() keeps the holder, so a
+            // Backgrounded process is still held, and gating this on Running let a second client
+            // claim it without naming the holder.
+            if (!stale) return false; // someone live already holds it
+
+            if (Model.State != ProcessModelState.Running
+                && !ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
             {
                 return false;
             }

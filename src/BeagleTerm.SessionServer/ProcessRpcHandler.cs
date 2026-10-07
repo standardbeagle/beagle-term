@@ -28,6 +28,9 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     private readonly ConcurrentDictionary<string, ManagedProcess> _processIndex = new();
 
+    /// <summary>Test seam: index a process without spawning one.</summary>
+    internal void SeedProcessForTest(ManagedProcess process) => _processIndex[process.Model.Id] = process;
+
     // processId -> currently-owning clientId. process.exited must reach only the owner and never
     // fan out, so this is re-pointed on every attach and dropped when that client disconnects.
     // Unlike the index, this IS client-scoped.
@@ -364,6 +367,14 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Owner-checked like process.kill: a second GUI must not type into, resize, background
+        // or detach a terminal another window holds. A process with no holder is fair game.
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
         try
         {
             managed.WriteInput(data);
@@ -420,6 +431,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
         try
         {
             managed.Resize(cols.Value, rows.Value);
@@ -463,6 +480,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
         if (!managed.Background())
         {
             if (!request.IsNotification)
@@ -501,6 +524,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
+            return;
+        }
+
         if (!await managed.ForegroundAsync())
         {
             if (!request.IsNotification)
@@ -536,6 +565,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"Process '{processId}' not found", cancellationToken);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, managed.AttachedClientId, cancellationToken))
+        {
             return;
         }
 

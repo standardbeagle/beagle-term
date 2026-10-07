@@ -212,6 +212,88 @@ public class AttachTakeoverTests
     }
 
     /// <summary>
+    /// <c>Background()</c> keeps the holder, so a backgrounded process is still held. The refusal
+    /// used to be gated on <c>Running</c>, which let a second client claim it without a takeover.
+    /// </summary>
+    [Fact]
+    public async Task Process_BackgroundedHolderIsNotDisplacedWithoutTakeover()
+    {
+        var pty = new FakePty();
+        var process = new ManagedProcess(Model("p-backgrounded"), pty, onExited: null);
+        var (first, _) = NewClient();
+        var (second, _) = NewClient();
+        process.AttachAndStartReading(first);
+        Assert.True(process.Background());
+
+        Assert.False(await process.AttachAsync(second, null, null));
+        Assert.Equal(first.Id, process.AttachedClientId);
+        Assert.Equal(ProcessModelState.Backgrounded, process.Model.State);
+
+        Assert.True(await process.AttachAsync(second, null, null, takeover: first.Id),
+            "an informed takeover still works on a backgrounded process");
+        Assert.Equal(second.Id, process.AttachedClientId);
+
+        pty.Complete();
+    }
+
+    /// <summary>
+    /// Mutations other than attach and kill went unchecked: a second GUI could detach, type into,
+    /// resize or background a terminal another window holds, by id alone.
+    /// </summary>
+    [Theory]
+    [InlineData("process.detach", "")]
+    [InlineData("process.input", ", \"data\": \"x\"")]
+    [InlineData("process.resize", ", \"cols\": 100, \"rows\": 30")]
+    [InlineData("process.background", "")]
+    public async Task Process_ForeignClientMutationIsRefused(string method, string extra)
+    {
+        var pty = new FakePty();
+        var process = new ManagedProcess(Model("p-foreign-" + method), pty, onExited: null);
+        var (owner, _) = NewClient();
+        var (foreign, foreignSink) = NewClient();
+        process.AttachAndStartReading(owner);
+        var handler = new ProcessRpcHandler(new(), new());
+        handler.SeedProcessForTest(process);
+
+        await handler.HandleAsync(method, foreign,
+            Request(method, $"\"processId\": \"{process.Model.Id}\"{extra}"), CancellationToken.None);
+
+        Assert.Equal(owner.Id, process.AttachedClientId);
+        Assert.Equal(ProcessModelState.Running, process.Model.State);
+        Assert.Equal(0, ((MemoryStream)pty.WriterStream).Length);
+        var reply = Encoding.UTF8.GetString(foreignSink.Snapshot());
+        Assert.Contains(OwnershipGuard.RefusedMessage, reply);
+        Assert.Contains(owner.Id, reply);
+
+        pty.Complete();
+    }
+
+    [Fact]
+    public async Task Process_HolderMayDetachItsOwnProcess()
+    {
+        var pty = new FakePty();
+        var process = new ManagedProcess(Model("p-own-detach"), pty, onExited: null);
+        var (owner, _) = NewClient();
+        process.AttachAndStartReading(owner);
+        var handler = new ProcessRpcHandler(new(), new());
+        handler.SeedProcessForTest(process);
+
+        await handler.HandleAsync("process.detach", owner,
+            Request("process.detach", $"\"processId\": \"{process.Model.Id}\""), CancellationToken.None);
+
+        Assert.Null(process.AttachedClientId);
+        Assert.Equal(ProcessModelState.Detached, process.Model.State);
+
+        pty.Complete();
+    }
+
+    private static JsonRpcRequest Request(string method, string paramsBody)
+    {
+        using var doc = JsonDocument.Parse($"{{ {paramsBody} }}");
+        return new JsonRpcRequest(1, method, doc.RootElement.Clone());
+    }
+
+    /// <summary>
     /// <c>process.spawn</c> whose reply could not be delivered: the process must still be read
     /// (a process with no reader is a silent leak) but must NOT be bound to the client that never
     /// learned its id. Output buffers for whoever attaches next.
