@@ -34,7 +34,19 @@ public sealed class PowerShellHost : IDisposable
     static PowerShellHost()
     {
         if (OperatingSystem.IsWindows())
+        {
+            // Pin the PROCESS-scope execution policy once, before any runspace opens, so script and
+            // format files (PsBash's Format.ps1xml, the psm1) load under a default "Restricted"
+            // Windows policy. SMA resolves the effective policy from a process-global cache filled
+            // on the first runspace open, and a concurrent first open is racy (ps-bash:
+            // docs/bugs/script-exit-code-lost-execution-policy-race.md); iss.ExecutionPolicy is
+            // per-ISS and cannot seed that cache. This is the variable the per-runspace
+            // `Set-ExecutionPolicy -Scope Process` it replaces already wrote, so child processes
+            // see exactly what they saw before — just deterministically, and without a pipeline
+            // per runspace.
+            Environment.SetEnvironmentVariable("PSExecutionPolicyPreference", "Bypass");
             return;
+        }
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TEMP")))
             return;
 
@@ -84,10 +96,6 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public static Action<string>? StageLogger { get; set; }
 
-    /// <summary>Extraction and import halves of the psbashModule stage, for the timing line.</summary>
-    private long LastPsBashExtractMs;
-    private long LastPsBashImportMs;
-
     public PowerShellHost(
         string? name = null,
         BeagleJobManager? jobManager = null,
@@ -111,7 +119,13 @@ public sealed class PowerShellHost : IDisposable
         }
 
         var iss = InitialSessionState.CreateDefault();
+        if (OperatingSystem.IsWindows())
+            iss.ExecutionPolicy = Microsoft.PowerShell.ExecutionPolicy.Bypass;
         var issMs = Split();
+
+        // Extracted once per process (a static Lazy); timed apart from the per-runspace import.
+        var modulePath = _psBashModulePath.Value;
+        var extractMs = Split();
 
         // Set up proper PSModulePath so PowerShellGet and other modules are available
         var modulePaths = GetDefaultModulePaths();
@@ -155,10 +169,26 @@ public sealed class PowerShellHost : IDisposable
         // returns the .NET process CWD (e.g. C:\Windows on Windows) which is not useful.
         var initialPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        using var ps = System.Management.Automation.PowerShell.Create();
-        ps.Runspace = _runspace;
-        ps.AddCommand("Set-Location").AddParameter("Path", initialPath);
-        ps.Invoke();
+        // Through the session-state API rather than a Set-Location pipeline (measured at ~610ms
+        // cold): it is the same provider call without building and invoking a pipeline.
+        try
+        {
+            _runspace.SessionStateProxy.Path.SetLocation(initialPath);
+        }
+        catch
+        {
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddCommand("Set-Location").AddParameter("Path", initialPath);
+            ps.Invoke();
+        }
+
+        // $OutputEncoding is how PowerShell encodes text it PIPES INTO a native command's stdin.
+        // ps-bash 0.11 carries non-UTF-8 bytes (`cat` of a binary file) as escaped-byte markers;
+        // the default UTF-8 encoder turns those into U+FFFD, the RawBytes codec writes the original
+        // byte back. Every valid-UTF-8 payload encodes identically either way.
+        try { _runspace.SessionStateProxy.SetVariable("OutputEncoding", PsBash.Core.RawBytes.Encoding); }
+        catch { /* the default UTF-8 is still correct for every valid-UTF-8 payload */ }
 
         var setLocationMs = Split();
 
@@ -166,13 +196,8 @@ public sealed class PowerShellHost : IDisposable
         _completionEngine = new PowerShellCompletionEngine(_runspace, new OutputTypeRegistry());
         var enginesMs = Split();
 
-        // Bypass the execution policy (Windows only) BEFORE importing any module so the
-        // script/format files PsBash ships (Format.ps1xml, the embedded runtime module)
-        // load instead of being silently skipped under a default "Restricted" policy.
-        // Previously this ran inside ImportPsBashModule — i.e. AFTER LoadPsBash — so the
-        // gallery module's format data failed to load on a fresh Windows host.
-        EnsureExecutionPolicyBypass();
-        var policyMs = Split();
+        // The execution policy is already Bypass (Windows only): pinned for the process in the
+        // static constructor and on the ISS above, before any script or format file loads.
 
         // ps-bash (ls, grep, find, etc. → typed objects with .BashText) is loaded from the
         // embedded, version-matched module bundled with this assembly — see
@@ -199,7 +224,7 @@ public sealed class PowerShellHost : IDisposable
         // Invoke-BashGrep, Invoke-BashHead, etc. Silently skipped if extraction fails.
         var injectMs = Split();
 
-        ImportPsBashModule();
+        ImportPsBashModule(modulePath);
         var psbashMs = Split();
 
         // Source ~/.psbashrc (bash, transpiled) into the runspace so the user's
@@ -214,10 +239,9 @@ public sealed class PowerShellHost : IDisposable
 
         StageLogger?.Invoke(
             $"PowerShellHost '{Name}' constructed in {sw.ElapsedMilliseconds}ms " +
-            $"(iss={issMs} runspaceOpen={openMs} setLocation={setLocationMs} engines={enginesMs} " +
-            $"policy={policyMs} inject={injectMs} " +
-            $"psbashModule={psbashMs}[extract={LastPsBashExtractMs} import={LastPsBashImportMs}] " +
-            $"psbashrc={rcMs})");
+            $"(iss={issMs} psbashExtract={extractMs} " +
+            $"runspaceOpen={openMs} setLocation={setLocationMs} engines={enginesMs} " +
+            $"inject={injectMs} psbashModule={psbashMs} psbashrc={rcMs})");
         }
         catch
         {
@@ -462,38 +486,6 @@ public sealed class PowerShellHost : IDisposable
         return paths;
     }
 
-    /// <summary>
-    /// Bypasses the PowerShell execution policy for this process so module imports that
-    /// ship script/format files (PsBash's Format.ps1xml, the embedded runtime module)
-    /// load cleanly under a default Windows "Restricted" policy. Must run BEFORE any
-    /// Import-Module — otherwise the format data is silently skipped ("running scripts is
-    /// disabled on this system"). Execution policy is a Windows-only concept; on
-    /// Linux/macOS (WSL, SSH session servers) Set-ExecutionPolicy throws
-    /// "Operation is not supported on this platform", so it is skipped there — those hosts
-    /// don't gate execution on policy anyway.
-    /// </summary>
-    private void EnsureExecutionPolicyBypass()
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        try
-        {
-            using var setPolicy = System.Management.Automation.PowerShell.Create();
-            setPolicy.Runspace = _runspace;
-            setPolicy.AddCommand("Set-ExecutionPolicy")
-                .AddParameter("ExecutionPolicy", "Bypass")
-                .AddParameter("Scope", "Process")
-                .AddParameter("Force");
-            setPolicy.Invoke();
-        }
-        catch (Exception ex)
-        {
-            // Non-fatal: modules with format data may render less richly, but commands run.
-            Console.Error.WriteLine($"[ps-bash] Could not set execution-policy bypass: {ex.Message}");
-        }
-    }
-
     private void LoadPsBash()
     {
         try
@@ -516,11 +508,19 @@ public sealed class PowerShellHost : IDisposable
         }
     }
 
-    private void ImportPsBashModule()
+    /// <summary>
+    /// Imports the embedded, version-matched PsBash runtime into the session.
+    ///
+    /// <para>
+    /// ps-bash's own host instead registers the cmdlets and format data on the ISS and runs the
+    /// psm1 as script text. Both were tried here and measured no faster — slower in every run: script
+    /// text re-parses ~160 KB per runspace where Import-Module of a file reuses PowerShell's per-path
+    /// parse cache, and ISS cmdlet/format entries moved cost into every runspace open. Revisit with
+    /// the stage timings (psbashExtract / psbashModule) rather than by assumption.
+    /// </para>
+    /// </summary>
+    private void ImportPsBashModule(string? modulePath)
     {
-        var esw = System.Diagnostics.Stopwatch.StartNew();
-        var modulePath = _psBashModulePath.Value;
-        var extractMs = esw.ElapsedMilliseconds;
         if (modulePath == null)
         {
             // Embedded extraction failed — fall back to a host-installed (PSGallery) module
@@ -533,14 +533,11 @@ public sealed class PowerShellHost : IDisposable
 
         try
         {
-            // Execution policy is already bypassed once, up front, by
-            // EnsureExecutionPolicyBypass() in the constructor (Windows-only; a no-op on
-            // Linux/macOS where the cmdlet is unsupported). Just import the runtime module.
-            // Register the embedded PsBash.Cmdlets binary FIRST, by path. The psm1 decides whether
-            // to load its companion dll with `Get-Command Invoke-BashBasename`, and that lookup
+            // Import the embedded PsBash.Cmdlets binary FIRST, by path. The psm1 decides whether to
+            // load its companion dll with `Get-Command Invoke-BashBasename`, and that lookup
             // AUTOLOADS from PSModulePath: a user-installed PsBash.Cmdlets (a newer local build)
             // answered it, the embedded dll was never imported, and the user's cmdlets then failed
-            // against this process's older PsBash.Transpiler ("Could not load type
+            // against this process's PsBash.Transpiler ("Could not load type
             // 'PsBash.Core.RawBytes'"). With the version-matched cmdlets already loaded the lookup
             // finds them and nothing is autoloaded.
             var cmdletsDll = Path.Combine(Path.GetDirectoryName(modulePath)!, "PsBash.Cmdlets.dll");
@@ -554,13 +551,21 @@ public sealed class PowerShellHost : IDisposable
             }
             ps.AddCommand("Import-Module").AddParameter("Name", modulePath);
             ps.Invoke();
-            _psBashModuleLoaded = true;
+            ps.Commands.Clear();
+            ps.Commands.Clear();
 
-            // Split because these two are very differently shaped: extraction is a static Lazy
-            // (~30ms, once per process) while the import is per-runspace and the single largest
-            // cost in this constructor. Reporting them together hid which one to attack.
-            LastPsBashExtractMs = extractMs;
-            LastPsBashImportMs = esw.ElapsedMilliseconds - extractMs;
+            // ps-bash drops the psm1's Invoke-BashGrep / Invoke-BashSed function proxies in its own
+            // host. They exist for DIRECT PowerShell calls (keeping the binder out of a repeated
+            // `-e`); transpiled bash single-quotes every flag and never needs them, and the extra
+            // steppable-pipeline hop stops `grep -q` / `grep -m N` / `sed q` from ending their
+            // producer early. `& { }` keeps the loop variable from shadowing a bash variable.
+            ps.AddScript(
+                "& { foreach ($proxy in 'Invoke-BashGrep','Invoke-BashSed') { " +
+                "if (Microsoft.PowerShell.Core\\Get-Command $proxy -CommandType Cmdlet -ErrorAction SilentlyContinue) { " +
+                "Microsoft.PowerShell.Management\\Remove-Item -LiteralPath \"Function:\\$proxy\" -ErrorAction SilentlyContinue } } }");
+            ps.Invoke();
+
+            _psBashModuleLoaded = true;
         }
         catch (Exception ex)
         {
@@ -659,7 +664,9 @@ public sealed class PowerShellHost : IDisposable
         string pwshScript;
         try
         {
-            pwshScript = BashTranspiler.Transpile(filtered.ToString());
+            // The rc is stable across sessions: ps-bash's on-disk cache (keyed by content hash and
+            // the transpiler build) skips parse+emit on every later session, as its own shell does.
+            pwshScript = TranspileCache.GetOrTranspileFile(filtered.ToString());
         }
         catch (BashParseException ex)
         {
@@ -848,8 +855,45 @@ public sealed class PowerShellHost : IDisposable
 
         _executionEngine.Cancel();
 
+        ReleaseBackgroundJobs();
         try { _runspace.Close(); } catch { }
         _runspace.Dispose();
         DisposeOwnedServices();
+    }
+
+    private static readonly TimeSpan BackgroundTeardownTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// A bash <c>cmd &amp;</c> runs on a private RunspacePool held in a variable of this runspace, and
+    /// disposing the runspace does not dispose an object one of its variables points at — so every
+    /// session that ever backgrounded a command left a whole pool of runspaces (threads, imported
+    /// modules) alive for the life of the daemon. Ask ps-bash to tear its job state down first
+    /// (<c>Remove-BashBgState</c>), as ps-bash's own host does. Best effort and bounded: a runspace
+    /// still busy with an abandoned command cannot take another pipeline and is disposed as before.
+    /// </summary>
+    private void ReleaseBackgroundJobs()
+    {
+        try
+        {
+            if (_runspace.RunspaceStateInfo.State != RunspaceState.Opened) return;
+            if (_runspace.RunspaceAvailability != RunspaceAvailability.Available) return;
+            // `$!` is set the first time anything is backgrounded; most sessions never do.
+            if (_runspace.SessionStateProxy.GetVariable("BashBgLastPid") is null) return;
+
+            using var ps = System.Management.Automation.PowerShell.Create();
+            ps.Runspace = _runspace;
+            ps.AddScript("if (Get-Command Remove-BashBgState -ErrorAction SilentlyContinue) { Remove-BashBgState }");
+            var pending = ps.BeginInvoke();
+            if (!pending.AsyncWaitHandle.WaitOne(BackgroundTeardownTimeout))
+            {
+                try { ps.BeginStop(null, null); } catch { }
+                return;
+            }
+            ps.EndInvoke(pending);
+        }
+        catch
+        {
+            // Teardown is advisory: never let it mask the runspace disposal that follows.
+        }
     }
 }
