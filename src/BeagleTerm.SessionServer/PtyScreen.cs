@@ -51,7 +51,10 @@ internal sealed class PtyScreen
         {
             Scrollback = ScrollbackLines,
         });
-        _terminal.Resize(cols > 0 ? cols : 80, rows > 0 ? rows : 24);
+        // The RPC boundary rejects out-of-range geometry; this is the backstop for any path that
+        // reaches here without it, so the emulator never allocates an unbounded grid.
+        if (!TerminalGeometry.IsValid(cols, rows)) (cols, rows) = (80, 24);
+        _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
     }
 
@@ -81,7 +84,7 @@ internal sealed class PtyScreen
     /// </summary>
     public void Resize(int cols, int rows)
     {
-        if (cols <= 0 || rows <= 0) return;
+        if (!TerminalGeometry.IsValid(cols, rows)) return;
 
         try
         {

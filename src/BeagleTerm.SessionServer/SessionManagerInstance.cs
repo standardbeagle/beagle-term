@@ -1713,6 +1713,8 @@ internal sealed class ManagedProcess : IDisposable
     {
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
+        if (!TerminalGeometry.IsValid(cols, rows))
+            throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
 
         _connection.Resize(cols, rows);
         Model.Cols = cols;
@@ -1966,7 +1968,7 @@ internal sealed class ManagedProcess : IDisposable
             }), CancellationToken.None);
         }
 
-        if (cols is > 0 && rows is > 0)
+        if (TerminalGeometry.IsValid(cols, rows))
         {
             try
             {

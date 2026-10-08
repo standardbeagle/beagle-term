@@ -81,8 +81,17 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var cols = GetIntParam(request, "cols") ?? 80;
-        var rows = GetIntParam(request, "rows") ?? 24;
+        // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
+        // default, as a missing value does; only an oversized geometry is refused.
+        var cols = GetIntParam(request, "cols") is int c and > 0 ? c : 80;
+        var rows = GetIntParam(request, "rows") is int r and > 0 ? r : 24;
+        if (!TerminalGeometry.IsValid(cols, rows))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    TerminalGeometry.InvalidMessage, cancellationToken);
+            return;
+        }
 
         string[]? args = null;
         if (request.GetParam("args") is { } argsEl && argsEl.ValueKind == JsonValueKind.Array)
@@ -415,11 +424,11 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
-        if (cols is null || rows is null || cols <= 0 || rows <= 0)
+        if (!TerminalGeometry.IsValid(cols, rows))
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing or invalid 'cols' and/or 'rows' parameter", cancellationToken);
+                    TerminalGeometry.InvalidMessage, cancellationToken);
             return;
         }
 

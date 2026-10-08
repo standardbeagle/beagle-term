@@ -1818,6 +1818,8 @@ internal sealed class ManagedSession : IDisposable
     {
         if (!IsRunning)
             throw new InvalidOperationException("Session process has exited");
+        if (!TerminalGeometry.IsValid(cols, rows))
+            throw new ArgumentOutOfRangeException(nameof(cols), TerminalGeometry.InvalidMessage);
 
         _connection.Resize(cols, rows);
 

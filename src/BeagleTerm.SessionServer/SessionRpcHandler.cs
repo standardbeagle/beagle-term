@@ -157,12 +157,16 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
-        if (cols is null || rows is null)
+        // Non-positive is "not measured yet" and gets the default; an oversized geometry is
+        // refused before anything is allocated for it.
+        if (cols <= 0) cols = 80;
+        if (rows <= 0) rows = 24;
+        if (!TerminalGeometry.IsValid(cols, rows))
         {
             if (!request.IsNotification)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing required 'cols' and/or 'rows' parameter", cancellationToken);
+                    TerminalGeometry.InvalidMessage, cancellationToken);
             }
             return;
         }
@@ -520,11 +524,11 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
 
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
-        if (cols is null || rows is null || cols <= 0 || rows <= 0)
+        if (!TerminalGeometry.IsValid(cols, rows))
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing or invalid 'cols' and/or 'rows' parameter", cancellationToken);
+                    TerminalGeometry.InvalidMessage, cancellationToken);
             return;
         }
 
