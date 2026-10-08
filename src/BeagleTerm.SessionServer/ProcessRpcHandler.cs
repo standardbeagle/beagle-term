@@ -263,7 +263,8 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         // The user ended it, so its persisted stream (a /claude chat's) goes with it. An exit
         // the CLI chose for itself keeps the file until retention: nothing asks for it, but
         // nothing said the user was done with it either.
-        managed.DeleteTranscript();
+        // Awaited so a delete that fails reaches the caller as an error rather than a log line.
+        await managed.DeleteTranscriptAsync(cancellationToken);
 
         if (!request.IsNotification)
         {
@@ -306,7 +307,19 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         // process.kill, which also drops the stream; a dead one has only its file to drop.
         if (request.GetParam("forget") is { ValueKind: System.Text.Json.JsonValueKind.True })
         {
-            ForgetTranscript(processId);
+            // Awaited: `forgotten` must mean the file is gone. A failed delete is an error the
+            // client keeps its tombstone for, not a success that leaves the transcript on disk.
+            try
+            {
+                if (_transcripts is { } forgetStore)
+                    await forgetStore.DeleteAsync(ManagedProcess.TranscriptKind, processId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.transcript", ex,
+                    cancellationToken);
+                return;
+            }
             await client.WriteResponseAsync(request.Id, new { processId, forgotten = true }, cancellationToken);
             return;
         }
@@ -349,10 +362,6 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             chunks = transcript.Lines,
         }, cancellationToken);
     }
-
-    /// <summary>Drops a process's persisted stream; the user closed the chat that owned it.</summary>
-    internal void ForgetTranscript(string processId)
-        => _transcripts?.Delete(ManagedProcess.TranscriptKind, processId);
 
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)

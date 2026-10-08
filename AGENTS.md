@@ -362,7 +362,10 @@ session is the only other delete: `sm.disconnect` (close process / shut down des
 
 Writes go through one bounded channel and one writer task. A full queue drops append operations
 and counts them without blocking a PTY read loop. Flush, reset, header, and delete operations
-fail explicitly if the queue cannot accept them. Callers must preserve retryable state on rejection;
+fail explicitly if the queue cannot accept them, and a control that then fails on disk faults its own
+`DeleteAsync` and the next `FlushAsync` — a green flush means the controls before it landed. Callers
+must preserve retryable state on rejection or failure (`sm.stop`, `process.kill`, `process.transcript
+{forget}` await the delete);
 a failed transcript read is not evidence that no transcript exists. Files are capped
 (`BEAGLE_TRANSCRIPT_FILE_BYTES`, 8 MB) and compacted to their newer half; file names are hashes of
 the key, never the key (an index key or a client-supplied id is not a path component). Switch it

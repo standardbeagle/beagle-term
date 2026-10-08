@@ -870,9 +870,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             {
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request, process.AttachedClientId, ct)) return;
                 await process.StopAsync(ct);
-                process.DeleteTranscript();
+                await process.DeleteTranscriptAsync(ct);
             }
-            else _transcripts?.Delete(ManagedProcess.TranscriptKind, processId);
+            else if (_transcripts is { } store)
+                await store.DeleteAsync(ManagedProcess.TranscriptKind, processId, ct);
             await client.WriteResponseAsync(request.Id, new { stopped = true, found = process is not null }, ct);
             return;
         }
@@ -913,7 +914,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 });
                 stoppedId = sm.Id;
             }
-            else if (key is not null) _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey!);
+            else if (key is not null && _transcripts is { } store)
+                await store.DeleteAsync(ConsoleProcess.TranscriptKind, indexKey!, ct);
             // A layout with no live GUI id cannot attribute an old URI-keyed manager. Report
             // that ambiguity without stopping it or pretending the missing process key owns it.
             var keylessSessionsPresent = key is not null && !found && _sessionManagers.Values.Any(manager =>
@@ -939,10 +941,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var stopTask = sm.StopAsync(ct);
         releaseConnectGate?.Invoke();
         await stopTask;
-        // Stopped-but-delete-pending stays indexed and rejects new work. Queue rejection can
-        // therefore be retried without deleting history for a process whose stop failed.
-        sm.DeleteProcessTranscripts();
-        if (indexKey is not null) _transcripts?.Delete(ConsoleProcess.TranscriptKind, indexKey);
+        // Stopped-but-delete-pending stays indexed and rejects new work. A rejected OR failed
+        // delete (awaited, so a locked file is an error and not a log line) therefore leaves the
+        // manager indexed for a retry, instead of forgetting it while its files stay on disk.
+        await sm.DeleteProcessTranscriptsAsync(ct);
+        if (indexKey is not null && _transcripts is { } store)
+            await store.DeleteAsync(ConsoleProcess.TranscriptKind, indexKey, ct);
         // A failed Dispose leaves the manager indexed (so the caller can retry) and is recorded;
         // the retry runs this whole path again. Dispose is idempotent past its first entry, so a
         // retry after a partial dispose completes the forget rather than failing forever.

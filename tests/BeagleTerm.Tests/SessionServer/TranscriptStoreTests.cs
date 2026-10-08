@@ -44,6 +44,42 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Assert.Equal(new[] { "{\"n\":1}", "{\"n\":2}" }, t.Lines);
     }
 
+    /// <summary>
+    /// A control that fails on disk used to be logged and forgotten, so the next flush succeeded
+    /// and a caller dropped its retryable state while the transcript was still there. The flush
+    /// now carries the failure, once.
+    /// </summary>
+    [Fact]
+    public async Task Flush_ReportsAControlThatFailedSinceTheLastFlush()
+    {
+        // A directory where the reset's temp file must go makes the write fail on every platform.
+        Directory.CreateDirectory(_store.PathFor("acp", "blocked") + ".tmp");
+
+        _store.Begin("acp", "blocked", new TranscriptHeader());
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _store.FlushAsync());
+        await _store.FlushAsync(); // reported once; a later flush is about later writes
+    }
+
+    [SkippableFact]
+    public async Task DeleteAsync_FaultsWhileTheFileIsLocked_AndSucceedsOnRetry()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "only Windows refuses to delete an open file");
+        _store.Begin("pipes", "locked", new TranscriptHeader());
+        await _store.FlushAsync();
+        var path = _store.PathFor("pipes", "locked");
+
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() => _store.DeleteAsync("pipes", "locked"));
+            Assert.True(File.Exists(path));
+            await Assert.ThrowsAnyAsync<IOException>(() => _store.FlushAsync());
+        }
+
+        await _store.DeleteAsync("pipes", "locked");
+        Assert.False(File.Exists(path));
+    }
+
     [Fact]
     public async Task Load_UnknownKey_IsNull()
     {

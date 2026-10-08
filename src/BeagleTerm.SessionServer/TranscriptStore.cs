@@ -111,10 +111,21 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private long _dropped;
     private int _disposed;
 
+    /// <summary>
+    /// The first control (reset, delete, header update) that failed since the last flush. Writer
+    /// task only. A flush reports it: "everything before this is on disk" is false once a control
+    /// failed, and a caller that drops its retryable state on a green flush would otherwise lose
+    /// track of a transcript that is still there.
+    /// </summary>
+    private Exception? _controlFailure;
+
     /// <summary>Queued payload bytes the op holds; released when the writer has finished with it.</summary>
     private abstract record Op
     {
         public long Weight { get; init; }
+
+        /// <summary>Completed when the writer has applied a control op, faulted if it failed.</summary>
+        public TaskCompletionSource? Ack { get; init; }
     }
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
@@ -218,18 +229,37 @@ internal sealed class TranscriptStore : IAsyncDisposable
     public void Delete(string kind, string key) => Enqueue(new DeleteOp(PathFor(kind, key)));
 
     /// <summary>
+    /// Deletes a transcript and completes when the file is gone; faults with the I/O failure if
+    /// it could not be removed. Use this when the caller keeps state it can only drop once the
+    /// delete has actually happened.
+    /// </summary>
+    public Task DeleteAsync(string kind, string key, CancellationToken ct = default)
+        => EnqueueAcknowledged(new DeleteOp(PathFor(kind, key)), ct);
+
+    /// <summary>
     /// Rewrites a transcript's header, keeping its lines. For facts learned after Begin — an
     /// agent's own session id arrives only once the agent has answered.
     /// </summary>
     public void UpdateHeader(string kind, string key, Func<TranscriptHeader, TranscriptHeader> mutate)
         => Enqueue(new UpdateHeaderOp(PathFor(kind, key), mutate));
 
-    /// <summary>Waits for prior queued writes. Throws if the bounded queue cannot accept the barrier.</summary>
+    /// <summary>
+    /// Waits for prior queued writes. Throws if the bounded queue cannot accept the barrier, and
+    /// with the failure of any reset, delete or header update since the previous flush — a flush
+    /// that succeeds means those reached the disk.
+    /// </summary>
     public async Task FlushAsync(CancellationToken ct = default)
     {
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Enqueue(new FlushOp(tcs));
         await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task EnqueueAcknowledged(Op op, CancellationToken ct)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(op with { Ack = ack });
+        await ack.Task.WaitAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>Best-effort synchronous flush with a deadline, for shutdown paths that cannot await.</summary>
@@ -473,7 +503,11 @@ internal sealed class TranscriptStore : IAsyncDisposable
         {
             while (reader.TryRead(out var op))
             {
-                try { Apply(op); }
+                try
+                {
+                    Apply(op);
+                    op.Ack?.TrySetResult();
+                }
                 catch (Exception ex)
                 {
                     switch (op)
@@ -481,7 +515,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case ReadOp read: read.Done.TrySetException(ex); break;
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
+                        case ResetOp or DeleteOp or UpdateHeaderOp: _controlFailure ??= ex; break;
                     }
+                    op.Ack?.TrySetException(ex);
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
                 }
                 finally { Release(op); }
@@ -502,8 +538,13 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 break;
 
             case FlushOp flush:
-                flush.Done.TrySetResult();
+            {
+                var failure = _controlFailure;
+                _controlFailure = null;
+                if (failure is null) flush.Done.TrySetResult();
+                else flush.Done.TrySetException(failure);
                 break;
+            }
 
             case DeleteOp del:
                 _sizes.Remove(del.Path);

@@ -944,9 +944,10 @@ internal sealed class SessionManagerInstance : IDisposable
         }
     }
 
-    internal void DeleteProcessTranscripts()
+    internal async Task DeleteProcessTranscriptsAsync(CancellationToken ct)
     {
-        foreach (var child in _processes.Values.Concat(_unpublishedProcesses)) child.DeleteTranscript();
+        foreach (var child in _processes.Values.Concat(_unpublishedProcesses).ToList())
+            await child.DeleteTranscriptAsync(ct);
     }
 
     /// <summary>
@@ -1673,6 +1674,17 @@ internal sealed class ManagedProcess : IDisposable
     internal void DeleteTranscript()
     {
         _transcripts?.Delete(TranscriptKind, Model.Id);
+        _transcripts = null;
+    }
+
+    /// <summary>
+    /// <see cref="DeleteTranscript"/> that completes when the file is gone and throws if it could
+    /// not be removed. The store is kept on failure, so a retry can still delete it.
+    /// </summary>
+    internal async Task DeleteTranscriptAsync(CancellationToken ct)
+    {
+        if (_transcripts is not { } store) return;
+        await store.DeleteAsync(TranscriptKind, Model.Id, ct);
         _transcripts = null;
     }
 
