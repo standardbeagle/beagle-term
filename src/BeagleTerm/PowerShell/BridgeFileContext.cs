@@ -16,6 +16,9 @@ internal sealed class BridgeFileContext
     private readonly Func<string> _sessionId;
     private readonly JsonSerializerOptions _jsonOptions;
 
+    internal const string TruncatedForEditMessage =
+        "The file could not be read completely (it changed while being read, or has no fixed size), so it cannot be edited safely";
+
     public BridgeFileContext(
         Func<CancellationToken, Task<ISessionBridge>> getBridge,
         Func<string> sessionId,
@@ -76,6 +79,14 @@ internal sealed class BridgeFileContext
                 var content = result.TryGetProperty("content", out var cEl) ? cEl.GetString() : null;
                 var isNew = result.TryGetProperty("isNew", out var nEl) && nEl.ValueKind == JsonValueKind.True;
                 var error = result.TryGetProperty("error", out var eEl) ? eEl.GetString() : null;
+                // This read feeds the editor, and the editor saves what it was given back over
+                // the file. A prefix — the file grew past what was read, or a pseudo-file had no
+                // end — would be saved as the whole file, so it is refused, never shown as one.
+                if (error is null && result.TryGetProperty("truncated", out var tEl)
+                    && tEl.ValueKind == JsonValueKind.True)
+                {
+                    return (null, false, TruncatedForEditMessage);
+                }
                 return (content, isNew, error);
             }
 

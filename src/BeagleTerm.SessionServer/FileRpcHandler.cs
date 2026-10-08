@@ -21,6 +21,13 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     internal const long MaxFileBytes = 50L * 1024 * 1024; // 50 MB
 
     /// <summary>
+    /// How much <c>file.read</c> takes from a file that reports no length. Linux pseudo-files
+    /// (<c>/proc</c>, <c>/sys</c>) are small and report 0; a device like <c>/dev/zero</c> never
+    /// ends, so this must stay modest. Past it the read is reported <c>truncated</c>.
+    /// </summary>
+    internal const long UnsizedReadBytes = 1024 * 1024; // 1 MB
+
+    /// <summary>
     /// Ceiling on the memory all in-flight <c>file.read</c> / <c>file.serve</c> calls may hold at
     /// once, estimated per call from the file's size (see <see cref="ServeCostFactor"/>). The
     /// per-call cap alone is not a memory bound: file.* is unordered, so a client can run many at
@@ -159,10 +166,11 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             }
 
             // Held until the reply has been written: the decoded string lives until then.
-            // ReadBoundedAsync sizes its buffer from the reported length (min 1), so unlike
-            // serve a zero-length device costs nothing here.
+            // ReadBoundedAsync reads a sized file up to its reported length, and an unsized one
+            // (a /proc file, a device) up to UnsizedReadBytes — so that is what it is charged.
+            var charged = size > 0 ? Math.Min(size, limit) : Math.Min(UnsizedReadBytes, limit);
             using var lease = await _budget.AcquireAsync(
-                ReadCostFactor * Math.Max(1, Math.Min(size, limit)), BudgetWait, cancellationToken);
+                ReadCostFactor * charged, BudgetWait, cancellationToken);
             if (lease is null)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
@@ -365,21 +373,42 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
             bufferSize: 64 * 1024, useAsync: true);
+        return await ReadBoundedAsync(stream, limit, cancellationToken);
+    }
 
+    internal static async Task<(string Content, bool Truncated)> ReadBoundedAsync(
+        Stream stream, long limit, CancellationToken cancellationToken)
+    {
         var capped = (int)Math.Min(limit, int.MaxValue);
 
         // Size the buffer to the file when it fits under the ceiling. Allocating the ceiling
         // unconditionally would make every one-line read cost the cap.
         long length;
         try { length = stream.Length; }
-        catch (NotSupportedException) { length = capped; }
-        var buffer = new byte[(int)Math.Min(capped, Math.Max(length, 1))];
-        capped = buffer.Length;
+        catch (NotSupportedException) { length = 0; }
+
+        byte[] buffer;
+        if (length > 0)
+        {
+            // A sized file: read what it reported; anything more is a prefix (it grew).
+            buffer = new byte[(int)Math.Min(capped, length)];
+            capped = buffer.Length;
+        }
+        else
+        {
+            // Unsized: a Linux /proc or /sys file reports 0 and still has content, and a device
+            // such as /dev/zero never ends. Grow from a small buffer up to UnsizedReadBytes, the
+            // amount the caller charged against the budget for it.
+            capped = (int)Math.Min(capped, UnsizedReadBytes);
+            buffer = new byte[Math.Min(capped, 4096)];
+        }
         var total = 0;
 
         while (total < capped)
         {
-            var read = await stream.ReadAsync(buffer.AsMemory(total, capped - total), cancellationToken);
+            if (total == buffer.Length)
+                Array.Resize(ref buffer, (int)Math.Min(capped, 2L * buffer.Length));
+            var read = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), cancellationToken);
             if (read == 0) break;
             total += read;
         }

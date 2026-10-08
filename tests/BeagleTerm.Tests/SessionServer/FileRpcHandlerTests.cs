@@ -347,6 +347,44 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.Equal(50, budget.InUse);
     }
 
+    // --- unsized files (/proc, /sys, devices) ------------------------------
+
+    /// <summary>
+    /// A Linux pseudo-file reports Length 0 and still has content. The buffer used to be sized
+    /// from the reported length (min 1), so every /proc file read as its first byte.
+    /// </summary>
+    [Fact]
+    public async Task ReadBounded_ReadsAnUnsizedFileWhole()
+    {
+        var content = string.Concat(Enumerable.Repeat("MemTotal: 16384 kB\n", 500)); // > one 4K buffer
+        using var stream = new UnsizedStream(Encoding.UTF8.GetBytes(content));
+
+        var (read, truncated) = await FileRpcHandler.ReadBoundedAsync(
+            stream, FileRpcHandler.MaxFileBytes, CancellationToken.None);
+
+        Assert.Equal(content, read);
+        Assert.False(truncated);
+    }
+
+    [Fact]
+    public async Task ReadBounded_StopsAnEndlessUnsizedFileAtItsCap()
+    {
+        var bytes = new byte[FileRpcHandler.UnsizedReadBytes + 10];
+        using var stream = new UnsizedStream(bytes);
+
+        var (read, truncated) = await FileRpcHandler.ReadBoundedAsync(
+            stream, FileRpcHandler.MaxFileBytes, CancellationToken.None);
+
+        Assert.Equal(FileRpcHandler.UnsizedReadBytes, read.Length);
+        Assert.True(truncated);
+    }
+
+    /// <summary>A readable stream whose Length is 0 regardless of content, like a /proc file.</summary>
+    private sealed class UnsizedStream(byte[] content) : MemoryStream(content)
+    {
+        public override long Length => 0;
+    }
+
     // --- helpers ------------------------------------------------------------
 
     private static async Task<JsonElement> ResultAsync(string method, object parameters)
