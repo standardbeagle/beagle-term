@@ -26,6 +26,7 @@
 //   tman dev-e2e               # backend wired to the SSH fixture host aliases
 //   tman e2e                   # full Playwright suite
 //   tman e2e1 tests/pty.spec.ts      # one spec
+//   tman demo --all            # recorded demo scenarios -> demo-results/ (video + PDF report)
 //
 // Focused / occasional:
 //   tman testf "FullyQualifiedName~FileTree"
@@ -154,6 +155,20 @@ alias "e2e1" {
     args "-NoProfile" "-File" "scripts/run-e2e.ps1"
     stall "10m"
     max-time "30m"
+}
+
+// Scripted demo / verification: drives the ALREADY-RUNNING app through scenario scripts and
+// leaves a video + trace per scenario, step screenshots, report.html / report.pdf and
+// results.json under demo-results/<timestamp>/ (tools/demo/README.md). Args are forwarded:
+//   tman demo --list
+//   tman demo --all
+//   tman demo --scenario wrong-tab-command --headed
+// Like e2e it never starts servers — it stops and names the command if one is down.
+alias "demo" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/demo.ps1"
+    stall "10m"
+    max-time "60m"
 }
 
 // ---- long-lived dev servers (named singletons; never time out) ----

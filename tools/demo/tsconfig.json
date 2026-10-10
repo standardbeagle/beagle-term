@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "strict": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "baseUrl": ".",
+    "typeRoots": ["../../tests/playwright/node_modules/@types"],
+    "types": ["node"],
+    "paths": {
+      "@playwright/test": ["../../tests/playwright/node_modules/@playwright/test"],
+      "ws": ["../../tests/playwright/node_modules/@types/ws"]
+    }
+  },
+  "include": ["run.ts", "lib/**/*.ts", "scenarios/**/*.ts"]
+}

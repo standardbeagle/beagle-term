@@ -40,6 +40,7 @@ tests/**/.claude/
 # Testing
 TestResults/
 test-results/
+demo-results/
 *.trx
 
 # Logs
