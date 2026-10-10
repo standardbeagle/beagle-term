@@ -46,6 +46,44 @@ public class RemoteSessionInfoTests
         Assert.Equal("PowerShell", info.Name);
     }
 
+    /// <summary>
+    /// A PowerShell manager is listed only while it is live, and a daemon older than the field
+    /// sends no <c>running</c> for it. Absent used to read as false, so the reconcile after an SSH
+    /// reconnect reported every surviving PowerShell session as exited.
+    /// </summary>
+    [Fact]
+    public void FromJson_PsEntryWithoutRunning_IsRunning()
+    {
+        var json = JsonDocument.Parse("""
+            { "sessionId": "ps1", "type": "ps", "name": "PowerShell", "cwd": "/home/user" }
+        """).RootElement;
+
+        Assert.True(RemoteSessionInfo.FromJson(json).Running);
+    }
+
+    /// <summary>What the daemon says wins: tolerance covers only the missing field.</summary>
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public void FromJson_PsEntryWithRunning_ReportsWhatTheDaemonSaid(string running, bool expected)
+    {
+        var json = JsonDocument.Parse(
+            $$"""{ "sessionId": "ps1", "type": "ps", "running": {{running}} }""").RootElement;
+
+        Assert.Equal(expected, RemoteSessionInfo.FromJson(json).Running);
+    }
+
+    /// <summary>A PTY always reports the field; one that does not is still not assumed alive.</summary>
+    [Fact]
+    public void FromJson_PtyEntryWithoutRunning_IsNotRunning()
+    {
+        var json = JsonDocument.Parse("""
+            { "sessionId": "abc123", "type": "pty", "name": "bash-1" }
+        """).RootElement;
+
+        Assert.False(RemoteSessionInfo.FromJson(json).Running);
+    }
+
     [Fact]
     public void FromJson_ParsesExitCode()
     {

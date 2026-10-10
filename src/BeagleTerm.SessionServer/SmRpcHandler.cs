@@ -26,16 +26,15 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // targeted sm.cancel can be checked against the manager the caller names.
     private sealed record ExecutionRecord(string SessionId, CancellationTokenSource Cts);
     private readonly ConcurrentDictionary<string, ExecutionRecord> _runningExecutions = new();
-    // Per-manager command queue: bounded and FIFO (see ExecQueue). sm.exec serializes on the
+    // The command queue is the manager's own (SessionManagerInstance.ExecQueue): bounded and FIFO,
+    // and shared with ps.execute, which drives the same runspace. sm.exec serializes on the
     // session's runspace anyway (via SessionManagerInstance._execGate), but that gate is internal,
     // unordered, and gives no signal about WHICH executionId currently owns the pipeline. The
     // queue's single drain loop makes that observable: the execution it is running is recorded in
     // _runningExecutionBySession so sm.cancel can distinguish "stop the running pipeline" from
     // "drop a still-queued execution".
-    private readonly ConcurrentDictionary<string, ExecQueue> _execQueues = new();
     // sessionId -> the executionId the queue is currently running on the runspace.
     private readonly ConcurrentDictionary<string, string> _runningExecutionBySession = new();
-    private readonly ConcurrentDictionary<string, byte> _jobEventsWired = new();
     // Per-index-key sm.connect gate: makes check-build-publish atomic for one reattach key so
     // two clients racing the same key produce ONE session manager (the second reattaches the
     // first's) instead of two runspaces and a permanently orphaned loser. An entry is retired by
@@ -69,6 +68,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         Register("sm.exec", HandleSmExec);
         Register("sm.cancel", HandleSmCancel);
         Register("sm.getHistory", HandleSmGetHistory);
+        Register("sm.clearHistory", HandleSmClearHistory);
         Register("sm.listProcesses", HandleSmListProcesses);
         Register("sm.get-env", HandleSmGetEnv);
         Register("sm.disconnect", HandleSmDisconnect);
@@ -446,7 +446,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             sm = GetOrCreateSessionManager(sessionId, client.Id);
             if (sm.IsOwnedBy(client.Id)) sm.BindNotificationClient(client);
-            WireJobEventsIfNeeded(sessionId, sm, client);
         }
         catch
         {
@@ -479,18 +478,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // Admission is decided HERE, before the ack, so a full queue is an error the client sees
         // rather than a command silently dropped. Enqueue order is request order: the dispatcher
         // runs one sm.exec per manager at a time (DispatchOrdering), and Enqueue happens inside it.
-        ExecQueue.EnqueueResult admitted;
-        while (true)
-        {
-            var queue = _execQueues.GetOrAdd(sessionId, _ => new ExecQueue());
-            admitted = queue.Enqueue(() => RunExecutionAsync(
-                sm, sessionId, executionId, command, cwd, bashMode, execCts, acked.Task));
-            if (admitted != ExecQueue.EnqueueResult.Retired) break;
-            // Lost a race with ForgetSessionState retiring an idle queue: take a fresh one.
-            _execQueues.TryRemove(new KeyValuePair<string, ExecQueue>(sessionId, queue));
-        }
+        // The queue belongs to the manager, so it is never retired under a caller and a recycled
+        // id (the client-default id is reused) gets its new manager's own queue.
+        var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
+            sm, sessionId, executionId, command, cwd, bashMode, execCts, acked.Task));
 
-        if (admitted == ExecQueue.EnqueueResult.Full)
+        if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
             _runningExecutions.TryRemove(executionId, out _);
             execCts.Dispose();
@@ -762,6 +755,62 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }, cancellationToken);
     }
 
+    /// <summary>
+    /// <c>sm.clearHistory { sessionId }</c> — the server half of the terminal's "clear". The view
+    /// is rebuilt from this timeline on every reload (<c>sm.getHistory</c>), so a clear that only
+    /// emptied the view came back whole. Drops completed executions and every entry outside one;
+    /// keeps a running execution's entries. Answers <c>{ throughSeq, cleared }</c>.
+    ///
+    /// <para>
+    /// Ordering: an <c>sm.*</c> request naming a session rides that session's chain
+    /// (<c>DispatchOrdering.KeyFor</c>), so a clear is ordered against the execs and history reads
+    /// submitted around it. Ownership: the rule <c>sm.exec</c> applies — it mutates the session.
+    /// </para>
+    /// </summary>
+    private async Task HandleSmClearHistory(ServerClient client, JsonRpcRequest request,
+        CancellationToken cancellationToken)
+    {
+        var sessionId = request.GetStringParam("sessionId") ?? client.Id;
+
+        if (!_sessionManagers.TryGetValue(sessionId, out var sm))
+        {
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Session manager not found",
+                    new { sessionManagerId = sessionId, daemonInstanceId = SessionServer.InstanceId },
+                    cancellationToken);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
+            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
+
+        long throughSeq;
+        int cleared;
+        try
+        {
+            // An execution is in _runningExecutions from before its Command entry until after
+            // its Complete, queued ones included — exactly "must still restore as running".
+            (throughSeq, cleared) = await sm.Console.ClearHistoryAsync(
+                executionId => _runningExecutions.TryGetValue(executionId, out var record)
+                    && string.Equals(record.SessionId, sessionId, StringComparison.Ordinal),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The transcript store refused the rewrite (nothing was cleared) or failed it on disk
+            // (cleared here, not durably). Either way the caller is told, and may retry.
+            RpcErrorScrub.LogFault("sm.clearHistory", ex);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "The history could not be cleared durably; try again", cancellationToken);
+            return;
+        }
+
+        if (!request.IsNotification)
+            await client.WriteResponseAsync(request.Id, new { throughSeq, cleared }, cancellationToken);
+    }
+
     private async Task HandleSmGetEnv(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -961,7 +1010,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         if (indexKey is not null) _reattachIndex.TryRemove(new KeyValuePair<string, string>(indexKey, sm.Id));
         foreach (var sessions in _clientPsSessions.Values)
             lock (sessions) sessions.Remove(sm.Id);
-        _jobEventsWired.TryRemove(sm.Id, out _);
     }
 
     private async Task HandleSmDisconnect(ServerClient client, JsonRpcRequest request,
@@ -1016,11 +1064,11 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Drops the per-manager bookkeeping this handler keeps outside the manager itself — the exec
-    /// gate and running-execution slot (keyed by manager id), the job-event wiring flag, the
+    /// Drops the per-manager bookkeeping this handler keeps outside the manager itself — the
     /// failed-stop record, and the connect gate of the key it was published under once nothing
     /// is indexed there any more. Each of these only grew: a daemon that lived for weeks kept one
-    /// of each for every manager it had ever built.
+    /// of each for every manager it had ever built. (The command queue and the job-event wiring
+    /// used to be kept here too; both now live on the manager and go with it.)
     ///
     /// <para>
     /// Called on the success paths of <c>sm.disconnect</c> / <c>sm.stop</c>, and by the server's
@@ -1029,20 +1077,15 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// <para>
     /// Semaphores are dropped, not disposed. A <see cref="SemaphoreSlim"/> whose
     /// <c>AvailableWaitHandle</c> was never touched owns nothing unmanaged, and a late waiter
-    /// can still hold a reference (an sm.exec queued before the stop): disposing under it would
-    /// turn that wait into an <see cref="ObjectDisposedException"/> instead of a normal release.
+    /// can still hold a reference (an sm.connect that took the gate before the stop): disposing
+    /// under it would turn that wait into an <see cref="ObjectDisposedException"/> instead of a
+    /// normal release.
     /// </para>
     /// </summary>
     public void ForgetSessionState(string sessionManagerId)
     {
         if (string.IsNullOrEmpty(sessionManagerId)) return;
 
-        // Only an IDLE exec gate is dropped: a held one still has an execution (or a queue behind
-        // it) that will release it, and removing it now would let a new exec for a recycled id
-        // (the client-default id is the client's own, and is reused) run beside that one.
-        if (_execQueues.TryGetValue(sessionManagerId, out var execQueue) && execQueue.TryRetire())
-            _execQueues.TryRemove(new KeyValuePair<string, ExecQueue>(sessionManagerId, execQueue));
-        _jobEventsWired.TryRemove(sessionManagerId, out _);
         _failedStops.TryRemove(sessionManagerId, out _);
 
         if (!_connectKeyByManager.TryRemove(sessionManagerId, out var indexKey)) return;
@@ -1062,8 +1105,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>Test seam: sizes of the per-manager maps ForgetSessionState prunes.</summary>
-    internal (int ExecGates, int ConnectGates, int FailedStops, int JobEventsWired) StateCountsForTest
-        => (_execQueues.Count,_connectGates.Count, _failedStops.Count, _jobEventsWired.Count);
+    internal (int ConnectGates, int FailedStops) StateCountsForTest
+        => (_connectGates.Count, _failedStops.Count);
 
     private async Task HandleSmGetCompletions(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -1134,14 +1177,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
 
         await client.WriteResponseAsync(request.Id, new { children }, cancellationToken);
-    }
-
-    private void WireJobEventsIfNeeded(string sessionId, SessionManagerInstance sm, ServerClient client)
-    {
-        if (!_jobEventsWired.TryAdd(sessionId, 0))
-            return;
-
-        JobNotificationWiring.Wire(sessionId, sm, client);
     }
 
 }

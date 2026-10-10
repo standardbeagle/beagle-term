@@ -76,6 +76,20 @@ public class SessionManagerInstanceTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// Opens a session manager the way the GUI does and returns its id. A NAMED id must exist
+    /// before ps.* will address it (PsRpcHandler.ResolveSessionManagerAsync): these tests used to
+    /// invent ids and let ps.* build a runspace under them, which is the silent-fresh-session
+    /// behaviour that was removed.
+    /// </summary>
+    private async Task<string> ConnectSessionManagerAsync(string sessionKey)
+    {
+        var response = await _bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "local", sessionKey });
+        Assert.False(response.IsError, $"sm.connect failed: {response.Error?.Message}");
+        return response.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+    }
+
     // --- CWD Tests ---
 
     [Fact]
@@ -198,8 +212,8 @@ public class SessionManagerInstanceTests : IAsyncLifetime
     [Fact]
     public async Task TwoSessionManagers_IndependentCwd()
     {
-        var sessionA = "isolation-cwd-A";
-        var sessionB = "isolation-cwd-B";
+        var sessionA = await ConnectSessionManagerAsync("isolation-cwd-A");
+        var sessionB = await ConnectSessionManagerAsync("isolation-cwd-B");
 
         // Init both sessions
         await ExecuteAndWait("'init'", sessionId: sessionA);
@@ -219,8 +233,8 @@ public class SessionManagerInstanceTests : IAsyncLifetime
     [Fact]
     public async Task TwoSessionManagers_IndependentEnvVars()
     {
-        var sessionA = "isolation-env-A";
-        var sessionB = "isolation-env-B";
+        var sessionA = await ConnectSessionManagerAsync("isolation-env-A");
+        var sessionB = await ConnectSessionManagerAsync("isolation-env-B");
 
         // Set var in session A
         await _bridge.SendRequestAsync("ps.setEnvVar",
@@ -250,8 +264,8 @@ public class SessionManagerInstanceTests : IAsyncLifetime
         // not appear in session B's env, must not pollute the process-global block (which
         // every newly spawned PTY inherits via BuildProcessEnvironment), yet A must keep it.
         const string varName = "BEAGLE_LEAK_ISO_A_ONLY";
-        var sessionA = "leak-iso-A";
-        var sessionB = "leak-iso-B";
+        var sessionA = await ConnectSessionManagerAsync("leak-iso-A");
+        var sessionB = await ConnectSessionManagerAsync("leak-iso-B");
 
         var setResp = await _bridge.SendRequestAsync("ps.setEnvVar",
             new { name = varName, value = "only-in-A", sessionId = sessionA });

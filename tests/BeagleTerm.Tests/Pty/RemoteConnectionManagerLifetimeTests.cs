@@ -87,7 +87,25 @@ public class RemoteConnectionManagerLifetimeTests
 
         protected override bool IsConnected(FakeConnection connection) => connection.Connected;
         protected override FakeConfig GetConfig(FakeConnection connection) => new(connection.Host);
-        protected override void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e) { }
+
+        /// <summary>Every connection state the shared loop raised, in order.</summary>
+        public readonly List<ConnectionStateKind> States = new();
+
+        protected override void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e)
+        {
+            lock (States) States.Add(e.State);
+        }
+
+        public bool Raised(ConnectionStateKind state)
+        {
+            lock (States) return States.Contains(state);
+        }
+
+        /// <summary>How often the transport-extra failure hook (SSH's ReconnectFailed) ran.</summary>
+        public int TransportFailureExtras;
+
+        protected override void OnReconnectFailed(string key, Exception lastException)
+            => Interlocked.Increment(ref TransportFailureExtras);
 
         /// <summary>Never succeeds, so a drop's reconnect loop just spins in the background.</summary>
         protected override Task<FakeConnection?> TryReconnectAttemptAsync(
@@ -99,6 +117,23 @@ public class RemoteConnectionManagerLifetimeTests
             string key, Func<FakeConnection, ConnectDeadline, Task<FakeConnection?>> attempt)
             => RunReconnectAttemptAsync(key, new FakeConfig(key),
                 (connection, deadline, _) => attempt(connection, deadline), CancellationToken.None);
+
+        /// <summary>What <see cref="IsReconnectSuperseded"/> answers; false is the lean default.</summary>
+        public bool Superseded { get; set; }
+
+        protected override bool IsReconnectSuperseded(string key, CancellationTokenSource cts) => Superseded;
+
+        /// <summary>What <see cref="IsReconnectAbandoned"/> answers; false is the lean default.</summary>
+        public bool Abandoned { get; set; }
+
+        protected override bool IsReconnectAbandoned(string key, CancellationTokenSource cts) => Abandoned;
+
+        /// <summary>Test seam: a loop CTS exactly as StartReconnect builds one (linked to disposal).</summary>
+        public CancellationTokenSource NewLoopCts(string key) => CreateReconnectCts(key);
+
+        /// <summary>Test seam: the shared reconnect loop itself.</summary>
+        public Task RunLoopAsync(string key, CancellationTokenSource cts)
+            => ReconnectAsync(key, new FakeConfig(key), cts);
 
         public bool Holds(string key, FakeConnection connection)
             => Connections.TryGetValue(key, out var live) && ReferenceEquals(live, connection);
@@ -265,6 +300,93 @@ public class RemoteConnectionManagerLifetimeTests
         stale.BridgeClosed = true;
 
         Assert.Null(manager.TryGetConnectedBridge(new FakeConfig("distro")));
+    }
+
+    [Fact]
+    public async Task ReconnectLoop_CancelledBecauseSuperseded_RaisesNoFailure()
+    {
+        // "Reconnect now" cancels the running loop and starts another. The cancelled one used to
+        // fall through to the exhaustion block and raise BridgeReconnectFailed — which tombstoned
+        // every terminal on the host while the replacement loop went on to reconnect it.
+        using var manager = new FakeManager { Superseded = true };
+        var failed = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        var cts = manager.NewLoopCts("host");
+        var loop = manager.RunLoopAsync("host", cts);
+        cts.Cancel();
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(0, Volatile.Read(ref failed));
+    }
+
+    [Fact]
+    public async Task ReconnectLoop_CancelledWithNothingTakingOver_StillRaisesFailure()
+    {
+        // A user's cancel has no successor loop, so the failure is the only terminal event the
+        // consumers waiting on this key (PTY transports, an owed session.close) will ever get.
+        using var manager = new FakeManager();
+        var failed = 0;
+        Exception? cause = null;
+        manager.BridgeReconnectFailed += (_, e) =>
+        {
+            cause = e.LastException;
+            Interlocked.Increment(ref failed);
+        };
+
+        var cts = manager.NewLoopCts("host");
+        var loop = manager.RunLoopAsync("host", cts);
+        cts.Cancel();
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, Volatile.Read(ref failed));
+        // A plain cancel IS reported as a failure, in full: state, transport extra, bridge event.
+        Assert.IsNotType<ReconnectAbandonedException>(cause);
+        Assert.True(manager.Raised(ConnectionStateKind.Failed));
+        Assert.Equal(1, Volatile.Read(ref manager.TransportFailureExtras));
+    }
+
+    [Fact]
+    public async Task ReconnectLoop_AbandonedByADeliberateDisconnect_ReleasesWaitersWithoutAFailure()
+    {
+        // The user disconnected the host while its loop was running. The loop used to exit through
+        // the failure block, so "reconnect failed" was raised around a deliberate disconnect. The
+        // waiters still need their one terminal event — but only that: no Failed state and no
+        // transport extra, and the event says why so a consumer can release quietly.
+        using var manager = new FakeManager { Abandoned = true };
+        var released = 0;
+        Exception? cause = null;
+        manager.BridgeReconnectFailed += (_, e) =>
+        {
+            cause = e.LastException;
+            Interlocked.Increment(ref released);
+        };
+
+        var cts = manager.NewLoopCts("host");
+        var loop = manager.RunLoopAsync("host", cts);
+        cts.Cancel();
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, Volatile.Read(ref released));
+        Assert.IsType<ReconnectAbandonedException>(cause);
+        Assert.False(manager.Raised(ConnectionStateKind.Failed));
+        Assert.Equal(0, Volatile.Read(ref manager.TransportFailureExtras));
+    }
+
+    [Fact]
+    public async Task ReconnectLoop_CutShortByDispose_RaisesNoFailure()
+    {
+        // Disposal outranks every other verdict: even a loop marked abandoned says nothing.
+        var manager = new FakeManager { Abandoned = true };
+        var failed = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref failed);
+
+        var loop = manager.RunLoopAsync("host", manager.NewLoopCts("host"));
+        manager.Dispose();
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(0, Volatile.Read(ref failed));
+        Assert.False(manager.Raised(ConnectionStateKind.Failed));
     }
 
     [Fact]

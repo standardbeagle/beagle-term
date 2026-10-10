@@ -99,12 +99,25 @@ internal sealed class DetachOutputRing
     private long _announcedDroppedBytes; // dropped bytes already surfaced via a truncation marker
     private long _seqCounter;
 
-    public DetachOutputRing(long maxBytes, int slotCapacity)
+    // Line-protocol mode only: an eviction left the head starting inside a line. Stays set while
+    // no newline has been seen since, so a line longer than the ring is dropped whole.
+    private readonly bool _lineProtocol;
+    private bool _headTorn;
+
+    /// <param name="lineProtocol">
+    /// The chunks are a retained line protocol (a pipes process's JSONL) that is replayed from the
+    /// head, so the head must always sit on a line boundary. Eviction is per chunk and a chunk is
+    /// whatever one read returned; without this the oldest retained chunk can begin in the middle
+    /// of a JSON line and the replay opens with a line no parser can read. Off for a terminal's
+    /// ring, whose bytes are a screen's history and have no lines to respect.
+    /// </param>
+    public DetachOutputRing(long maxBytes, int slotCapacity, bool lineProtocol = false)
     {
         if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
         if (slotCapacity <= 0) throw new ArgumentOutOfRangeException(nameof(slotCapacity));
         _maxBytes = maxBytes;
         _slots = new Chunk[slotCapacity];
+        _lineProtocol = lineProtocol;
     }
 
     public int Count => _count;
@@ -169,12 +182,62 @@ internal sealed class DetachOutputRing
         _slots[tail] = new Chunk(data, decodedBytes, unchecked(_seqCounter++));
         _count++;
         _bufferedBytes += decodedBytes;
+
+        // After the append, so the scan for the next line start can reach the new chunk.
+        if (_headTorn)
+            AlignHeadToLineStart();
     }
 
     private void EvictOldest()
     {
         var c = _slots[_head];
         _slots[_head] = default; // drop the string reference so it can be GC'd
+        _head = (_head + 1) % _slots.Length;
+        _count--;
+        _bufferedBytes -= c.DecodedBytes;
+        _droppedBytes += c.DecodedBytes;
+
+        // The next chunk starts a line only if this one ended one.
+        if (_lineProtocol)
+            _headTorn = !LineChunks.EndsWithNewline(c.Data);
+    }
+
+    /// <summary>
+    /// Drops the remainder of the line an eviction cut into: everything from the head up to and
+    /// including the first newline. The chunk holding that newline keeps its sequence, so a
+    /// delivery watermark that names it stays valid. If no newline is buffered at all, everything
+    /// goes and the head stays torn until one arrives.
+    /// </summary>
+    private void AlignHeadToLineStart()
+    {
+        while (_count > 0)
+        {
+            var c = _slots[_head];
+            var cut = LineChunks.TrimThroughNewline(c.Data, out var rest, out var restBytes);
+            if (cut == LineChunks.Cut.NoNewline)
+            {
+                EvictOldestTorn(c);
+                continue;
+            }
+
+            if (cut == LineChunks.Cut.Whole)
+            {
+                EvictOldestTorn(c);
+            }
+            else
+            {
+                _slots[_head] = new Chunk(rest, restBytes, c.Seq);
+                _bufferedBytes -= c.DecodedBytes - restBytes;
+                _droppedBytes += c.DecodedBytes - restBytes;
+            }
+            _headTorn = false;
+            return;
+        }
+    }
+
+    private void EvictOldestTorn(Chunk c)
+    {
+        _slots[_head] = default;
         _head = (_head + 1) % _slots.Length;
         _count--;
         _bufferedBytes -= c.DecodedBytes;
@@ -271,5 +334,59 @@ internal sealed class DetachOutputRing
     {
         var marker = $"\r\n[beagleterm: {droppedBytes} bytes of detached output dropped]\r\n";
         return Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(marker));
+    }
+}
+
+/// <summary>
+/// Line boundaries in a stream held as base64 chunks — a pipes process's JSONL, in the ring and
+/// in its transcript file. Both drop their oldest chunks to stay bounded, and a chunk boundary is
+/// wherever a read happened to end, so whatever is dropped from the front must take the rest of
+/// its last line with it. The terminator is LF: it is what the consumer splits on
+/// (<c>claude-pty.ts</c>), and a CR before it belongs to the line it ends.
+/// </summary>
+internal static class LineChunks
+{
+    internal enum Cut
+    {
+        /// <summary>No newline in the chunk: all of it belongs to the cut line.</summary>
+        NoNewline,
+        /// <summary>The newline is the chunk's last byte: nothing of it survives.</summary>
+        Whole,
+        /// <summary>The chunk continues past the newline; the remainder is returned.</summary>
+        Partial,
+    }
+
+    /// <summary>
+    /// True when the chunk's last byte is a newline, i.e. the chunk after it starts a line.
+    /// Anything that is not base64 answers true: nothing is known, so nothing more is dropped.
+    /// </summary>
+    internal static bool EndsWithNewline(string base64)
+    {
+        if (base64.Length < 4) return true;
+        Span<byte> last = stackalloc byte[3];
+        return !Convert.TryFromBase64Chars(base64.AsSpan(base64.Length - 4), last, out var n)
+            || n == 0 || last[n - 1] == (byte)'\n';
+    }
+
+    /// <summary>
+    /// Splits a chunk after its first newline. <paramref name="rest"/> is what follows, re-encoded.
+    /// An undecodable chunk is reported as <see cref="Cut.Whole"/> with nothing kept from it —
+    /// it ends the cut rather than extending it over chunks that may be intact.
+    /// </summary>
+    internal static Cut TrimThroughNewline(string base64, out string rest, out int restBytes)
+    {
+        rest = "";
+        restBytes = 0;
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(base64); }
+        catch (FormatException) { return Cut.Whole; }
+
+        var newline = Array.IndexOf(bytes, (byte)'\n');
+        if (newline < 0) return Cut.NoNewline;
+        if (newline == bytes.Length - 1) return Cut.Whole;
+
+        restBytes = bytes.Length - newline - 1;
+        rest = Convert.ToBase64String(bytes, newline + 1, restBytes);
+        return Cut.Partial;
     }
 }

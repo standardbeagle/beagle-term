@@ -1014,7 +1014,10 @@ public sealed class SessionServer : IAsyncDisposable
     internal async Task DispatchAsync(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken, RequestProgress? progress = null)
     {
-        if (request.Method is not "session.input" and not "ai.input") // Don't log high-frequency input
+        // Don't log high-frequency input. The line carries method and id only, never params, so
+        // this is about noise: process.input is the production keystroke path (inline PTYs,
+        // /claude) and was writing one line per keystroke.
+        if (request.Method is not "session.input" and not "process.input" and not "ai.input")
             ServerLog.Log($"<< {request.Method} id={request.Id} client={client.Id[..8]}");
 
         // Take ownership of the enqueue-time heartbeat (or start one if this is a direct call),

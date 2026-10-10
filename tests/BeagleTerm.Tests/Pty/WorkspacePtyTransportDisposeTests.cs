@@ -119,6 +119,14 @@ public class WorkspacePtyTransportDisposeTests
             => BridgeReconnectFailed?.Invoke(this,
                 new SessionBridgeReconnectFailedEventArgs(key, new IOException("gave up")));
 
+        /// <summary>What the manager raises when the user disconnects the host mid-reconnect.</summary>
+        public void RaiseReconnectAbandoned(string key)
+            => BridgeReconnectFailed?.Invoke(this,
+                new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
+
+        public int ReconnectFailedSubscribers => BridgeReconnectFailed?.GetInvocationList().Length ?? 0;
+        public int ReconnectedSubscribers => BridgeReconnected?.GetInvocationList().Length ?? 0;
+
         public void Touch()
         {
             BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs("k", _bridge));
@@ -338,6 +346,33 @@ public class WorkspacePtyTransportDisposeTests
 
         Assert.NotNull(unverified);
         Assert.Equal(0, Volatile.Read(ref exits));
+    }
+
+    [Fact]
+    public async Task ReconnectAbandonedByADisconnect_ReleasesTheWaiter_WithoutReportingUnverified()
+    {
+        // The user disconnected the host while it was reconnecting. The transport must stop
+        // waiting for a verdict — but "Connection lost and reconnect gave up" on every pane of a
+        // host the user chose to leave is a failure report for something that did not fail. It
+        // ends where a disconnect of a CONNECTED host leaves it: no unverified, no exit, still
+        // listening for a later reconnect.
+        var (transport, bridge, manager) = await StartWithManagerAsync();
+        bridge.RaiseDisconnected();
+        Assert.Equal(1, manager.ReconnectFailedSubscribers);
+
+        var exits = 0;
+        var unverified = 0;
+        transport.ProcessExited += (_, _) => Interlocked.Increment(ref exits);
+        transport.SessionUnverified += (_, _) => Interlocked.Increment(ref unverified);
+
+        manager.RaiseReconnectAbandoned(ConnectionKey);
+
+        Assert.Equal(0, Volatile.Read(ref unverified));
+        Assert.Equal(0, Volatile.Read(ref exits));
+        Assert.Equal(0, manager.ReconnectFailedSubscribers); // released, not left waiting
+        Assert.Equal(1, manager.ReconnectedSubscribers);     // a later reconnect still re-attaches
+
+        transport.Dispose();
     }
 
     [Fact]

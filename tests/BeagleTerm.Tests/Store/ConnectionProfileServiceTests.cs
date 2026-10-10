@@ -377,6 +377,52 @@ public class ConnectionProfileServiceTests : IDisposable
         Assert.Single(_service.GetAll());
     }
 
+    /// <summary>
+    /// A host that was connected to and then removed from ~/.ssh/config. Its profile is referenced
+    /// by a desktop process and by history, and the delete used to fail on the foreign key —
+    /// aborting the sync part-way, with every later vanished host left behind.
+    /// </summary>
+    [Fact]
+    public void SyncSshConfigProfiles_RemovesADeletedHostThatHadConnected()
+    {
+        var configPath = WriteSshConfig("""
+            Host devbox
+                HostName dev.example.com
+
+            Host staging
+                HostName staging.example.com
+            """);
+        _service.SyncSshConfigProfiles(configPath);
+        var staging = _service.GetAll().Single(p => p.SshConfigHost == "staging");
+
+        var now = DateTime.UtcNow;
+        _store.UpsertDesktop(new Desktop { Id = "d1", Name = "Desktop", CreatedAt = now, UpdatedAt = now });
+        _store.UpsertDesktopProcess(new DesktopProcess
+        {
+            Id = "proc1", DesktopId = "d1", Name = "shell", Type = "ps", Command = "pwsh",
+            SourceKind = "ssh", State = "running", CreatedAt = now,
+            ConnectionProfileId = staging.Id,
+        });
+        _store.AddHistoryEntry(new ConnectionHistoryEntry
+        {
+            SourceKind = "ssh", SourceUri = "staging", Command = "pwsh", UsedAt = now,
+            ConnectionProfileId = staging.Id,
+        });
+
+        File.WriteAllText(configPath, """
+            Host devbox
+                HostName dev.example.com
+            """);
+
+        var changes = _service.SyncSshConfigProfiles(configPath);
+
+        Assert.Equal(1, changes);
+        Assert.Equal("devbox", Assert.Single(_service.GetAll()).SshConfigHost);
+        // The work the profile was used for outlives it.
+        Assert.Null(_store.GetDesktopProcess("proc1")!.ConnectionProfileId);
+        Assert.Null(Assert.Single(_store.GetRecentHistory()).ConnectionProfileId);
+    }
+
     [Fact]
     public void SyncSshConfigProfiles_SkipsWildcards()
     {
@@ -504,14 +550,15 @@ public class ConnectionProfileServiceTests : IDisposable
     // -- Delete with FK Reference (via Store) --------------------------------
 
     [Fact]
-    public void Delete_ProfileReferencedByProcess_ThrowsForeignKeyViolation()
+    public void Delete_ProfileReferencedByProcess_DeletesTheProfile()
     {
         var created = _service.Create(MakeSshProfile("Referenced"));
         _store.UpsertDesktop(MakeDesktop("d1"));
         _store.UpsertDesktopProcess(MakeDesktopProcess("proc1", "d1", created.Id));
 
-        var ex = Assert.ThrowsAny<Exception>(() => _service.Delete(created.Id));
-        Assert.Contains("FOREIGN KEY", ex.Message, StringComparison.OrdinalIgnoreCase);
+        _service.Delete(created.Id);
+
+        Assert.DoesNotContain(_service.GetAll(), p => p.Id == created.Id);
     }
 
     // -- SSH Config Edge Cases -------------------------------------------------

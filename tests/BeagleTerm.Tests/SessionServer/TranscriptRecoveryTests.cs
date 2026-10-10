@@ -88,6 +88,84 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Contains(recovered.Lines, line => line.Contains("after retry"));
     }
 
+    /// <summary>
+    /// A clear has to reach the file, or the next daemon seeds its timeline from the transcript
+    /// and hands back everything the user cleared.
+    /// </summary>
+    [Fact]
+    public async Task Console_Clear_IsPersisted_SoARestartDoesNotResurrectIt()
+    {
+        var first = new ConsoleProcess("sm-1");
+        await first.BindPersistenceAsync(_store, "k", Header("d-1"));
+        first.AppendCommand("cleared-command", "x1");
+        first.AppendOutput("cleared-output", "x1");
+        first.AppendComplete(0, "x1");
+        first.AppendSystem("cleared-chatter");
+        first.AppendCommand("running-command", "x2");
+        first.AppendOutput("kept-output", "x2");
+
+        await first.ClearHistoryAsync(id => id == "x2");
+        first.AppendOutput("later-output", "x2");
+        await _store.FlushAsync();
+
+        var onDisk = await _store.LoadAsync("console", "k");
+        Assert.DoesNotContain(onDisk!.Lines, l => l.Contains("cleared-"));
+        Assert.Equal(3, onDisk.Lines.Count);
+
+        // The daemon restarts: a new console under the same key seeds from the file.
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(_store, "k", Header("d-2"));
+
+        var text = JsonSerializer.Serialize(second.GetHistory().Select(e => e.Data));
+        Assert.DoesNotContain("cleared-", text);
+        Assert.Contains("running-command", text);
+        Assert.Contains("kept-output", text);
+        Assert.Contains("later-output", text);
+    }
+
+    /// <summary>
+    /// The rewrite is a control: a store that cannot accept it says so, and the clear is not made
+    /// — a timeline cut in memory over a file that still holds it would come back after a restart.
+    /// </summary>
+    [Fact]
+    public async Task Console_Clear_RejectedRewrite_FailsExplicitly_AndClearsNothing()
+    {
+        await using var store = new TranscriptStore(Path.Combine(_root, "clear-full"), queueCapacity: 1);
+        var console = new ConsoleProcess("sm");
+        await console.BindPersistenceAsync(store, "k", Header("d-1"));
+        // Let the bind's reset leave the one queue slot before anything else is offered.
+        for (var attempt = 0; ; attempt++)
+        {
+            try { await store.FlushAsync(); break; }
+            catch (InvalidOperationException) when (attempt < 200) { await Task.Delay(10); }
+        }
+        console.AppendCommand("kept-command", "x1");
+        console.AppendComplete(0, "x1");
+        for (var attempt = 0; ; attempt++)
+        {
+            try { await store.FlushAsync(); break; }
+            catch (InvalidOperationException) when (attempt < 200) { await Task.Delay(10); }
+        }
+
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        store.UpdateHeader("console", "k", header =>
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return header;
+        });
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+        store.Append("console", "k", "occupant"); // running op + one queued op: the queue is full
+
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => console.ClearHistoryAsync(_ => false));
+            Assert.Equal(2, console.GetHistory().Count);
+        }
+        finally { release.Set(); }
+    }
+
     /**
      * A full writer queue rejects Reset explicitly, and binding anyway would mirror live appends
      * over a file that still holds the old transcript. The console connects unpersisted, names

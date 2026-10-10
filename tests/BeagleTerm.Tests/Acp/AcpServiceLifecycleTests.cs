@@ -91,6 +91,26 @@ public class AcpServiceLifecycleTests
         Assert.True(svc.HasSession("acp-1"));
     }
 
+    /// <summary>
+    /// A binary that starts and never speaks ACP used to leave the create pending for the life of
+    /// the daemon, with the process running. The handshake is bounded on silence, the process is
+    /// stopped, and the failure is one the user can read.
+    /// </summary>
+    [Fact]
+    public async Task CreateSession_AgentThatNeverAnswers_FailsTheHandshakeAndStopsTheProcess()
+    {
+        // Runs for 30s and never answers a request; its output (if any) is not JSON-RPC.
+        var silent = OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1" : "sleep 30";
+        await using var svc = new AcpService { HandshakeSilenceTimeout = TimeSpan.FromMilliseconds(500) };
+
+        var ex = await Assert.ThrowsAsync<AcpUserFacingException>(() => svc.CreateSessionAsync(
+            initialPrompt: null, cwd: Cwd, command: silent, sessionId: "acp-silent",
+            sendInitialPrompt: false).WaitAsync(Timeout));
+
+        Assert.Contains("handshake", ex.Message);
+        Assert.False(svc.HasSession("acp-silent"));
+    }
+
     [SkippableFact]
     public async Task SendMessage_StreamsDelta_AndFiresIdle()
     {

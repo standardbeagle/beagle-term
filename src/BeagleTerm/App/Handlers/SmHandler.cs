@@ -102,6 +102,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // sm.get-env / sm.reconcile RPCs are untouched — this removes the GUI relay, not the
         // capability.
         register("sm:get-history", HandleSmGetHistoryAsync);
+        register("sm:clear-history", HandleSmClearHistoryAsync);
         register("sm:list-processes", HandleSmListProcessesAsync);
         register("sm:completions", HandleSmCompletionsAsync);
         register("sm:children", HandleSmChildrenAsync);
@@ -175,6 +176,33 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
         ids.MergeInto(fields);
         _sender.Send(MessageSenderReplyExtensions.ErrorType(method), fields);
+    }
+
+    /// <summary>
+    /// Sends one RPC on a bridge that may be dying, and answers the request itself when the
+    /// bridge throws. A bridge whose daemon was just killed is still handed out until the watchdog
+    /// notices, and a request on it throws ("Session bridge disconnected", or a timeout) rather
+    /// than returning an error reply. Left to the dispatcher's catch-all that becomes a generic
+    /// <c>error</c>, which only a request issued through <c>rpc.ts</c> can match: an
+    /// <c>sm:exec</c> sent with an executionId and no correlation id heard nothing and its
+    /// execution sat at "Running…" forever. Returns null after replying on the same channel the
+    /// route's own IsError branch uses.
+    /// </summary>
+    private async Task<JsonRpcResponse?> TryBridgeCallAsync(ISessionBridge bridge, string rpcMethod,
+        object? rpcParams, RequestIds ids, string? sessionManagerId, bool forExec = false,
+        string? method = null)
+    {
+        try
+        {
+            return await bridge.SendRequestAsync(rpcMethod, rpcParams);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SmHandler] {rpcMethod} failed on the bridge: {ex}");
+            SendRequestError(ids, sessionManagerId,
+                $"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}", forExec, method);
+            return null;
+        }
     }
 
     private async Task<ISessionBridge?> GetLocalBridgeAsync(RequestIds ids, bool forExec, string? method = null)
@@ -582,7 +610,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (cwd is not null) rpcParams["cwd"] = cwd;
         rpcParams["bashMode"] = bashMode;
 
-        var response = await bridge.SendRequestAsync("sm.exec", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.exec", rpcParams, ids, sessionManagerId, forExec: true);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -657,7 +686,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
         if (executionId is not null) rpcParams["executionId"] = executionId;
 
-        var response = await bridge.SendRequestAsync("sm.cancel", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.cancel", rpcParams, ids, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -717,6 +747,51 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // rather than on its silence deadline.
         ids.MergeInto(fields);
         _sender.Send("sm:history", fields);
+    }
+
+    /// <summary>
+    /// "Clear" that holds across a reload. The frontend's clear only emptied the view, and
+    /// <c>sm:get-history</c> rebuilds the view from the daemon's console timeline — so everything
+    /// the user cleared came back on the next reload. This forwards the cut to the owner of that
+    /// timeline. Answers <c>sm:clear-history:result { throughSeq }</c>: entries at or below it
+    /// that belong to no still-running execution are gone on the host.
+    /// </summary>
+    private async Task HandleSmClearHistoryAsync(JsonElement payload)
+    {
+        const string method = "sm:clear-history";
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids, method: method);
+        if (bridge is null) return;
+
+        var rpcParams = new Dictionary<string, object?>();
+        if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
+
+        var response = await TryBridgeCallAsync(bridge, "sm.clearHistory", rpcParams, ids, sessionManagerId,
+            method: method);
+        if (response is null) return;
+
+        if (response.IsError)
+        {
+            SendMethodError(method, ids, sessionManagerId, response.Error?.Message ?? "sm.clearHistory failed");
+            return;
+        }
+
+        if (response.Result is not { } result
+            || !result.TryGetProperty("throughSeq", out var throughEl)
+            || throughEl.ValueKind != JsonValueKind.Number
+            || !throughEl.TryGetInt64(out var throughSeq))
+        {
+            // Not a silent success: without throughSeq the caller cannot know what was cut.
+            SendMethodError(method, ids, sessionManagerId, NoResult("sm.clearHistory"));
+            return;
+        }
+
+        _sender.Reply(method, ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["throughSeq"] = throughSeq,
+        });
     }
 
     private async Task HandleSmListProcessesAsync(JsonElement payload)
@@ -792,7 +867,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?>();
         if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
 
-        var response = await bridge.SendRequestAsync("sm.disconnect", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.disconnect", rpcParams, ids, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {

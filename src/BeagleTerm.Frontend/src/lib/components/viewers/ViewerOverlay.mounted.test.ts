@@ -150,6 +150,73 @@ describe('ViewerOverlay (mounted)', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  /**
+   * The Escape listener is on `window`, and every desktop's overlay stack stays mounted while
+   * hidden. Unscoped, one Escape closed the viewer on every desktop and fired from any input.
+   */
+  describe('Escape scoping', () => {
+    const props = () => ({
+      filePath: '/srv/notes.txt', sessionId: 'owner-sm', cache: null, onCacheChange, onClose
+    });
+    const escape = (target: EventTarget) =>
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+    it('closes on Escape when nothing else is focused', async () => {
+      mountIn(ViewerOverlay as never, props());
+      await settle();
+      escape(document.body);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not close a viewer on a desktop that is not the active one', async () => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      mounted = mount(ViewerOverlay as never, {
+        target: host,
+        props: props(),
+        context: new Map([[
+          'desktop-lifecycle',
+          { isActive: false, onHide: () => () => {}, onShow: () => () => {} }
+        ]])
+      }) as Record<string, unknown>;
+      await settle();
+      escape(document.body);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('does not close while another layer of its desktop is on top', async () => {
+      mountIn(ViewerOverlay as never, { ...props(), topmost: false });
+      await settle();
+      escape(document.body);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it('ignores Escape typed into an input outside its own stack', async () => {
+      mountIn(ViewerOverlay as never, props());
+      await settle();
+      const elsewhere = document.createElement('input');
+      document.body.appendChild(elsewhere);
+      try {
+        escape(elsewhere);
+        expect(onClose).not.toHaveBeenCalled();
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it('ignores an Escape something closer to the key already handled', async () => {
+      const el = mountIn(ViewerOverlay as never, props());
+      await settle();
+      const inner = el.querySelector('.viewer-overlay')!;
+      inner.addEventListener('keydown', (e) => e.preventDefault(), { once: true });
+      escape(inner);
+      expect(onClose).not.toHaveBeenCalled();
+
+      escape(inner);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('shows the backend error from a correlated reply', async () => {
     const el = mountIn(ViewerOverlay as never, {
       filePath: '/srv/gone.txt', sessionId: 'owner-sm', cache: null, onCacheChange, onClose

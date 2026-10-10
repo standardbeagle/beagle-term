@@ -136,10 +136,16 @@ export interface DesktopOverlayState {
    */
   closeChat(kind: AgentChatKind, slotId: string): void;
   /**
-   * Restart a chat in place: close it (its teardown forgets the transcript and the record), let
-   * the component unmount, then open the same slot with `init`. The tick between is
-   * load-bearing — close and open in one turn would leave the same component mounted with a
-   * session it never set up.
+   * Restart a chat in place: close it, let the component unmount, then open the same slot with
+   * `init` plus `restartOf` — the session id the closed chat was bound to, when it had one. The
+   * tick between is load-bearing — close and open in one turn would leave the same component
+   * mounted with a session it never set up.
+   *
+   * The closing teardown discards nothing, for all three providers: the stored transcript and
+   * the desktop record of the chat being replaced survive the restart, and the reopened chat
+   * retires them (by `restartOf`) once its own agent exists — `acp:created` / `copilot:created`,
+   * or the CLI's init for /claude. A replacement that never starts (agent binary missing, bridge
+   * down) therefore costs nothing; closing it is what finally discards the old conversation.
    */
   restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
   /** Close every chat of every kind (the desktop is gone). */
@@ -321,12 +327,17 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
   async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void> {
     const slot = findSlot(kind, slotId);
     if (!slot) return;
+    // Read before close() clears it: the session this restart replaces. The reopened chat is
+    // told (`restartOf`) so it can retire the old conversation once the new one is running,
+    // instead of the old chat's teardown discarding it up front — the stored transcript is the
+    // only copy until the replacement is known to have started.
+    const replaced = slot.session.sessionId;
     slot.restarting = true;
     slot.session.close();
     await tick();
     // Closed for good while the restart waited: leave it closed.
     if (!slot.restarting || !_slots[kind].includes(slot)) return;
-    slot.session.open(init);
+    slot.session.open(replaced ? { ...init, restartOf: replaced } : init);
     slot.restarting = false;
   }
 

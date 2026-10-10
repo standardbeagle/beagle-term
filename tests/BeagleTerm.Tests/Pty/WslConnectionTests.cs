@@ -179,10 +179,17 @@ public class RemoteConnectionBaseTests
         Assert.Null(typeof(WorkspaceConnection).GetMethod("HealthWatchdogLoopAsync", All));
     }
 
+    /// <summary>Puts a WSL connection in a state only a completed ConnectAsync reaches.</summary>
+    private static void SetWslState(WslConnection connection, WslConnectionState state)
+        => typeof(WslConnection)
+            .GetField("_state", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(connection, state);
+
     [Fact]
     public void Disconnect_FiresExactlyOnce_EvenWhenRaisedTwice()
     {
         using var connection = new WslConnection(new WslTransportConfig { Distro = "Ubuntu" });
+        SetWslState(connection, WslConnectionState.Connected);
 
         var fired = 0;
         connection.Disconnected += (_, _) => Interlocked.Increment(ref fired);
@@ -192,6 +199,40 @@ public class RemoteConnectionBaseTests
 
         Assert.Equal(1, fired);
         Assert.Equal(WslConnectionState.Disconnected, connection.State);
+    }
+
+    [Theory]
+    [InlineData(WslConnectionState.Disconnected)]
+    [InlineData(WslConnectionState.Bootstrapping)]
+    public void WslBridgeDrop_BeforeConnected_DoesNotRaiseDisconnected(WslConnectionState state)
+    {
+        // An --attach that drops during bootstrap (bridge:verify) belongs to ConnectAsync, which
+        // retries or throws. WSL raised Disconnected for it anyway — the loss of a connection
+        // that was never Connected — and the manager, finding the connection unpublished,
+        // disposed it underneath its own connect. SSH has always swallowed this.
+        using var connection = new WslConnection(new WslTransportConfig { Distro = "Ubuntu" });
+        SetWslState(connection, state);
+
+        var fired = 0;
+        connection.Disconnected += (_, _) => Interlocked.Increment(ref fired);
+
+        RaiseBridgeDisconnected(connection, "eof during bridge:verify");
+
+        Assert.Equal(0, fired);
+    }
+
+    [Fact]
+    public void SshBridgeDrop_BeforeConnected_DoesNotRaiseDisconnected()
+    {
+        // The contract WSL now matches, pinned on the transport that already had it.
+        using var connection = new WorkspaceConnection(new WorkspaceTransportConfig { Hostname = "host.invalid" });
+
+        var fired = 0;
+        connection.Disconnected += (_, _) => Interlocked.Increment(ref fired);
+
+        RaiseBridgeDisconnected(connection, "eof during bridge:verify");
+
+        Assert.Equal(0, fired);
     }
 }
 

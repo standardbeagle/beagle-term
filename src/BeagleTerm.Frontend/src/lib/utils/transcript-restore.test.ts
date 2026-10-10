@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rebuildExecutionsFromHistory, type HistoryEntryWire } from './transcript-restore';
+import { rebuildExecutionsFromHistory, isStillRunning, type HistoryEntryWire } from './transcript-restore';
 
 /**
  * Rebuilding a PowerShell tab's transcript from the daemon's console history. The daemon
@@ -79,14 +79,35 @@ describe('rebuildExecutionsFromHistory', () => {
     expect(rebuilt.map((e) => e.command)).toEqual(['whoami']);
   });
 
-  it('closes an execution the reload cut off as cancelled, not as eternally running', () => {
+  /**
+   * The daemon writes a Complete for every way a command ends, so the newest command with none
+   * is still running there — a page reload does not stop it. It stays open, under its own id,
+   * with the output it has produced so far; marking it cancelled dropped everything after.
+   */
+  it('leaves the newest execution with no Complete open: it is still running on the daemon', () => {
     const rebuilt = rebuildExecutionsFromHistory([
+      entry('command', 'Get-Date', 'x0'),
+      entry('complete', 0, 'x0'),
       entry('command', 'sleep 999', 'x1'),
       entry('output', { content: 'started' }, 'x1')
     ], 'sm-1', 'sm-1');
 
+    expect(rebuilt.map(isStillRunning)).toEqual([false, true]);
+    expect(rebuilt[1].id).toBe('x1');
+    expect(rebuilt[1].cancelled).toBeUndefined();
+    expect(rebuilt[1].endTime).toBeUndefined();
+    expect(rebuilt[1].outputs).toEqual([{ type: 'text', block: { content: 'started' } }]);
+  });
+
+  it('closes an OLDER execution with no Complete as cancelled — only the newest can be running', () => {
+    const rebuilt = rebuildExecutionsFromHistory([
+      entry('command', 'lost its complete', 'x0'),
+      entry('command', 'sleep 999', 'x1')
+    ], 'sm-1', 'sm-1');
+
     expect(rebuilt[0].cancelled).toBe(true);
-    expect(rebuilt[0].endTime).toBeUndefined();
+    expect(isStillRunning(rebuilt[0])).toBe(false);
+    expect(isStillRunning(rebuilt[1])).toBe(true);
   });
 
   /**
@@ -131,6 +152,8 @@ describe('rebuildExecutionsFromHistory', () => {
 
     expect(rebuilt[0].recovered).toBe(true);
     expect(rebuilt[0].cancelled).toBe(true);
+    // Newest and without a Complete, but the daemon that ran it is gone: never "still running".
+    expect(isStillRunning(rebuilt[0])).toBe(false);
     expect(rebuilt[0].outputs).toEqual([{ type: 'error', message: err.data }]);
   });
 });

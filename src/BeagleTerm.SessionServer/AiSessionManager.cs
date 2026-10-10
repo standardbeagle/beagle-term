@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -147,6 +148,14 @@ internal sealed class AiSessionManager : IDisposable
 /// </summary>
 internal sealed class AiSession : IDisposable
 {
+    /// <summary>
+    /// Ceiling on one line of CLI output. <c>BeginOutputReadLine</c> buffers a newline-less
+    /// stream without limit, so a CLI that never ends its line would grow until the daemon OOMs
+    /// and takes every live PTY with it (the reason <c>ServerClient.ReadLineAsync</c> frames by
+    /// hand). A longer line is delivered as its first <see cref="MaxLineChars"/> characters.
+    /// </summary>
+    internal const int MaxLineChars = 16 * 1024 * 1024;
+
     private Process? _process;
     private StreamWriter? _stdin;
     private readonly object _lock = new();
@@ -207,14 +216,36 @@ internal sealed class AiSession : IDisposable
         startInfo.Environment["CLAUDE_CODE_ENTRYPOINT"] = "";
 
         _process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-        _process.OutputDataReceived += OnDataReceived;
-        _process.ErrorDataReceived += OnDataReceived;
         _process.Exited += OnProcessExited;
         _process.Start();
 
         _stdin = _process.StandardInput;
-        _process.BeginOutputReadLine();
-        _process.BeginErrorReadLine();
+        _ = PumpAsync(_process.StandardOutput);
+        _ = PumpAsync(_process.StandardError);
+    }
+
+    private async Task PumpAsync(TextReader reader)
+    {
+        try
+        {
+            await PumpLinesAsync(reader, MaxLineChars, line =>
+            {
+                if (Volatile.Read(ref _disposed) == 0) OutputReceived?.Invoke(Id, line);
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The process ended or the session was disposed under the read.
+            ServerLog.Log($"AI session {Id}: output read ended: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Delivers each line of <paramref name="reader"/>, none longer than <paramref name="maxLineChars"/>.</summary>
+    internal static async Task PumpLinesAsync(TextReader reader, int maxLineChars, Action<string> onLine)
+    {
+        var lines = new BoundedLineReader(reader, maxLineChars);
+        while (await lines.ReadLineAsync().ConfigureAwait(false) is { } line)
+            onLine(line.Text);
     }
 
     public void Write(string text)
@@ -229,12 +260,6 @@ internal sealed class AiSession : IDisposable
             _stdin.Write(text);
             _stdin.Flush();
         }
-    }
-
-    private void OnDataReceived(object sender, DataReceivedEventArgs e)
-    {
-        if (e.Data == null) return;
-        OutputReceived?.Invoke(Id, e.Data);
     }
 
     private void OnProcessExited(object? sender, EventArgs e)
@@ -254,8 +279,6 @@ internal sealed class AiSession : IDisposable
 
             if (_process != null)
             {
-                _process.OutputDataReceived -= OnDataReceived;
-                _process.ErrorDataReceived -= OnDataReceived;
                 _process.Exited -= OnProcessExited;
 
                 try

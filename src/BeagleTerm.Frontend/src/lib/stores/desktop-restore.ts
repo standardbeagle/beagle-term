@@ -37,6 +37,7 @@ import type {
 import { fallbackForegroundProcessId } from './desktop-shared';
 import {
   rebuildExecutionsFromHistory,
+  isStillRunning,
   type HistoryEntryWire,
   type HistoryRecoveryWire
 } from '$lib/utils/transcript-restore';
@@ -1322,12 +1323,26 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * history is a record of the past, and not getting it deletes nothing.
    */
   function restoreTranscript(processId: string, sessionManagerId: string) {
+    // A command still running when the history was read comes back open (see `isStillRunning`).
+    // If it finishes while the reply is in flight, its `sm:complete` reaches a page that has no
+    // block for it yet and is dropped — and the block would then wait for a completion that has
+    // already gone by. Remember the completions seen meanwhile and apply them with the history.
+    // Dropped by the settle below, which always runs: the request ends on a reply, an error,
+    // silence or a dropped link.
+    const completedMeanwhile = new Map<string, number>();
+    const unsubComplete = on<{ sessionId?: string; executionId?: string; exitCode?: number }>(
+      'sm:complete', (p) => {
+        if (p.sessionId !== sessionManagerId || !p.executionId) return;
+        completedMeanwhile.set(p.executionId, p.exitCode ?? 0);
+      });
+
     listRequest<{
       sessionManagerId?: string | null;
       entries: HistoryEntryWire[] | null;
       recovered?: HistoryRecoveryWire | null;
     }>('sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId,
     (outcome) => {
+      unsubComplete();
       if (!outcome.ok) {
         console.warn('[desktop] could not restore console history:', outcome.message);
         return;
@@ -1349,6 +1364,23 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // any desktop still running a terminal. History goes ahead of them: what ran, then
         // what is still running or was lost.
         if (state.executions.some((e) => !isRestoreOwnBlock(e))) return;
+
+        // The command that was running across the reload is still running: the manager kept its
+        // id through the reattach and its notifications follow this client. Bind it as the live
+        // execution it is — routed, so the rest of its output and its completion land on this
+        // block, and active, so Ctrl+C has an execution id to cancel. Bound here, inside the
+        // fill, so a refused fill never leaves a route to a block that does not exist.
+        for (const e of rebuilt) {
+          if (!isStillRunning(e)) continue;
+          const exitCode = completedMeanwhile.get(e.id);
+          if (exitCode !== undefined) {
+            e.endTime = new Date();
+            e.exitCode = exitCode;
+            continue;
+          }
+          ctx.setExecutionProcess(e.id, processId);
+          if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
+        }
         state.executions = [...rebuilt, ...state.executions];
       });
       // This settles from a WS reply: paint now, not on the next interaction. Flushed after the

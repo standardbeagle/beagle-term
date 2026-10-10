@@ -287,6 +287,77 @@ public class AttachTakeoverTests
         pty.Complete();
     }
 
+    /// <summary>
+    /// The <c>session.*</c> twin of <see cref="Process_ForeignClientMutationIsRefused"/>: only
+    /// detach and close were checked, so a second window could type into, resize or rename a
+    /// terminal another window holds.
+    /// </summary>
+    [Theory]
+    [InlineData("session.detach", "")]
+    [InlineData("session.input", ", \"data\": \"eA==\"")]
+    [InlineData("session.resize", ", \"cols\": 100, \"rows\": 30")]
+    [InlineData("session.rename", ", \"name\": \"stolen\"")]
+    public async Task Session_ForeignClientMutationIsRefused(string method, string extra)
+    {
+        var pty = new FakePty();
+        var session = new ManagedSession("s-foreign", "mine", "bash", "/tmp", pty);
+        var (owner, _) = NewClient();
+        var (foreign, foreignSink) = NewClient();
+        Assert.True(session.Attach(owner, expectPaint: false));
+        var handler = SessionHandlerWith(session);
+
+        await handler.HandleAsync(method, foreign,
+            Request(method, $"\"sessionId\": \"s-foreign\"{extra}"), CancellationToken.None);
+
+        Assert.Equal(owner.Id, session.AttachedClientId);
+        Assert.Equal("mine", session.Name);
+        Assert.Equal(0, ((MemoryStream)pty.WriterStream).Length);
+        var reply = Encoding.UTF8.GetString(foreignSink.Snapshot());
+        Assert.Contains(OwnershipGuard.RefusedMessage, reply);
+        Assert.Contains(owner.Id, reply);
+    }
+
+    /// <summary>The holder, and anyone when nobody holds it (the reattach contract), may act.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Session_HolderOrUnheldSessionAcceptsMutation(bool attached)
+    {
+        var session = new ManagedSession("s-own", "mine", "bash", "/tmp", new FakePty());
+        var (caller, sink) = NewClient();
+        if (attached) Assert.True(session.Attach(caller, expectPaint: false));
+        var handler = SessionHandlerWith(session);
+
+        await handler.HandleAsync("session.rename", caller,
+            Request("session.rename", "\"sessionId\": \"s-own\", \"name\": \"renamed\""), CancellationToken.None);
+
+        Assert.Equal("renamed", session.Name);
+        Assert.DoesNotContain(OwnershipGuard.RefusedMessage, Encoding.UTF8.GetString(sink.Snapshot()));
+    }
+
+    [Fact]
+    public async Task Session_HolderMayDetachItsOwnSession()
+    {
+        var session = new ManagedSession("s-own-detach", "t", "bash", "/tmp", new FakePty());
+        var (owner, _) = NewClient();
+        Assert.True(session.Attach(owner, expectPaint: false));
+        var handler = SessionHandlerWith(session);
+
+        await handler.HandleAsync("session.detach", owner,
+            Request("session.detach", "\"sessionId\": \"s-own-detach\""), CancellationToken.None);
+
+        Assert.Null(session.AttachedClientId);
+    }
+
+    private static SessionRpcHandler SessionHandlerWith(ManagedSession session)
+    {
+        var sessions = new ConcurrentDictionary<string, ManagedSession>();
+        sessions[session.Id] = session;
+        var managers = new ConcurrentDictionary<string, SessionManagerInstance>();
+        return new SessionRpcHandler(sessions, new ConcurrentDictionary<string, ServerClient>(), managers,
+            new PsRpcHandler(managers, new ConcurrentDictionary<string, HashSet<string>>()));
+    }
+
     private static JsonRpcRequest Request(string method, string paramsBody)
     {
         using var doc = JsonDocument.Parse($"{{ {paramsBody} }}");

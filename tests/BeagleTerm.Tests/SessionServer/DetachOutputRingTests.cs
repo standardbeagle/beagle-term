@@ -165,6 +165,96 @@ public class DetachOutputRingTests
         Assert.Equal(countBefore, ring.Count);     // newer chunk NOT dropped
     }
 
+    // ── line-protocol mode (a pipes process's retained JSONL) ───────────────────
+
+    private static string Drain(DetachOutputRing ring)
+    {
+        var sb = new StringBuilder();
+        while (ring.TryPeek(out var data, out var seq))
+        {
+            sb.Append(Encoding.UTF8.GetString(Convert.FromBase64String(data)));
+            Assert.True(ring.RemoveOldest(seq));
+        }
+        return sb.ToString();
+    }
+
+    private static DetachOutputRing Fill(bool lineProtocol, long maxBytes, params string[] chunks)
+    {
+        var ring = new DetachOutputRing(maxBytes, slotCapacity: 64, lineProtocol);
+        foreach (var c in chunks)
+        {
+            var (b64, n) = Chunk(c);
+            ring.Append(b64, n);
+        }
+        return ring;
+    }
+
+    /// <summary>
+    /// Eviction is per chunk and a chunk ends wherever a read did, so the oldest retained chunk
+    /// could begin in the middle of a JSON line — and the replay opened with a line no parser
+    /// could read.
+    /// </summary>
+    [Fact]
+    public void LineProtocol_EvictionMidLine_DropsTheRestOfTheCutLine()
+    {
+        // 12 + 12 fit a 30-byte budget; the 8-byte third chunk evicts the first, which ends mid-line.
+        var ring = Fill(lineProtocol: true, 30,
+            "{\"n\":1}\n{\"n\"", ":2}\n{\"n\":3}\n", "{\"n\":4}\n");
+
+        Assert.Equal(16, ring.BufferedBytes);
+        Assert.Equal(16, ring.DroppedBytes); // the evicted chunk and the tail of line 2
+        Assert.Equal("{\"n\":3}\n{\"n\":4}\n", Drain(ring));
+    }
+
+    [Fact]
+    public void LineProtocol_TrimmedHead_KeepsItsSequence()
+    {
+        var ring = Fill(lineProtocol: true, 30,
+            "{\"n\":1}\n{\"n\"", ":2}\n{\"n\":3}\n", "{\"n\":4}\n");
+
+        // A delivery watermark naming chunk 1 must still mean "through chunk 1".
+        Assert.True(ring.TryPeek(out _, out var headSeq));
+        Assert.Equal(1, headSeq);
+        Assert.True(ring.TryPeekAfter(1, out var next, out var nextSeq));
+        Assert.Equal(2, nextSeq);
+        Assert.Equal(Chunk("{\"n\":4}\n").b64, next);
+    }
+
+    [Fact]
+    public void LineProtocol_EvictionOnALineBoundary_DropsNothingMore()
+    {
+        var ring = Fill(lineProtocol: true, 18, "{\"n\":1}\r\n", "{\"n\":2}\r\n", "{\"n\":3}\r\n");
+
+        Assert.Equal("{\"n\":2}\r\n{\"n\":3}\r\n", Drain(ring));
+    }
+
+    [Fact]
+    public void LineProtocol_ALineLongerThanTheRing_IsDroppedWhole_AndTheNextLineSurvives()
+    {
+        // No newline anywhere in what survives the first eviction: all of it is the cut line.
+        var ring = Fill(lineProtocol: true, 16, "{\"long\":\"aaaa", "bbbbbbbb", "cccccccc");
+        Assert.True(ring.IsEmpty);
+
+        foreach (var c in new[] { "dd\"}\n{\"n\"", ":5}\n" })
+        {
+            var (b64, n) = Chunk(c);
+            ring.Append(b64, n);
+        }
+
+        Assert.Equal("{\"n\":5}\n", Drain(ring));
+    }
+
+    /// <summary>A terminal's ring has no lines to respect and must behave exactly as before.</summary>
+    [Fact]
+    public void ScreenRing_EvictionMidLine_IsLeftAlone()
+    {
+        var ring = Fill(lineProtocol: false, 30,
+            "{\"n\":1}\n{\"n\"", ":2}\n{\"n\":3}\n", "{\"n\":4}\n");
+
+        Assert.Equal(12, ring.DroppedBytes);
+        Assert.Equal(":2}\n{\"n\":3}\n{\"n\":4}\n", Drain(ring));
+    }
+
     [Fact]
     public void Constructor_RejectsNonPositiveCaps()
     {

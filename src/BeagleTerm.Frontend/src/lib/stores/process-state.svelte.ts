@@ -10,6 +10,7 @@ import { isRemoteSessionManager } from '$lib/utils/source';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
@@ -134,6 +135,21 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
     }).catch((err: Error) => {
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${err.message}` }));
+      // Recorded where every other failed connect is (desktop.svelte.ts `failPendingConnect`,
+      // restore's `connectProcess`). The status text alone told nothing else that no session is
+      // coming: a launcher command queued against this tab waited for good, and the tab had no
+      // retry. The retry is the same rebind — the stub carries its source, and the process id is
+      // the session key the first attempt used.
+      const stubAlive = ctx.getDesktops().some(
+        (d) => d.id === desktopId && d.processes.some((p) => p.id === processId));
+      if (stubAlive) {
+        restoreStatus.reportConnectFailure({
+          processId,
+          desktopId,
+          message: err.message,
+          retry: () => { void ctx.rebindProcess?.(processId); }
+        });
+      }
       notificationStore.showToast('Connection failed', err.message, 'error',
           // Decide: the connection the user asked for did not happen, and whether to
           // retry, pick another host or carry on is their call — so it does not fade.

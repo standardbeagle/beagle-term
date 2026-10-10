@@ -80,6 +80,49 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Assert.False(File.Exists(path));
     }
 
+    /// <summary>
+    /// Absence is success, including when the kind's directory was never created — File.Delete
+    /// throws for a missing directory, and that must not turn "nothing to delete" into a fault.
+    /// </summary>
+    [Fact]
+    public async Task DeleteAsync_NeverBegun_SucceedsAndLeavesFlushGreen()
+    {
+        await _store.DeleteAsync("never-a-kind", "never").WaitAsync(TimeSpan.FromSeconds(5));
+        await _store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>
+    /// File.Exists answers false when the file cannot be reached, so a delete guarded by it was
+    /// acknowledged while the transcript stayed on disk.
+    /// </summary>
+    [SkippableFact]
+    public async Task DeleteAsync_FaultsWhenTheFileCannotBeReached_RatherThanReportingItGone()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "needs a directory mode that hides its entries");
+        Skip.If(Environment.UserName == "root", "root ignores directory permissions");
+        _store.Begin("pipes", "hidden", new TranscriptHeader());
+        await _store.FlushAsync();
+        var path = _store.PathFor("pipes", "hidden");
+        var dir = Path.GetDirectoryName(path)!;
+        var mode = File.GetUnixFileMode(dir);
+
+        File.SetUnixFileMode(dir, UnixFileMode.None);
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(
+                () => _store.DeleteAsync("pipes", "hidden").WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, mode);
+        }
+
+        Assert.True(File.Exists(path));
+        await Assert.ThrowsAnyAsync<Exception>(() => _store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+        await _store.DeleteAsync("pipes", "hidden").WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(File.Exists(path));
+    }
+
     [Fact]
     public async Task Load_UnknownKey_IsNull()
     {
@@ -377,6 +420,37 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
         Assert.DoesNotContain(t.Lines, l => l.Contains("\"i\":0,"));
         Assert.True(new FileInfo(_store.PathFor("console", "k")).Length <= 4096 + 200,
             "file is not bounded by the cap");
+    }
+
+    /// <summary>
+    /// A pipes transcript's lines are base64 CHUNKS of a line protocol, so compacting to the newer
+    /// half cuts wherever a read happened to end. What survives must begin on a protocol line, or
+    /// a chat recovered after a restart opens with a line no parser can read.
+    /// </summary>
+    [Fact]
+    public async Task PipesCompaction_KeptStreamBeginsOnAProtocolLineBoundary()
+    {
+        static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s));
+
+        _store.Begin("pipes", "p", new TranscriptHeader());
+        // Every protocol line straddles two chunks, so no chunk boundary is a line boundary.
+        for (var i = 0; i < 200; i++)
+        {
+            _store.Append("pipes", "p", B64($"{{\"i\":{i},\"pad\":\"{new string('x', 30)}"));
+            _store.Append("pipes", "p", B64($"{new string('y', 30)}\"}}\n"));
+        }
+
+        var t = await _store.LoadAsync("pipes", "p");
+
+        Assert.NotNull(t);
+        Assert.True(t!.Lines.Count < 400, "the cap did not evict anything");
+        var stream = string.Concat(t.Lines.Select(l => Encoding.UTF8.GetString(Convert.FromBase64String(l))));
+        Assert.StartsWith("{\"i\":", stream);
+        Assert.EndsWith("\"i\":199,\"pad\":\"" + new string('x', 30) + new string('y', 30) + "\"}\n", stream);
+        foreach (var line in stream.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            using var _ = System.Text.Json.JsonDocument.Parse(line);
+        }
     }
 
     [Fact]

@@ -99,37 +99,16 @@ public class ProcessSpawnTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Creates a session manager by executing a PS command (which auto-creates one),
-    /// then returns the sessionManagerId for use in process.spawn.
+    /// Opens a session manager the way the GUI does (sm.connect) and returns its id for use in
+    /// process.spawn. ps.execute under an invented id used to build one as a side effect; a named
+    /// manager must now exist before ps.* will address it.
     /// </summary>
     private async Task<string> CreateSessionManagerAsync()
     {
-        var completeTcs = new TaskCompletionSource<JsonElement>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
-        {
-            if (e.Method == "ps.complete" && e.Params is { } p)
-                completeTcs.TrySetResult(p.Clone());
-        }
-
-        _bridge.NotificationReceived += OnNotification;
-        try
-        {
-            var sessionId = $"test-sm-{Guid.NewGuid():N}"[..16];
-            var response = await _bridge.SendRequestAsync("ps.execute",
-                new { command = "'init'", sessionId });
-            Assert.False(response.IsError, $"ps.execute failed: {response.Error?.Message}");
-
-            var completed = await Task.WhenAny(completeTcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
-            Assert.True(completed == completeTcs.Task, "Timed out waiting for ps.complete");
-
-            return sessionId;
-        }
-        finally
-        {
-            _bridge.NotificationReceived -= OnNotification;
-        }
+        var response = await _bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "local", sessionKey = $"test-sm-{Guid.NewGuid():N}" });
+        Assert.False(response.IsError, $"sm.connect failed: {response.Error?.Message}");
+        return response.Result!.Value.GetProperty("sessionManagerId").GetString()!;
     }
 
     /// <summary>

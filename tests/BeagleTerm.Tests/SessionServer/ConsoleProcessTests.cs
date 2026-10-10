@@ -130,6 +130,73 @@ public class ConsoleProcessTests
         Assert.Equal(1, console.GetHistory()[0].Seq);
     }
 
+    // ── clear ────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The terminal's "clear" only emptied the view, and a reload rebuilds the view from this
+    /// timeline — so what the user cleared came back. The cut is made here.
+    /// </summary>
+    [Fact]
+    public async Task ClearHistory_DropsCompletedExecutionsAndLooseEntries()
+    {
+        var console = new ConsoleProcess("test-sm-clear-1");
+        console.AppendCommand("Get-Process", "x1");
+        console.AppendOutput("some output", "x1");
+        console.AppendComplete(0, "x1");
+        console.AppendSystem("job chatter outside any execution");
+        console.AppendError("an error outside any execution");
+
+        var (throughSeq, cleared) = await console.ClearHistoryAsync(_ => false);
+
+        Assert.Equal(5, throughSeq);
+        Assert.Equal(5, cleared);
+        Assert.Empty(console.GetHistory());
+
+        // Seqs keep counting: a client that cut at throughSeq must not see a reused seq.
+        Assert.Equal(6, console.AppendOutput("after").Seq);
+    }
+
+    [Fact]
+    public async Task ClearHistory_KeepsARunningExecutionWithItsOutput()
+    {
+        var console = new ConsoleProcess("test-sm-clear-2");
+        console.AppendCommand("'done'", "x1");
+        console.AppendComplete(0, "x1");
+        console.AppendCommand("Start-Sleep 60", "x2");
+        console.AppendOutput("still going", "x2");
+        console.AppendSystem("loose");
+
+        var (throughSeq, cleared) = await console.ClearHistoryAsync(id => id == "x2");
+
+        Assert.Equal(5, throughSeq);
+        Assert.Equal(3, cleared);
+        var history = console.GetHistory();
+        Assert.Equal(new[] { HistoryEntryKind.Command, HistoryEntryKind.Output }, history.Select(e => e.Kind));
+        Assert.All(history, e => Assert.Equal("x2", e.ExecutionId));
+        Assert.Equal(new long[] { 3, 4 }, history.Select(e => e.Seq));
+
+        // It finishes as it would have, and the NEXT clear takes it.
+        console.AppendComplete(0, "x2");
+        await console.ClearHistoryAsync(id => id == "x2");
+        Assert.Empty(console.GetHistory());
+    }
+
+    /// <summary>
+    /// The Complete entry is written before the handler releases the execution. A clear landing
+    /// in that window must go by the timeline, or a finished command survives its own clear.
+    /// </summary>
+    [Fact]
+    public async Task ClearHistory_ACompleteEntryOutranksTheCallersBookkeeping()
+    {
+        var console = new ConsoleProcess("test-sm-clear-3");
+        console.AppendCommand("'done'", "x1");
+        console.AppendComplete(0, "x1");
+
+        await console.ClearHistoryAsync(_ => true);
+
+        Assert.Empty(console.GetHistory());
+    }
+
     [Fact]
     public void ConsoleProcess_GetHistory_ReturnsCopy()
     {
@@ -253,6 +320,37 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
 
         var entries = historyResponse.Result!.Value.GetProperty("entries");
         Assert.True(entries.GetArrayLength() > 0, "Console history should contain entries after exec");
+    }
+
+    [Fact]
+    public async Task SmClearHistory_EmptiesTheTimelineGetHistoryRebuildsFrom()
+    {
+        var result = await SmExecAndWait("'clear-me'");
+        var sessionId = result.ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+
+        var clear = await _bridge.SendRequestAsync("sm.clearHistory", new { sessionId });
+        Assert.False(clear.IsError, $"sm.clearHistory failed: {clear.Error?.Message}");
+        Assert.True(clear.Result!.Value.GetProperty("throughSeq").GetInt64() > 0);
+        Assert.True(clear.Result!.Value.GetProperty("cleared").GetInt32() > 0);
+
+        var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionId });
+        Assert.Equal(0, history.Result!.Value.GetProperty("entries").GetArrayLength());
+
+        // The session is otherwise untouched: it still runs commands and records them.
+        await SmExecAndWait("'after-clear'", sessionId);
+        history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionId });
+        var entries = history.Result!.Value.GetProperty("entries");
+        Assert.Contains(entries.EnumerateArray(), e => e.GetRawText().Contains("after-clear"));
+        Assert.DoesNotContain(entries.EnumerateArray(), e => e.GetRawText().Contains("clear-me"));
+    }
+
+    [Fact]
+    public async Task SmClearHistory_UnknownSession_IsAnError()
+    {
+        var clear = await _bridge.SendRequestAsync("sm.clearHistory", new { sessionId = "no-such-manager" });
+
+        Assert.True(clear.IsError);
+        Assert.Equal("Session manager not found", clear.Error!.Message);
     }
 
     [Fact]

@@ -469,6 +469,21 @@ public sealed class WorkspaceConnectionManager
     // controls and therefore no such registry.
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
 
+    /// <summary>Why a reconnect loop was cancelled, which decides what its exit may raise.</summary>
+    private enum LoopCancel
+    {
+        /// <summary>"Cancel reconnect": nothing takes over, so the loop reports the failure.</summary>
+        GaveUp,
+        /// <summary>"Reconnect now": a replacement loop owns the key's outcome; this one is silent.</summary>
+        Superseded,
+        /// <summary>The user disconnected the host: waiters are released, no failure is shown.</summary>
+        Disconnected,
+    }
+
+    // Loops cancelled for a reason other than giving up (see LoopCancel). Keyed by the loop's own
+    // CTS, not by connection key: the key belongs to a successor by the time the old loop reads this.
+    private readonly ConcurrentDictionary<CancellationTokenSource, LoopCancel> _cancelVerdicts = new();
+
     // SSH-only: TriggerReconnect can be invoked for a key whose connection is already gone,
     // so the last-known-good config has to be remembered.
     private readonly ConcurrentDictionary<string, WorkspaceTransportConfig> _lastConfigs = new();
@@ -663,13 +678,18 @@ public sealed class WorkspaceConnectionManager
     /// Gracefully disconnects a connection by key. Cancels any in-progress reconnect,
     /// removes the connection from cache, disposes it, and fires Disconnected state.
     /// Does NOT trigger auto-reconnect (intentional disconnect).
+    ///
+    /// <para>Disconnected is the ONLY state this raises, reconnect loop or not. A loop it cancels
+    /// ends as abandoned (<see cref="IsReconnectAbandoned"/>): BridgeReconnectFailed still
+    /// releases whatever was waiting on the key, but neither Failed nor
+    /// <see cref="ReconnectFailed"/> is raised — the user asked to leave, nothing failed.</para>
     /// </summary>
     public void Disconnect(string connectionKey)
     {
         if (IsDisposed) return;
 
         // Cancel any in-progress reconnect first
-        CancelReconnect(connectionKey);
+        CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
 
         RemoveConnection(connectionKey, beforeDispose: () =>
         {
@@ -706,11 +726,23 @@ public sealed class WorkspaceConnectionManager
 
     /// <summary>
     /// Cancels an in-progress reconnect loop for the given connection key and fires the Failed state.
+    /// Nothing takes over from a loop cancelled this way, so the failure events are its terminal
+    /// answer to everything waiting on the key (PTY transports, an owed session.close).
     /// </summary>
-    public void CancelReconnect(string connectionKey)
+    public void CancelReconnect(string connectionKey) => CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
+
+    /// <param name="why">
+    /// What the cancelled loop's exit may raise. <see cref="LoopCancel.Superseded"/> (the caller
+    /// is about to start a replacement loop): nothing — see <see cref="IsReconnectSuperseded"/>.
+    /// <see cref="LoopCancel.Disconnected"/>: BridgeReconnectFailed only — see
+    /// <see cref="IsReconnectAbandoned"/>. <see cref="LoopCancel.GaveUp"/>: the full failure.
+    /// Recorded BEFORE the cancel, because cancelling can run the loop's exit inline on this thread.
+    /// </param>
+    private void CancelReconnectLoop(string connectionKey, LoopCancel why)
     {
         if (_reconnectCts.TryRemove(connectionKey, out var cts))
         {
+            if (why != LoopCancel.GaveUp) _cancelVerdicts[cts] = why;
             cts.Cancel();
             cts.Dispose();
         }
@@ -725,12 +757,17 @@ public sealed class WorkspaceConnectionManager
     {
         if (IsDisposed) return false;
 
+        var hasConfig = _lastConfigs.TryGetValue(connectionKey, out var config);
+
         // Cancel any existing reconnect loop first. The old task is not awaited — it drains
-        // in the background after cancellation.
-        CancelReconnect(connectionKey);
+        // in the background after cancellation. When a replacement is about to start, the old
+        // loop is SUPERSEDED, not failed: the new one owns this key's outcome, and a Failed from
+        // the old one reported every terminal on the host as lost while this reconnect went on
+        // to succeed. With no config there is no replacement, so that cancel stays a failure.
+        CancelReconnectLoop(connectionKey, hasConfig ? LoopCancel.Superseded : LoopCancel.GaveUp);
         ReconnectTasks.TryRemove(connectionKey, out _);
 
-        if (!_lastConfigs.TryGetValue(connectionKey, out var config))
+        if (!hasConfig || config is null)
             return false;
 
         // Remove stale connection if present
@@ -794,6 +831,7 @@ public sealed class WorkspaceConnectionManager
         await connectLock.WaitAsync(ct).ConfigureAwait(false);
 
         WorkspaceConnection? newConnection = null;
+        ConnectDeadline? reconnectDeadlineForRegistry = null;
         var published = false;
         try
         {
@@ -820,6 +858,12 @@ public sealed class WorkspaceConnectionManager
             // so the prompt on a reconnect ran under an unsuspended deadline.
             using var reconnectDeadline = new ConnectDeadline(ConnectTimeout);
             newConnection.ConnectDeadline = reconnectDeadline;
+            // Registered as well as handed over: IsAwaitingUser reads the registry, and without
+            // this a prompt raised by a RECONNECT attempt was invisible to it — a workspace
+            // connect queued behind this attempt's connect lock had its silence deadline run out
+            // while the question was still on screen. WSL gets this from RunReconnectAttemptAsync.
+            RegisterActiveDeadline(key, reconnectDeadline);
+            reconnectDeadlineForRegistry = reconnectDeadline;
 
             // Forward per-stage progress reports to the frontend so the reconnect overlay shows
             // which phase (ssh:auth, bootstrap:probe, bootstrap:upload, bootstrap:deploy,
@@ -827,6 +871,8 @@ public sealed class WorkspaceConnectionManager
             var reconnectAttempt = attempt;
             var reconnectProgress = new SyncProgress<ConnectionProgress>(report =>
             {
+                // A cancelled loop has stopped speaking for this key (see onState below).
+                if (ct.IsCancellationRequested) return;
                 ConnectionStateChanged?.Invoke(this,
                     new ConnectionStateChangedEventArgs(
                         key, ConnectionStateKind.Reconnecting,
@@ -841,11 +887,25 @@ public sealed class WorkspaceConnectionManager
                 bootstrap: c => newConnection.ConnectAsync(c, reconnectProgress),
                 onState: e =>
                 {
+                    // Once the loop is cancelled its attempt no longer reports state: the wrapper
+                    // turns the cancel into Failed(Cancelled), which the remap below rewrites to
+                    // Reconnecting — raised AFTER a deliberate disconnect's Disconnected, that
+                    // left the host showing "reconnecting" with nothing reconnecting it. Whoever
+                    // cancelled owns the key's state now (the disconnect, the successor loop, or
+                    // this loop's own exit for a plain cancel).
+                    if (ct.IsCancellationRequested) return;
                     var forwarded = MapReconnectAttemptState(e, key, attempt);
                     if (forwarded is null) return;
                     ConnectionStateChanged?.Invoke(this, forwarded);
                 },
                 ct: ct).ConfigureAwait(false);
+
+            // A bootstrap that completed in the same instant the loop was cancelled must not be
+            // published: a deliberate disconnect has already evicted this key (it cancels first,
+            // then removes), and a connection published after that would come back connected —
+            // and be announced as a reconnect — on a host the user just left. The finally below
+            // releases it.
+            ct.ThrowIfCancellationRequested();
 
             // The publish happens under the same lock that has been held since before the
             // bootstrap, so nothing can have established a connection for this key in the
@@ -867,6 +927,8 @@ public sealed class WorkspaceConnectionManager
             // pointing at it.
             if (newConnection is not null)
                 newConnection.ConnectDeadline = null;
+            if (reconnectDeadlineForRegistry is not null)
+                UnregisterActiveDeadline(key, reconnectDeadlineForRegistry);
 
             // A failed/cancelled/lost-the-race attempt must not leak its half-built connection
             // (SSH socket, spawned processes, event subscription). A full retry ramp otherwise
@@ -930,8 +992,15 @@ public sealed class WorkspaceConnectionManager
             _reconnectCts.TryRemove(key, out _);
             ReconnectTasks.TryRemove(key, out _);
         }
+        _cancelVerdicts.TryRemove(cts, out _);
         cts.Dispose();
     }
+
+    protected override bool IsReconnectSuperseded(string key, CancellationTokenSource cts)
+        => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Superseded;
+
+    protected override bool IsReconnectAbandoned(string key, CancellationTokenSource cts)
+        => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Disconnected;
 
     /// <summary>
     /// SSH-only per-attempt state remap for the reconnect loop. Deliberately NOT shared with

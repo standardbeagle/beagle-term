@@ -56,6 +56,19 @@ internal sealed class SessionManagerInstance : IDisposable
     // throwing PSInvalidOperationException or interleaving output. The GUI has this queue
     // (TerminalExecutionHandler); the daemon previously fired Task.Run with no gate.
     private readonly SemaphoreSlim _execGate = new(1, 1);
+    // Job lifecycle forwarding (JobNotificationWiring), subscribed once in the constructor and
+    // removed in Dispose. Owned here rather than by a per-handler "wired" set: ps.execute and
+    // sm.exec each kept one, so a manager both had touched reported every job event twice.
+    private readonly EventSubscriptionTracker _jobEventSubscriptions =
+        new(message => ServerLog.Log(message));
+
+    /// <summary>
+    /// This manager's command queue: bounded, FIFO, one command on the runspace at a time. On the
+    /// manager so <c>sm.exec</c> and <c>ps.execute</c> — two names for one runspace — share ONE
+    /// queue; a queue per handler would let one family's command run between another's
+    /// <see cref="ExecuteAsync"/> and its read of <see cref="LastExitCode"/> / <see cref="Cwd"/>.
+    /// </summary>
+    internal ExecQueue ExecQueue { get; } = new();
     private string _cwd;
     // 0 = live, 1 = disposed. Interlocked so the abandoned-session sweep timer and the shutdown
     // path (SessionServer.DisposeAsync) can't both pass the guard and double-dispose the runspace/
@@ -184,6 +197,8 @@ internal sealed class SessionManagerInstance : IDisposable
 
         _console = new ConsoleProcess(sessionId);
         var consoleMs = Split();
+
+        JobNotificationWiring.Wire(this, _jobEventSubscriptions);
 
         ServerLog.Log(
             $"session-manager {sessionId[..Math.Min(8, sessionId.Length)]} constructed in " +
@@ -440,6 +455,25 @@ internal sealed class SessionManagerInstance : IDisposable
             }
         }
 
+        return result;
+    }
+
+    /// <summary>
+    /// The session's own variables (the overlay's non-deleted entries), without touching the
+    /// runspace. For callers that already hold the process environment and only need what this
+    /// session set on top of it — a spawn must not fail because a command is running.
+    /// </summary>
+    public Dictionary<string, string> GetEnvironmentOverlay()
+    {
+        var result = new Dictionary<string, string>();
+        lock (_envLock)
+        {
+            foreach (var (name, value) in _envOverlay)
+            {
+                if (value != null)
+                    result[name] = value;
+            }
+        }
         return result;
     }
 
@@ -1033,10 +1067,27 @@ internal sealed class SessionManagerInstance : IDisposable
                 env[key] = value;
         }
 
-        // Overlay session manager's env vars
-        var sessionEnv = GetEnvironmentVariables();
-        foreach (var (key, value) in sessionEnv)
-            env[key] = value;
+        // Overlay session manager's env vars. Read from the PROCESS, never the runspace: this used
+        // to call GetEnvironmentVariables(), which runs `Get-ChildItem Env:` under the exec gate
+        // and so threw RunspaceBusyException out of every spawn made while a command had been
+        // running for more than the read wait. PowerShell's Env: drive is the process environment
+        // (there is no per-runspace block), so the runspace read returned what the loop above
+        // already copied; the only session-specific part is the overlay, which needs no runspace.
+        // A deleted variable (null tombstone) is skipped, as it always was here: removing it from
+        // this dictionary cannot unset it in the child (see the NO_COLOR note below).
+        lock (_envLock)
+        {
+            foreach (var (name, value) in _envOverlay)
+            {
+                if (value == null) continue;
+                // Windows names are case-insensitive: replace the inherited entry rather than
+                // adding a twin under different casing.
+                var key = OperatingSystem.IsWindows()
+                    ? env.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name
+                    : name;
+                env[key] = value;
+            }
+        }
 
         // PTY-specific vars
         env["TERM"] = "xterm-256color";
@@ -1158,6 +1209,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 _unpublishedProcesses.Clear();
                 _unpublishedConnections.Clear();
             }
+            DisposeStep("job events", _jobEventSubscriptions.Dispose);
             if (!_workStopped)
             {
                 DisposeStep("host", _host.Dispose);
@@ -1233,6 +1285,15 @@ internal sealed class ConsoleProcess
     /// <summary>The store this timeline is mirrored into, once bound; null keeps it memory-only.</summary>
     private TranscriptStore? _store;
     private string? _storeKey;
+    private TranscriptHeader? _storeHeader;
+
+    /// <summary>
+    /// Entries at or below this seq are already accounted for by the last whole-file rewrite —
+    /// present in it, or deliberately absent from it. A live append serializes outside the lock,
+    /// so without this an entry appended just before a clear could be enqueued just after the
+    /// clear's rewrite and come back in the file. Guarded by <see cref="_lock"/>.
+    /// </summary>
+    private long _persistedThroughSeq;
 
     private static readonly JsonSerializerOptions PersistJson = new()
     {
@@ -1344,6 +1405,8 @@ internal sealed class ConsoleProcess
             }
             _store = store;
             _storeKey = key;
+            _storeHeader = header;
+            _persistedThroughSeq = _nextSeq - 1;
         }
     }
 
@@ -1471,6 +1534,71 @@ internal sealed class ConsoleProcess
         }
     }
 
+    /// <summary>
+    /// The user's "clear": forgets every entry up to now EXCEPT those of an execution that is
+    /// still running, which must still restore as running with the output it has produced.
+    /// Everything else goes — completed executions, and entries that belong to none.
+    ///
+    /// <para>
+    /// The cut is persisted, or it is not made. The transcript file is rewritten to exactly what
+    /// is kept (a control: it throws when the store cannot accept it, and nothing is cleared), so
+    /// a daemon restart cannot seed the next timeline with what the user cleared. The returned
+    /// task faults if the rewrite then fails on disk — the timeline is already cut by then, and
+    /// the caller reports the failure so the clear can be retried rather than believed durable.
+    /// </para>
+    /// </summary>
+    /// <param name="isRunning">
+    /// Whether an execution id is still in flight. Asked under the timeline lock: an execution
+    /// is registered before its Command entry is appended and released after its Complete, so an
+    /// id that has entries here and answers false has finished.
+    /// </param>
+    /// <returns>The seq of the last entry the clear considered, and how many it removed.</returns>
+    public async Task<(long ThroughSeq, int Cleared)> ClearHistoryAsync(Func<string, bool> isRunning,
+        CancellationToken ct = default)
+    {
+        long throughSeq;
+        int cleared;
+        Task persisted = Task.CompletedTask;
+        lock (_lock)
+        {
+            throughSeq = _nextSeq - 1;
+            // A Complete entry settles it whatever the caller's bookkeeping says: the entry is
+            // written before the execution is released, and a clear landing in between must not
+            // keep a finished command.
+            var running = new Dictionary<string, bool>(StringComparer.Ordinal);
+            foreach (var e in _history)
+                if (e.Kind == HistoryEntryKind.Complete && e.ExecutionId is { } done)
+                    running[done] = false;
+
+            var kept = new List<HistoryEntryModel>();
+            foreach (var e in _history)
+            {
+                if (e.ExecutionId is not { } xid) continue;
+                if (!running.TryGetValue(xid, out var live))
+                    running[xid] = live = isRunning(xid);
+                if (live) kept.Add(e);
+            }
+            cleared = _history.Count - kept.Count;
+
+            // Before the timeline is touched: a refused reset throws and leaves everything as it was.
+            if (_store is { } store && _storeKey is { } key && _storeHeader is { } header)
+            {
+                persisted = store.ResetAsync(TranscriptKind, key, header, kept.Select(Serialize).ToList(), ct);
+                _persistedThroughSeq = throughSeq;
+            }
+
+            _history.Clear();
+            foreach (var e in kept) _history.Enqueue(e);
+
+            // Nothing recovered is left to draw a line under.
+            if (Recovery is { } recovery && !kept.Any(e => e.Seq <= recovery.ThroughSeq))
+                Recovery = null;
+        }
+
+        await persisted.ConfigureAwait(false);
+        return (throughSeq, cleared);
+    }
+
     private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null)
     {
         HistoryEntryModel entry;
@@ -1486,7 +1614,18 @@ internal sealed class ConsoleProcess
         // timeline lock would stall the next output chunk behind it.
         if (store is not null && key is not null)
         {
-            try { store.Append(TranscriptKind, key, Serialize(entry)); }
+            try
+            {
+                var line = Serialize(entry);
+                // The enqueue itself is taken back under the lock (it never blocks), so it is
+                // ordered against a whole-file rewrite: an entry the rewrite already covers —
+                // or dropped — must not be appended after it. See _persistedThroughSeq.
+                lock (_lock)
+                {
+                    if (entry.Seq > _persistedThroughSeq)
+                        store.Append(TranscriptKind, key, line);
+                }
+            }
             catch (Exception ex) { ServerLog.Log($"Console transcript append failed: {ex.GetType().Name}: {ex.Message}"); }
         }
         return entry;
@@ -1581,6 +1720,15 @@ internal sealed class ManagedProcess : IDisposable
     /// and receives the transcript from the top. Guarded by <see cref="_bufferLock"/>.
     /// </summary>
     private long _deliveredThroughSeq = -1;
+
+    /// <summary>
+    /// Bumped by every pipes claim. A drain captures it with the chunk it peeks and advances
+    /// <see cref="_deliveredThroughSeq"/> only if it is unchanged after the send: a chunk sent
+    /// under the PREVIOUS claim says nothing about what the new claim's reader has seen, and
+    /// letting it move the watermark undid the reset — the replay then began mid-transcript.
+    /// Guarded by <see cref="_bufferLock"/>.
+    /// </summary>
+    private long _claimEpoch;
     // Serializes the two drainers (the fallback drain on attach/foreground, and post-append live
     // delivery) so buffered output always precedes live output and no chunk is sent twice or
     // stranded. The normal attach/foreground path paints a screen instead and does not drain.
@@ -1645,7 +1793,10 @@ internal sealed class ManagedProcess : IDisposable
         _connection = connection;
         _onExited = onExited;
         _hasScreen = hasScreen;
-        _outputBuffer = new DetachOutputRing(detachBufferMaxBytes, detachBufferMaxChunks);
+        // A pipe's ring is a line protocol replayed from its head, so the head is kept on a line
+        // boundary; a terminal's ring is untouched (see DetachOutputRing).
+        _outputBuffer = new DetachOutputRing(detachBufferMaxBytes, detachBufferMaxChunks,
+            lineProtocol: !hasScreen);
 
         _screen = new PtyScreen($"Process {model.Id}", model.Cols, model.Rows);
 
@@ -1957,7 +2108,10 @@ internal sealed class ManagedProcess : IDisposable
             // identity: process.attach for a pipes chat is sent only by a fresh, empty panel
             // (the restore path); resumes within a live page rebind their stream without it.
             if (!_hasScreen)
+            {
                 _deliveredThroughSeq = -1;
+                _claimEpoch++; // a send already in flight belongs to the previous claim
+            }
 
             _attachedClient = client;
             _forwarding = true;
@@ -2085,6 +2239,8 @@ internal sealed class ManagedProcess : IDisposable
             {
                 ServerClient client;
                 long droppedBytes;
+                long unannouncedPipeBytes = 0;
+                long claimEpoch;
                 bool hasChunk;
                 string data = "";
                 long seq = -1;
@@ -2096,20 +2252,38 @@ internal sealed class ManagedProcess : IDisposable
                     if (_paintPending)
                         return; // attached but not yet painted: the paint must land first
                     client = attached;
+                    claimEpoch = _claimEpoch;
 
                     // Emit a truncation marker first if output was dropped since the last one, so
                     // it lands in the stream where the gap occurred (ahead of the surviving
                     // chunks). Only PEEK the pending count — it is committed after a confirmed
                     // send so a failed send doesn't silently swallow the marker.
                     droppedBytes = _outputBuffer.PendingDropBytes;
+                    // Screen mode only. A pipe's bytes ARE its line protocol: a human-readable
+                    // "[beagleterm: N bytes dropped]" spliced into the stream is not a notice,
+                    // it is a corrupt line in the middle of someone's JSONL. Settle the counter
+                    // here so it does not accumulate, and say so in the daemon log instead.
+                    if (!_hasScreen && droppedBytes > 0)
+                    {
+                        _outputBuffer.CommitDropMarker(droppedBytes);
+                        unannouncedPipeBytes = droppedBytes;
+                        droppedBytes = 0;
+                    }
                     // Screen mode consumes the ring (delivered chunks are removed below);
                     // transcript mode reads past a watermark and never removes — the ring's bytes
                     // are the protocol stream a future attach replays.
                     hasChunk = droppedBytes == 0 && (_hasScreen
                         ? _outputBuffer.TryPeek(out data, out seq)
                         : _outputBuffer.TryPeekAfter(_deliveredThroughSeq, out data, out seq));
-                    if (droppedBytes == 0 && !hasChunk)
+                    if (droppedBytes == 0 && !hasChunk && unannouncedPipeBytes == 0)
                         return; // fully drained
+                }
+
+                if (unannouncedPipeBytes > 0)
+                {
+                    ServerLog.Log($"Process {Id}: pipes ring evicted {unannouncedPipeBytes} bytes; " +
+                        "no marker is written into a protocol stream");
+                    if (!hasChunk) return; // fully drained
                 }
 
                 if (droppedBytes > 0)
@@ -2128,7 +2302,7 @@ internal sealed class ManagedProcess : IDisposable
                 {
                     if (_hasScreen)
                         _outputBuffer.RemoveOldest(seq);
-                    else if (seq > _deliveredThroughSeq)
+                    else if (claimEpoch == _claimEpoch && seq > _deliveredThroughSeq)
                         _deliveredThroughSeq = seq;
                 }
             }

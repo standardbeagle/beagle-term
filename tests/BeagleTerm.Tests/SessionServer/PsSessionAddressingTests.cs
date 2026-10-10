@@ -1,0 +1,149 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// A <c>ps.*</c> request that NAMES a session manager must find it.
+///
+/// <para>
+/// The GUI addresses <c>ps.*</c> by the id <c>sm.connect</c> returned, so an unknown name means the
+/// daemon restarted or the manager was closed. Every one of these used to build a runspace under
+/// the stale id and answer as if nothing had happened: the command ran in a fresh, empty session
+/// and nothing told the client to reconnect. <c>sm.exec</c> already refused; these are the same
+/// runspace by another name.
+/// </para>
+///
+/// No runspace is constructed (that is the point), so this runs in the fast gate.
+/// </summary>
+public sealed class PsSessionNotFoundTests : IAsyncLifetime
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private readonly PsRpcHandler _handler;
+
+    public PsSessionNotFoundTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        _handler = new PsRpcHandler(_managers, _clients);
+    }
+
+    [Theory]
+    [InlineData("ps.execute", """{"sessionId":"sm-from-a-previous-daemon","command":"1"}""")]
+    [InlineData("ps.getEnvironment", """{"sessionId":"sm-from-a-previous-daemon"}""")]
+    [InlineData("ps.getEnvVars", """{"sessionId":"sm-from-a-previous-daemon"}""")]
+    [InlineData("ps.setEnvVar", """{"sessionId":"sm-from-a-previous-daemon","name":"X","value":"y"}""")]
+    [InlineData("ps.deleteEnvVar", """{"sessionId":"sm-from-a-previous-daemon","name":"X"}""")]
+    public async Task NamedUnknownManager_IsNotFound_AndNoRunspaceIsBuiltForIt(string method, string rawParams)
+    {
+        using var parameters = JsonDocument.Parse(rawParams);
+        await _handler.HandleAsync(method, _client,
+                new JsonRpcRequest(1L, method, parameters.RootElement.Clone()), CancellationToken.None)
+            .WaitAsync(Bound);
+
+        var reply = JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement;
+        var error = reply.GetProperty("error");
+        Assert.Equal(PsRpcHandler.SessionManagerNotFoundMessage, error.GetProperty("message").GetString());
+        Assert.Equal("sm-from-a-previous-daemon",
+            error.GetProperty("data").GetProperty("sessionManagerId").GetString());
+        Assert.Equal(BeagleTerm.SessionServer.SessionServer.InstanceId,
+            error.GetProperty("data").GetProperty("daemonInstanceId").GetString());
+
+        Assert.Empty(_managers);
+        Assert.Empty(_clients);
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var manager in _managers.Values) manager.Dispose();
+        await _client.DisposeAsync();
+    }
+}
+
+/// <summary>
+/// The mutating <c>ps.*</c> methods are owner-checked like <c>sm.exec</c> / <c>sm.cancel</c>:
+/// another live window's manager is refused, a detached one is not.
+/// </summary>
+[Collection("IntegrationServer")]
+[Trait("Category", "Integration")]
+public sealed class PsOwnershipTests : IAsyncLifetime
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private const string HeldId = "ps-held-elsewhere";
+
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
+    private readonly MemoryStream _output = new();
+    private readonly ServerClient _client;
+    private readonly PsRpcHandler _handler;
+
+    public PsOwnershipTests()
+    {
+        _client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        _handler = new PsRpcHandler(_managers, _clients);
+    }
+
+    private async Task<JsonElement> Call(string method, object payload)
+    {
+        _output.SetLength(0);
+        await _handler.HandleAsync(method, _client,
+            new JsonRpcRequest(1L, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None)
+            .WaitAsync(Bound);
+        var text = Encoding.UTF8.GetString(_output.ToArray());
+        return JsonDocument.Parse(text.Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task MutatingMethods_RefuseAManagerAnotherLiveWindowHolds()
+    {
+        _managers[HeldId] = new SessionManagerInstance(HeldId, "another-window");
+
+        foreach (var (method, payload) in new (string, object)[]
+        {
+            ("ps.execute", new { sessionId = HeldId, command = "1" }),
+            ("ps.cancel", new { sessionId = HeldId }),
+            ("ps.setEnvVar", new { sessionId = HeldId, name = "BEAGLE_PS_OWNER_TEST", value = "x" }),
+            ("ps.deleteEnvVar", new { sessionId = HeldId, name = "BEAGLE_PS_OWNER_TEST" }),
+        })
+        {
+            var refused = await Call(method, payload);
+
+            Assert.True(refused.TryGetProperty("error", out var error), $"{method} was not refused");
+            Assert.Equal(OwnershipGuard.RefusedMessage, error.GetProperty("message").GetString());
+            Assert.Equal("another-window", error.GetProperty("data").GetProperty("holderClientId").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task ADetachedManager_HasNoHolder_AndStaysUsable()
+    {
+        var manager = new SessionManagerInstance(HeldId, "another-window");
+        _managers[HeldId] = manager;
+        manager.MarkDisconnected();
+
+        var set = await Call("ps.setEnvVar", new { sessionId = HeldId, name = "BEAGLE_PS_OWNER_TEST", value = "x" });
+
+        Assert.True(set.GetProperty("result").GetProperty("success").GetBoolean());
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var manager in _managers.Values) manager.Dispose();
+        await _client.DisposeAsync();
+    }
+}

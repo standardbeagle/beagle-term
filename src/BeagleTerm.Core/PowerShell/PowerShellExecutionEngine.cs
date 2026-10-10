@@ -8,7 +8,7 @@ namespace BeagleTerm.PowerShell;
 /// Encapsulates PowerShell command execution, output conversion, result tracking,
 /// and runspace-interactive utilities (CWD, environment variables, children).
 /// </summary>
-internal sealed class PowerShellExecutionEngine
+internal sealed class PowerShellExecutionEngine : IDisposable
 {
     private readonly Runspace _runspace;
     private readonly IObjectTypeConverter[] _converters;
@@ -31,6 +31,9 @@ internal sealed class PowerShellExecutionEngine
     private const long MaxHistoryBytes = 8L * 1024 * 1024;
 
     private volatile string _cachedCwd;
+
+    // Owns its own runspace, built on the first format record ever seen (see the class).
+    private readonly FormatRecordRenderer _formatRenderer = new();
 
     public PowerShellExecutionEngine(Runspace runspace, IObjectTypeConverter[] converters, string initialCwd)
     {
@@ -64,7 +67,6 @@ internal sealed class PowerShellExecutionEngine
             var outputCollection = new PSDataCollection<PSObject>();
 
             var lastObjects = new ResultObjectWindow();
-            var formatRecords = new List<PSObject>();
             var collectLock = new object();
             PSObject? lastPSObject = null;
             ObjectData? lastWidget = null;
@@ -84,7 +86,7 @@ internal sealed class PowerShellExecutionEngine
                     lastPSObject = item;
                 }
 
-                var objectData = ProcessOutput(item, onOutput, onObject, collectLock, formatRecords);
+                var objectData = ProcessOutput(item, onOutput, onObject);
                 if (objectData is null)
                     return;
 
@@ -165,19 +167,28 @@ internal sealed class PowerShellExecutionEngine
 
             var asyncResult = _currentPipeline.BeginInvoke<PSObject, PSObject>(null, outputCollection);
 
-            while (!asyncResult.IsCompleted)
+            try
             {
-                if (linkedCts.Token.IsCancellationRequested)
+                while (!asyncResult.IsCompleted)
                 {
-                    _currentPipeline.Stop();
-                    throw new OperationCanceledException(linkedCts.Token);
+                    if (linkedCts.Token.IsCancellationRequested)
+                    {
+                        _currentPipeline.Stop();
+                        throw new OperationCanceledException(linkedCts.Token);
+                    }
+                    await Task.Delay(50, CancellationToken.None);
                 }
-                await Task.Delay(50, CancellationToken.None);
+
+                _currentPipeline.EndInvoke(asyncResult);
             }
-
-            _currentPipeline.EndInvoke(asyncResult);
-
-            FlushFormatRecords(formatRecords, onOutput);
+            finally
+            {
+                // On every exit, not just success: a cancelled or failed command must not take
+                // what Format-* had produced with it. Rows are rendered as they arrive, so this
+                // only completes a sequence the command left open — Out-String renders one cut
+                // off before its GroupEnd/FormatEnd as the rows that did arrive.
+                _formatRenderer.EndCommand();
+            }
 
             UpdateResultVariables(lastPSObject, lastObjects, lastWidget);
         }
@@ -201,6 +212,8 @@ internal sealed class PowerShellExecutionEngine
             _currentCts?.Cancel();
         }
     }
+
+    public void Dispose() => _formatRenderer.Dispose();
 
     public string GetCurrentDirectory() => _cachedCwd;
 
@@ -397,56 +410,7 @@ internal sealed class PowerShellExecutionEngine
         }
     }
 
-    /// <summary>
-    /// True for the internal records `Format-Table`/`Format-List`/`Format-Wide` emit
-    /// (FormatStartData, GroupStartData, FormatEntryData, GroupEndData, FormatEndData).
-    /// These are an instruction stream for an Out-* cmdlet, not user-facing data.
-    /// </summary>
-    private static bool IsFormatRecord(PSObject psObject) =>
-        psObject.BaseObject?.GetType().Namespace == "Microsoft.PowerShell.Commands.Internal.Format";
-
-    /// <summary>
-    /// Renders buffered Format-* records through Out-String, which is the cmdlet that
-    /// normally consumes them, and emits the result as a single text block.
-    /// </summary>
-    private void FlushFormatRecords(List<PSObject> formatRecords, Action<OutputBlock> onOutput)
-    {
-        if (formatRecords.Count == 0)
-            return;
-
-        try
-        {
-            using var ps = System.Management.Automation.PowerShell.Create();
-            ps.Runspace = _runspace;
-            ps.AddCommand("Out-String");
-
-            var input = new PSDataCollection<PSObject>(formatRecords);
-            input.Complete();
-
-            var text = string.Concat(ps.Invoke<string>(input)).TrimEnd('\r', '\n');
-            if (!string.IsNullOrWhiteSpace(text))
-            {
-                onOutput(new OutputBlock { Content = text, Stream = OutputStream.Stdout });
-            }
-        }
-        catch (Exception ex)
-        {
-            // Never let a formatting failure lose the user's output entirely.
-            Console.Error.WriteLine($"Failed to render Format-* output: {ex.Message}");
-            onOutput(new OutputBlock
-            {
-                Content = string.Join(Environment.NewLine, formatRecords.Select(r => r.ToString())),
-                Stream = OutputStream.Stdout
-            });
-        }
-        finally
-        {
-            formatRecords.Clear();
-        }
-    }
-
-    private ObjectData? ProcessOutput(PSObject? psObject, Action<OutputBlock> onOutput, Action<ObjectData> onObject,
-        object collectLock, List<PSObject> formatRecords)
+    private ObjectData? ProcessOutput(PSObject? psObject, Action<OutputBlock> onOutput, Action<ObjectData> onObject)
     {
         // A `$null` pipeline element (`$null`, `Write-Output $null`, or the very common
         // `... | ForEach-Object { $_.SomeNullableProp }`) arrives as a null entry in
@@ -459,18 +423,19 @@ internal sealed class PowerShellExecutionEngine
         if (psObject is null)
             return null;
 
-        // Buffer Format-* records instead of rendering them as objects — on their own they
-        // surface to the user as bare "FormatEntryData"/"GroupStartData" rows. They are
-        // replayed through Out-String once the pipeline completes (FlushFormatRecords),
-        // because they only mean anything as a complete Start/Entry/End sequence.
-        if (IsFormatRecord(psObject))
+        // Format-* records are an instruction stream for an Out-* cmdlet — rendered as objects
+        // they surface as bare "FormatEntryData"/"GroupStartData" rows. They go to the
+        // renderer's own Out-String as they arrive, so a row is on screen while the command
+        // that produced it is still running (this runspace cannot render: it is running it).
+        if (FormatRecordRenderer.IsFormatRecord(psObject))
         {
-            lock (collectLock)
-            {
-                formatRecords.Add(psObject);
-            }
+            _formatRenderer.Add(psObject, onOutput);
             return null;
         }
+
+        // Anything else must land AFTER the table that preceded it. A sequence ends itself at
+        // FormatEndData, so this is a no-op unless one was left open.
+        _formatRenderer.Flush();
 
         var objectData = TryConvertToObjectData(psObject);
         if (objectData != null)

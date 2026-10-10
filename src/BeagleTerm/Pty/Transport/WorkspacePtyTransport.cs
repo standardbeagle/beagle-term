@@ -699,6 +699,19 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     private void OnManagerReconnectFailed(object? sender, SessionBridgeReconnectFailedEventArgs e)
     {
         if (e.Key != _connectionKey) return;
+
+        if (e.LastException is ReconnectAbandonedException)
+        {
+            // The user disconnected the host mid-reconnect. Nothing gave up and nothing is
+            // unverified: stop waiting for a verdict (this is the only one this loop will give)
+            // and leave the session exactly where a disconnect of a CONNECTED host leaves it —
+            // detached, no SessionUnverified, no "reconnect gave up" marker on the pane. The
+            // BridgeReconnected subscription stays, as it does there, and a manual re-attach
+            // re-arms everything else.
+            _manager.BridgeReconnectFailed -= OnManagerReconnectFailed;
+            return;
+        }
+
         // Reconnect EXHAUSTED — the link is down, which says nothing about the process.
         FinalizeDisconnect(unverifiedReason: "Connection lost and reconnect gave up");
     }
@@ -896,7 +909,9 @@ internal sealed class DeferredSessionClose
         Disarm();
         DiagnosticLog.Log(
             $"[DeferredSessionClose] giving up the owed session.close for {_sessionId}: " +
-            "reconnect was exhausted");
+            (e?.LastException is ReconnectAbandonedException
+                ? "the host was disconnected"
+                : "reconnect was exhausted"));
     }
 }
 

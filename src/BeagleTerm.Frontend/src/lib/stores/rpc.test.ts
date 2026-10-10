@@ -131,6 +131,78 @@ describe('request', () => {
     expect((outcome as { error: RpcError }).error.message).toBe('Session not found');
   });
 
+  /**
+   * `git:mergeState` returns the merge message in a top-level `message`. Reading that as the
+   * failure text failed every merge-state load during a real merge, so the conflict view never
+   * opened. On a result type a bare `message` is data.
+   */
+  it('treats a bare message on a result-typed reply as data, not as a failure', async () => {
+    const promise = tryRequest('git:mergeState', {});
+    const id = lastCorrelationId('git:mergeState');
+    emit('git:mergeState:result', {
+      correlationId: id,
+      isMerging: true,
+      message: "Merge branch 'feature' into main",
+      conflictedFiles: []
+    });
+    const outcome = await promise;
+    expect(outcome.ok).toBe(true);
+    expect((outcome as { value: { message: string } }).value.message)
+      .toBe("Merge branch 'feature' into main");
+  });
+
+  it('ignores an empty or null error beside a message on a result-typed reply', async () => {
+    const promise = tryRequest('demo:thing', {});
+    emit('demo:thing:result', {
+      correlationId: lastCorrelationId('demo:thing'),
+      error: null,
+      message: 'all good'
+    });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+
+  it('fails on an explicit failure flag, taking the text from message when error is absent', async () => {
+    const flagged = tryRequest('demo:thing', {});
+    emit('demo:thing:result', {
+      correlationId: lastCorrelationId('demo:thing'),
+      success: false,
+      message: 'nothing to commit'
+    });
+    const first = await flagged;
+    expect(first.ok).toBe(false);
+    expect((first as { error: RpcError }).error.code).toBe('backend');
+    expect((first as { error: RpcError }).error.message).toBe('nothing to commit');
+
+    // A flag with no text at all is still a failure — never a silent success.
+    const bare = tryRequest('demo:thing', {});
+    emit('demo:thing:result', { correlationId: lastCorrelationId('demo:thing'), ok: false });
+    const second = await bare;
+    expect(second.ok).toBe(false);
+    expect((second as { error: RpcError }).error.message).toBe('demo:thing failed');
+  });
+
+  it('fails on a structured error object carried by a result-typed reply', async () => {
+    const promise = tryRequest('demo:thing', {});
+    emit('demo:thing:result', {
+      correlationId: lastCorrelationId('demo:thing'),
+      result: null,
+      error: { kind: 'notFound', message: 'No such table' }
+    });
+    const outcome = await promise;
+    expect(outcome.ok).toBe(false);
+    expect((outcome as { error: RpcError }).error.message).toBe('No such table');
+  });
+
+  it('applies no field check at all when errorField is off', async () => {
+    const promise = tryRequest('demo:thing', {}, { errorField: false });
+    emit('demo:thing:result', {
+      correlationId: lastCorrelationId('demo:thing'),
+      success: false,
+      error: { kind: 'x', message: 'caller reads this itself' }
+    });
+    await expect(promise).resolves.toMatchObject({ ok: true });
+  });
+
   it('routes the dispatcher generic error only when it echoes our id', async () => {
     const promise = tryRequest('demo:thing', {});
     emit('error', { message: 'unrelated failure' });

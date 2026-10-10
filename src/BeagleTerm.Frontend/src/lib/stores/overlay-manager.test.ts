@@ -398,6 +398,22 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(overlay.chatsOf('acp').map((s) => s.id)).toEqual([a.id, b.id]);
   });
 
+  /**
+   * close() clears the session id, so the reopened chat could not otherwise know what it
+   * replaced. /claude needs it: the recovered transcript is forgotten by the NEW chat once its
+   * CLI is up, not by the old one's teardown before the resume is known to have worked.
+   */
+  it('tells the restarted chat which bound session it replaces', async () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', { attachProcessId: 'proc-old', recovered: true });
+    a.session.sessionId = 'proc-old';
+
+    await overlay.restartChat('claude', a.id, { args: [], resumeSessionId: 'cli-1' });
+
+    expect(a.session.sessionId).toBeNull();
+    expect(a.session.init).toEqual({ args: [], resumeSessionId: 'cli-1', restartOf: 'proc-old' });
+  });
+
   it('closeAllChats ends every chat of every kind', () => {
     const overlay = createDesktopOverlayState();
     const slots = [

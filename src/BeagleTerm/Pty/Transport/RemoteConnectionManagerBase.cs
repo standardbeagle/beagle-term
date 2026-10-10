@@ -3,6 +3,20 @@ using System.Collections.Concurrent;
 namespace BeagleTerm.Pty.Transport;
 
 /// <summary>
+/// The <see cref="SessionBridgeReconnectFailedEventArgs.LastException"/> of a reconnect that did
+/// not fail: the user disconnected the host while the loop was running. Consumers that report a
+/// lost link (a PTY transport's "reconnect gave up") must release quietly on this instead —
+/// the host's own <c>Disconnected</c> state already says what happened.
+/// </summary>
+public sealed class ReconnectAbandonedException : OperationCanceledException
+{
+    public ReconnectAbandonedException(string key)
+        : base($"The connection to {key} was disconnected while it was reconnecting")
+    {
+    }
+}
+
+/// <summary>
 /// Shared connection-manager skeleton for the remote transports
 /// (<see cref="WorkspaceConnectionManager"/> over SSH, <see cref="WslConnectionManager"/> over
 /// wsl.exe). Sibling of <see cref="RemoteConnectionBase"/>, which does the same job one layer
@@ -111,7 +125,13 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
-    /// <summary>Fired when all reconnect attempts are exhausted.</summary>
+    /// <summary>
+    /// Fired when a reconnect loop ends with no bridge and no successor: its attempts are
+    /// exhausted, it was cancelled with nothing taking over, or the user disconnected the host
+    /// (then <see cref="SessionBridgeReconnectFailedEventArgs.LastException"/> is a
+    /// <see cref="ReconnectAbandonedException"/> and no Failed state accompanies it). Never fired
+    /// for a loop a newer reconnect replaced, or one cut short by disposal.
+    /// </summary>
     public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
 
     // --- Required transport hooks -------------------------------------------
@@ -236,6 +256,40 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
     /// <summary>Transport-specific extra fired on reconnect exhaustion, before BridgeReconnectFailed.</summary>
     protected virtual void OnReconnectFailed(string key, Exception lastException) { }
+
+    /// <summary>
+    /// True when a CANCELLED reconnect loop was cancelled because a newer loop for the same key
+    /// replaced it. A superseded loop ends silently: its successor owns the key's terminal event,
+    /// and a Failed from the old one tombstones every terminal on a host that the new loop goes
+    /// on to reconnect. The lean default is false — WSL has no manual restart, so nothing can
+    /// supersede its loop.
+    /// </summary>
+    protected virtual bool IsReconnectSuperseded(string key, CancellationTokenSource cts) => false;
+
+    /// <summary>
+    /// True when a CANCELLED reconnect loop was cancelled by a deliberate disconnect of its host.
+    /// That is not a failure and must not be shown as one: the loop raises no Failed state and no
+    /// transport extra — the disconnect reports <c>Disconnected</c> itself. It still raises
+    /// <see cref="BridgeReconnectFailed"/>, carrying a <see cref="ReconnectAbandonedException"/>,
+    /// because that event is the only terminal answer the bridge-level waiters on this key (PTY
+    /// transports, an owed session.close, a connect riding the reconnect) will ever get. The lean
+    /// default is false — WSL has no manual disconnect.
+    /// </summary>
+    protected virtual bool IsReconnectAbandoned(string key, CancellationTokenSource cts) => false;
+
+    /// <summary>
+    /// Registers the connect deadline of a bootstrap a subclass runs itself (SSH's reconnect
+    /// attempt does not go through <see cref="RunReconnectAttemptAsync"/>), so
+    /// <see cref="IsAwaitingUser"/> sees a prompt raised from it. Pair with
+    /// <see cref="UnregisterActiveDeadline"/>.
+    /// </summary>
+    protected void RegisterActiveDeadline(string key, ConnectDeadline deadline)
+        => _activeDeadlines[key] = deadline;
+
+    /// <summary>Removes <paramref name="deadline"/> for the key — by VALUE, never a successor's.</summary>
+    protected void UnregisterActiveDeadline(string key, ConnectDeadline deadline)
+        => ((ICollection<KeyValuePair<string, ConnectDeadline>>)_activeDeadlines)
+            .Remove(new KeyValuePair<string, ConnectDeadline>(key, deadline));
 
     /// <summary>Tears down this loop's bookkeeping. Runs in the loop's <c>finally</c>.</summary>
     protected virtual void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
@@ -603,7 +657,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// The reconnect loop. Owns the backoff schedule, the attempt ceiling, the cancellation
     /// checks, and — critically — the event ordering on both exits, so neither transport can
     /// drift: success is always Connected → transport extra → BridgeReconnected, and exhaustion
-    /// is always Failed → transport extra → BridgeReconnectFailed.
+    /// is always Failed → transport extra → BridgeReconnectFailed. A loop that was superseded
+    /// (<see cref="IsReconnectSuperseded"/>) or cut short by disposal raises neither; one ended by
+    /// a deliberate disconnect (<see cref="IsReconnectAbandoned"/>) raises BridgeReconnectFailed
+    /// alone, to release its waiters without reporting a failure nobody had.
     /// </summary>
     protected async Task ReconnectAsync(string key, TConfig config, CancellationTokenSource cts)
     {
@@ -666,7 +723,36 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 return;
             }
 
-            // Reached on cancellation OR after exhausting MaxReconnectAttempts — fire Failed.
+            // Three exits reach here, and only two of them are failures. A loop cancelled because
+            // a newer one replaced it (SSH's "Reconnect now"), or because the manager itself is
+            // being disposed, has NOT given up on the host: raising Failed for it told every
+            // terminal on that host its link was gone for good while the successor loop went on
+            // to reconnect it.
+            if (ct.IsCancellationRequested && (IsDisposed || IsReconnectSuperseded(key, cts)))
+            {
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Reconnect loop for {key} ended without a verdict " +
+                    (IsDisposed ? "(manager disposed)" : "(superseded by a newer reconnect)"));
+                return;
+            }
+
+            // The user disconnected the host while this loop was running. Terminal for the
+            // waiters, so they are released — but it is not a failure: no Failed state, no
+            // transport extra. Disconnected, raised by the disconnect itself, is the visible
+            // outcome; a Failed beside it told the user a reconnect had failed that they had just
+            // cancelled by asking to leave.
+            if (ct.IsCancellationRequested && IsReconnectAbandoned(key, cts))
+            {
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Reconnect loop for {key} abandoned (host disconnected by the user)");
+                BridgeReconnectFailed?.Invoke(this,
+                    new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
+                return;
+            }
+
+            // Exhausted MaxReconnectAttempts, or cancelled with nothing taking over (a user's
+            // "cancel reconnect") — terminal either way, so consumers waiting on this key's
+            // reconnect are told rather than left waiting. Fire Failed.
             Console.Error.WriteLine(
                 $"[{LogPrefix}] Reconnect ended for {key} " +
                 $"(cancelled={ct.IsCancellationRequested}) — giving up");

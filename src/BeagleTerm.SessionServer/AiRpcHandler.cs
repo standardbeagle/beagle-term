@@ -57,6 +57,10 @@ internal sealed class AiRpcHandler : RpcHandlerBase
     /// </summary>
     internal Action? CreateFaultHookForTest { get; set; }
 
+    /// <summary>Test seam: record a session's owner without spawning a CLI.</summary>
+    internal void RegisterOwnerForTest(string sessionId, string ownerClientId)
+        => _journal.Register(sessionId, ownerClientId, command: null, cwd: null);
+
     private async Task HandleAiCreate(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -124,6 +128,12 @@ internal sealed class AiRpcHandler : RpcHandlerBase
             return;
         }
 
+        // Owner-checked like acp.input / copilot.send: typing into a CLI another window holds is
+        // a mutation of that window's conversation. A detached session has no holder and stays
+        // usable by anyone, which is the reattach contract (see OwnershipGuard).
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), cancellationToken))
+            return;
+
         try
         {
             _aiManager.Input(sessionId, text);
@@ -159,6 +169,10 @@ internal sealed class AiRpcHandler : RpcHandlerBase
                 "Missing required 'sessionId' parameter", cancellationToken);
             return;
         }
+
+        // Destructive, so owner-checked BEFORE the kill (see OwnershipGuard).
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), cancellationToken))
+            return;
 
         var closed = _aiManager.Close(sessionId);
         if (!closed)

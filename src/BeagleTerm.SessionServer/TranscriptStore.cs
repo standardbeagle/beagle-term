@@ -198,11 +198,28 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
     /// <summary>Rewrites a transcript wholesale: header plus <paramref name="lines"/>.</summary>
     public void Reset(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines)
+        => Enqueue(BuildReset(kind, key, header, lines));
+
+    /// <summary>
+    /// <see cref="Reset"/> whose task completes when the rewrite is on disk and faults with the
+    /// I/O failure if it is not. A refused enqueue throws HERE, synchronously, exactly as Reset
+    /// does — so a caller can take the reset's place in the queue under its own lock, and only
+    /// then commit the state the rewrite describes. Not an async method for that reason.
+    /// </summary>
+    public Task ResetAsync(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines,
+        CancellationToken ct = default)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(BuildReset(kind, key, header, lines) with { Ack = ack });
+        return ack.Task.WaitAsync(ct);
+    }
+
+    private ResetOp BuildReset(string kind, string key, TranscriptHeader header, IReadOnlyList<string> lines)
     {
         var serialized = SerializeHeader(header with { Kind = kind, Key = key });
         long weight = Encoding.UTF8.GetByteCount(serialized);
         foreach (var l in lines) weight += Encoding.UTF8.GetByteCount(l);
-        Enqueue(new ResetOp(PathFor(kind, key), serialized, lines) { Weight = weight });
+        return new ResetOp(PathFor(kind, key), serialized, lines) { Weight = weight };
     }
 
     /// <summary>Appends one line. A line containing a newline is stored escaped, never split.</summary>
@@ -548,7 +565,12 @@ internal sealed class TranscriptStore : IAsyncDisposable
 
             case DeleteOp del:
                 _sizes.Remove(del.Path);
-                if (File.Exists(del.Path)) File.Delete(del.Path);
+                // No Exists guard: Exists answers false for an access or I/O error too, which
+                // acknowledged a delete that never happened. Delete is already a no-op for a
+                // missing file; only a missing DIRECTORY throws, and that is absence as well.
+                try { File.Delete(del.Path); }
+                catch (DirectoryNotFoundException) { }
+                catch (FileNotFoundException) { }
                 break;
 
             case ResetOp reset:
@@ -621,7 +643,13 @@ internal sealed class TranscriptStore : IAsyncDisposable
         return info.Length;
     }
 
-    private void WriteWhole(string path, string header, IReadOnlyList<string> lines, long reserve = 0)
+    /// <param name="lineChunks">
+    /// The lines are base64 chunks of a line protocol (kind <c>pipes</c>), so whatever is dropped
+    /// from the front takes the rest of its last protocol line with it — see <see cref="LineChunks"/>.
+    /// </param>
+    /// <param name="droppedBefore">The chunk the caller already dropped just ahead of <paramref name="lines"/>.</param>
+    private void WriteWhole(string path, string header, IReadOnlyList<string> lines, long reserve = 0,
+        bool lineChunks = false, string? droppedBefore = null)
     {
         var dir = Path.GetDirectoryName(path)!;
         EnsureDirectory(dir);
@@ -645,6 +673,20 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 if (total + len > budget) { start = i + 1; break; }
                 total += len;
             }
+            if (lineChunks)
+            {
+                // A cut at a chunk boundary is a cut wherever a read happened to end. If the
+                // chunk dropped last did not end a protocol line, drop through the next newline.
+                var before = start > 0 ? lines[start - 1] : droppedBefore;
+                var torn = before is not null && !LineChunks.EndsWithNewline(before);
+                while (torn && start < lines.Count)
+                {
+                    var cut = LineChunks.TrimThroughNewline(lines[start], out var rest, out _);
+                    if (cut == LineChunks.Cut.Partial) escaped[start] = rest;
+                    else start++;
+                    torn = cut == LineChunks.Cut.NoNewline;
+                }
+            }
             for (var i = start; i < lines.Count; i++) w.WriteLine(escaped[i]);
             w.Flush();
             written = fs.Length;
@@ -661,7 +703,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (current is null) { _sizes.Remove(path); return; }
         var keepFrom = current.Lines.Count / 2;
         var kept = current.Lines.Skip(keepFrom).ToList();
-        WriteWhole(path, SerializeHeader(current.Header), kept, reserve);
+        WriteWhole(path, SerializeHeader(current.Header), kept, reserve,
+            lineChunks: current.Header.Kind == ManagedProcess.TranscriptKind,
+            droppedBefore: keepFrom > 0 ? current.Lines[keepFrom - 1] : null);
     }
 
     private static void EnsureDirectory(string dir)

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -185,6 +186,43 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         return bridge;
     }
 
+    /// <summary>
+    /// Sends one RPC on a bridge that may be dying, and answers on <c>process:error</c> when the
+    /// bridge throws (disconnected, timed out) instead of returning an error reply. Left to the
+    /// dispatcher's catch-all that is a generic <c>error</c>, which no process:* caller listens
+    /// for: a spawn sat blank waiting for a <c>process:spawned</c> that would never come.
+    /// Returns null after replying.
+    /// </summary>
+    /// <param name="attachProcessId">
+    /// Stamped as <c>processId</c> ONLY for <c>process:attach</c>, whose caller matches its failure
+    /// on it. Never for input, resize or the state changes: a chat treats a process:error naming
+    /// its attach target as "the reattach failed" (see <see cref="GetConnectedBridgeForInputAsync"/>).
+    /// No <c>code</c> either way — a bridge fault is "could not verify", never "not-found".
+    /// </param>
+    private async Task<JsonRpcResponse?> TryBridgeCallAsync(ISessionBridge bridge,
+        string rpcMethod, object? rpcParams, string? sessionManagerId,
+        string? correlationId = null, string? attachProcessId = null)
+    {
+        try
+        {
+            return await bridge.SendRequestAsync(rpcMethod, rpcParams);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] {rpcMethod} failed on the bridge: {ex}");
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["error"] = $"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}",
+            };
+            // Absent, not null, when unknown (the correlation-ids rule).
+            if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
+            if (correlationId is not null) fields["correlationId"] = correlationId;
+            if (attachProcessId is not null) fields["processId"] = attachProcessId;
+            _sender.Send("process:error", fields);
+            return null;
+        }
+    }
+
     private async Task HandleProcessSpawnAsync(JsonElement payload)
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
@@ -243,7 +281,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams["args"] = args;
         }
 
-        var response = await bridge.SendRequestAsync("process.spawn", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "process.spawn", rpcParams, sessionManagerId, correlationId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -299,8 +338,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             });
         }
 
-        var response = await bridge.SendRequestAsync("process.input",
-            new { processId, data });
+        var response = await TryBridgeCallAsync(bridge, "process.input",
+            new { processId, data }, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -328,8 +368,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var response = await bridge.SendRequestAsync("process.resize",
-            new { processId, cols, rows });
+        var response = await TryBridgeCallAsync(bridge, "process.resize",
+            new { processId, cols, rows }, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -369,7 +410,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             });
         }
 
-        var response = await bridge.SendRequestAsync("process.kill", new { processId });
+        var response = await TryBridgeCallAsync(bridge, "process.kill", new { processId }, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -396,7 +438,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var response = await bridge.SendRequestAsync("process.background", new { processId });
+        var response = await TryBridgeCallAsync(bridge, "process.background", new { processId }, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -426,7 +469,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var response = await bridge.SendRequestAsync("process.foreground", new { processId });
+        var response = await TryBridgeCallAsync(bridge, "process.foreground", new { processId }, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -471,7 +515,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             && takeoverEl.GetString() is { Length: > 0 } takeoverHolder)
             rpcParams["takeover"] = takeoverHolder;
 
-        var response = await bridge.SendRequestAsync("process.attach", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "process.attach", rpcParams, sessionManagerId,
+            RequestCorrelation.From(payload), attachProcessId: processId);
+        if (response is null) return;
 
         if (response.IsError)
         {

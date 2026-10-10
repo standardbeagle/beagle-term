@@ -1,23 +1,37 @@
+using BeagleTerm.PowerShell;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
 /// Shared wiring for forwarding a session's job lifecycle events
-/// (job.discovered / job.stateChanged / job.removed / job.outputAvailable) to a client.
+/// (job.discovered / job.stateChanged / job.removed / job.outputAvailable) to whoever is attached.
 ///
 /// Extracted from PsRpcHandler and SmRpcHandler, which carried byte-identical copies after
 /// the Start-Job bridge fix. Centralizing the payload shape keeps ps.execute and sm.exec
 /// job notifications consistent and prevents copy/paste drift.
 ///
-/// Caller owns the once-per-session dedup guard (its own wired-set) and invokes Wire only
-/// on the winning add, so the JobManager is subscribed exactly once per session.
+/// <para>
+/// Events go out through <see cref="SessionManagerInstance.SendNotificationAsync"/>, the manager's
+/// own rebinding path, never to a captured client. The wiring used to close over the
+/// <c>ServerClient</c> that issued the first exec: a job outlives the connection that started it
+/// (that is the point of a job), so after any reconnect its events were written to a dead socket
+/// for the rest of the manager's life.
+/// </para>
+/// <para>
+/// Called once, by the manager's constructor, with the tracker its Dispose runs — so there is
+/// exactly one subscription per manager and it is removed with it.
+/// </para>
 /// </summary>
 internal static class JobNotificationWiring
 {
-    public static void Wire(string sessionId, SessionManagerInstance sm, ServerClient client)
+    public static void Wire(SessionManagerInstance sm, EventSubscriptionTracker subscriptions)
     {
-        sm.JobManager.JobCreated += (job) =>
+        var sessionId = sm.Id;
+        var jobs = sm.JobManager;
+
+        Action<BeagleJob> onCreated = job =>
         {
             var notification = JsonRpcProtocol.SerializeNotification("job.discovered", new
             {
@@ -31,10 +45,11 @@ internal static class JobNotificationWiring
                 startTime = job.StartTime,
                 endTime = job.EndTime
             });
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
+            _ = sm.SendNotificationAsync(notification);
         };
+        subscriptions.Track(() => jobs.JobCreated += onCreated, () => jobs.JobCreated -= onCreated);
 
-        sm.JobManager.JobStateChanged += (job) =>
+        Action<BeagleJob> onStateChanged = job =>
         {
             var notification = JsonRpcProtocol.SerializeNotification("job.stateChanged", new
             {
@@ -44,20 +59,22 @@ internal static class JobNotificationWiring
                 hasMoreData = job.HasMoreData,
                 endTime = job.EndTime
             });
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
+            _ = sm.SendNotificationAsync(notification);
         };
+        subscriptions.Track(() => jobs.JobStateChanged += onStateChanged, () => jobs.JobStateChanged -= onStateChanged);
 
-        sm.JobManager.JobRemoved += (instanceId) =>
+        Action<Guid> onRemoved = instanceId =>
         {
             var notification = JsonRpcProtocol.SerializeNotification("job.removed", new
             {
                 sessionId,
                 instanceId = instanceId.ToString()
             });
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
+            _ = sm.SendNotificationAsync(notification);
         };
+        subscriptions.Track(() => jobs.JobRemoved += onRemoved, () => jobs.JobRemoved -= onRemoved);
 
-        sm.JobManager.JobOutputAvailable += (jobId, instanceId) =>
+        Action<int, Guid> onOutputAvailable = (jobId, instanceId) =>
         {
             var notification = JsonRpcProtocol.SerializeNotification("job.outputAvailable", new
             {
@@ -65,7 +82,8 @@ internal static class JobNotificationWiring
                 id = jobId,
                 instanceId = instanceId.ToString()
             });
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
+            _ = sm.SendNotificationAsync(notification);
         };
+        subscriptions.Track(() => jobs.JobOutputAvailable += onOutputAvailable, () => jobs.JobOutputAvailable -= onOutputAvailable);
     }
 }

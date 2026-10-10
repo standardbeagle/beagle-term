@@ -884,12 +884,14 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     public void SubscribeNotifications(EventHandler<WorkspaceNotificationEventArgs> handler)
     {
-        if (_bridge is { } bridge)
-            bridge.NotificationReceived += handler;
-
-        // Track the handler so it can be re-attached on reconnect and removed on unsubscribe
+        // One lock for "which bridge" and "which handlers" (see AdoptBridge): attaching outside
+        // it let an adoption that ran between the two steps attach this handler a second time.
         lock (_notificationHandlers)
         {
+            if (_bridge is { } bridge)
+                bridge.NotificationReceived += handler;
+
+            // Track the handler so it can be re-attached on reconnect and removed on unsubscribe
             _notificationHandlers.Add(handler);
         }
     }
@@ -899,11 +901,11 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     public void UnsubscribeNotifications(EventHandler<WorkspaceNotificationEventArgs> handler)
     {
-        if (_bridge is { } bridge)
-            bridge.NotificationReceived -= handler;
-
         lock (_notificationHandlers)
         {
+            if (_bridge is { } bridge)
+                bridge.NotificationReceived -= handler;
+
             _notificationHandlers.Remove(handler);
         }
     }
@@ -915,11 +917,11 @@ public sealed class BridgeSessionContext : ISessionContext
 
         _bridgeManager.BridgeReconnected -= OnBridgeReconnected;
 
-        if (_bridge is { } bridge)
+        lock (_notificationHandlers)
         {
-            bridge.Disconnected -= OnBridgeDisconnected;
-            lock (_notificationHandlers)
+            if (_bridge is { } bridge)
             {
+                bridge.Disconnected -= OnBridgeDisconnected;
                 foreach (var handler in _notificationHandlers)
                     bridge.NotificationReceived -= handler;
                 _notificationHandlers.Clear();
@@ -932,18 +934,23 @@ public sealed class BridgeSessionContext : ISessionContext
 
     private void OnBridgeDisconnected(object? sender, TransportDisconnectedEventArgs e)
     {
-        if (sender is ISessionBridge oldBridge)
+        lock (_notificationHandlers)
         {
-            oldBridge.Disconnected -= OnBridgeDisconnected;
-            lock (_notificationHandlers)
+            if (sender is ISessionBridge oldBridge)
             {
+                oldBridge.Disconnected -= OnBridgeDisconnected;
                 foreach (var handler in _notificationHandlers)
                     oldBridge.NotificationReceived -= handler;
-            }
-        }
 
-        // Clear cached reference so next GetBridgeAsync() fetches a fresh bridge
-        _bridge = null;
+                // A bridge that was already replaced announcing its death must not clear its
+                // successor: that left the new bridge wired but forgotten, and the next
+                // GetBridgeAsync wired the same instance a second time.
+                if (_bridge is not null && !ReferenceEquals(_bridge, oldBridge)) return;
+            }
+
+            // Clear cached reference so next GetBridgeAsync() fetches a fresh bridge
+            _bridge = null;
+        }
     }
 
     private void OnBridgeReconnected(object? sender, SessionBridgeReconnectedEventArgs e)
@@ -951,24 +958,60 @@ public sealed class BridgeSessionContext : ISessionContext
         if (e.Key != _connectionKey || _disposed) return;
 
         // Proactively update cached bridge reference
-        if (_bridge is { } oldBridge)
+        AdoptBridge(e.NewBridge);
+    }
+
+    /// <summary>
+    /// Makes <paramref name="bridge"/> the bound bridge: detaches from the previous one, attaches
+    /// <see cref="OnBridgeDisconnected"/> and every registered notification handler to the new
+    /// one — exactly once per bridge instance.
+    ///
+    /// <para>The reconnect event and <see cref="GetBridgeAsync"/> both arrive here, and after a
+    /// daemon reconnect they arrive with the SAME instance (the manager announces the bridge it
+    /// then hands to the waiting caller). Each used to attach unconditionally, so every handler
+    /// sat on that bridge twice and each copilot/ACP notification was delivered twice — doubled
+    /// chat tokens. Adopting the bridge already bound is a no-op.</para>
+    ///
+    /// <para>Adoption is MONOTONIC: the manager's registry, re-read under this lock, decides
+    /// which bridge is current — not the order the two callers happen to arrive in. The manager
+    /// hands <see cref="GetBridgeAsync"/> the instance that was current when it answered, and
+    /// nothing orders that answer's continuation against a reconnect: the bridge can drop and a
+    /// replacement be announced (and adopted here) before the continuation runs, and the stale
+    /// result then replaced the newer bridge with a dead one whose <c>Disconnected</c> had already
+    /// fired — so it was never cleared again. A candidate the manager no longer holds is therefore
+    /// swapped for the one it does hold, or — when it holds none — not bound at all, so the next
+    /// acquire asks again instead of serving the corpse from cache. A manager that cannot report
+    /// its connected bridge (test doubles) keeps the candidate as given.</para>
+    /// </summary>
+    /// <returns>The bridge the caller should use: the bound one, or the unbound candidate.</returns>
+    private ISessionBridge AdoptBridge(ISessionBridge bridge)
+    {
+        lock (_notificationHandlers)
         {
-            oldBridge.Disconnected -= OnBridgeDisconnected;
-            lock (_notificationHandlers)
+            if (ReferenceEquals(_bridge, bridge)) return bridge;
+
+            if (_bridgeManager.CanReportConnectedBridge)
             {
+                var live = _bridgeManager.TryGetConnectedBridge(_config);
+                if (live is null) return bridge;
+                if (ReferenceEquals(_bridge, live)) return live;
+                bridge = live;
+            }
+
+            if (_bridge is { } oldBridge)
+            {
+                oldBridge.Disconnected -= OnBridgeDisconnected;
                 foreach (var handler in _notificationHandlers)
                     oldBridge.NotificationReceived -= handler;
             }
-        }
 
-        _bridge = e.NewBridge;
-        _bridge.Disconnected += OnBridgeDisconnected;
+            _bridge = bridge;
+            _bridge.Disconnected += OnBridgeDisconnected;
 
-        // Re-attach notification handlers to the new bridge
-        lock (_notificationHandlers)
-        {
             foreach (var handler in _notificationHandlers)
                 _bridge.NotificationReceived += handler;
+
+            return bridge;
         }
     }
 
@@ -989,19 +1032,15 @@ public sealed class BridgeSessionContext : ISessionContext
         try
         {
             if (_bridge is { } existingAfterLock) return existingAfterLock;
-            _bridge = await _bridgeManager.GetOrCreateBridgeAsync(_config, ct);
-            _bridge.Disconnected += OnBridgeDisconnected;
+            var bridge = await _bridgeManager.GetOrCreateBridgeAsync(_config, ct);
 
-            // Attach any notification handlers registered BEFORE the bridge existed. Without this,
-            // handlers queued via SubscribeNotifications (e.g. AI chat output routing subscribed at
-            // session start) are only ever attached in OnBridgeReconnected — which the local bridge
-            // manager never raises — so early-subscribed output is silently lost on local sessions.
-            lock (_notificationHandlers)
-            {
-                foreach (var handler in _notificationHandlers)
-                    _bridge.NotificationReceived += handler;
-            }
-            return _bridge;
+            // Attaches any notification handlers registered BEFORE the bridge existed (AI chat
+            // output routing subscribes at session start; a first acquire raises no reconnect
+            // event). Idempotent, because a reconnect announced during the await above has
+            // already adopted this very instance through OnBridgeReconnected — and monotonic,
+            // because one that announced a NEWER instance must not be undone by this older answer:
+            // AdoptBridge returns the bridge that is actually current.
+            return AdoptBridge(bridge);
         }
         finally
         {

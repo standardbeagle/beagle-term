@@ -2,6 +2,7 @@
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { onMount, tick, flushSync, getContext } from 'svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
@@ -50,7 +51,9 @@
   const promptGitBranch = $derived(promptEnv?.gitBranch);
 
   // Get the execute handler from Terminal context (for /x command interception)
-  const executeHandler = getContext<((command: string) => Promise<boolean>) | undefined>('terminal-execute-handler');
+  const executeHandler = getContext<
+    ((command: string, target: ExecutionTarget | null) => Promise<boolean>) | undefined
+  >('terminal-execute-handler');
 
   const overlayManager = getOverlayManager();
 
@@ -60,23 +63,31 @@
    * handled by the Terminal component. Otherwise, normal execution proceeds.
    */
   async function handleExecute(command: string) {
+    // WHERE this command runs is decided now, at the keypress, and carried through the await
+    // below. The handler's PTY routing can wait up to 30s behind a running command; reading the
+    // active tab after it sent the command to whatever the user had switched to in the meantime
+    // — possibly a different host.
+    const target = desktopStore.captureExecutionTarget();
+    // Bash mode preference from this desktop's overlay, read at the same moment for the same
+    // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
+    // rather than silently enabling bash transpilation.
+    const bashMode = overlayManager.activeOverlay?.bashMode ?? false;
+
     // Clear input immediately for instant feedback — don't wait for async resolution
     desktopStore.setInput('');
 
     // Check if there's an execute handler that wants to intercept this command
     if (executeHandler) {
-      const handled = await executeHandler(command);
+      const handled = await executeHandler(command, target);
       if (handled) {
         // Command was handled (e.g., /x command for PTY mode)
         return;
       }
     }
 
-    // Normal execution — pass bash mode preference from the active desktop overlay.
-    // If no overlay exists (no active desktop), default to false (pure PowerShell)
-    // rather than silently enabling bash transpilation.
-    const bashMode = overlayManager.activeOverlay?.bashMode ?? false;
-    desktopStore.execute(command, bashMode);
+    // Normal execution, on the captured tab. executeOn drops the command with a notice if that
+    // tab closed while the handler was out; it never reroutes it.
+    if (target) desktopStore.executeOn(target, command, bashMode);
   }
 
   let inputElement: HTMLTextAreaElement;

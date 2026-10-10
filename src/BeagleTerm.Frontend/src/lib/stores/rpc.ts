@@ -81,9 +81,10 @@ export interface RpcOptions {
   /** Rejects the request with code `aborted` when signalled. */
   signal?: AbortSignal;
   /**
-   * Treat a reply carrying a non-empty `error` field as a failure even when it arrived on a
-   * result type. Most handlers report failures that way rather than on a separate type.
-   * Defaults to true.
+   * Treat a reply carrying a non-empty `error` field (or an explicit `ok: false` /
+   * `success: false`) as a failure even when it arrived on a result type. Most handlers report
+   * failures that way rather than on a separate type. A `message` alone is never a failure on a
+   * result type. Defaults to true.
    */
   errorField?: boolean;
 }
@@ -152,6 +153,26 @@ function errorTextOf(payload: unknown): string | null {
     }
   }
   return null;
+}
+
+/**
+ * The failure a reply on a RESULT type carries, or null when it is a success.
+ *
+ * A result-typed reply fails only when it says so: a non-empty `error`, or an explicit
+ * `ok: false` / `success: false`. A bare `message` is DATA there — `git:mergeState` returns the
+ * merge message in `message`, and reading that as the failure text meant the conflict view never
+ * loaded during a real merge. (`message` is still the failure text on an error TYPE — the
+ * dispatcher's generic `error` carries nothing else — and of a reply already flagged as failed.)
+ */
+function resultFailureOf(payload: unknown, fallback: string): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  const flaggedFailed = record.ok === false || record.success === false;
+  const error = record.error;
+  const hasError = (typeof error === 'string' && error.trim() !== '')
+    || (error !== null && typeof error === 'object');
+  if (!hasError && !flaggedFailed) return null;
+  return errorTextOf(payload) ?? fallback;
 }
 
 
@@ -286,7 +307,7 @@ export function tryRequest<TResult = unknown>(
     for (const type of resultTypes) {
       if (progressTypes.has(type) || errorTypes.has(type)) continue;
       listen(type, (payload) => {
-        const error = errorField ? errorTextOf(payload) : null;
+        const error = errorField ? resultFailureOf(payload, `${method} failed`) : null;
         if (error !== null) {
           settle({ ok: false, error: new RpcError('backend', method, correlationId, error) });
           return;

@@ -348,7 +348,7 @@
     {#each conflictedFilePaths as filePath}
       <div class="conflict-file-row" class:resolved={resolvedFiles.has(filePath)} class:selected={selectedFilePath === filePath}>
         <button type="button" class="conflict-file-btn" onclick={() => loadConflictFile(filePath)}>
-          <span class="conflict-icon">{resolvedFiles.has(filePath) ? '&#x2713;' : '&#x2716;'}</span>
+          <span class="conflict-icon">{resolvedFiles.has(filePath) ? '\u2713' : '\u2716'}</span>
           <span class="conflict-file-path">{filePath}</span>
         </button>
         <div class="conflict-file-actions">

@@ -176,6 +176,40 @@
   let boundSessionId: string | null = null;
 
   /**
+   * The session an `acp:attach` named, from the send until it binds (`acp:created`) or the host
+   * refuses it. A chat the user closes in that window has no bound id yet, and the teardown sent
+   * nothing: the agent ran on and its record reopened the closed chat on the next reload. Unlike
+   * a create, a reattach already knows the id, so the teardown closes it directly. Cleared on a
+   * refusal — "could not verify" keeps the record for a retry, and proof of "gone" has already
+   * forgotten it. Plain, not `$state`: read from the teardown.
+   */
+  let attachingSessionId: string | null = null;
+
+  /**
+   * Set when the user took the recovered notice's restart. This chat is then closed to make way
+   * for its replacement, not discarded: its teardown must NOT send `acp:close` (which deletes the
+   * daemon's stored transcript) or forget the desktop record, because the replacement has not
+   * been created yet and may never be — a missing agent binary or a dead bridge used to cost the
+   * recovered conversation. The replacement closes it once its own `acp:created` has arrived
+   * (`supersededSessionId`). Plain, read from the teardown — see AiChatSession.closing.
+   */
+  let restartRequested = false;
+
+  /**
+   * The recovered chat this one replaced (the overlay's `restartOf`), until it has been closed.
+   * Same ordering as ClaudeChat.supersededProcessId. The GUI still routes the old id: its
+   * `acp:attach` registered the host, and only an `acp:close` removes it.
+   */
+  let supersededSessionId: string | null = null;
+
+  function closeSuperseded() {
+    if (!supersededSessionId) return;
+    send('acp:close', { sessionId: supersededSessionId });
+    send('desktop:forgetAttachment', { id: supersededSessionId });
+    supersededSessionId = null;
+  }
+
+  /**
    * True from an attach until the host says the replay is over (`acp:attached`). Replayed events
    * are HISTORY: a permission request in there was answered long ago, and an idle in there ended
    * a turn that may since have restarted. What is live is stated once, at the end.
@@ -201,9 +235,46 @@
     'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'
   ]);
 
+  /**
+   * The correlation id of an `acp:create` that has not been answered — neither `acp:created`,
+   * nor an error, nor an exit during the handshake. A chat closed in that window has no session
+   * id to close yet; the teardown uses this to close the session when the answer does arrive.
+   * Plain, not `$state`: it is read from the teardown (see `boundSessionId`).
+   */
+  let pendingCreateId: string | null = null;
+
+  /**
+   * Outlives the component, on purpose and narrowly: closes the one session an abandoned
+   * `acp:create` turns into. Matched on that create's correlation id and nothing else, and gone
+   * as soon as the create is answered either way, or goes silent. Without it the host finishes
+   * creating the agent after the panel is gone, and an agent session survives every disconnect
+   * by design — nothing would ever close it.
+   */
+  function closeWhenCreated(correlationId: string) {
+    let dispose = () => {};
+    const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
+      if (payload.correlationId !== correlationId) return;
+      dispose();
+      send('acp:close', { sessionId: payload.sessionId });
+    });
+    const failed = (payload: { correlationId?: string }) => {
+      if (payload.correlationId === correlationId) dispose();
+    };
+    const unsubError = on<{ correlationId?: string }>('acp:error', failed);
+    const unsubExited = on<{ correlationId?: string }>('acp:exited', failed);
+    const clearDeadline = silenceDeadline(correlationId, CREATE_SILENCE_MS, () => dispose());
+    dispose = () => {
+      unsubCreated();
+      unsubError();
+      unsubExited();
+      clearDeadline();
+    };
+  }
+
   function sendCreate(sess: AiChatSession) {
     reattachFailure = null;
     settleAttach();
+    pendingCreateId = sess.correlationId;
     send('acp:create', {
       command, initialPrompt, cwd, correlationId: sess.correlationId, sessionManagerId,
       resumeAgentSessionId
@@ -259,6 +330,7 @@
     settleAttach();
     replaying = true;
     lastReplayedPermission = null;
+    attachingSessionId = sessionId;
     // The host answers a retry that overlaps its first replay without replaying again, and the
     // created handler below ignores a second created once bound — so retrying is safe even when
     // the first attempt was merely slow rather than lost.
@@ -292,8 +364,14 @@
       // all. Binding again would re-record the attachment and re-run the initial prompt.
       if (sess.sessionId) return;
       settleAttach();
+      pendingCreateId = null;
+      attachingSessionId = null;
       reattachFailure = null;
       boundSessionId = payload.sessionId;
+      // The agent exists — resumed, or fresh after a refused resume. Only now is the recovered
+      // transcript this chat replaced no longer the one copy of the conversation. Its record goes
+      // in the same step this chat's own is written below, so a reload never restores both.
+      closeSuperseded();
       // Tell the backend which desktop owns this agent, so a reload can reattach rather than
       // stranding a running agent nobody can reach. Same linkage inline PTYs record.
       //
@@ -386,6 +464,7 @@
       // A replayed exit is history the host restates in acp:attached; act on the live one.
       if (replaying) return;
       settleAttach();
+      if (!sess.sessionId) pendingCreateId = null;
       // The agent is gone, so there is nothing left to restore. Drop the desktop linkage now
       // rather than leaving a record a future reload would try (and fail) to reattach.
       send('desktop:forgetAttachment', { id: payload.sessionId });
@@ -440,11 +519,14 @@
                 ? 'Resume asks the agent to continue this conversation.'
                 : 'Close this chat to discard it, or start a new /acp to continue.'),
             ...(onRestart ? {
-              onRestart: () => onRestart({
-                command: payload.command ?? command,
-                cwd: payload.cwd ?? cwd,
-                resumeAgentSessionId: resume
-              }),
+              onRestart: () => {
+                restartRequested = true;
+                onRestart({
+                  command: payload.command ?? command,
+                  cwd: payload.cwd ?? cwd,
+                  resumeAgentSessionId: resume
+                });
+              },
               restartLabel: resume ? 'Resume' : 'Start new'
             } : {})
           };
@@ -508,6 +590,8 @@
       if (!sess.isOurReply(payload, attachSessionId)) return;
       const unbound = !sess.sessionId;
       settleAttach();
+      // The create itself was refused: nothing was created, so there is nothing to close later.
+      if (unbound) pendingCreateId = null;
 
       // A reattach that failed names a session the host no longer has — it died between the
       // liveness check and this call. Drop the desktop linkage so the next reload does not try
@@ -515,6 +599,8 @@
       // correlation as well as by id: the error may name only the request it answers.
       if (attachSessionId && unbound
           && (payload.sessionId === attachSessionId || payload.correlationId === sess.correlationId)) {
+        // Refused: the GUI dropped its route to the session, so a close could not reach it.
+        attachingSessionId = null;
         // Only the host's typed proof ("session-gone") forgets the linkage; any other failure is
         // "could not verify" and keeps it, so a transient blip cannot erase a recoverable chat.
         if (provesSessionGone(payload as { code?: unknown })) {
@@ -613,6 +699,12 @@
       }
     });
 
+    // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
+    // while this chat is still to be created: once bound, the replaced one is already closed.
+    const restartOf = sess.init?.restartOf;
+    supersededSessionId = !sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
+      ? restartOf : null;
+
     if (sess.sessionId) {
       boundSessionId = sess.sessionId;
       // Already bound. setup() re-runs whenever this component remounts (a reactive prop shifts,
@@ -656,9 +748,32 @@
       // close() has just cleared both. The old guard was unreachable — see AiChatSession.closing.
       const closing = boundSessionId ?? sess.sessionId;
       if (closing && sess.closing) {
-        send('acp:close', { sessionId: closing });
-        send('desktop:forgetAttachment', { id: closing });
+        if (restartRequested) {
+          // Closed to be restarted, not discarded. The daemon's stored transcript and the desktop
+          // record both stay: the replacement closes them once its own agent exists
+          // (`closeSuperseded`), and until then they are the only copy of the conversation — a
+          // reload finds it again.
+        } else {
+          send('acp:close', { sessionId: closing });
+          send('desktop:forgetAttachment', { id: closing });
+        }
+      } else if (attachingSessionId && sess.closing) {
+        // Closed while its reattach was still in flight: never bound, but the id is known — a
+        // direct close, no listener needed. Without it the agent ran on and the record reopened
+        // the chat the user had just closed.
+        send('acp:close', { sessionId: attachingSessionId });
+        send('desktop:forgetAttachment', { id: attachingSessionId });
+      } else if (pendingCreateId && sess.closing) {
+        // Closed before `acp:created` came back: no session id to close yet, and the handler
+        // that would have learned it has just been unsubscribed. Only on a CLOSE — an unmount
+        // that leaves the session open (a desktop switch, a re-render) is followed by a remount
+        // that binds this same create's answer, and closing here would kill the agent it adopts.
+        closeWhenCreated(pendingCreateId);
       }
+
+      // The user closed this chat (not: it was unmounted) before its agent ever came up. The
+      // recovered chat it replaced goes with it — closing is the act that discards a transcript.
+      if (sess.closing) closeSuperseded();
     };
   }
 

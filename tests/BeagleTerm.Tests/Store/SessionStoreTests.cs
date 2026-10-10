@@ -438,18 +438,52 @@ public class SessionStoreTests : IDisposable
         await Task.WhenAll(writeTask, versionTask);
     }
 
-    // -- FK Cascade: Profile -> Desktop Process Reference ---------------------
+    // -- Profile delete releases the rows that reference it --------------------
+
+    /// <summary>
+    /// A profile that has connected once is referenced by a desktop process and by connection
+    /// history, neither with an ON DELETE action. Deleting it used to fail on the foreign key —
+    /// this test's predecessor asserted exactly that — so such a profile could never be removed.
+    /// The referencing rows survive with the reference cleared: they carry their own source.
+    /// </summary>
+    [Fact]
+    public void DeleteConnectionProfile_AfterItConnected_ReleasesProcessAndHistoryRows()
+    {
+        using var store = TempStore.Create();
+        store.UpsertConnectionProfile(MakeProfile("p1", "MySSH"));
+        store.UpsertConnectionProfile(MakeProfile("p2", "Other"));
+        store.UpsertDesktop(MakeDesktop("d1", "Desktop"));
+        store.UpsertDesktopProcess(MakeProcess("proc1", "d1") with { ConnectionProfileId = "p1" });
+        store.UpsertDesktopProcess(MakeProcess("proc2", "d1") with { ConnectionProfileId = "p2" });
+        store.AddHistoryEntry(MakeHistoryEntry("ssh") with { ConnectionProfileId = "p1" });
+        store.AddOrUpdateHistoryEntry(
+            MakeHistoryEntry("ssh") with { ConnectionProfileId = "p1", Command = "htop" });
+
+        Assert.True(store.DeleteConnectionProfile("p1"));
+
+        Assert.Null(store.GetConnectionProfile("p1"));
+        var process = store.GetDesktopProcess("proc1");
+        Assert.NotNull(process);
+        Assert.Null(process.ConnectionProfileId);
+        var history = store.GetRecentHistory();
+        Assert.Equal(2, history.Count);
+        Assert.All(history, entry => Assert.Null(entry.ConnectionProfileId));
+        // Another profile's references are untouched.
+        Assert.Equal("p2", store.GetDesktopProcess("proc2")!.ConnectionProfileId);
+        Assert.NotNull(store.GetConnectionProfile("p2"));
+    }
 
     [Fact]
-    public void DeleteConnectionProfile_WithReferencingProcess_ThrowsForeignKeyViolation()
+    public void DeleteConnectionProfile_NotFound_LeavesReferencingRowsAlone()
     {
-        var profile = MakeProfile("p1", "MySSH");
-        _store.UpsertConnectionProfile(profile);
-        _store.UpsertDesktop(MakeDesktop("d1", "Desktop"));
-        _store.UpsertDesktopProcess(MakeProcess("proc1", "d1") with { ConnectionProfileId = "p1" });
+        using var store = TempStore.Create();
+        store.UpsertConnectionProfile(MakeProfile("p1", "MySSH"));
+        store.UpsertDesktop(MakeDesktop("d1", "Desktop"));
+        store.UpsertDesktopProcess(MakeProcess("proc1", "d1") with { ConnectionProfileId = "p1" });
 
-        var ex = Assert.ThrowsAny<Exception>(() => _store.DeleteConnectionProfile("p1"));
-        Assert.Contains("FOREIGN KEY", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(store.DeleteConnectionProfile("nonexistent"));
+
+        Assert.Equal("p1", store.GetDesktopProcess("proc1")!.ConnectionProfileId);
     }
 
     [Fact]

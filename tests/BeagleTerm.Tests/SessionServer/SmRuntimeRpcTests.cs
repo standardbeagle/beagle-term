@@ -69,6 +69,25 @@ public class SmRuntimeRpcTests : IAsyncLifetime
         finally { _bridge.NotificationReceived -= On; }
     }
 
+    /// <summary>
+    /// <c>session.list</c> is what the GUI reconciles against after an SSH reconnect, and it reads
+    /// <c>running</c> off every entry. A PowerShell manager's entry carried none, so each one that
+    /// survived the reconnect was reported as exited.
+    /// </summary>
+    [Fact]
+    public async Task SessionList_ReportsALiveSessionManagerAsRunning()
+    {
+        var smId = await ConnectAsync("rt-list");
+
+        var list = await _bridge.SendRequestAsync("session.list");
+        Assert.False(list.IsError, list.Error?.Message);
+        var entry = list.Result!.Value.GetProperty("sessions").EnumerateArray()
+            .Single(s => s.GetProperty("sessionId").GetString() == smId);
+
+        Assert.Equal("ps", entry.GetProperty("type").GetString());
+        Assert.True(entry.GetProperty("running").GetBoolean());
+    }
+
     [Fact]
     public async Task Variable_SetByExec_IsReadBack_AndUnknownManagerIsAnError()
     {

@@ -154,14 +154,47 @@ public sealed class SessionStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// Deletes a profile, first releasing the rows that name it. <c>desktop_processes</c> and
+    /// <c>connection_history</c> both reference <c>connection_profiles(id)</c> with no ON DELETE
+    /// action, and foreign keys are enforced, so a profile that had ever been connected could not
+    /// be deleted at all â€” and the SSH-config sync aborted on the first vanished host that had.
+    /// The reference is cleared rather than the row removed: a process and a history entry both
+    /// carry their own <c>source_kind</c> / <c>source_uri</c>, so they stay usable without the
+    /// profile. Done here instead of by rebuilding the tables with ON DELETE SET NULL: the default
+    /// database is shared with installed builds, and a table rebuild is what broke them before.
+    /// </summary>
     public bool DeleteConnectionProfile(string id)
     {
         lock (_connectionLock)
         {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "DELETE FROM connection_profiles WHERE id = @id";
-            cmd.Parameters.AddWithValue("@id", id);
-            return cmd.ExecuteNonQuery() > 0;
+            using var transaction = _connection.BeginTransaction();
+            try
+            {
+                foreach (var table in new[] { "desktop_processes", "connection_history" })
+                {
+                    using var releaseCmd = _connection.CreateCommand();
+                    releaseCmd.Transaction = transaction;
+                    releaseCmd.CommandText =
+                        $"UPDATE {table} SET connection_profile_id = NULL WHERE connection_profile_id = @id";
+                    releaseCmd.Parameters.AddWithValue("@id", id);
+                    releaseCmd.ExecuteNonQuery();
+                }
+
+                using var cmd = _connection.CreateCommand();
+                cmd.Transaction = transaction;
+                cmd.CommandText = "DELETE FROM connection_profiles WHERE id = @id";
+                cmd.Parameters.AddWithValue("@id", id);
+                var deleted = cmd.ExecuteNonQuery() > 0;
+
+                transaction.Commit();
+                return deleted;
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
         }
     }
 
@@ -1129,8 +1162,8 @@ public sealed class SessionStore : IDisposable
 
         // A desktop-level PTY's arguments. `command` alone could not restart a tile faithfully:
         // the args were dropped at creation and restore re-split the command on whitespace. A
-        // JSON string array, so a quoted argument survives. Additive and nullable — an older row
-        // reads as "no args recorded" — because a table-rebuilding migration is what once left the
+        // JSON string array, so a quoted argument survives. Additive and nullable ï¿½ an older row
+        // reads as "no args recorded" ï¿½ because a table-rebuilding migration is what once left the
         // installed build unable to read the database.
         (11, """
             ALTER TABLE desktop_processes ADD COLUMN args_json TEXT;

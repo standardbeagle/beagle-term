@@ -48,6 +48,7 @@ function setupSessionManager(id: string, connectionKind: string, connectionUri: 
 
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
+import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 function foregroundProcess(): DesktopProcess | null {
@@ -387,6 +388,65 @@ describe('a pending connection that completes after it was cancelled', () => {
 
     expect(mockDisconnect).toHaveBeenCalledWith('sm-local-late');
     expect(mockSend.mock.calls.find((c) => c[0] === 'createSession')).toBeUndefined();
+  });
+});
+
+/**
+ * A failed connect of a stub this page created used to be recorded only as status text. Nothing
+ * else could tell that no session was coming, so a launcher command queued against the tab
+ * (App.svelte `pendingLaunches`, which reads `restoreStatus.connectFailure`) waited for good.
+ */
+describe('createAndConnectProcess records a failed connect', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset();
+    restoreStatus.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [] }]
+    }));
+  });
+
+  async function settle() {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  it('reports the failure against the kept stub, with a retry that reconnects it', async () => {
+    mockCreateSessionManager.mockReturnValueOnce(Promise.reject(new Error('host unreachable')));
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const stub = desktopStore.desktops[0].processes[0];
+    await settle();
+
+    const failure = restoreStatus.connectFailure(stub.id);
+    expect(failure).toMatchObject({ processId: stub.id, desktopId: 'd1', message: 'host unreachable' });
+    expect(desktopStore.desktops[0].processes[0].connectionStatus).toBe('Connection failed: host unreachable');
+
+    mockCreateSessionManager.mockReturnValue(Promise.resolve({ sessionManagerId: 'sm-retried' }));
+    restoreStatus.retryConnect(stub.id);
+    await settle();
+
+    // Same session key (the process id) and the same host as the first attempt.
+    expect(mockCreateSessionManager).toHaveBeenLastCalledWith('wsl', 'wsl://Ubuntu', undefined, stub.id);
+    expect(restoreStatus.connectFailure(stub.id)).toBeUndefined();
+    expect(desktopStore.desktops[0].processes[0].sessionManagerId).toBe('sm-retried');
+  });
+
+  it('records nothing for a stub that was killed before the connect failed', async () => {
+    let rejectConnect: (e: Error) => void = () => {};
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((_, rej) => { rejectConnect = rej; }));
+    desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    const stub = desktopStore.desktops[0].processes[0];
+    desktopStore.killProcess('d1', stub.id);
+
+    rejectConnect(new Error('host unreachable'));
+    await settle();
+
+    expect(restoreStatus.connectFailure(stub.id)).toBeUndefined();
   });
 });
 

@@ -134,6 +134,211 @@ public class NullAndFormatOutputTests : IDisposable
         Assert.Contains("formatted-name", text);
     }
 
+    /// <summary>
+    /// Runs <paramref name="command"/>, which must block on <c>$gate</c> after emitting the rows
+    /// under test, and returns once <paramref name="marker"/> has been rendered — with the
+    /// command still running. The caller asserts on what is on screen, then the gate is opened.
+    /// </summary>
+    private async Task<(List<OutputBlock> Early, List<OutputBlock> All)> RunUntilRendered(
+        Func<string, string> command, string marker)
+    {
+        var gate = Path.Combine(Path.GetTempPath(), $"beagle-fmt-gate-{Guid.NewGuid():N}");
+        var waitForGate = $"while (-not (Test-Path -LiteralPath '{gate}')) {{ Start-Sleep -Milliseconds 20 }}";
+        var outputs = new List<OutputBlock>();
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        try
+        {
+            var run = _host.ExecuteAsync(command(waitForGate),
+                o =>
+                {
+                    lock (outputs) outputs.Add(o);
+                    if (o.Content.Contains(marker)) rendered.TrySetResult();
+                },
+                _ => { }, _ => { });
+
+            await rendered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // The source is still blocked on the gate: the row arrived mid-pipeline.
+            Assert.False(run.IsCompleted);
+            List<OutputBlock> early;
+            lock (outputs) early = [.. outputs];
+
+            File.WriteAllText(gate, "");
+            await run.WaitAsync(TimeSpan.FromSeconds(30));
+            return (early, outputs);
+        }
+        finally
+        {
+            File.Delete(gate);
+        }
+    }
+
+    /// <summary>
+    /// Format records used to be buffered until the pipeline ended, so <c>... | Format-List</c>
+    /// over a slow source showed nothing until it finished. A list entry needs no widths, so the
+    /// very first one is on screen while the command that produced it is still running.
+    /// </summary>
+    [Fact]
+    public async Task FormatList_FirstEntryAppearsBeforeThePipelineCompletes()
+    {
+        var (early, all) = await RunUntilRendered(wait =>
+            "& { [pscustomobject]@{ Name = 'first-row' }; " + wait + "; " +
+            "[pscustomobject]@{ Name = 'second-row' } } | Format-List",
+            marker: "first-row");
+
+        Assert.DoesNotContain("second-row", AllText(early));
+
+        var text = AllText(all);
+        Assert.True(text.IndexOf("first-row", StringComparison.Ordinal) <
+                    text.IndexOf("second-row", StringComparison.Ordinal));
+        Assert.DoesNotContain("FormatEntryData", text);
+    }
+
+    /// <summary>
+    /// A table whose columns have no declared widths is sized by Out-String from the rows of its
+    /// first 300 ms, and Out-String only looks at the clock when a record ARRIVES — so those rows
+    /// come out with the first record that arrives after the window (the same in a pwsh console:
+    /// a lone first row waits for the second). From then on each row is rendered as it is
+    /// produced. This pins that: the rows are on screen, under one header, sized to the widest of
+    /// them, while the source is still running.
+    /// </summary>
+    [Fact]
+    public async Task FormatTable_RowsAppearBeforeThePipelineCompletes()
+    {
+        var (early, all) = await RunUntilRendered(wait =>
+            "& { [pscustomobject]@{ Name = 'first-row' }; Start-Sleep -Milliseconds 700; " +
+            "[pscustomobject]@{ Name = 'second-row-is-wider' }; " + wait + "; " +
+            "[pscustomobject]@{ Name = 'third-row' } } | Format-Table",
+            marker: "second-row-is-wider");
+
+        var earlyText = AllText(early);
+        Assert.Contains("first-row", earlyText);
+        Assert.DoesNotContain("third-row", earlyText);
+        // Header, rule and rows as a console shows them: the rule spans the widest sized row.
+        Assert.Contains(early, o => o.Content.Trim() == "Name");
+        Assert.Contains(early, o => o.Content.Trim() == new string('-', 4));
+        Assert.Contains(early, o => o.Content.TrimEnd() == "first-row");
+        Assert.Contains(early, o => o.Content.TrimEnd() == "second-row-is-wider");
+
+        var text = AllText(all);
+        Assert.True(text.IndexOf("second-row-is-wider", StringComparison.Ordinal) <
+                    text.IndexOf("third-row", StringComparison.Ordinal));
+        // One table, one header.
+        Assert.Single(all, o => o.Content.Trim() == "Name");
+        Assert.DoesNotContain("FormatEntryData", text);
+    }
+
+    /// <summary>
+    /// A table with declared column widths (any type with a table view — processes, files) has
+    /// nothing to size, so its first row is rendered the moment it is produced.
+    /// </summary>
+    [Fact]
+    public async Task FormatTable_WithAViewsOwnWidths_FirstRowAppearsImmediately()
+    {
+        var (early, all) = await RunUntilRendered(wait =>
+            "& { Get-Process -Id $PID; " + wait + "; Get-Process -Id $PID } | Format-Table",
+            marker: Environment.ProcessId.ToString());
+
+        Assert.Contains(early, o => o.Content.Contains("ProcessName"));
+        Assert.Equal(1, early.Count(o => o.Content.Contains(Environment.ProcessId.ToString())));
+        Assert.Equal(2, all.Count(o => o.Content.Contains(Environment.ProcessId.ToString())));
+    }
+
+    [Fact]
+    public async Task FormatOutput_KeepsItsPlaceAmongOtherOutput()
+    {
+        // The table renders on another thread; what follows it must still land after it.
+        var (outputs, _, errors) = await Run(
+            "'before-marker'; " +
+            "[pscustomobject]@{ Name = 'table-row' } | Format-Table; " +
+            "'middle-marker'; " +
+            "[pscustomobject]@{ Name = 'list-row' } | Format-List; " +
+            "'after-marker'");
+
+        Assert.Empty(errors);
+        var text = AllText(outputs);
+        var positions = new[] { "before-marker", "table-row", "middle-marker", "list-row", "after-marker" }
+            .Select(marker => text.IndexOf(marker, StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.DoesNotContain(-1, positions);
+        Assert.Equal(positions.OrderBy(p => p), positions);
+    }
+
+    [Fact]
+    public async Task FormatTable_CancelledMidTable_KeepsItsRowsAndTheNextTableStillRenders()
+    {
+        var outputs = new List<OutputBlock>();
+        using var cts = new CancellationTokenSource();
+
+        // Cancelled while the sequence is still open: no GroupEnd/FormatEnd ever arrives, and
+        // the row is still inside Out-String's sizing window (see the test above) — the warning,
+        // written after Format-Table has taken the row, is the signal that it is in there.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _host.ExecuteAsync(
+            "& { [pscustomobject]@{ Name = 'kept-row' }; Write-Warning 'formatted'; Start-Sleep 30 } | Format-Table",
+            o =>
+            {
+                lock (outputs) outputs.Add(o);
+                if (o.Stream == OutputStream.Warning) cts.Cancel();
+            },
+            _ => { }, _ => { }, cts.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.Contains("kept-row", AllText(outputs));
+
+        // The abandoned sequence must not leak into the next command's table.
+        var (next, _, errors) = await Run("[pscustomobject]@{ Other = 'next-row' } | Format-Table");
+
+        var text = AllText(next);
+        Assert.Empty(errors);
+        Assert.Contains("Other", text);
+        Assert.Contains("next-row", text);
+        Assert.DoesNotContain("kept-row", text);
+        Assert.DoesNotContain("FormatEntryData", text);
+    }
+
+    /// <summary>
+    /// The render used to sit on the success path alone — so stopping a command threw away every
+    /// row it had already formatted.
+    /// </summary>
+    [Fact]
+    public async Task FormatTable_OutputSurvivesCancellation()
+    {
+        var outputs = new List<OutputBlock>();
+        using var cts = new CancellationTokenSource();
+
+        // The warning is the signal that the table's records are already buffered.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _host.ExecuteAsync(
+            "[pscustomobject]@{ Name = 'kept-row' } | Format-Table; Write-Warning 'formatted'; Start-Sleep 30",
+            o =>
+            {
+                lock (outputs) outputs.Add(o);
+                if (o.Stream == OutputStream.Warning) cts.Cancel();
+            },
+            _ => { }, _ => { }, cts.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        var text = AllText(outputs);
+        Assert.Contains("kept-row", text);
+        Assert.DoesNotContain("FormatEntryData", text);
+    }
+
+    [Fact]
+    public async Task FormatTable_OutputSurvivesATerminatingError()
+    {
+        var outputs = new List<OutputBlock>();
+
+        // Whether the throw surfaces as an exception or an error record is not this test's point.
+        try
+        {
+            await _host.ExecuteAsync(
+                "[pscustomobject]@{ Name = 'kept-row' } | Format-Table; throw 'boom'",
+                outputs.Add, _ => { }, _ => { });
+        }
+        catch (Exception ex) when (ex is not Xunit.Sdk.XunitException) { }
+
+        Assert.Contains("kept-row", AllText(outputs));
+    }
+
     // ── 3. nested objects ────────────────────────────────────────────────────────
 
     [Fact]

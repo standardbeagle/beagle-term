@@ -404,6 +404,101 @@ describe('inline PTY reattach on restore', () => {
 
     expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toEqual(before);
   });
+
+  /**
+   * A command still running when the page reloads is still running: the daemon keeps the manager,
+   * its id, and the client its notifications follow. History names it with a Command and no
+   * Complete. It used to come back marked cancelled with no route for its executionId, so the
+   * rest of its output was dropped and Ctrl+C had no execution to cancel.
+   */
+  const RUNNING_HISTORY = {
+    sessionManagerId: 'sm-wsl',
+    entries: [
+      { id: 'h1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: 'sleep 999', executionId: 'x-run' },
+      { id: 'h2', seq: 2, timestamp: '2026-09-05T00:00:01Z', kind: 'output', data: { content: 'before reload' }, executionId: 'x-run' }
+    ]
+  };
+
+  it('restores a command still running across the reload as running, and keeps streaming into it', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+
+    emit('sm:history', RUNNING_HISTORY);
+
+    const [running] = desktopStore.executionsForDesktop('d1');
+    expect(running.id).toBe('x-run');
+    expect(running.cancelled).toBeUndefined();
+    expect(running.endTime).toBeUndefined();
+
+    // Ctrl+C reaches it: the interrupt names the daemon's own execution id.
+    mockSend.mockClear();
+    desktopStore.cancel();
+    expect(sent('sm:cancel')).toEqual([{ sessionManagerId: 'sm-wsl', executionId: 'x-run' }]);
+
+    // Output after the reload lands on the same block, and so does the completion.
+    // Output is frame-buffered and this suite runs without a DOM; the completion flushes it.
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    emit('sm:output', { sessionId: 'sm-wsl', executionId: 'x-run', output: { content: 'after reload' } });
+    emit('sm:complete', { sessionId: 'sm-wsl', executionId: 'x-run', exitCode: 0 });
+
+    const [finished] = desktopStore.executionsForDesktop('d1');
+    expect(finished.outputs).toEqual([
+      { type: 'text', block: { content: 'before reload' } },
+      { type: 'text', block: { content: 'after reload' } }
+    ]);
+    expect(finished.exitCode).toBe(0);
+    expect(finished.endTime).toBeInstanceOf(Date);
+
+    mockSend.mockClear();
+    desktopStore.cancel();
+    expect(sent('sm:cancel')).toEqual([]);
+  });
+
+  it('closes a restored command that finished while its history was still in flight', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The completion overtakes the history reply: no block exists for it yet.
+    emit('sm:complete', { sessionId: 'sm-wsl', executionId: 'x-run', exitCode: 3 });
+    emit('sm:history', RUNNING_HISTORY);
+
+    const [exec] = desktopStore.executionsForDesktop('d1');
+    expect(exec.exitCode).toBe(3);
+    expect(exec.endTime).toBeInstanceOf(Date);
+    expect(exec.cancelled).toBeUndefined();
+  });
+
+  it('keeps a command the daemon restart cut off finished, not running', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-B' });
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+
+    emit('sm:history', {
+      sessionManagerId: 'sm-wsl',
+      entries: [
+        { id: 'h1', seq: 1, timestamp: '2026-09-05T00:00:00Z', kind: 'command', data: 'sleep 999', executionId: 'x-old' },
+        { id: 'h2', seq: 2, timestamp: '2026-09-05T00:00:01Z', kind: 'error',
+          data: 'Interrupted: the session server restarted before this command finished.', executionId: 'x-old' }
+      ],
+      recovered: { throughSeq: 2, previousDaemonInstanceId: 'daemon-A' }
+    });
+
+    const [exec] = desktopStore.executionsForDesktop('d1');
+    expect(exec.recovered).toBe(true);
+    expect(exec.cancelled).toBe(true);
+
+    mockSend.mockClear();
+    desktopStore.cancel();
+    expect(sent('sm:cancel')).toEqual([]);
+  });
 });
 
 /**

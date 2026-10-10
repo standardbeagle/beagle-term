@@ -47,6 +47,7 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import type { DesktopContext, TabState } from './desktop-shared';
 import { createDefaultTabState, MAX_EXECUTIONS } from './desktop-shared';
 import { processStore } from './process.svelte';
+import { notificationStore } from './notifications.svelte';
 import type { Execution } from '$lib/types';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -1230,5 +1231,283 @@ describe('createPtyExecutionForProcess is idempotent on the process a block runs
 
     expect(again).toBe(spawned);
     expect(ctx.processStates.get('tile')!.executions).toHaveLength(1);
+  });
+});
+
+/**
+ * A command is for the tab it was typed into. Routing it can wait up to 30s behind a running
+ * command, and by then "the active tab" may be another one on another host — so the target is
+ * captured at the keypress and every later step addresses it explicitly.
+ */
+describe('explicit execution targets', () => {
+  function proc(id: string, sessionManagerId: string) {
+    return {
+      id,
+      sessionId: `sess-${id}`,
+      sessionManagerId,
+      type: 'powershell' as const,
+      name: 'PS',
+      command: 'pwsh',
+      state: 'running' as const,
+      startedAt: new Date().toISOString()
+    };
+  }
+
+  function setup() {
+    handlers.clear();
+    mockSend.mockClear();
+    notificationStore.dismissAll();
+
+    const local: Desktop = {
+      id: 'desk-local', name: 'Local', processes: [proc('p-local', 'sm-local')],
+      foregroundProcessId: 'p-local', outputStream: [], createdAt: new Date().toISOString()
+    };
+    const remote: Desktop = {
+      id: 'desk-remote', name: 'Remote', processes: [proc('p-remote', 'sm-remote')],
+      foregroundProcessId: 'p-remote', outputStream: [], createdAt: new Date().toISOString()
+    };
+
+    const ctx = createMockContext();
+    ctx.setDesktops([local, remote]);
+    ctx.processStates.set('p-local', createDefaultTabState());
+    ctx.processStates.set('p-remote', createDefaultTabState());
+
+    // The user starts on the local desktop.
+    let active = local;
+    ctx.getActiveDesktop = () => active;
+    ctx.getForegroundProcessId = () => active.foregroundProcessId;
+    ctx.getActiveSessionId = () => active.processes[0].sessionId ?? null;
+
+    const actions = createExecutionActions(ctx);
+    return { ctx, actions, switchTo: (d: 'local' | 'remote') => { active = d === 'local' ? local : remote; } };
+  }
+
+  function droppedToasts() {
+    return notificationStore.notifications.filter((n) => n.title === 'Command not run');
+  }
+
+  it('captures the active desktop and its foreground process', () => {
+    const { actions } = setup();
+    expect(actions.captureTarget()).toEqual({ desktopId: 'desk-local', processId: 'p-local' });
+  });
+
+  it('runs on the captured tab after the user switched to another one', () => {
+    const { ctx, actions, switchTo } = setup();
+    const target = actions.captureTarget()!;
+
+    switchTo('remote');
+    expect(actions.executeOn(target, 'Remove-Item ./build -Recurse', false)).toBe(true);
+
+    const execs = mockSend.mock.calls.filter((c: unknown[]) => c[0] === 'sm:exec');
+    expect(execs).toHaveLength(1);
+    expect(execs[0][1]).toMatchObject({
+      sessionManagerId: 'sm-local',
+      command: 'Remove-Item ./build -Recurse',
+      bashMode: false
+    });
+    expect(ctx.processStates.get('p-local')!.executions).toHaveLength(1);
+    expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
+    expect(ctx.executionProcessMap.get(execs[0][1].executionId)).toBe('p-local');
+  });
+
+  it('execute() still follows whatever is active when it is called', () => {
+    const { actions, switchTo } = setup();
+    switchTo('remote');
+    actions.execute('ls');
+    expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-remote' }));
+  });
+
+  it('follows a rebind of the target process rather than its stale session manager', () => {
+    const { ctx, actions } = setup();
+    const target = actions.captureTarget()!;
+    ctx.getDesktops()[0].processes[0].sessionManagerId = 'sm-local-rebound';
+
+    actions.executeOn(target, 'ls');
+
+    expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-local-rebound' }));
+  });
+
+  it('drops the command with a notice when the captured tab is gone, never rerouting it', () => {
+    const { ctx, actions, switchTo } = setup();
+    const target = actions.captureTarget()!;
+
+    switchTo('remote');
+    ctx.getDesktops()[0].processes = [];
+
+    expect(actions.executeOn(target, 'git push --force')).toBe(false);
+
+    expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+    expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
+    expect(droppedToasts()).toHaveLength(1);
+    expect(droppedToasts()[0].message).toContain('git push --force');
+  });
+
+  it('says the connection failed, not that the tab is gone, when the tab was kept', () => {
+    const { actions } = setup();
+
+    actions.reportDroppedCommand('npm test', 'connect-failed');
+    actions.reportDroppedCommand('npm run build');
+
+    // Newest first.
+    const [gone, kept] = droppedToasts().map((t) => t.message);
+    expect(kept).toContain('npm test');
+    expect(kept).toContain('connection for its tab failed');
+    expect(kept).not.toContain('no longer available');
+    expect(gone).toContain('no longer available');
+  });
+
+  it('sends nothing, and reports nothing, while the target session is not up yet', () => {
+    const { ctx, actions } = setup();
+    const target = actions.captureTarget()!;
+    ctx.getDesktops()[0].processes[0].sessionId = undefined;
+
+    expect(actions.executeOn(target, 'ls')).toBe(false);
+    expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+    expect(droppedToasts()).toHaveLength(0);
+  });
+
+  it('opens a routed PTY block in the captured tab, stamped with that tab session', () => {
+    const { ctx, actions, switchTo } = setup();
+    const target = actions.captureTarget()!;
+
+    switchTo('remote');
+    const id = actions.createPtyExecutionOn(target, 'htop', { command: 'htop', args: [], sessionManagerId: 'sm-local' });
+
+    expect(id).toBeTruthy();
+    const block = ctx.processStates.get('p-local')!.executions[0];
+    expect(block.id).toBe(id);
+    expect(block.sessionId).toBe('sess-p-local');
+    expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
+    expect(ctx.executionProcessMap.get(id!)).toBe('p-local');
+  });
+
+  it('does not open a routed PTY block anywhere when the captured tab is gone', () => {
+    const { ctx, actions, switchTo } = setup();
+    const target = actions.captureTarget()!;
+    switchTo('remote');
+    ctx.getDesktops()[0].processes = [];
+
+    expect(actions.createPtyExecutionOn(target, 'htop', { command: 'htop', args: [] })).toBeNull();
+    expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
+    expect(droppedToasts()).toHaveLength(1);
+  });
+
+  it('writes a routing error into the captured tab, not the one in front', () => {
+    const { ctx, actions, switchTo } = setup();
+    const target = actions.captureTarget()!;
+    switchTo('remote');
+
+    actions.addSystemError('foo', 'Could not run "foo": bridge is down', target);
+
+    expect(ctx.processStates.get('p-local')!.executions).toHaveLength(1);
+    expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
+  });
+});
+
+/**
+ * A clear has to hold across a reload: the daemon's console timeline is what `sm:get-history`
+ * refills an empty transcript from, so clearing only the page brought everything back.
+ */
+describe('clearing a transcript clears the daemon history of that process', () => {
+  function proc(id: string, sessionManagerId?: string) {
+    return {
+      id,
+      sessionId: `sess-${id}`,
+      sessionManagerId,
+      type: 'powershell' as const,
+      name: 'PS',
+      command: 'pwsh',
+      state: 'running' as const,
+      startedAt: new Date().toISOString()
+    };
+  }
+
+  function setup(opts: { frontManager?: string } = { frontManager: 'sm-front' }) {
+    handlers.clear();
+    mockSend.mockClear();
+
+    const desktop: Desktop = {
+      id: 'desk', name: 'D', processes: [proc('p-front', opts.frontManager), proc('p-back', 'sm-back')],
+      foregroundProcessId: 'p-front', outputStream: [], createdAt: new Date().toISOString()
+    };
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    for (const p of desktop.processes) {
+      const state = createDefaultTabState();
+      state.executions.push({
+        id: `exec-${p.id}`, command: 'Get-Date', sessionId: p.sessionId ?? '', startTime: new Date(), outputs: []
+      });
+      ctx.processStates.set(p.id, state);
+    }
+    ctx.getForegroundProcessId = () => 'p-front';
+    ctx.findProcessBySessionManagerId = (id) => {
+      const found = desktop.processes.find((p) => p.sessionManagerId === id);
+      return found ? { desktopId: desktop.id, processId: found.id } : undefined;
+    };
+
+    const actions = createExecutionActions(ctx);
+    const unsubs = actions.subscribeTerminalEvents();
+    return { ctx, actions, unsubs };
+  }
+
+  function clearRequests() {
+    return mockSend.mock.calls
+      .filter(([t]) => t === 'sm:clear-history')
+      .map(([, p]) => p as { sessionManagerId: string; correlationId: string });
+  }
+
+  /** Answer every outstanding request, so none is left holding its silence timer. */
+  afterEach(() => {
+    for (const { correlationId } of clearRequests()) emit('sm:clear-history:result', { correlationId });
+  });
+
+  it('clear() (Ctrl+L) asks the foreground process session manager to drop its history', () => {
+    const { ctx, actions, unsubs } = setup();
+
+    actions.clear();
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(clearRequests()).toHaveLength(1);
+    expect(clearRequests()[0].sessionManagerId).toBe('sm-front');
+    expect(clearRequests()[0].correlationId).toBeTruthy();
+    unsubs.forEach((u) => u());
+  });
+
+  it('terminal:clear carries a session-manager id and clears THAT process, here and in the daemon', () => {
+    const { ctx, unsubs } = setup();
+
+    // What SmHandler sends for `cls`: the session manager id, under the name `sessionId`.
+    emit('terminal:clear', { sessionId: 'sm-back' });
+
+    expect(ctx.processStates.get('p-back')!.executions).toEqual([]);
+    expect(ctx.processStates.get('p-front')!.executions).toHaveLength(1);
+    expect(clearRequests().map((r) => r.sessionManagerId)).toEqual(['sm-back']);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a process with no session manager is cleared locally and sends nothing', () => {
+    const { ctx, actions, unsubs } = setup({ frontManager: undefined });
+
+    actions.clear();
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(clearRequests()).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a refused clear-history leaves the visible clear in place', async () => {
+    const { ctx, actions, unsubs } = setup();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    actions.clear();
+    const { correlationId } = clearRequests()[0];
+    emit('sm:clear-history:error', { correlationId, error: 'Session manager not found' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+    unsubs.forEach((u) => u());
   });
 });

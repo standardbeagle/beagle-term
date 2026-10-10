@@ -858,6 +858,8 @@ public sealed class PowerShellHost : IDisposable
         ReleaseBackgroundJobs();
         try { _runspace.Close(); } catch { }
         _runspace.Dispose();
+        // After the session runspace, so no command is still feeding the format renderer.
+        try { _executionEngine.Dispose(); } catch { }
         DisposeOwnedServices();
     }
 

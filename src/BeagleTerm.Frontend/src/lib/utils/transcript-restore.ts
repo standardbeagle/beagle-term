@@ -91,14 +91,35 @@ export function rebuildExecutionsFromHistory(
     }
   }
 
-  // An execution with a start and no Complete was cut off by the reload (or is still running on
-  // the daemon under a client that no longer exists). Leaving endTime unset would render an
-  // eternal spinner for work nothing is streaming to us, so close it visibly as interrupted.
+  // An execution with a start and no Complete is one of two opposite things.
+  //
+  // STILL RUNNING: the daemon writes a Complete for every way a command ends — success, error,
+  // cancel — so on a live manager the missing Complete means the command has not ended. A manager
+  // runs one command at a time, so that can only be the newest one. The reload did not touch it:
+  // the manager kept its id through the reattach and its notifications follow the reattached
+  // client, so the rest of its output and its completion are still coming, under this same id.
+  // It is left open (`isStillRunning`) for the caller to bind as a live execution. Closing it as
+  // cancelled dropped that output and left Ctrl+C with nothing to name.
+  //
+  // CUT OFF: the daemon that ran it is gone (`recovered` — the restart path appends an Error and
+  // no Complete), or it is an older block that cannot be the running one. Nothing will ever
+  // finish those, and an unset endTime would be an eternal spinner, so they close as interrupted.
+  const newest = executions.at(-1);
   for (const exec of executions) {
-    if (exec.endTime === undefined) {
-      exec.cancelled = true;
-    }
+    if (exec.endTime !== undefined) continue;
+    if (exec === newest && !exec.recovered) continue;
+    exec.cancelled = true;
   }
 
   return executions;
+}
+
+/**
+ * True for the execution a rebuild left open because its command is still running on the daemon
+ * (see the end of {@link rebuildExecutionsFromHistory}). The caller owes it a live binding: the
+ * route its `sm:output` / `sm:complete` take, and a place among the process's active executions
+ * so an interrupt can reach it.
+ */
+export function isStillRunning(exec: Execution): boolean {
+  return exec.endTime === undefined && !exec.cancelled;
 }

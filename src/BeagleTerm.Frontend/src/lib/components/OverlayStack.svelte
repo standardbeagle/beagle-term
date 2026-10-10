@@ -393,6 +393,7 @@
       sessionId={viewerSessionId}
       cache={overlay.viewerCache}
       onCacheChange={(cache) => { overlay.viewerCache = cache; }}
+      topmost={!overlay.database && !overlay.anyChatShown && !overlay.iframeState}
       onClose={() => overlayManager.closeViewer(overlay)}
     />
     {/key}

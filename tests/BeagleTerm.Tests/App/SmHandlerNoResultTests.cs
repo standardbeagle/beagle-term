@@ -69,6 +69,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [InlineData("sm:list-processes", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:error")]
     [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "correlationId": "c1" }""", "sm:completions:error")]
     [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "correlationId": "c1" }""", "sm:children:error")]
+    [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm:clear-history:error")]
     public async Task NullResult_AnswersOnTheRoutesOwnErrorChannel(
         string route, string payloadJson, string expectedType)
     {
@@ -135,6 +136,34 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.Equal("c1", error.Payload.GetProperty("correlationId").GetString());
         // Allowlisted text — never the IOException's own message.
         Assert.DoesNotContain("stub", error.Payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// Any other request on that dying bridge throws the same way. <c>sm:exec</c> is sent with an
+    /// executionId and no correlation id, so the dispatcher's generic <c>error</c> reached nobody
+    /// and the execution sat at "Running…" forever: the failure has to arrive on
+    /// <c>sm:exec:error</c>, naming the execution. The others answer on <c>sm:error</c>, as their
+    /// IsError branches do.
+    /// </summary>
+    [Theory]
+    [InlineData("sm:exec", """{ "sessionManagerId": "sm-1", "command": "ls", "executionId": "e1" }""", "sm:exec:error")]
+    [InlineData("sm:cancel", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
+    [InlineData("sm:disconnect", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
+    [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:clear-history:error")]
+    public async Task DeadBridge_AnswersOnTheRoutesOwnErrorChannel(
+        string route, string payloadJson, string expectedType)
+    {
+        _bridge.DeadForNextRequests = 1;
+
+        await Dispatch(route, payloadJson);
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal(expectedType, type);
+        Assert.Equal("e1", payload.GetProperty("executionId").GetString());
+        // Allowlisted text — never the IOException's own message.
+        var error = payload.GetProperty("error").GetString();
+        Assert.StartsWith("The session server did not answer sm.", error);
+        Assert.DoesNotContain("stub", error);
     }
 
     /// <summary>
@@ -226,6 +255,38 @@ public sealed class SmHandlerNoResultTests : IDisposable
         var (type, payload) = SingleMessage();
         Assert.Equal("sm:history", type);
         Assert.Equal(0, payload.GetProperty("entries").GetArrayLength());
+    }
+
+    /// <summary>
+    /// The frontend's clear waits on <c>sm:clear-history:result</c> for the cut it may apply; the
+    /// daemon is addressed by <c>sessionId</c>, which is what it calls a session-manager id.
+    /// </summary>
+    [Fact]
+    public async Task ClearHistory_ForwardsToTheDaemon_AndRepliesWithTheCut()
+    {
+        _bridge.NextResult = """{ "throughSeq": 42, "cleared": 7 }""";
+
+        await Dispatch("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
+
+        Assert.Equal(new[] { "sm.clearHistory" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:clear-history:result", type);
+        Assert.Equal(42, payload.GetProperty("throughSeq").GetInt64());
+        Assert.Equal("sm-1", payload.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    /// <summary>A reply that does not name the cut is not a success the caller can act on.</summary>
+    [Fact]
+    public async Task ClearHistory_ResultWithoutThroughSeq_IsAnError()
+    {
+        _bridge.NextResult = """{ "cleared": 7 }""";
+
+        await Dispatch("sm:clear-history", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:clear-history:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
     }
 
     [Fact]

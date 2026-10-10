@@ -466,7 +466,6 @@ public sealed class SmStopTests : IAsyncLifetime
 
         var counts = _handler.StateCountsForTest;
         Assert.Equal(0, counts.ConnectGates);
-        Assert.Equal(0, counts.ExecGates);
         Assert.Equal(0, counts.FailedStops);
 
         // A retired gate is not a broken key: the next connect under it builds a fresh one.
@@ -479,12 +478,10 @@ public sealed class SmStopTests : IAsyncLifetime
     {
         var connectGates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_connectGates");
         var keyByManager = Field<ConcurrentDictionary<string, string>>(_handler, "_connectKeyByManager");
-        var execGates = Field<ConcurrentDictionary<string, ExecQueue>>(_handler, "_execQueues");
         var failedStops = Field<ConcurrentDictionary<string, byte>>(_handler, "_failedStops");
 
         connectGates["key:idle"] = new SemaphoreSlim(1, 1);
         keyByManager["m-idle"] = "key:idle";
-        execGates["m-idle"] = new ExecQueue();
         failedStops["m-idle"] = 0;
 
         var held = new SemaphoreSlim(1, 1);
@@ -497,7 +494,6 @@ public sealed class SmStopTests : IAsyncLifetime
         _handler.ForgetSessionState("never-existed");
 
         Assert.False(connectGates.ContainsKey("key:idle"));
-        Assert.False(execGates.ContainsKey("m-idle"));
         Assert.False(failedStops.ContainsKey("m-idle"));
         // Someone is inside the gate (a connect in progress): retiring it now would let a second
         // connect for the same key run beside it.

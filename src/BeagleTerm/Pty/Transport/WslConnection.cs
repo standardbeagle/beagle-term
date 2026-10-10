@@ -220,8 +220,14 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     protected override bool OnDisconnecting(TransportDisconnectedEventArgs e)
     {
         DiagnosticLog.Log($"Bridge DISCONNECTED: reason={e.Reason}, exception={e.Exception?.Message}");
+
+        // Only a connection that actually reached Connected raises Disconnected — as SSH does.
+        // An --attach that drops during bootstrap (bridge:verify) is ConnectAsync's to handle: it
+        // retries or throws. Raising here reported the loss of a connection that never existed,
+        // and the manager, finding it unpublished, disposed it underneath its own connect.
+        var wasConnected = _state == WslConnectionState.Connected;
         _state = WslConnectionState.Disconnected;
-        return true;
+        return wasConnected;
     }
 
     // NoOptimization prevents JIT Tier-1 recompilation which can corrupt this

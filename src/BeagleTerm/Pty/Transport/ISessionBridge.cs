@@ -73,7 +73,18 @@ public interface ISessionBridgeManager
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
-    /// <summary>Fired when all reconnect attempts are exhausted.</summary>
+    /// <summary>
+    /// The terminal answer for everything waiting on a key's reconnect: fired once when a
+    /// reconnect loop ends with no bridge and nothing taking over. That is (1) its attempts were
+    /// exhausted, (2) the user cancelled the reconnect, or (3) the user disconnected the host
+    /// while it was reconnecting — in which case <see cref="SessionBridgeReconnectFailedEventArgs.LastException"/>
+    /// is a <see cref="ReconnectAbandonedException"/>, no Failed connection state accompanies it,
+    /// and a subscriber must release quietly rather than report a lost link.
+    ///
+    /// <para>NOT fired for a loop that a newer reconnect superseded (its successor answers), nor
+    /// for one cut short by the manager's disposal, nor for a disconnect of a host that was
+    /// connected (no loop was running, so nobody was waiting).</para>
+    /// </summary>
     event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
 }
 

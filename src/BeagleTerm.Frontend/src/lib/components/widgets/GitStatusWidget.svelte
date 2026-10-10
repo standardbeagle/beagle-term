@@ -38,6 +38,8 @@
   // Merge state (loaded on demand when conflicts detected)
   let mergeState = $state<Record<string, unknown> | null>(null);
   let mergeStateLoading = $state(false);
+  /** The last unprompted load failed — stops the effect below from re-issuing it in a loop. */
+  let mergeStateFailed = $state(false);
 
   // Active panel tab
   type PanelTab = 'changes' | 'log' | 'branches';
@@ -290,16 +292,29 @@
 
   async function loadMergeState(): Promise<void> {
     mergeStateLoading = true;
+    mergeStateFailed = false;
     const outcome = await client.call<Record<string, unknown>>('git:mergeState');
     mergeStateLoading = false;
-    if (!outcome.ok) return;
+    if (!outcome.ok) {
+      mergeStateFailed = true;
+      return;
+    }
     mergeState = outcome.value;
   }
 
   // Conflicts are the one thing worth fetching unprompted: the banner that reports them is
   // useless without the state behind it. Re-runs when the bound repo reports conflicts again.
+  //
+  // Once per conflict episode, not once per failure: a failed load leaves `mergeState` null and
+  // `mergeStateLoading` false, which is exactly this effect's trigger, so without the failed
+  // flag a load that keeps failing re-issued itself forever. After a failure the banner's
+  // "View conflicts" button is the retry.
   $effect(() => {
-    if (hasConflicts && connected && mergeState === null && !mergeStateLoading) void loadMergeState();
+    if (!hasConflicts) {
+      mergeStateFailed = false;
+      return;
+    }
+    if (connected && mergeState === null && !mergeStateLoading && !mergeStateFailed) void loadMergeState();
   });
 
   onDestroy(() => {
@@ -338,7 +353,7 @@
         disabled={fetching || !connected}
         title="Fetch (git fetch --prune)"
       >
-        {fetching ? '...' : '&#x21BB;'} Fetch
+        {fetching ? '...' : '\u21BB'} Fetch
       </button>
       <button
         type="button"
@@ -347,7 +362,7 @@
         disabled={pulling || !connected}
         title="Pull (git pull)"
       >
-        {pulling ? '...' : '&#x2193;'} Pull
+        {pulling ? '...' : '\u2193'} Pull
       </button>
       <button
         type="button"
@@ -356,7 +371,7 @@
         disabled={pushing || !connected || branch.ahead === 0}
         title={branch.ahead === 0 ? 'Nothing to push' : `Push ${branch.ahead} commit(s)`}
       >
-        {pushing ? '...' : '&#x2191;'} Push
+        {pushing ? '...' : '\u2191'} Push
       </button>
     </div>
   </div>

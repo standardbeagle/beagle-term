@@ -210,6 +210,168 @@ public class WorkspaceConnectionManagerDisconnectTests
 }
 
 /// <summary>
+/// "Reconnect now" while a reconnect is already running. The manual trigger cancels the running
+/// loop and starts another; the cancelled loop used to exit through the exhaustion block and
+/// raise Failed / ReconnectFailed / BridgeReconnectFailed, which reported every terminal on the
+/// host as lost while the replacement loop went on to reconnect it.
+///
+/// <para>Driven against a private manager with the per-key connect lock HELD, so no loop ever
+/// gets as far as building a connection: nothing here dials a host or reads an SSH file.</para>
+/// </summary>
+public class WorkspaceConnectionManagerSupersededReconnectTests
+{
+    internal const string Key = "nobody@host.invalid:22";
+    internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+
+    internal static void RememberConfig(WorkspaceConnectionManager manager)
+    {
+        var field = typeof(WorkspaceConnectionManager).GetField(
+            "_lastConfigs", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var configs = (System.Collections.Concurrent.ConcurrentDictionary<string, WorkspaceTransportConfig>)
+            field.GetValue(manager)!;
+        configs[Key] = new WorkspaceTransportConfig { Hostname = "host.invalid", Port = 22, Username = "nobody" };
+    }
+
+    internal static Task LoopFor(WorkspaceConnectionManager manager)
+    {
+        var property = typeof(WorkspaceConnectionManager).BaseType!.GetProperty(
+            "ReconnectTasks", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var tasks = (System.Collections.Concurrent.ConcurrentDictionary<string, Task>)property.GetValue(manager)!;
+        Assert.True(tasks.TryGetValue(Key, out var task), "no reconnect loop is registered for the key");
+        return task!;
+    }
+
+    [Fact]
+    public async Task TriggerReconnect_DuringAReconnect_SupersedesItWithoutAFailure()
+    {
+        using var manager = new WorkspaceConnectionManager();
+        RememberConfig(manager);
+
+        var connectLock = manager.GetConnectLockForTest(Key);
+        await connectLock.WaitAsync().WaitAsync(Bound);
+
+        var bridgeFailed = 0;
+        var reconnectFailed = 0;
+        var failedStates = 0;
+        manager.BridgeReconnectFailed += (_, _) => Interlocked.Increment(ref bridgeFailed);
+        manager.ReconnectFailed += (_, _) => Interlocked.Increment(ref reconnectFailed);
+        manager.ConnectionStateChanged += (_, e) =>
+        {
+            if (e.State == ConnectionStateKind.Failed) Interlocked.Increment(ref failedStates);
+        };
+
+        Assert.True(manager.TriggerReconnect(Key));
+        var first = LoopFor(manager);
+
+        Assert.True(manager.TriggerReconnect(Key)); // "Reconnect now" while the first is running
+        var second = LoopFor(manager);
+        Assert.NotSame(first, second);
+
+        await first.WaitAsync(Bound);
+
+        Assert.Equal(0, Volatile.Read(ref bridgeFailed));
+        Assert.Equal(0, Volatile.Read(ref reconnectFailed));
+        Assert.Equal(0, Volatile.Read(ref failedStates));
+
+        // A cancel with nothing taking over is still terminal: it is the only answer the
+        // consumers waiting on this key will get.
+        manager.CancelReconnect(Key);
+        await second.WaitAsync(Bound);
+
+        Assert.Equal(1, Volatile.Read(ref bridgeFailed));
+        Assert.Equal(1, Volatile.Read(ref reconnectFailed));
+        Assert.Equal(1, Volatile.Read(ref failedStates));
+
+        connectLock.Release();
+    }
+}
+
+/// <summary>
+/// Disconnecting a host while its reconnect loop is running. <c>Disconnect</c> cancels the loop,
+/// and the cancelled loop used to exit through the failure block: Failed, ReconnectFailed and
+/// BridgeReconnectFailed were raised around a deliberate disconnect, so the frontend showed
+/// "reconnect failed" for a host the user had just chosen to leave — and, depending on which
+/// thread ran the loop's exit, Failed could even be the LAST state it saw.
+///
+/// <para>Same harness as the superseded tests: a private manager with the per-key connect lock
+/// HELD, so no loop ever builds a connection and nothing dials a host or reads an SSH file.</para>
+/// </summary>
+public class WorkspaceConnectionManagerDisconnectDuringReconnectTests
+{
+    private const string Key = WorkspaceConnectionManagerSupersededReconnectTests.Key;
+    private static readonly TimeSpan Bound = WorkspaceConnectionManagerSupersededReconnectTests.Bound;
+
+    [Fact]
+    public async Task Disconnect_DuringAReconnect_ShowsDisconnectedOnly_AndStillReleasesWaiters()
+    {
+        using var manager = new WorkspaceConnectionManager();
+        WorkspaceConnectionManagerSupersededReconnectTests.RememberConfig(manager);
+
+        var connectLock = manager.GetConnectLockForTest(Key);
+        await connectLock.WaitAsync().WaitAsync(Bound);
+
+        Assert.True(manager.TriggerReconnect(Key));
+        var loop = WorkspaceConnectionManagerSupersededReconnectTests.LoopFor(manager);
+
+        // Subscribed AFTER the loop announced its first attempt: everything recorded from here
+        // is what the disconnect itself causes.
+        var states = new List<ConnectionStateKind>();
+        var reconnectFailed = 0;
+        var released = new List<Exception>();
+        manager.ConnectionStateChanged += (_, e) => { lock (states) states.Add(e.State); };
+        manager.ReconnectFailed += (_, _) => Interlocked.Increment(ref reconnectFailed);
+        manager.BridgeReconnectFailed += (_, e) => { lock (released) released.Add(e.LastException); };
+
+        manager.Disconnect(Key);
+        await loop.WaitAsync(Bound);
+
+        // The visible outcome is Disconnected, and nothing else — no Failed before or after it.
+        lock (states) Assert.Equal(new[] { ConnectionStateKind.Disconnected }, states.ToArray());
+        Assert.Equal(0, Volatile.Read(ref reconnectFailed));
+
+        // ...while everything waiting on the key's reconnect got its one terminal event, marked
+        // so a consumer can tell "the user left" from "the link is gone".
+        lock (released) Assert.IsType<ReconnectAbandonedException>(Assert.Single(released));
+
+        // A deliberate disconnect forgets the host: nothing can restart the loop behind it.
+        Assert.False(manager.TriggerReconnect(Key));
+
+        connectLock.Release();
+    }
+
+    [Fact]
+    public async Task CancelReconnect_IsStillAFailure_NotADisconnect()
+    {
+        // The neighbouring control must not inherit the quiet exit: "cancel reconnect" leaves the
+        // host in a failed state the user can retry from, and its waiters see a real give-up.
+        using var manager = new WorkspaceConnectionManager();
+        WorkspaceConnectionManagerSupersededReconnectTests.RememberConfig(manager);
+
+        var connectLock = manager.GetConnectLockForTest(Key);
+        await connectLock.WaitAsync().WaitAsync(Bound);
+
+        Assert.True(manager.TriggerReconnect(Key));
+        var loop = WorkspaceConnectionManagerSupersededReconnectTests.LoopFor(manager);
+
+        var states = new List<ConnectionStateKind>();
+        var reconnectFailed = 0;
+        var released = new List<Exception>();
+        manager.ConnectionStateChanged += (_, e) => { lock (states) states.Add(e.State); };
+        manager.ReconnectFailed += (_, _) => Interlocked.Increment(ref reconnectFailed);
+        manager.BridgeReconnectFailed += (_, e) => { lock (released) released.Add(e.LastException); };
+
+        manager.CancelReconnect(Key);
+        await loop.WaitAsync(Bound);
+
+        lock (states) Assert.Equal(new[] { ConnectionStateKind.Failed }, states.ToArray());
+        Assert.Equal(1, Volatile.Read(ref reconnectFailed));
+        lock (released) Assert.IsNotType<ReconnectAbandonedException>(Assert.Single(released));
+
+        connectLock.Release();
+    }
+}
+
+/// <summary>
 /// Characterization ("pinning") tests for the SSH/WSL connection managers, written before
 /// <c>RemoteConnectionManagerBase</c> was extracted so the extraction can be proven
 /// behaviour-preserving.

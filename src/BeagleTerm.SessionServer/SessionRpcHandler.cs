@@ -193,15 +193,11 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 : null;
             if (envSm != null)
             {
-                try
-                {
-                    foreach (var kvp in envSm.GetEnvironmentVariables())
-                        ptyEnv[kvp.Key] = kvp.Value;
-                }
-                catch (Exception ex)
-                {
-                    ServerLog.Log($"session.create - failed to read PS env: {ex.Message}");
-                }
+                // The overlay only: ptyEnv already holds the process environment, which is what
+                // the runspace's Env: drive reads, and going through the runspace here failed the
+                // create whenever a command had been running longer than the read wait.
+                foreach (var kvp in envSm.GetEnvironmentOverlay())
+                    ptyEnv[kvp.Key] = kvp.Value;
             }
         }
 
@@ -381,7 +377,11 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        session.Detach();
+        // DetachIf, not Detach: the check above and the act must be one step, or an Attach landing
+        // between them is cleared by a caller that no longer holds the session. A `force` that
+        // names the holder detaches that holder, and nobody else.
+        if (!session.DetachIf(client.Id) && OwnershipGuard.ParseForce(request) is { } named)
+            session.DetachIf(named);
 
         if (!request.IsNotification)
         {
@@ -467,6 +467,9 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 type = "ps",
                 name = sm.Host.Name,
                 cwd = sm.Cwd,
+                // A manager is in this list only while it is live. Without the field the GUI's
+                // reconcile read every surviving PowerShell session as exited after a reconnect.
+                running = true,
                 createdAt = sm.Created.ToString("O")
             });
         }
@@ -495,6 +498,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"Session '{sessionId}' not found", cancellationToken);
+            return;
+        }
+
+        // Owner-checked like process.*: on the shared default instance a second window must not
+        // rename, resize or type into a terminal another window holds. A session with no holder
+        // is fair game (the reattach contract). See OwnershipGuard.
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, session.AttachedClientId, cancellationToken))
+        {
             return;
         }
 
@@ -537,6 +549,12 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"Session '{sessionId}' not found", cancellationToken);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, session.AttachedClientId, cancellationToken))
+        {
             return;
         }
 
@@ -585,6 +603,12 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"Session '{sessionId}' not found", cancellationToken);
+            return;
+        }
+
+        if (await OwnershipGuard.RefuseIfForeignAsync(
+                client, request, session.AttachedClientId, cancellationToken))
+        {
             return;
         }
 

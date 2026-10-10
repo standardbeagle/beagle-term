@@ -13,9 +13,14 @@
     cache: ViewerCache | null;
     onCacheChange: (cache: ViewerCache | null) => void;
     onClose?: () => void;
+    /**
+     * Gate for the WINDOW-level key listener, supplied by ViewerOverlay: hidden desktops stay
+     * mounted, so an unscoped listener acts on every desktop's viewer at once.
+     */
+    ownsKey?: (event: KeyboardEvent) => boolean;
   }
 
-  let { filePath, sessionId, cache, onCacheChange, onClose }: Props = $props();
+  let { filePath, sessionId, cache, onCacheChange, onClose, ownsKey }: Props = $props();
 
   function hasCachedContent() {
     return cache?.content ? cache.content.length > 0 : false;
@@ -160,6 +165,12 @@
     }
   }
 
+  /** The window listener's entry: only keys the owning overlay says are this viewer's. */
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (ownsKey && !ownsKey(event)) return;
+    handleKeydown(event);
+  }
+
   function handleScroll() {
     updateCache();
   }
@@ -177,13 +188,13 @@
     } else {
       loadFile();
     }
-    window.addEventListener('keydown', handleKeydown);
+    window.addEventListener('keydown', handleWindowKeydown);
     treeContainer?.addEventListener('scroll', handleScroll, { passive: true });
   });
 
   onDestroy(() => {
     lifetime.abort();
-    window.removeEventListener('keydown', handleKeydown);
+    window.removeEventListener('keydown', handleWindowKeydown);
     treeContainer?.removeEventListener('scroll', handleScroll);
     updateCache();
   });

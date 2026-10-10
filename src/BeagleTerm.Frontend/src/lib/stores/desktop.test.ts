@@ -71,6 +71,8 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 
 import { desktopStore } from './desktop.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { interruptions } from '$lib/stores/interruptions.svelte';
+import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
 /** Return the foreground process of the first desktop, or null. */
@@ -804,6 +806,149 @@ describe('workspace:error handler', () => {
     expect(toast).toBeDefined();
     expect(toast!.message).toContain('SSH key rejected');
     expect(toast!.severity).toBe('error');
+  });
+});
+
+/**
+ * "Never make a failed reattach delete state." `workspace:error` carries the process id of the
+ * tab whose `workspace:openTab` failed — and a restore, or a reconnect rebind, sends that same
+ * message for a tab that already has a transcript. Only a stub this page just created, that
+ * never connected and holds nothing, may be removed.
+ */
+describe('a failed connect removes only a fresh stub', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    notificationStore.dismissAll();
+    interruptions.reset();
+  });
+
+  function processIds() {
+    return desktopStore.desktops[0].processes.map((p) => p.id);
+  }
+
+  it('removes a stub this page created that never connected', () => {
+    seedDesktop();
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-new');
+
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-new', error: 'Connection refused' });
+
+    expect(processIds()).toEqual([]);
+    expect(interruptions.forOwner('p-new')).toBeUndefined();
+  });
+
+  it('keeps a restored tab, marks it failed and reports it with a retry', async () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [{
+          id: 'p-restored', type: 'powershell', name: 'Ubuntu', isForeground: true,
+          sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu'
+        }]
+      }]
+    });
+    // Let the restore's own connect settle so its bookkeeping does not race the assertion.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(processIds()).toEqual(['p-restored']);
+    mockSend.mockClear();
+
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-restored', error: 'Timed out' });
+
+    expect(processIds()).toEqual(['p-restored']);
+    expect(mockSend).not.toHaveBeenCalledWith('desktop:removeProcess', expect.anything());
+    expect(desktopStore.desktops[0].processes[0].connectionStatus).toBe('Connection failed: Timed out');
+    expect(restoreStatus.connectFailure('p-restored')?.message).toBe('Timed out');
+    expect(interruptions.forOwner('p-restored')).toBe('unverified');
+  });
+
+  it('keeps a tab created on this page once it has connected', () => {
+    seedDesktop();
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
+    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+
+    // A reconnect rebind re-sent workspace:openTab for it, and that failed.
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+
+    expect(processIds()).toEqual(['p-live']);
+    expect(interruptions.forOwner('p-live')).toBe('unverified');
+    expect(interruptions.reasonFor('sess-live')).toBe('unverified');
+  });
+
+  /**
+   * One event, one toast. The kept tab's interruption carries the retry and the pane marker; the
+   * handler's own "connection failed" toast beside it said the same thing a second time.
+   */
+  it('raises only the interruption toast for a kept tab', () => {
+    seedDesktop();
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
+    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    notificationStore.dismissAll();
+
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+
+    expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Sessions interrupted']);
+  });
+
+  it('raises only the interruption toast for a kept local tab on session:error', () => {
+    seedDesktop();
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-local-x', 'p-live');
+    emit('session:created', { sessionId: 'sess-live', name: 'PowerShell', processId: 'p-live' });
+    notificationStore.dismissAll();
+
+    emit('session:error', { error: 'runspace failed', processId: 'p-live' });
+
+    expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Sessions interrupted']);
+  });
+
+  it('still raises the connection-failed toast when the fresh stub is removed', () => {
+    seedDesktop();
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-new');
+    notificationStore.dismissAll();
+
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-new', error: 'Connection refused' });
+
+    expect(processIds()).toEqual([]);
+    expect(notificationStore.notifications.map((n) => n.title)).toEqual(['Workspace connection failed']);
+  });
+
+  it('keeps a restored local tab on session:error too', async () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [{ id: 'p-local', type: 'powershell', name: 'PowerShell', isForeground: true }]
+      }]
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    emit('session:error', { error: 'runspace failed', processId: 'p-local' });
+
+    expect(processIds()).toEqual(['p-local']);
+    expect(restoreStatus.connectFailure('p-local')).toBeDefined();
+  });
+
+  it('clears the failure once the tab session comes up', () => {
+    seedDesktop();
+    setupSessionManager('sm-wsl', 'wsl', 'wsl://Ubuntu');
+    desktopStore.createPowerShellProcess(desktopStore.desktops[0].id, 'sm-wsl', 'p-live');
+    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+    emit('workspace:error', { host: 'wsl://Ubuntu', processId: 'p-live', error: 'Bridge lost' });
+    expect(restoreStatus.connectFailure('p-live')).toBeDefined();
+
+    // The retry reattached under the same session id — a "duplicate" reply that still proves life.
+    emit('session:created', { sessionId: 'sess-live', name: 'Ubuntu', processId: 'p-live' });
+
+    expect(restoreStatus.connectFailure('p-live')).toBeUndefined();
+    expect(interruptions.reasonFor('sess-live')).toBeUndefined();
+    expect(interruptions.forOwner('p-live')).toBeUndefined();
   });
 });
 

@@ -40,6 +40,38 @@ public sealed class AcpService : IAsyncDisposable
         _logger = logger;
     }
 
+    /// <summary>
+    /// How long the agent may say NOTHING during the handshake (<c>initialize</c>, then
+    /// <c>session/new</c> or <c>session/load</c>) before the create is failed and the process
+    /// stopped. On silence, not duration: every notification restarts it, so a <c>session/load</c>
+    /// replaying a long conversation is never cut off for being slow. The caller's token cannot
+    /// do this job — the daemon hands handlers its own lifetime token, so a binary that started
+    /// and never spoke ACP left the create pending, and the process running, until shutdown.
+    /// Generous because a first run can sit silent while a wrapper downloads the agent.
+    /// </summary>
+    internal TimeSpan HandshakeSilenceTimeout { get; set; } = TimeSpan.FromSeconds(120);
+
+    /// <summary>
+    /// The text of a failed agent request that may reach the client (<c>acp.error</c>). Only a
+    /// message composed for the user, or the agent's own JSON-RPC error (which
+    /// <see cref="AcpConnection"/> prefixes), goes out as written; a pipe or disposal failure
+    /// names internals and is replaced with fixed text. The caller logs the original.
+    /// </summary>
+    internal static string PublicFailureText(Exception ex) => ex switch
+    {
+        AcpUserFacingException => ex.Message,
+        InvalidOperationException when ex.Message.StartsWith("ACP error: ", StringComparison.Ordinal) => ex.Message,
+        IOException or ObjectDisposedException => "The agent process is no longer running.",
+        OperationCanceledException => "The request to the agent was cancelled.",
+        _ => "The request to the agent failed.",
+    };
+
+    private void ReportFailure(string sessionId, string context, Exception ex)
+    {
+        _logger?.Invoke($"[ACP] {context} failed for {sessionId}: {ex.GetType().Name}: {ex.Message}");
+        ErrorOccurred?.Invoke(sessionId, PublicFailureText(ex));
+    }
+
     public event Action<string>? SessionCreated;                       // sessionId
     public event Action<string, string>? DeltaReceived;                // sessionId, content
     public event Action<string, string>? ReasoningDeltaReceived;       // sessionId, content
@@ -241,7 +273,15 @@ public sealed class AcpService : IAsyncDisposable
         }
 
         session = new AcpSession(sessionId, conn, workdir);
-        conn.OnNotification = (method, prm) => HandleNotification(session, method, prm);
+        // Bounded on silence — see HandshakeSilenceTimeout. Anything the agent says restarts it.
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var silence = HandshakeSilenceTimeout;
+        conn.OnNotification = (method, prm) =>
+        {
+            try { handshake.CancelAfter(silence); }
+            catch (ObjectDisposedException) { /* the handshake is already over */ }
+            HandleNotification(session, method, prm);
+        };
         conn.OnRequest = (method, prm) => HandleRequestAsync(session, method, prm);
 
         if (!_sessions.TryAdd(sessionId, session))
@@ -253,13 +293,14 @@ public sealed class AcpService : IAsyncDisposable
         if (conn.HasExited) OnAgentExited(session);
 
         var resumed = false;
+        handshake.CancelAfter(silence);
         try
         {
             var initRes = await conn.RequestAsync("initialize", new
             {
                 protocolVersion = 1,
                 clientCapabilities = new { fs = new { readTextFile = true, writeTextFile = true } }
-            }, ct).ConfigureAwait(false);
+            }, handshake.Token).ConfigureAwait(false);
 
             // The agent lists how it can be authenticated. An agent that needs a login it has not
             // had fails at session/new with a message about its own internals, so the list is kept
@@ -287,12 +328,12 @@ public sealed class AcpService : IAsyncDisposable
                         sessionId = resumeAgentSessionId,
                         cwd = workdir,
                         mcpServers = Array.Empty<object>()
-                    }, ct).ConfigureAwait(false)
+                    }, handshake.Token).ConfigureAwait(false)
                     : await conn.RequestAsync("session/new", new
                     {
                         cwd = workdir,
                         mcpServers = Array.Empty<object>()
-                    }, ct).ConfigureAwait(false);
+                    }, handshake.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (resuming && ex is not OperationCanceledException)
             {
@@ -304,7 +345,7 @@ public sealed class AcpService : IAsyncDisposable
                 {
                     cwd = workdir,
                     mcpServers = Array.Empty<object>()
-                }, ct).ConfigureAwait(false);
+                }, handshake.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (session.AuthMethods.Count > 0 && ex is not OperationCanceledException)
             {
@@ -331,12 +372,22 @@ public sealed class AcpService : IAsyncDisposable
             // ran whatever default the agent chose.
             session.ConfigOptions = ParseConfigOptions(newRes);
         }
-        catch
+        catch (Exception ex)
         {
             // Failed handshakes still own a process. Keep it addressable if strict stop fails.
             await CloseSessionAsync(session, CancellationToken.None).ConfigureAwait(false);
+            if (ex is OperationCanceledException && !ct.IsCancellationRequested)
+            {
+                // The command is the user's own text, as in the not-found message above.
+                throw new AcpUserFacingException(
+                    $"The agent command '{cmd}' started but sent nothing for {(int)silence.TotalSeconds} seconds " +
+                    "during the ACP handshake, so it was stopped. Check that it is being run in ACP mode.", ex);
+            }
             throw;
         }
+
+        // The handshake is over: stop restarting its deadline on every notification.
+        conn.OnNotification = (method, prm) => HandleNotification(session, method, prm);
 
         SessionCreated?.Invoke(sessionId);
 
@@ -353,7 +404,7 @@ public sealed class AcpService : IAsyncDisposable
         if (sendInitialPrompt && !string.IsNullOrEmpty(initialPrompt))
         {
             try { _ = StartTurn(sessionId, initialPrompt!); }
-            catch (Exception ex) { ErrorOccurred?.Invoke(sessionId, ex.Message); }
+            catch (Exception ex) { ReportFailure(sessionId, "initial prompt", ex); }
         }
 
         return sessionId;
@@ -425,7 +476,7 @@ public sealed class AcpService : IAsyncDisposable
         {
             // Both: the error is what happened, idle is that the turn is over. A client that got
             // only the error kept its spinner up for a turn that would never end.
-            ErrorOccurred?.Invoke(s.Id, ex.Message);
+            ReportFailure(s.Id, "session/prompt", ex);
             SessionIdle?.Invoke(s.Id);
         }
         finally

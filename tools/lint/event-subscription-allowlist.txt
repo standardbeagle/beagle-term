@@ -30,15 +30,9 @@ src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.St
 src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::outputCollection.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
 src/BeagleTerm.SessionServer/AiRpcHandler.cs::_aiManager.OutputReceived += OnAiOutput;  # RPC handler; connection lifetime
 src/BeagleTerm.SessionServer/AiRpcHandler.cs::_aiManager.SessionExited += OnAiExited;  # RPC handler; connection lifetime
-src/BeagleTerm.SessionServer/AiSessionManager.cs::_process.ErrorDataReceived += OnDataReceived;  # owner instance; process lifetime, paired -= at Dispose
 src/BeagleTerm.SessionServer/AiSessionManager.cs::_process.Exited += OnProcessExited;  # owner instance; process lifetime, paired -= at Dispose
-src/BeagleTerm.SessionServer/AiSessionManager.cs::_process.OutputDataReceived += OnDataReceived;  # owner instance; process lifetime, paired -= at Dispose
 src/BeagleTerm.SessionServer/AiSessionManager.cs::session.Exited += OnSessionExited;  # owner instance; process lifetime, paired -= at Dispose
 src/BeagleTerm.SessionServer/AiSessionManager.cs::session.OutputReceived += OnSessionOutput;  # owner instance; process lifetime, paired -= at Dispose
-src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobCreated += (job) =>  # per-session JobManager event; sm lifetime, wired once per session
-src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobOutputAvailable += (jobId, instanceId) =>  # per-session JobManager event; sm lifetime, wired once per session
-src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobRemoved += (instanceId) =>  # per-session JobManager event; sm lifetime, wired once per session
-src/BeagleTerm.SessionServer/JobNotificationWiring.cs::sm.JobManager.JobStateChanged += (job) =>  # per-session JobManager event; sm lifetime, wired once per session
 src/BeagleTerm.SessionServer/Program.cs::Console.CancelKeyPress += (_, e) =>  # Console.CancelKeyPress; process lifetime, fires once at shutdown
 src/BeagleTerm.SessionServer/SessionManagerInstance.cs::_connection.ProcessExited += OnProcessExited;  # ManagedProcess connection-scoped; paired -= in Dispose (owns + disposes _connection)
 src/BeagleTerm.SessionServer/SessionRpcHandler.cs::session.Exited += OnSessionExited;  # session-scoped; paired -= on exit

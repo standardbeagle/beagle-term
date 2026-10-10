@@ -460,6 +460,22 @@ public class ClientDispatchSchedulerTests
     }
 
     [Fact]
+    public void ClearHistoryRidesItsSessionsChain()
+    {
+        // It rewrites the timeline execs append to and history reads snapshot, so it must be
+        // ordered against both — and must not hold up another session.
+        var clear = DispatchOrdering.KeyFor(Request("sm.clearHistory", """{"sessionId":"sm-1"}"""), true);
+        var exec = DispatchOrdering.KeyFor(Request("sm.exec", """{"sessionId":"sm-1"}"""), true);
+        var read = DispatchOrdering.KeyFor(Request("sm.getHistory", """{"sessionId":"sm-1"}"""), true);
+        var other = DispatchOrdering.KeyFor(Request("sm.clearHistory", """{"sessionId":"sm-2"}"""), true);
+
+        Assert.NotNull(clear);
+        Assert.Equal(exec, clear);
+        Assert.Equal(read, clear);
+        Assert.NotEqual(other, clear);
+    }
+
+    [Fact]
     public void NetWatchAndUnwatchShareOneChain_ListenersStayUnordered()
     {
         // watch then unwatch must apply in that order or the poller unwatch missed leaks.

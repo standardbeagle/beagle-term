@@ -16,6 +16,7 @@ import { environmentStore } from '$lib/stores/environment.svelte';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { interruptions } from '$lib/stores/interruptions.svelte';
 import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
@@ -94,6 +95,13 @@ function createDesktopStore() {
   const liveInlinePtySessions = new SvelteMap<string, string>();
 
   let processStates = $state<Map<string, TabState>>(new Map());
+  /**
+   * Processes THIS page added (`addProcess`), as opposed to ones the restore pipeline rendered
+   * from the layout. A failed connect may remove only these — see `failPendingConnect`.
+   */
+  const createdThisPage = new Set<string>();
+  /** Process id → the session id its failed connect was reported under, until it connects. */
+  const failedConnects = new Map<string, string>();
   const executionToProcess = new Map<string, string>();
   let desktopUnreadCounts = $state<Map<string, number>>(new Map());
 
@@ -193,6 +201,8 @@ function createDesktopStore() {
       return { ...d, processes, foregroundProcessId: fallback };
     });
     processStates.delete(processId);
+    createdThisPage.delete(processId);
+    failedConnects.delete(processId);
     send('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
@@ -260,7 +270,65 @@ function createDesktopStore() {
       foregroundProcessId: process.id
     }));
     if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
+    createdThisPage.add(process.id);
     send('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
+  }
+
+  /**
+   * A tab's connect failed (`workspace:error` / `session:error`). What happens to the tab depends
+   * on what it is, and only one case may delete it: a stub this page just created, that never
+   * got a session and holds no transcript, is a request that did not happen — removing it is
+   * tidying up. Anything else is a restored or previously connected tab, and its failed
+   * reconnect is "could not verify", not "gone": the tab, its transcript and its layout record
+   * stay, it is marked failed, and the loss is reported with a retry — the same treatment
+   * restore gives a connect it could not complete (desktop-restore.ts `connectProcess`).
+   * Deleting it here is how a transport error used to take a tab and its history with it.
+   *
+   * Returns which it was. A KEPT tab is reported here, through the interruption (which carries
+   * the retry and the pane marker, and raises its own toast), so the caller must not raise a
+   * second toast for the same event; a removed stub leaves nothing behind, and the caller's
+   * toast is the only thing that says why the tab went.
+   */
+  function failPendingConnect(desktopId: string, processId: string, error: string): 'kept' | 'removed' | null {
+    const proc = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
+    if (!proc) return null;
+
+    const isFreshStub = createdThisPage.has(processId)
+      && !proc.sessionId
+      && (processStates.get(processId)?.executions.length ?? 0) === 0;
+    if (isFreshStub) {
+      removeProcess(desktopId, processId);
+      return 'removed';
+    }
+
+    updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
+    // The id the casualty is reported under: the session the pane holds, or the process itself
+    // when it never got one back (never blank — a blank id matches every other blank id).
+    const reportedAs = proc.sessionId ?? processId;
+    failedConnects.set(processId, reportedAs);
+    const retry = () => { void restore.rebindProcess(processId); };
+    restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry });
+    interruptions.report({
+      sessionManagerId: proc.sessionManagerId ?? '',
+      sessionIds: [reportedAs],
+      reason: 'unverified',
+      what: 'session',
+      detail: error,
+      ownerProcessId: processId,
+      // No `retire`: nothing here proves the session is gone, so dismissing hides the marker
+      // and leaves the record (same rule as pty-unverified.ts).
+      retry
+    });
+    return 'kept';
+  }
+
+  /** The session came up after all: drop the failed-connect marks {@link failPendingConnect} set. */
+  function clearFailedConnect(processId: string) {
+    const reportedAs = failedConnects.get(processId);
+    if (reportedAs === undefined) return;
+    failedConnects.delete(processId);
+    interruptions.clearSession(reportedAs);
+    restoreStatus.clearConnectFailure(processId);
   }
 
   /** Sets a desktop's foreground process (optimistic local + backend command). */
@@ -679,11 +747,14 @@ function createDesktopStore() {
 
     unsubs.push(
       on<{ host: string; error: string; processId?: string }>('workspace:error', (payload) => {
+        let outcome = null as ReturnType<typeof failPendingConnect>;
         if (payload.processId) {
           for (const desktop of desktops) {
             const pending = desktop.processes.find((p) => p.id === payload.processId);
             if (pending) {
-              removeProcess(desktop.id, pending.id);
+              // Never a bare removeProcess: this id is also what a restore or a reconnect rebind
+              // sends with `workspace:openTab`, for a tab that has a transcript to lose.
+              outcome = failPendingConnect(desktop.id, pending.id, payload.error);
               break;
             }
           }
@@ -705,14 +776,20 @@ function createDesktopStore() {
             }
           }
           if (candidates.length === 1) {
-            removeProcess(candidates[0].desktopId, candidates[0].processId);
+            outcome = failPendingConnect(candidates[0].desktopId, candidates[0].processId, payload.error);
           } else if (candidates.length > 1) {
             console.warn(
               `[workspace:error] ${payload.host}: ${candidates.length} tabs are connecting to ` +
               `this host and the error names none of them — leaving them in place`);
           }
         }
+        // A WS handler: paint the removal or the failed mark now (flush-sync rule).
+        flushSync();
         console.error(`[workspace:error] ${payload.host}: ${payload.error}`);
+        // One event, one toast. A kept tab was just reported as an interruption — that carries
+        // the retry and the pane marker — and a second toast beside it said the same thing
+        // twice. A removed stub (or an error naming no tab) has only this one.
+        if (outcome === 'kept') return;
         // A toast, never alert(): this runs inside a WS handler, and a modal alert stalls the
         // bus's synchronous handler fan-out — every later frame, PTY echo included — until it
         // is dismissed. Decide: the user has to choose whether to retry the connection.
@@ -749,6 +826,9 @@ function createDesktopStore() {
           for (const desktop of desktops) {
             const pending = desktop.processes.find((p) => p.id === payload.processId);
             if (pending) {
+              // The session is up, so a failed connect reported for this tab is over — before
+              // the duplicate check, because a retried reattach comes back under the same id.
+              clearFailedConnect(pending.id);
               // Already applied (a duplicate reply for the same create) — nothing to do.
               if (pending.sessionId === payload.sessionId) return;
               // A reconnect rebind resends createSession/workspace:openTab for a process that
@@ -856,12 +936,17 @@ function createDesktopStore() {
 
     unsubs.push(
       on<{ error: string; processId?: string }>('session:error', (payload) => {
+        // `as`, not an annotation: it is assigned inside the flushSync callbacks below, and an
+        // annotated `= null` would stay narrowed to null past them.
+        let outcome = null as ReturnType<typeof failPendingConnect>;
         if (payload.processId) {
           for (const desktop of desktops) {
             const pending = desktop.processes.find((p) => p.id === payload.processId);
             if (pending) {
+              // Same rule as workspace:error: only a fresh stub is removed; a restored or
+              // reconnecting local tab keeps its transcript and gets a retry.
               flushSync(() => {
-                removeProcess(desktop.id, pending.id);
+                outcome = failPendingConnect(desktop.id, pending.id, payload.error);
               });
               break;
             }
@@ -884,7 +969,7 @@ function createDesktopStore() {
           }
           if (candidates.length === 1) {
             flushSync(() => {
-              removeProcess(candidates[0].desktopId, candidates[0].processId);
+              outcome = failPendingConnect(candidates[0].desktopId, candidates[0].processId, payload.error);
             });
           } else if (candidates.length > 1) {
             console.warn(
@@ -893,6 +978,8 @@ function createDesktopStore() {
           }
         }
         console.error(`[session:error] ${payload.error}`);
+        // One event, one toast — see workspace:error above.
+        if (outcome === 'kept') return;
         // A toast, never alert() — see workspace:error above.
         notificationStore.showToast(
           'Session failed to start',
@@ -1198,6 +1285,8 @@ function createDesktopStore() {
     unsubscribes.forEach((unsub) => unsub());
     unsubscribes = [];
     executionToProcess.clear();
+    createdThisPage.clear();
+    failedConnects.clear();
     liveInlinePtySessions.clear();
     pendingInlineSpawns.clear();
     processStates = new Map();
@@ -1271,6 +1360,14 @@ function createDesktopStore() {
     killForegroundProcess: proc.killForegroundProcess,
     killAllProcesses: proc.killAllProcesses,
     execute: exec.execute,
+    /** The tab a command typed now is for — capture at the keypress, before any await. */
+    captureExecutionTarget: exec.captureTarget,
+    /** The process a captured target names, or undefined once its tab is gone. */
+    resolveExecutionTarget: exec.resolveTarget,
+    /** `execute` on a captured target instead of whatever is active when it is called. */
+    executeOn: exec.executeOn,
+    createPtyExecutionOn: exec.createPtyExecutionOn,
+    reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
     navigateHistory: hist.navigateHistory,
     clear: exec.clear,

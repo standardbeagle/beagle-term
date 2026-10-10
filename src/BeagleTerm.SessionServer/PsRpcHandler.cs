@@ -18,7 +18,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
 {
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
     private readonly ConcurrentDictionary<string, HashSet<string>> _clientPsSessions;
-    private readonly ConcurrentDictionary<string, byte> _jobEventsWired = new();
 
     /// <summary>
     /// Returns session manager metadata for session.list reporting.
@@ -68,6 +67,51 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             ? winner
             : throw new ObjectDisposedException("Client disconnected during session manager initialization");
     }
+
+    /// <summary>Same text <c>sm.exec</c> answers with; the frontend keys its recovery on it.</summary>
+    internal const string SessionManagerNotFoundMessage = "Session manager not found";
+
+    /// <summary>
+    /// The session manager a session-scoped <c>ps.*</c> request addresses, or null after the
+    /// not-found error has been written.
+    ///
+    /// <para>
+    /// A NAMED manager must exist — the rule <c>sm.exec</c> already applies, for the reason it
+    /// gives. Every production caller names the id it got from <c>sm.connect</c>
+    /// (<c>BridgeSessionContext.WireSessionId</c>), so an unknown name means the daemon restarted
+    /// or the manager was closed. Building a runspace under it answered that with a silent
+    /// success: the command ran in a fresh, empty session — default cwd, no variables, no history
+    /// — and nothing told the GUI to reconnect. Only the unnamed default (the client's own id,
+    /// which has no prior meaning to contradict) is created on first use.
+    /// </para>
+    /// </summary>
+    private async Task<SessionManagerInstance?> ResolveSessionManagerAsync(ServerClient client,
+        JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        var named = request.GetStringParam("sessionId");
+        if (string.IsNullOrEmpty(named))
+            return GetOrCreateSessionManager(client.Id, client.Id);
+        if (_sessionManagers.TryGetValue(named, out var existing))
+            return existing;
+
+        if (!request.IsNotification)
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                SessionManagerNotFoundMessage,
+                // As sm.exec: the instance id tells "the daemon restarted" from "that was closed".
+                new { sessionManagerId = named, daemonInstanceId = SessionServer.InstanceId },
+                cancellationToken);
+        return null;
+    }
+
+    /// <summary>
+    /// The guard <c>sm.exec</c> / <c>sm.cancel</c> / <c>sm.stop</c> apply, for the <c>ps.*</c>
+    /// methods that change a session: another live window's manager is refused (its holder id in
+    /// the error data, for an informed <c>force</c>); a DETACHED one has no holder.
+    /// </summary>
+    private static Task<bool> RefuseIfForeignAsync(ServerClient client, JsonRpcRequest request,
+        SessionManagerInstance sm, CancellationToken cancellationToken)
+        => OwnershipGuard.RefuseIfForeignAsync(client, request,
+            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken);
 
     /// <summary>
     /// Session manager to answer a ROUTING question in. Routing is a Get-Command lookup, so it
@@ -119,7 +163,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             return;
         }
 
-        var sessionId = request.GetStringParam("sessionId") ?? client.Id;
         var cwd = request.GetStringParam("cwd");
         // Stamp every ps.* notification with an executionId so output can be attributed to the
         // right command even if a client issues overlapping execs (they serialize, but the
@@ -129,8 +172,11 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         SessionManagerInstance sm;
         try
         {
-            sm = GetOrCreateSessionManager(sessionId, client.Id);
-            WireJobEventsIfNeeded(sessionId, sm, client);
+            var resolved = await ResolveSessionManagerAsync(client, request, cancellationToken);
+            if (resolved is null) return;
+            sm = resolved;
+            // Job events (and nothing else here) follow the manager's attached client.
+            if (sm.IsOwnedBy(client.Id)) sm.BindNotificationClient(client);
         }
         catch
         {
@@ -139,21 +185,60 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                     "PowerShell not available on remote host", cancellationToken);
             return;
         }
+        var sessionId = sm.Id;
+
+        if (await RefuseIfForeignAsync(client, request, sm, cancellationToken)) return;
 
         // cwd is applied inside the command's own turn on the runspace (ExecuteAsync syncCwd);
         // doing it here put a Set-Location on a runspace still running the previous command.
 
-        // Acknowledge the request immediately with the sessionId
-        if (!request.IsNotification)
+        // As sm.exec: the queued work waits for the acknowledgement, so its first ps.output cannot
+        // reach the client before the executionId it belongs to.
+        var acked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The manager's ONE command queue, shared with sm.exec. This used to be a bare Task.Run
+        // parked on the exec gate: unbounded, unordered, and free to run between another
+        // command's pipeline and its completion report.
+        var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
+            client, sm, sessionId, executionId, command, cwd, acked.Task, cancellationToken));
+
+        if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
-            await client.WriteResponseAsync(request.Id, new { sessionId, executionId }, cancellationToken);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                    "Command queue is full",
+                    new { sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity },
+                    cancellationToken);
+            return;
         }
 
-        // Execute asynchronously, streaming results as notifications
-        _ = Task.Run(async () =>
+        try
         {
+            // Acknowledge the request immediately with the sessionId
+            if (!request.IsNotification)
+                await client.WriteResponseAsync(request.Id, new { sessionId, executionId }, cancellationToken);
+            acked.TrySetResult(true);
+        }
+        catch
+        {
+            // Never reported to the client: the queued item sees `false` and drops itself.
+            acked.TrySetResult(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// One queued <c>ps.execute</c>, run by its manager's <see cref="ExecQueue"/> drain loop (so
+    /// never beside another command for the same manager), streaming results as notifications.
+    /// </summary>
+    private static async Task RunExecutionAsync(ServerClient client, SessionManagerInstance sm,
+        string sessionId, string executionId, string command, string? cwd, Task<bool> ackTask,
+        CancellationToken cancellationToken)
+    {
           try
           {
+            // The ack write failed: nobody knows this executionId, so do not run it.
+            if (!await ackTask) return;
             try
             {
                 await sm.ExecuteAsync(
@@ -191,14 +276,19 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                     cancellationToken,
                     syncCwd: cwd);
 
+                // Read before this work item returns, i.e. before the queue starts the next
+                // command: anything read later can belong to whatever ran next.
+                // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0 —
+                // mirrors sm.complete (SmRpcHandler); both run through sm.ExecuteAsync.
+                var exitCode = sm.LastExitCode;
+                var completedCwd = sm.Cwd;
+
                 var complete = JsonRpcProtocol.SerializeNotification("ps.complete", new
                 {
                     sessionId,
                     executionId,
-                    // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0 —
-                    // mirrors sm.complete (SmRpcHandler); both run through sm.ExecuteAsync.
-                    exitCode = sm.LastExitCode,
-                    cwd = sm.Cwd
+                    exitCode,
+                    cwd = completedCwd
                 });
                 await client.WriteLineAsync(complete, CancellationToken.None);
             }
@@ -240,7 +330,6 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             // and the client would simply never receive ps.complete. Nothing left to send.
             ServerLog.Log($"ps.execute work-item for {sessionId}/{executionId} faulted after dispatch: {fault.GetType().Name}: {fault.Message}");
           }
-        }, cancellationToken);
     }
 
     /// <summary>
@@ -289,20 +378,14 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// </summary>
     internal Action<string>? FaultHookForTest { get; set; }
 
-    private void WireJobEventsIfNeeded(string sessionId, SessionManagerInstance sm, ServerClient client)
-    {
-        if (!_jobEventsWired.TryAdd(sessionId, 0))
-            return;
-
-        JobNotificationWiring.Wire(sessionId, sm, client);
-    }
-
     private async Task HandlePsCancel(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
         if (_sessionManagers.TryGetValue(sessionId, out var sm))
         {
+            // Cancelling ends someone's running command, so it is guarded as sm.cancel is.
+            if (await RefuseIfForeignAsync(client, request, sm, cancellationToken)) return;
             sm.Cancel();
         }
 
@@ -493,8 +576,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         try
         {
             FaultHookForTest?.Invoke("ps.getEnvironment");
-            var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-            var sm = GetOrCreateSessionManager(sessionId, client.Id);
+            var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
+            if (sm is null) return;
             var info = sm.GetEnvironmentInfo();
 
             // Git detection
@@ -587,8 +670,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         try
         {
             FaultHookForTest?.Invoke("ps.getEnvVars");
-            var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-            var sm = GetOrCreateSessionManager(sessionId, client.Id);
+            var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
+            if (sm is null) return;
             var envVars = sm.GetEnvironmentVariables();
 
             await client.WriteResponseAsync(request.Id, new { variables = envVars }, cancellationToken);
@@ -617,8 +700,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         try
         {
             FaultHookForTest?.Invoke("ps.setEnvVar");
-            var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-            var sm = GetOrCreateSessionManager(sessionId, client.Id);
+            var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
+            if (sm is null) return;
+            if (await RefuseIfForeignAsync(client, request, sm, cancellationToken)) return;
             var success = sm.SetEnvironmentVariable(name, value);
 
             await client.WriteResponseAsync(request.Id, new { success }, cancellationToken);
@@ -646,8 +730,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         try
         {
             FaultHookForTest?.Invoke("ps.deleteEnvVar");
-            var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-            var sm = GetOrCreateSessionManager(sessionId, client.Id);
+            var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
+            if (sm is null) return;
+            if (await RefuseIfForeignAsync(client, request, sm, cancellationToken)) return;
             var success = sm.DeleteEnvironmentVariable(name);
 
             await client.WriteResponseAsync(request.Id, new { success }, cancellationToken);

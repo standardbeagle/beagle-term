@@ -4,6 +4,7 @@
  */
 import { flushSync } from 'svelte';
 import { send, on } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
 import {
   perfCommandSubmitted,
   perfCommandStarted,
@@ -14,7 +15,8 @@ import { environmentStore } from '$lib/stores/environment.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
-import type { OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
+import { notificationStore } from '$lib/stores/notifications.svelte';
+import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
 import { appendExecution } from './desktop-shared';
@@ -52,6 +54,24 @@ interface SmExecErrorPayload {
   /** `session-manager-gone`: the daemon no longer knows this manager — it restarted. */
   code?: string;
 }
+
+/**
+ * Where a command goes: one process on one desktop. Identity only — the session and session
+ * manager are read off the process when the command is finally sent, so a rebind during the wait
+ * (a daemon restart) is followed rather than fought.
+ */
+export interface ExecutionTarget {
+  desktopId: string;
+  processId: string;
+}
+
+/** Why a command was dropped instead of run — see `reportDroppedCommand`. */
+export type DroppedCommandReason = 'tab-gone' | 'connect-failed';
+
+const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
+  'tab-gone': 'the tab it was meant for is no longer available.',
+  'connect-failed': 'the connection for its tab failed. Retry the connection, then run it again.'
+};
 
 export function createExecutionActions(ctx: DesktopContext) {
 
@@ -91,12 +111,95 @@ export function createExecutionActions(ctx: DesktopContext) {
     });
   }
 
+  /**
+   * The user cleared one process's transcript: empty it here AND in the daemon. The daemon's
+   * console timeline is what `sm:get-history` refills an empty transcript from on reload, so a
+   * clear that only emptied the page came straight back. `sm:clear-history` drops the completed
+   * executions and keeps any still running.
+   *
+   * Addressed to THAT process's session manager, read off the process — never the active one,
+   * since `cls` may be answered for a tab the user has since left. A process with no session
+   * manager yet has no daemon history to clear. The visible clear never waits on, or is undone
+   * by, the request: a failure is logged, and costs only that the history returns on reload.
+   */
+  function clearTranscript(processId: string) {
+    removeExecutions(processId, () => false);
+    const sessionManagerId = ctx.getDesktops()
+      .flatMap((d) => d.processes)
+      .find((p) => p.id === processId)?.sessionManagerId;
+    if (!sessionManagerId) return;
+    void tryRequest('sm:clear-history', { sessionManagerId }).then((outcome) => {
+      if (!outcome.ok) {
+        console.warn(`[execution-actions] sm:clear-history failed for ${processId}: ${outcome.error.message}`);
+      }
+    });
+  }
+
+  /**
+   * The tab a command typed NOW is for: the active desktop's foreground process. Captured
+   * synchronously at the keypress and carried through every await that follows — routing a
+   * command can wait up to 30s behind a running one, and "whatever is active when the reply
+   * lands" may be another tab on another host.
+   */
+  function captureTarget(): ExecutionTarget | null {
+    const desktop = ctx.getActiveDesktop();
+    const processId = ctx.getForegroundProcessId();
+    if (!desktop || !processId) return null;
+    return { desktopId: desktop.id, processId };
+  }
+
+  /** The process a target names, or undefined once its tab (or its desktop's tab) is gone. */
+  function resolveTarget(target: ExecutionTarget): DesktopProcess | undefined {
+    return ctx.getDesktops()
+      .find((d) => d.id === target.desktopId)
+      ?.processes.find((p) => p.id === target.processId);
+  }
+
+  /**
+   * A command whose target went away while it was being routed is dropped, and said to be —
+   * never rerouted to the tab that happens to be in front, and never dropped in silence.
+   *
+   * `reason` says which: the tab is gone (the default), or it is still there and its connection
+   * failed — telling the user a tab they are looking at "is no longer available" sent them
+   * hunting for something that had not moved.
+   */
+  function reportDroppedCommand(command: string, reason: DroppedCommandReason = 'tab-gone') {
+    // No flushSync: this is also reached from a component effect, where a synchronous flush is
+    // not allowed; a toast raised from a promise continuation paints without one (as the
+    // connection-failed toasts in process-state do).
+    notificationStore.showToast(
+      'Command not run',
+      `"${command.trim()}" was not run: ${DROPPED_COMMAND_REASONS[reason]}`,
+      'warning'
+    );
+  }
+
   function execute(command: string, bashMode = true) {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!command.trim() || !foregroundProcessId) return;
     const desktop = ctx.getActiveDesktop();
     const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
-    if (!proc?.sessionId) return;
+    if (!proc) return;
+    if (submit(proc, command, bashMode)) setInput('');
+  }
+
+  /**
+   * Runs `command` on the process `target` names — wherever the user has since gone. Returns
+   * false when nothing was sent: the target is gone (reported), or its session is not up yet.
+   */
+  function executeOn(target: ExecutionTarget, command: string, bashMode = true): boolean {
+    if (!command.trim()) return false;
+    const proc = resolveTarget(target);
+    if (!proc) {
+      reportDroppedCommand(command);
+      return false;
+    }
+    return submit(proc, command, bashMode);
+  }
+
+  function submit(proc: DesktopProcess, command: string, bashMode: boolean): boolean {
+    if (!proc.sessionId) return false;
+    const foregroundProcessId = proc.id;
 
     const trimmed = command.trim();
 
@@ -129,7 +232,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       bashMode,
       executionId: pendingId
     });
-    setInput('');
+    return true;
   }
 
   /**
@@ -189,7 +292,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   function clear() {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!foregroundProcessId) return;
-    removeExecutions(foregroundProcessId, () => false);
+    clearTranscript(foregroundProcessId);
   }
 
   function setInput(value: string) {
@@ -213,12 +316,16 @@ export function createExecutionActions(ctx: DesktopContext) {
     ctx.deleteExecutionProcess(executionId);
   }
 
-  function addSystemMessage(command: string, message: string, kind: 'info' | 'error') {
-    const foregroundProcessId = ctx.getForegroundProcessId();
+  function addSystemMessage(
+    command: string, message: string, kind: 'info' | 'error', target?: ExecutionTarget
+  ) {
+    // With a target the message lands in the tab the command was typed into, not the one in front.
+    const foregroundProcessId = target ? target.processId : ctx.getForegroundProcessId();
     if (!foregroundProcessId) return;
     const now = new Date();
-    const desktop = ctx.getActiveDesktop();
-    const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
+    const proc = target
+      ? resolveTarget(target)
+      : ctx.getActiveDesktop()?.processes.find((p) => p.id === foregroundProcessId);
     const execution: Execution = {
       id: `system-${now.getTime()}`,
       command,
@@ -237,8 +344,8 @@ export function createExecutionActions(ctx: DesktopContext) {
   }
 
   /** Add an error-styled system message (e.g. unknown slash command). */
-  function addSystemError(command: string, message: string) {
-    addSystemMessage(command, message, 'error');
+  function addSystemError(command: string, message: string, target?: ExecutionTarget) {
+    addSystemMessage(command, message, 'error', target);
   }
 
   function createAiExecution(command: string): string | null {
@@ -321,6 +428,23 @@ export function createExecutionActions(ctx: DesktopContext) {
   }
 
   /**
+   * {@link createPtyExecution} for a captured target: the block opens in the tab the command was
+   * typed into. A target that is gone drops the command (reported) rather than opening the
+   * terminal in whichever tab is in front.
+   */
+  function createPtyExecutionOn(
+    target: ExecutionTarget,
+    command: string,
+    ptyInfo: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string }
+  ): string | null {
+    if (!resolveTarget(target)) {
+      reportDroppedCommand(command);
+      return null;
+    }
+    return createPtyExecutionForProcess(target.processId, command, ptyInfo);
+  }
+
+  /**
    * Same as {@link createPtyExecution} but targets an explicit process rather than
    * the active desktop's foreground one. Restore reattaches PTYs on every desktop,
    * including the ones that are not currently on screen.
@@ -353,11 +477,16 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     const now = new Date();
     const executionId = `pty-${crypto.randomUUID()}`;
+    // The OWNER's session, not the active tab's: this is called for explicit processes (restore,
+    // a command routed to the tab it was typed into) that need not be the one in front.
+    const ownerSessionId = ctx.getDesktops()
+      .flatMap((d) => d.processes)
+      .find((p) => p.id === processId)?.sessionId;
 
     const execution: Execution = {
       id: executionId,
       command,
-      sessionId: ctx.getActiveSessionId() ?? '',
+      sessionId: ownerSessionId ?? ctx.getActiveSessionId() ?? '',
       startTime: now,
       outputs: [{
         type: 'pty' as const,
@@ -762,14 +891,21 @@ export function createExecutionActions(ctx: DesktopContext) {
       on<TerminalClearPayload>('terminal:clear', (payload) => {
         // Through removeExecutions, which owns the flushSync (see .claude/rules/flush-sync.md —
         // without it `cls` looked like it did nothing) and ends any inline PTY the cleared
-        // blocks were running. A clear addressed to a session we cannot map (the id-space
-        // mismatch trap) must still clear the terminal the user is looking at, not silently do
-        // nothing, so an unmapped or absent session id falls back to the foreground process.
+        // blocks were running.
+        //
+        // `sessionId` here is a SESSION-MANAGER id: SmHandler answers `cls` with the manager the
+        // `sm:exec` named. Looking it up only as a terminal session id never matched, so every
+        // `cls` fell through to the foreground process — the wrong tab whenever the user had
+        // switched away before the reply. The session-id lookup is kept for a legacy sender.
+        // A clear we still cannot map must clear the terminal the user is looking at rather
+        // than silently do nothing, so an unmapped or absent id falls back to the foreground.
         const sessionId = payload?.sessionId;
-        const match = sessionId ? ctx.findProcessBySessionId(sessionId) : undefined;
+        const match = sessionId
+          ? ctx.findProcessBySessionManagerId(sessionId) ?? ctx.findProcessBySessionId(sessionId)
+          : undefined;
         const processId = match?.processId ?? ctx.getForegroundProcessId();
         if (!processId) return;
-        removeExecutions(processId, () => false);
+        clearTranscript(processId);
       })
     );
 
@@ -942,6 +1078,11 @@ export function createExecutionActions(ctx: DesktopContext) {
 
   return {
     execute,
+    executeOn,
+    captureTarget,
+    resolveTarget,
+    reportDroppedCommand,
+    createPtyExecutionOn,
     cancel,
     clear,
     removeExecutions,

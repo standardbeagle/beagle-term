@@ -20,6 +20,7 @@
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
+  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
 
   // Connection doctor state
   let doctorHost = $state<string | null>(null);
@@ -504,10 +505,16 @@
    * Centralizes the host-resolution logic used by both launchPty and createInlinePtyExecution.
    */
   function getActiveContext(): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
-    const activeDesktop = desktopStore.activeDesktop;
-    const activeProc = activeDesktop?.foregroundProcessId
-      ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
-      : undefined;
+    return getContextFor(desktopStore.captureExecutionTarget());
+  }
+
+  /**
+   * {@link getActiveContext} for a captured target. Anything that runs AFTER an await must use
+   * this with the target taken at the keypress: by then "active" may be another tab, on another
+   * host, and a command resolved against it would run there.
+   */
+  function getContextFor(target: ExecutionTarget | null): { process: typeof desktopStore.ptyProcesses[0] | undefined; host: string | undefined; sessionManagerId: string | undefined } {
+    const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
 
     const ctxSm = activeProc?.sessionManagerId ? sessionManagerStore.getSessionManager(activeProc.sessionManagerId) : undefined;
     const host = ctxSm?.connectionKind === 'wsl' ? ctxSm.connectionUri ?? undefined : undefined;
@@ -526,9 +533,13 @@
   function createInlinePtyExecution(
     command: string,
     params: { command?: string; args: string[]; host?: string; psSessionId?: string; attachSessionId?: string },
+    // Defaulted for the synchronous callers (slash commands run inside the keypress). A caller
+    // that awaited anything must pass the target it captured before the await.
+    target: ExecutionTarget | null = desktopStore.captureExecutionTarget(),
   ): void {
-    const ctx = getActiveContext();
-    desktopStore.createPtyExecution(command, {
+    if (!target) return;
+    const ctx = getContextFor(target);
+    desktopStore.createPtyExecutionOn(target, command, {
       ...params,
       host: params.host ?? ctx.host,
       psSessionId: params.psSessionId ?? ctx.process?.sessionId ?? undefined,
@@ -624,8 +635,10 @@
    * executable or TUI command. Returns true if routed to PTY, false if the
    * caller should fall through to PowerShell execution.
    */
-  async function routeViaPtyDetection(command: string): Promise<boolean> {
-    const ctx = getActiveContext();
+  async function routeViaPtyDetection(command: string, target: ExecutionTarget | null): Promise<boolean> {
+    // No tab to run it in: nothing to route, and the caller has nowhere to send it either.
+    if (!target) return false;
+    const ctx = getContextFor(target);
     // Pass the session manager id: routing is a Get-Command lookup, and it must run in the
     // runspace the command will actually execute in, or the user's own aliases and functions
     // are invisible to it.
@@ -635,11 +648,19 @@
       ctx.sessionManagerId
     );
 
+    // resolveCommand waits behind a running command (up to 30s). Everything below acts on the
+    // tab the command was typed into — never on whichever is in front now. If that tab closed
+    // in the meantime the command is dropped, visibly, rather than run somewhere else.
+    if (!desktopStore.resolveExecutionTarget(target)) {
+      desktopStore.reportDroppedCommand(command);
+      return true;
+    }
+
     // Resolution failed outright. Report it and stop: falling through to
     // PowerShell would hang on the same broken bridge, and launching a PTY
     // would render an empty terminal with no explanation at all.
     if (outcome.failure) {
-      desktopStore.addSystemError(command, `Could not run "${command}": ${outcome.failure}`);
+      desktopStore.addSystemError(command, `Could not run "${command}": ${outcome.failure}`, target);
       return true;
     }
 
@@ -649,7 +670,7 @@
       // so spawning the typed token would fail with "could not start terminal process".
       // The label keeps the user's own text — they typed `cdsp`, not the expansion.
       const [executable, ...args] = parseCommandLine(outcome.resolvedCommand ?? command);
-      createInlinePtyExecution(command, { command: executable, args });
+      createInlinePtyExecution(command, { command: executable, args }, target);
       return true;
     }
     return false;
@@ -729,8 +750,14 @@
    * 4. Unknown slash commands (/foo) — report a clear error, don't leak to PowerShell
    * 5. Backend PTY detection (resolveCommand) for native executables
    * 6. Falls through to PowerShell execution (handled by caller)
+   *
+   * `target` is the tab the command was typed into, captured by the caller at the keypress.
+   * Steps 1-4 run synchronously inside that keypress; step 5 awaits, so it carries the target.
    */
-  async function handleCommandExecute(command: string): Promise<boolean> {
+  async function handleCommandExecute(
+    command: string,
+    target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
+  ): Promise<boolean> {
     if (handlePtySlashCommand(command)) return true;
 
     const aiParsed = parseAiCommand(command);
@@ -753,7 +780,7 @@
       return true;
     }
 
-    return routeViaPtyDetection(command);
+    return routeViaPtyDetection(command, target);
   }
 
   // Props using Svelte 5 $props rune

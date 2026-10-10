@@ -193,6 +193,144 @@ public class ManagedProcessReattachTests
     }
 
     /// <summary>
+    /// A claim's replay-from-the-top must survive a delivery that was already in flight.
+    ///
+    /// <para>
+    /// <c>TryClaim</c> reset the watermark to -1 under the buffer lock, but a drain that had
+    /// peeked a chunk BEFORE the claim was still awaiting its send; when that send returned it
+    /// ran <c>if (seq &gt; _deliveredThroughSeq) _deliveredThroughSeq = seq</c> and moved the
+    /// watermark forward again. The new reader's replay then began after that chunk — a restored
+    /// <c>/claude</c> panel missing the head of its conversation. The drain now captures the claim
+    /// epoch with the chunk and only advances the watermark if no claim happened meanwhile.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task PipesClaim_DuringAnInFlightDelivery_StillReplaysFromTheTop()
+    {
+        var pty = new ScriptedPty();
+        var model = new ProcessModel
+        {
+            Id = "proc-claim-epoch",
+            SessionManagerId = "sm",
+            Kind = ProcessKind.Pty,
+            Command = "x",
+            Name = "x",
+            StartedAt = DateTime.UtcNow
+        };
+
+        // The first holder's first write blocks: the window in which a delivery is in flight.
+        var gate = new GatedSink();
+        var holder = new ServerClient(
+            new StreamReader(Stream.Null),
+            new StreamWriter(gate, leaveOpen: true) { AutoFlush = true });
+        using var process = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
+        process.AttachAndStartReading(holder);
+
+        pty.Reader.Emit(Bytes("{\"line\":1}\n"));
+        await gate.Started.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // A new reader claims while that send is still awaiting the old holder's socket.
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(process.TryClaim(newClient, cols: null, rows: null, takeover: holder.Id));
+
+        gate.Release();
+        await process.ResumeAfterAttachAsync(newClient);
+
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("\"line\":1", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A pipes ring that overflows must not have the truncation marker written into its stream.
+    ///
+    /// <para>
+    /// The marker is text for a human reading a terminal. A pipe's bytes are a line protocol
+    /// (<c>/claude</c>'s JSONL), so <c>[beagleterm: N bytes of detached output dropped]</c> landed
+    /// in the middle of it as a line no parser could read.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task PipesOverflow_NeverInjectsTheDropMarkerIntoTheProtocolStream()
+    {
+        // Room for two 9-byte lines; the third evicts the first.
+        using var h = Harness.Create(hasScreen: false, ringBytes: 18);
+        Assert.True(h.Process.DetachIf(h.Client));
+
+        foreach (var n in new[] { 1, 2, 3 })
+        {
+            h.Pty.Reader.Emit(Bytes($"{{\"n\":{n}}}\r\n"));
+            await h.Pty.Reader.WaitDrainedAsync();
+        }
+
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(await h.Process.AttachAsync(newClient, cols: null, rows: null));
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("\"n\":3", StringComparison.Ordinal)));
+
+        // Later output is still delivered, and the settled counter does not resurface as a marker.
+        h.Pty.Reader.Emit(Bytes("{\"n\":4}\r\n"));
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("\"n\":4", StringComparison.Ordinal)));
+
+        var delivered = Harness.Decode(newSink);
+        Assert.DoesNotContain(delivered, s => s.Contains("beagleterm", StringComparison.Ordinal));
+        Assert.DoesNotContain(delivered, s => s.Contains("\"n\":1", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// After the ring overflows, a pipes replay must still begin on a line boundary.
+    ///
+    /// <para>
+    /// Eviction is per chunk, and a chunk is whatever one read returned — so the oldest retained
+    /// chunk could begin in the middle of a JSON line, and a restored <c>/claude</c> panel's
+    /// parser was handed a broken first line. The remainder of the cut line now goes with the
+    /// chunk that held its start.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task PipesOverflow_ReplayBeginsOnALineBoundary()
+    {
+        // 12 + 12 bytes fit; the third chunk evicts the first, which ends inside line 2.
+        using var h = Harness.Create(hasScreen: false, ringBytes: 30);
+        Assert.True(h.Process.DetachIf(h.Client));
+
+        foreach (var chunk in new[] { "{\"n\":1}\n{\"n\"", ":2}\n{\"n\":3}\n", "{\"n\":4}\n" })
+        {
+            h.Pty.Reader.Emit(Bytes(chunk));
+            await h.Pty.Reader.WaitDrainedAsync();
+        }
+
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(await h.Process.AttachAsync(newClient, cols: null, rows: null));
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("\"n\":4", StringComparison.Ordinal)));
+
+        var replay = string.Concat(Harness.Decode(newSink));
+        Assert.Equal("{\"n\":3}\n{\"n\":4}\n", replay);
+        foreach (var line in replay.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            using var _ = JsonDocument.Parse(line); // every replayed line is a whole JSON line
+        }
+    }
+
+    /// <summary>The same overflow on a terminal's ring is untouched: its bytes have no lines.</summary>
+    [Fact]
+    public async Task ScreenOverflow_RingIsNotLineTrimmed()
+    {
+        using var h = Harness.Create(hasScreen: true, ringBytes: 30);
+        Assert.True(h.Process.DetachIf(h.Client));
+
+        foreach (var chunk in new[] { "{\"n\":1}\n{\"n\"", ":2}\n{\"n\":3}\n", "{\"n\":4}\n" })
+        {
+            h.Pty.Reader.Emit(Bytes(chunk));
+            await h.Pty.Reader.WaitDrainedAsync();
+        }
+
+        await WaitUntilAsync(() => h.Process.BufferedChunkCount == 2);
+        Assert.Equal(20, h.Process.BufferedBytes);
+    }
+
+    /// <summary>
     /// A chunk that arrives WHILE the attach paint is being sent must survive it and follow it.
     ///
     /// <para>
@@ -348,7 +486,7 @@ public class ManagedProcessReattachTests
             Task.Delay(100).GetAwaiter().GetResult();
         }
 
-        public static Harness Create(bool hasScreen = true)
+        public static Harness Create(bool hasScreen = true, long? ringBytes = null)
         {
             var pty = new ScriptedPty();
             var model = new ProcessModel
@@ -362,7 +500,9 @@ public class ManagedProcessReattachTests
             };
             var (client, sink) = NewClient();
 
-            var process = new ManagedProcess(model, pty, onExited: null, hasScreen);
+            var process = ringBytes is { } bytes
+                ? new ManagedProcess(model, pty, onExited: null, bytes, detachBufferMaxChunks: 64, hasScreen)
+                : new ManagedProcess(model, pty, onExited: null, hasScreen);
             process.AttachAndStartReading(client);
 
             return new Harness { Pty = pty, Process = process, Client = client, Sink = sink };

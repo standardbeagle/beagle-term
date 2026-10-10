@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick, flushSync } from 'svelte';
+  import { onMount, tick, flushSync, untrack } from 'svelte';
+  import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
@@ -32,6 +33,7 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
+  import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
@@ -143,19 +145,94 @@
       handleSelectConnection({ kind, name, uri: command });
       return;
     }
-
-    const desktop = desktopStore.activeDesktop;
-    if (!desktop || desktop.processes.length === 0) {
-      desktopStore.createPowerShellProcess(desktopId);
+    // "local" names the local target, as the URIs above name remote ones. It used to reach the
+    // shell as a command and vanish with every other launcher command; now that those run, it
+    // has to be recognised for what it is.
+    if (/^local$/i.test(command)) {
+      handleSelectConnection({ kind: 'local', name: 'local' });
+      return;
     }
 
-    // PTY routing is decided by Terminal.svelte's routeViaPtyDetection, which owns
-    // the resolveCommand round-trip and reports resolution failures. Calling it here
-    // too only stalled execution for up to 10s on a slow bridge — both branches of
-    // the old `if (usePty)` dispatched the identical execute() call.
-    setTimeout(() => desktopStore.execute(command), 100);
     showConnectionPopup = false;
+
+    // The tab this command is for, fixed now: the one in front, or — on an empty desktop — a
+    // new local one whose id is minted here so the command can be addressed to it before it
+    // exists.
+    const desktop = desktopStore.activeDesktop;
+    let target = desktopStore.captureExecutionTarget();
+    if (!desktop || desktop.processes.length === 0) {
+      const pid = crypto.randomUUID();
+      target = { desktopId, processId: pid };
+      try {
+        // Same sequence as createPowerShellProcess(desktopId), awaited here so the tab is known
+        // to exist before the command is queued against it — and so a failure is reported
+        // against the command instead of leaving it to vanish.
+        const result = await sessionManagerStore.createSessionManager('local', null, undefined, pid);
+        if (!desktopStore.desktops.some((d) => d.id === desktopId)) {
+          // The desktop was closed while the connect was out; nothing will ever use this session.
+          sessionManagerStore.disconnect(result.sessionManagerId);
+          desktopStore.reportDroppedCommand(command);
+          return;
+        }
+        desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, pid);
+      } catch (err: unknown) {
+        notificationStore.showToast(
+          'Connection failed',
+          `"${command}" was not run: ${err instanceof Error ? err.message : String(err)}`,
+          'error',
+          { demand: 'Decide', groupKey: 'connection:failed' }
+        );
+        return;
+      }
+    }
+    if (!target) {
+      desktopStore.reportDroppedCommand(command);
+      return;
+    }
+
+    // Run it when THAT tab's session is up (see the pendingLaunches effect) — not after a fixed
+    // delay, which fired long before a cold connect finished and dropped the command.
+    // PTY routing is not consulted here: this dispatches the same plain execute it always did.
+    pendingLaunches = [...pendingLaunches, { target, command }];
   }
+
+  /**
+   * Launcher commands waiting for the session of the tab they were launched into. A tab is ready
+   * when it has a session id — the same gate the command input uses — and that takes seconds on
+   * a cold connect.
+   */
+  let pendingLaunches = $state.raw<{ target: ExecutionTarget; command: string }[]>([]);
+
+  $effect(() => {
+    if (pendingLaunches.length === 0) return;
+    const waiting: typeof pendingLaunches = [];
+    for (const launch of pendingLaunches) {
+      const proc = desktopStore.resolveExecutionTarget(launch.target);
+      if (proc?.type === 'powershell' && !proc.sessionId) {
+        // Its connect failed and the tab was kept (marked failed, with a retry — see
+        // desktopStore's failPendingConnect, restore's connectProcess and process-state's
+        // createAndConnectProcess). No session is on its way, so the command would wait here
+        // for good: drop it, and say so — as a failed connection, since the tab is still there.
+        // Read from the store that records the failure, which also re-runs this effect when
+        // one is recorded.
+        if (restoreStatus.connectFailure(proc.id)) {
+          untrack(() => desktopStore.reportDroppedCommand(launch.command, 'connect-failed'));
+          continue;
+        }
+        waiting.push(launch);
+        continue;
+      }
+      // Ready: run it on that tab, wherever the user is now. Gone (its session failed to start
+      // and the stub was removed, or the tab was closed): executeOn reports the dropped command.
+      // Untracked — executing writes process state this effect must not subscribe to.
+      untrack(() => {
+        const sent = desktopStore.executeOn(launch.target, launch.command);
+        // A tab that exists but takes no commands (a terminal tile in front): say so too.
+        if (!sent && proc) desktopStore.reportDroppedCommand(launch.command);
+      });
+    }
+    if (waiting.length !== pendingLaunches.length) pendingLaunches = waiting;
+  });
 
   // --- Keybinding dispatch ---
   function handleKeybindingAction(action: string) {

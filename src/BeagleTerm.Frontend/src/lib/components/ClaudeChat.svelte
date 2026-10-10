@@ -84,12 +84,42 @@
   /** The CLI's session id, from its init message — live or replayed. What `--resume` takes. */
   let claudeSessionId: string | null = null;
 
+  /**
+   * Set when the user took the recovered notice's restart. This chat is then closed to make way
+   * for its replacement, not discarded: its teardown must leave the stored transcript and the
+   * desktop record alone, because the replacement has not started yet and may never start. The
+   * replacement forgets both once its own CLI is up (`supersededProcessId`). A plain variable,
+   * read from the teardown — see AiChatSession.closing for why it cannot be `$state`.
+   */
+  let restartRequested = false;
+
+  /**
+   * The recovered chat this one replaced (the overlay's `restartOf`), until its transcript has
+   * been forgotten. Forgetting it is THIS chat's job, and only once its CLI has announced itself:
+   * the restart used to forget the transcript first and spawn second, so a `--resume` the CLI
+   * refused left neither the old conversation nor a new one.
+   */
+  let supersededProcessId: string | null = null;
+
+  function forgetSuperseded() {
+    if (!supersededProcessId) return;
+    send('process:transcript', { processId: supersededProcessId, sessionManagerId, forget: true });
+    send('desktop:forgetAttachment', { id: supersededProcessId });
+    supersededProcessId = null;
+  }
+
+  /** Called on the init message of a CLI this chat spawned (never on a replayed one). */
+  let onLiveInit: (() => void) | null = null;
+
   /** The restart offer for a recovered transcript: resume when the id is known, fresh otherwise. */
   function restartOffer(): Pick<NonNullable<typeof recoveredNotice>, 'onRestart' | 'restartLabel'> {
     if (!onRestart) return {};
     const id = claudeSessionId ?? undefined;
     return {
-      onRestart: () => onRestart({ args, resumeSessionId: id }),
+      onRestart: () => {
+        restartRequested = true;
+        onRestart({ args, resumeSessionId: id });
+      },
       restartLabel: id ? 'Resume' : 'Start new'
     };
   }
@@ -243,6 +273,7 @@
       case 'system':
         if (msg.subtype === 'init') {
           if (msg.sessionId) claudeSessionId = msg.sessionId;
+          onLiveInit?.();
           session.isConnected = true;
           session.updateStatus(`Connected (${msg.model || 'unknown'})`, session.lastResponse);
 
@@ -403,9 +434,66 @@
       });
     }
 
+    const spawnSessionManagerId = sessionManagerId;
+
+    // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Never
+    // with an attach target: a chat reattaching to its own process replaced nothing.
+    const restartOf = sess.init?.restartOf;
+    supersededProcessId = !attachProcessId && typeof restartOf === 'string' && restartOf ? restartOf : null;
+    onLiveInit = () => {
+      // The CLI is up — resumed, or fresh after a refused resume. Only now is the recovered
+      // transcript this chat replaced no longer the one copy of the conversation.
+      resumeUnconfirmed = false;
+      forgetSuperseded();
+    };
+
     let spawnCorrelationId: string | null = null;
+    /**
+     * True from a spawn until it is answered (spawned or refused). A chat closed in that window
+     * has no process id to kill yet — see the teardown. Plain, not `$state`: read from teardown.
+     */
+    let spawnPending = false;
+    /** The spawn carried `--resume`, and the CLI has not yet announced itself. */
+    let resumeUnconfirmed = false;
     let clearSpawnDeadline: (() => void) | null = null;
     let unsubSpawnLink: (() => void) | null = null;
+
+    /**
+     * Spawns the CLI and budgets the reply. With `resumeId` it continues the CLI's own
+     * conversation (`--resume`); a CLI that refuses the id exits before its init message, and the
+     * exit handler below then calls this again without one.
+     */
+    function spawn(resumeId: string | undefined) {
+      resumeUnconfirmed = !!resumeId;
+      // The stream-json flags belong to this component's protocol, not to the user's
+      // request: this file is the parser that requires them. Callers pass only their own
+      // flags (--model, permission modes) in `args`.
+      spawnPending = true;
+      spawnCorrelationId = processStore.spawnProcess(
+        spawnSessionManagerId,
+        'claude',
+        80,
+        24,
+        // `--resume <id>` after the protocol flags: a restart of a recovered chat continues the
+        // CLI's own conversation rather than a blank one.
+        resumeId ? [...buildClaudeSpawnArgs(args), '--resume', resumeId] : buildClaudeSpawnArgs(args),
+        // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
+        // correctness: under one it cannot see piped input and refuses to start, and satisfying
+        // that with a command-line prompt makes it answer once and exit rather than hold a chat.
+        false
+      );
+      // The request lifecycle every other RPC has: a deadline on SILENCE (the backend's
+      // `rpc:progress` heartbeat restarts it, so a slow cold connect is not a dead one), and
+      // settlement when the GUI link drops. Without it a lost reply sat on "Starting..." forever.
+      clearSpawnDeadline = silenceDeadline(spawnCorrelationId, SPAWN_SILENCE_MS, () => {
+        failSpawn('Could not start Claude: no reply from the session server.');
+      });
+      unsubSpawnLink = onConnectionChange((change) => {
+        if (change.status === 'disconnected') {
+          failSpawn('Could not start Claude: the connection to the backend dropped.');
+        }
+      });
+    }
 
     /** The spawn is answered (spawned or refused), or abandoned: stop budgeting it. */
     function settleSpawn() {
@@ -468,33 +556,7 @@
       });
       sendAttach(sess, attachProcessId);
     } else {
-      // The stream-json flags belong to this component's protocol, not to the user's
-      // request: this file is the parser that requires them. Callers pass only their own
-      // flags (--model, permission modes) in `args`.
-      spawnCorrelationId = processStore.spawnProcess(
-        sessionManagerId,
-        'claude',
-        80,
-        24,
-        // `--resume <id>` after the protocol flags: a restart of a recovered chat continues the
-        // CLI's own conversation rather than a blank one.
-        resumeSessionId ? [...buildClaudeSpawnArgs(args), '--resume', resumeSessionId] : buildClaudeSpawnArgs(args),
-        // No PTY. The CLI speaks JSONL over stdin/stdout, so a terminal buys nothing and costs
-        // correctness: under one it cannot see piped input and refuses to start, and satisfying
-        // that with a command-line prompt makes it answer once and exit rather than hold a chat.
-        false
-      );
-      // The request lifecycle every other RPC has: a deadline on SILENCE (the backend's
-      // `rpc:progress` heartbeat restarts it, so a slow cold connect is not a dead one), and
-      // settlement when the GUI link drops. Without it a lost reply sat on "Starting..." forever.
-      clearSpawnDeadline = silenceDeadline(spawnCorrelationId, SPAWN_SILENCE_MS, () => {
-        failSpawn('Could not start Claude: no reply from the session server.');
-      });
-      unsubSpawnLink = onConnectionChange((change) => {
-        if (change.status === 'disconnected') {
-          failSpawn('Could not start Claude: the connection to the backend dropped.');
-        }
-      });
+      spawn(resumeSessionId);
     }
 
     // The daemon's answer to process:attach. Its payload is the raw daemon result, so it is
@@ -508,6 +570,7 @@
 
     const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
       if (!spawnCorrelationId || payload.correlationId !== spawnCorrelationId) return;
+      spawnPending = false;
       settleSpawn();
       // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
       // processId is a plain local (not $state); assign it outside flushSync.
@@ -522,6 +585,34 @@
       // The CLI is gone, so there is nothing left to restore. Drop the desktop linkage now
       // rather than leaving a record a future reload would try (and fail) to reattach.
       send('desktop:forgetAttachment', { id: payload.processId });
+
+      if (resumeUnconfirmed) {
+        // The CLI exited before it ever announced itself, on a spawn that asked it to resume:
+        // it refused the conversation id (its own store no longer has it). Every resume falls
+        // through to a fresh session — refusing the chat would leave nothing, and the recovered
+        // transcript this chat replaced is still stored, untouched, until the fresh CLI is up.
+        // Once only: `spawn(undefined)` clears the flag, so a fresh CLI that also exits is
+        // reported as the exit it is.
+        unsubProcessOutput?.();
+        unsubProcessOutput = null;
+        processId = null;
+        // flushSync: unbinds from a WS handler — paint now.
+        flushSync(() => {
+          sess.sessionId = null;
+          sess.isConnected = false;
+          sess.isProcessing = false;
+          sess.updateStatus('Starting...', sess.lastResponse);
+          sess.messages = [...sess.messages, {
+            id: crypto.randomUUID(),
+            role: 'system',
+            content: 'Claude could not resume the previous conversation, so this is a new session.',
+            timestamp: new Date()
+          }];
+        });
+        spawn(undefined);
+        return;
+      }
+
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -576,6 +667,7 @@
     const unsubError = on<{ error: string; correlationId?: string }>('process:error', (payload) => {
       if (processId) return;
       if (!spawnCorrelationId || payload.correlationId !== spawnCorrelationId) return;
+      spawnPending = false;
       settleSpawn();
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
@@ -600,6 +692,7 @@
       unsubAttachError();
       unsubError();
       unsubProcessOutput?.();
+      onLiveInit = null;
 
       // Kill the CLI only when the chat itself was closed — `close()` clears `init`, so an
       // inactive session here means the user (or a removed desktop) ended it. An unmount with
@@ -611,14 +704,61 @@
       // `sess.closing`, not `!sess.active`: a teardown runs with every signal reverted to its
       // pre-batch value, so `active` is still true here — see AiChatSession.closing.
       if (processId && sess.closing) {
-        if (recovered) {
-          // No process to kill; the persisted stream is what closing discards.
-          send('process:transcript', { processId, sessionManagerId, forget: true });
+        if (recovered && restartRequested) {
+          // Closed to be restarted, not discarded. The stored stream and the record both stay:
+          // the replacement forgets them once its own CLI is up (`forgetSuperseded`), and until
+          // then they are the only copy of the conversation — a reload finds it again.
         } else {
-          processStore.killProcess(processId);
+          if (recovered) {
+            // No process to kill; the persisted stream is what closing discards.
+            send('process:transcript', { processId, sessionManagerId, forget: true });
+          } else {
+            processStore.killProcess(processId);
+          }
+          send('desktop:forgetAttachment', { id: processId });
         }
-        send('desktop:forgetAttachment', { id: processId });
+      } else if (spawnPending && spawnCorrelationId && sess.closing) {
+        // Closed before `process:spawned` came back: there is no process id to kill yet, and
+        // the handler that would have learned it has just been unsubscribed. The daemon still
+        // spawns the CLI, and nothing sweeps a live process nobody is attached to.
+        killWhenSpawned(spawnCorrelationId);
       }
+
+      // The user closed this chat (not: it was unmounted) before its CLI ever came up. The
+      // recovered chat it replaced goes with it — closing is the act that discards a transcript.
+      if (sess.closing) forgetSuperseded();
+    };
+  }
+
+  /**
+   * Outlives the component, on purpose and narrowly: kills the one process a spawn this chat sent
+   * and then abandoned turns into. Matched on that spawn's correlation id and nothing else, and
+   * gone as soon as the spawn is answered either way, or goes silent.
+   *
+   * Reached only when the chat was CLOSED (`sess.closing` — the user, a removed desktop, a
+   * restart). An unmount that leaves the session open — a desktop switch, a re-render — is not a
+   * close: the session store still holds the chat and the remounted component binds the same
+   * spawn's answer, so killing here would kill the process it is about to adopt.
+   */
+  function killWhenSpawned(correlationId: string) {
+    const owner = sessionManagerId;
+    let dispose = () => {};
+    const unsubSpawned = on<{ correlationId?: string; processId: string; sessionManagerId?: string }>(
+      'process:spawned', (payload) => {
+        if (payload.correlationId !== correlationId) return;
+        dispose();
+        // The message `processStore.killProcess` sends, sent directly: it needs no entry in the
+        // store, whose own `process:spawned` handler may run after this one.
+        send('process:kill', { processId: payload.processId, sessionManagerId: payload.sessionManagerId ?? owner });
+      });
+    const unsubRefused = on<{ correlationId?: string }>('process:error', (payload) => {
+      if (payload.correlationId === correlationId) dispose();
+    });
+    const clearDeadline = silenceDeadline(correlationId, SPAWN_SILENCE_MS, () => dispose());
+    dispose = () => {
+      unsubSpawned();
+      unsubRefused();
+      clearDeadline();
     };
   }
 

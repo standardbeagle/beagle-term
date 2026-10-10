@@ -6,6 +6,7 @@
   import { resolveViewer, buildSessionFileUrl, iframeSandbox } from './viewer-routing';
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
+  import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import TreeViewer from './TreeViewer.svelte';
 
   interface Props {
@@ -19,9 +20,18 @@
     cache: ViewerCache | null;
     onCacheChange: (cache: ViewerCache | null) => void;
     onClose: () => void;
+    /**
+     * False while another layer of the same desktop (an agent chat, the database browser, an
+     * iframe) is drawn over this viewer — its window-level keys are then not this viewer's.
+     */
+    topmost?: boolean;
   }
 
-  let { filePath, sessionId = null, cache, onCacheChange, onClose }: Props = $props();
+  let { filePath, sessionId = null, cache, onCacheChange, onClose, topmost = true }: Props = $props();
+
+  // Hidden desktops stay mounted; this says whether ours is the one on screen.
+  const desktopLifecycle = getDesktopLifecycle();
+  let rootElement = $state<HTMLDivElement | undefined>(undefined);
 
   function cachedResolvedViewer() {
     return (cache?.resolvedViewer as ViewerKind) ?? null;
@@ -117,8 +127,30 @@
     return () => lifetime.abort();
   });
 
+  /**
+   * Whether a window-level key is THIS viewer's to act on.
+   *
+   * The listener is on `window`, and every desktop's overlay stack stays mounted while hidden
+   * (CSS, not unmount), so without this one Escape closed the viewer on every desktop at once —
+   * and fired from any input anywhere in the app. Same rule as Terminal's window handler (only
+   * the active desktop reacts), plus: only while this viewer is the topmost layer of its
+   * desktop, only if nothing closer to the key already handled it, and only when the key came
+   * from this desktop's own stack (or from nothing focused at all) — not from the sidebar, the
+   * file tree, or a dialog.
+   */
+  function ownsKey(event: KeyboardEvent): boolean {
+    if (desktopLifecycle && !desktopLifecycle.isActive) return false;
+    if (!topmost || event.defaultPrevented) return false;
+    const target = event.target;
+    if (!(target instanceof Element) || target === document.body || target === document.documentElement) return true;
+    // The stack this viewer is a layer of: the command input underneath keeps focus when `/view`
+    // opens a file, and Escape from there must still close the viewer.
+    const stack = rootElement?.closest('.overlay-layer')?.parentElement ?? rootElement;
+    return !!stack && stack.contains(target);
+  }
+
   function handleKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && ownsKey(event)) {
       handleClose();
     }
   }
@@ -131,7 +163,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="viewer-overlay" onclick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
+<div class="viewer-overlay" bind:this={rootElement} onclick={(e) => { if (e.target === e.currentTarget) handleClose(); }}>
   <div class="viewer-container">
     {#if isLoading}
       <div class="loading-state">
@@ -150,6 +182,7 @@
         {cache}
         onCacheChange={onCacheChange}
         onClose={handleClose}
+        {ownsKey}
       />
     {:else if resolvedViewer === 'iframe'}
       <div class="iframe-viewer">
