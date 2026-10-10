@@ -13,7 +13,7 @@ import {
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
-  newTabButton,
+  clickNewDesktop,
   tabs,
   isWindows,
 } from '../fixtures';
@@ -709,7 +709,7 @@ test.describe('SSH workspace PTY edge cases', () => {
     await expect(xtermContainer(sshPage)).toContainText('ssh-only-output', { timeout: 10_000 });
 
     // Open a new (local) desktop tab
-    await newTabButton(sshPage).click();
+    await clickNewDesktop(sshPage);
     await expect(tabs(sshPage)).toHaveCount(2);
 
     // The second tab becomes active — PTY layer must be hidden on this desktop

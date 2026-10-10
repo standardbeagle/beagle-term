@@ -137,6 +137,10 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       await reloadIntoRestore(page);
       await expect(connLabel(page)).toContainText(distro!, { timeout: 120_000 });
 
+      // The transcript comes back with the session. Wait for it: a command typed before the
+      // history reply lands is counted against an empty desktop and then outnumbered by it.
+      await expect(activeDesktop(page).locator('.execution-block')).toHaveCount(2, { timeout: 30_000 });
+
       // Reattach (not a fresh session) means the runspace still sits in /tmp.
       await runCommand(page, 'Get-Location | Select-Object -ExpandProperty Path');
       await expect(activeDesktop(page).locator('.execution-block').last()).toContainText('/tmp', {
@@ -166,6 +170,9 @@ test.describe('Persistent multi-desktop across WSL + SSH', () => {
       await page.waitForTimeout(1_000);
       await reloadIntoRestore(page);
       await expect(connLabel(page)).toContainText('beagle-test-ssh', { timeout: 120_000 });
+
+      // As above: the restored transcript first, then the command.
+      await expect(activeDesktop(page).locator('.execution-block')).toHaveCount(2, { timeout: 30_000 });
 
       await runCommand(page, 'Get-Location | Select-Object -ExpandProperty Path');
       await expect(activeDesktop(page).locator('.execution-block').last()).toContainText('/tmp', {

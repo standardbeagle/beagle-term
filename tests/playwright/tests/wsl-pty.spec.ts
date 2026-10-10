@@ -12,7 +12,7 @@ import {
   activePty,
   ptyHeader,
   focusXterm,
-  newTabButton,
+  clickNewDesktop,
   tabs,
   isWindows,
 } from '../fixtures';
@@ -315,7 +315,7 @@ test.describe('WSL PTY xterm lifecycle', () => {
     });
 
     // Create a new desktop tab — PTY should hide on the new (empty) desktop.
-    await newTabButton(wslPage).click();
+    await clickNewDesktop(wslPage);
     await expect(tabs(wslPage)).toHaveCount(2);
     await tabs(wslPage).nth(1).click();
     await wslPage.waitForTimeout(1_000);

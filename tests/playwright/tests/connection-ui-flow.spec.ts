@@ -13,6 +13,7 @@ import {
   resetAppState,
   textarea,
   autocompleteInput,
+  clickNewDesktop,
   runCommand,
   assertTextOutput,
   checkWslFixture,
@@ -70,7 +71,7 @@ test.describe('Local connection via connection picker UI', () => {
       await runCommand(page, "'local-desktop-one'");
       await assertTextOutput(page, 'local-desktop-one');
 
-      await page.locator('.tab-new').click();
+      await clickNewDesktop(page);
       await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
       await autocompleteInput(page).fill('local');
       await autocompleteInput(page).press('Enter');
@@ -176,7 +177,7 @@ test.describe('WSL connection via connection picker UI', () => {
       await waitForSession(page, '/?auto-session');
 
       // Add a new desktop tab — it starts empty with the connection picker
-      await page.locator('.tab-new').click();
+      await clickNewDesktop(page);
       await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
 
       // Type WSL URI in the connection picker
@@ -310,7 +311,7 @@ test.describe('SSH connection via connection picker UI', () => {
     try {
       await waitForSession(page, '/?auto-session');
 
-      await page.locator('.tab-new').click();
+      await clickNewDesktop(page);
       await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
 
       await autocompleteInput(page).fill('workspace://testuser@beagle-test-ssh');
