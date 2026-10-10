@@ -134,9 +134,10 @@
    * (CSS, not unmount), so without this one Escape closed the viewer on every desktop at once —
    * and fired from any input anywhere in the app. Same rule as Terminal's window handler (only
    * the active desktop reacts), plus: only while this viewer is the topmost layer of its
-   * desktop, only if nothing closer to the key already handled it, and only when the key came
-   * from this desktop's own stack (or from nothing focused at all) — not from the sidebar, the
-   * file tree, or a dialog.
+   * desktop, only if nothing closer to the key already handled it, and never when the key was
+   * typed into something else's text field or a dialog. A key from a plain control outside the
+   * stack still counts: clicking this desktop's tab leaves focus on the tab, and Escape from
+   * there is still about the viewer in front.
    */
   function ownsKey(event: KeyboardEvent): boolean {
     if (desktopLifecycle && !desktopLifecycle.isActive) return false;
@@ -146,7 +147,9 @@
     // The stack this viewer is a layer of: the command input underneath keeps focus when `/view`
     // opens a file, and Escape from there must still close the viewer.
     const stack = rootElement?.closest('.overlay-layer')?.parentElement ?? rootElement;
-    return !!stack && stack.contains(target);
+    if (stack?.contains(target)) return true;
+    if (target.closest('[role="dialog"], dialog')) return false;
+    return !(target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea, select')));
   }
 
   function handleKeydown(event: KeyboardEvent) {
