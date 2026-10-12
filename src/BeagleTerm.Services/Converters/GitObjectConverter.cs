@@ -224,9 +224,9 @@ internal sealed class GitObjectConverter : IObjectTypeConverter
             ],
             ObjectKind.GitBranch => [
                 new() { Icon = "↵", Label = "Switch", Title = "Switch to this branch",
-                    ActionType = "execute", Value = "git checkout \"{Name}\"" },
+                    ActionType = "execute", Value = "git checkout", Arguments = ["Name"] },
                 new() { Icon = "✕", Label = "Delete", Title = "Delete this branch",
-                    ActionType = "execute", Value = "git branch -d \"{Name}\"" },
+                    ActionType = "execute", Value = "git branch -d", Arguments = ["Name"] },
             ],
             ObjectKind.GitDiff => [
                 new() { Icon = "📋", Label = "Copy Path", Title = "Copy file path",

@@ -150,16 +150,27 @@ public record ObjectAction
     public required string Title { get; init; }
 
     /// <summary>
-    /// "execute" = run Value as PS command, "copy" = copy Value to clipboard,
-    /// "edit" = open Value path in editor
+    /// "execute" = run a PS command, "copy" = copy Value to clipboard, "edit" / "view" /
+    /// "database" = open Value's path in that overlay, "download" = fetch the row's file.
     /// </summary>
     public required string ActionType { get; init; }
 
     /// <summary>
-    /// Template string. {PropertyName} placeholders are resolved against the object's properties.
-    /// For "execute": the PS command to run. For "copy": the value to copy. For "edit": the file path.
+    /// For "execute": the command WITHOUT its data — fixed text written here, never a template
+    /// (<c>Invoke-Item -LiteralPath</c>). The row's data arrives through <see cref="Arguments"/>.
+    /// For every other type: a template whose {PropertyName} placeholders are resolved against
+    /// the object's properties; the result is used as a value, never run.
     /// </summary>
     public required string Value { get; init; }
+
+    /// <summary>
+    /// For "execute": the properties whose values are appended to <see cref="Value"/>, each as one
+    /// single-quoted PowerShell literal. A file name, branch name or service name is data the
+    /// user did not write, and substituting it into command text let it BE command text:
+    /// <c>Invoke-Item "{FullName}"</c> evaluated a <c>$(...)</c> in a file's name when its Open
+    /// button was clicked. A literal cannot be evaluated, whatever it holds.
+    /// </summary>
+    public IReadOnlyList<string> Arguments { get; init; } = [];
 }
 
 /// <summary>

@@ -23,6 +23,36 @@ export function provesSessionGone(payload: { code?: unknown } | null | undefined
   return payload?.code === SESSION_GONE_CODE;
 }
 
+/** The `code` on a `*:error` when another live window holds the session and the host kept it there. */
+export const HELD_ELSEWHERE_CODE = 'held-elsewhere';
+
+/**
+ * The client holding a session the host refused to hand over, or null when the error is not that
+ * refusal. A takeover has to NAME the holder it displaces — the host ignores an unnamed one, which
+ * is what stops two windows restoring the same desktop from trading a chat back and forth.
+ */
+export function heldElsewhereHolder(
+  payload: { code?: unknown; holderClientId?: unknown } | null | undefined
+): string | null {
+  return payload?.code === HELD_ELSEWHERE_CODE
+    && typeof payload.holderClientId === 'string' && payload.holderClientId.length > 0
+    ? payload.holderClientId
+    : null;
+}
+
+/** What a chat says, and offers, when its session is held by another window. */
+export function takeoverOffer(takeOver: () => void): { message: string; actionLabel: string; onRetry: () => void } {
+  return {
+    message: 'Another window holds this chat. Taking it over disconnects it there.',
+    actionLabel: 'Take over',
+    onRetry: takeOver
+  };
+}
+
+/** The line a chat shows when another window took it over. */
+export const DISPLACED_MESSAGE =
+  'Another window took over this chat. It is still running there; reload this window to take it back.';
+
 export interface PendingAttemptOptions {
   /** The attempt's own correlation id — a fresh one per attempt. */
   correlationId: string;

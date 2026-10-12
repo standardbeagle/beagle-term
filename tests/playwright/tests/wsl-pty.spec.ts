@@ -8,6 +8,8 @@ import {
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
+  destructiveWslAllowed,
+  DESTRUCTIVE_WSL_SKIP_REASON,
   xtermContainer,
   activePty,
   ptyHeader,
@@ -373,9 +375,10 @@ test.describe('WSL PTY xterm lifecycle', () => {
 
   // ── Test 12 ───────────────────────────────────────────────────────────────────
 
-  test('/x bash — PTY works after daemon restart (fresh bootstrap)', async () => {
+  test('/x bash — PTY works after daemon restart (fresh bootstrap)', { tag: '@destructive' }, async () => {
     test.setTimeout(120_000);
     if (skipIfUnavailable()) return;
+    test.skip(!destructiveWslAllowed(), DESTRUCTIVE_WSL_SKIP_REASON);
 
     // Kill the session server daemon to force a full re-bootstrap on the next connect.
     await wslExec('pkill -f BeagleTerm.SessionServer 2>/dev/null || true');

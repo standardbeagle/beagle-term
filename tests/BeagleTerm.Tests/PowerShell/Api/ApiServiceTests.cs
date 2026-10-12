@@ -391,6 +391,61 @@ public class ApiServiceTests : IDisposable
         Assert.Equal("https://api.example.com/v1/users", _handler.LastRequest.RequestUri!.ToString());
     }
 
+    [Theory]
+    [InlineData("https://other.example.com/data")]        // another host
+    [InlineData("http://api.example.com/data")]           // same host, downgraded scheme
+    [InlineData("https://api.example.com:8443/data")]     // same host, another port
+    public async Task SendAsync_CrossOrigin_WithholdsSessionCredentials(string uri)
+    {
+        _handler.Response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        _sut.CreateSession("scoped", "https://api.example.com/v1",
+            auth: new ApiAuthConfig { Strategy = ApiAuthStrategy.Bearer, Token = "secret" },
+            defaultHeaders: new() { ["X-Tenant-Key"] = "tenant-secret" });
+        _sut.SetActiveSession("scoped");
+
+        var response = await _sut.SendAsync(new ApiRequest { Method = "GET", Uri = uri });
+
+        Assert.NotNull(_handler.LastRequest);
+        Assert.Null(_handler.LastRequest.Headers.Authorization);
+        Assert.False(_handler.LastRequest.Headers.Contains("X-Tenant-Key"));
+        Assert.True(response.CredentialsWithheld);
+    }
+
+    [Fact]
+    public async Task SendAsync_CrossOrigin_QueryApiKeyIsNotAppended()
+    {
+        _handler.Response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        _sut.CreateSession("keyed", "https://api.example.com", auth: new ApiAuthConfig
+        {
+            Strategy = ApiAuthStrategy.ApiKey, ApiKeyLocation = ApiKeyLocation.Query,
+            ApiKeyName = "api_key", ApiKeyValue = "secret",
+        });
+
+        await _sut.SendAsync(new ApiRequest
+        {
+            Method = "GET", Uri = "https://other.example.com/data", SessionName = "keyed",
+        });
+
+        Assert.Equal("https://other.example.com/data", _handler.LastRequest!.RequestUri!.ToString());
+    }
+
+    [Fact]
+    public async Task SendAsync_CrossOrigin_SendsCredentialsWhenExplicitlyAllowed()
+    {
+        _handler.Response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        _sut.CreateSession("scoped", "https://api.example.com",
+            auth: new ApiAuthConfig { Strategy = ApiAuthStrategy.Bearer, Token = "secret" });
+
+        var response = await _sut.SendAsync(new ApiRequest
+        {
+            Method = "GET", Uri = "https://other.example.com/data", SessionName = "scoped",
+            AllowCrossOriginCredentials = true,
+        });
+
+        Assert.Equal("secret", _handler.LastRequest!.Headers.Authorization?.Parameter);
+        Assert.False(response.CredentialsWithheld);
+    }
+
     [Fact]
     public async Task SendAsync_AbsoluteUri_IgnoresBaseUrl()
     {

@@ -10,6 +10,8 @@ import {
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
+  destructiveWslAllowed,
+  DESTRUCTIVE_WSL_SKIP_REASON,
   assertTextOutput,
   isWindows,
 } from '../fixtures';
@@ -157,7 +159,8 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
 
 // ── WSL stale-binary upgrade ──────────────────────────────────────────────────
 
-test.describe('WSL: stale binary triggers auto-redeploy', () => {
+// @destructive: corrupts the deployed server and kills the distro's session daemons.
+test.describe('WSL: stale binary triggers auto-redeploy', { tag: '@destructive' }, () => {
   let wslAvailable = false;
   let sessionServerDeployed = false;
   let distro: string | null = null;
@@ -189,7 +192,7 @@ test.describe('WSL: stale binary triggers auto-redeploy', () => {
   }
 
   test.beforeAll(async ({ browser }) => {
-    if (!isWindows) return;
+    if (!isWindows || !destructiveWslAllowed()) return;
     wslAvailable = await checkWslFixture();
     if (wslAvailable) {
       distro = await getDefaultWslDistro();
@@ -208,6 +211,10 @@ test.describe('WSL: stale binary triggers auto-redeploy', () => {
   function skipIfUnavailable() {
     if (!isWindows) {
       test.skip(true, 'WSL tests only run on Windows');
+      return true;
+    }
+    if (!destructiveWslAllowed()) {
+      test.skip(true, DESTRUCTIVE_WSL_SKIP_REASON);
       return true;
     }
     if (!wslAvailable || !distro) {

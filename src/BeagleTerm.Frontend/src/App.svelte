@@ -63,6 +63,17 @@
   let showFileTree = $state(false);
   let showPorts = $state(false);
 
+  // The Modules panel is app-level chrome but its contents are one session's: the active
+  // desktop's foreground process, the same session the file tree and ports drawer follow.
+  const modulesSessionManagerId = $derived.by(() => {
+    const desktop = desktopStore.activeDesktop;
+    if (!desktop) return undefined;
+    const fg = (desktop.foregroundProcessId
+      ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
+      : undefined) ?? desktop.processes[0];
+    return fg?.sessionManagerId;
+  });
+
   // --- Background item tracking (app-level; jobs are not yet per-tab) ---
   let hasBackgroundProcesses = $derived(
     Array.from(processStore.processes.values()).some(p => p.state === 'backgrounded')
@@ -605,7 +616,8 @@
     {/if}
     {#if showModules}
       <div class="modules-panel-container">
-        <ModulesPanel onClose={() => (showModules = false)} />
+        <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
+        <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
     {#if showPlugins}

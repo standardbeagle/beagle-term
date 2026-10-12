@@ -1,0 +1,67 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const handlers = new Map<string, (payload: any) => void>();
+const sent: { type: string; payload: any }[] = [];
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (type: string, payload: unknown) => { sent.push({ type, payload }); },
+  on: (type: string, handler: (payload: any) => void) => {
+    handlers.set(type, handler);
+    return () => { handlers.delete(type); };
+  },
+}));
+
+// The store wraps its mutations in flushSync(fn), which the server build vitest resolves to does
+// not call (flush-sync rule). Run the callback so the store's state actually changes here.
+vi.mock('svelte', async (original) => ({
+  ...(await original<typeof import('svelte')>()),
+  flushSync: (fn?: () => void) => { fn?.(); },
+}));
+
+const { portForwardStore } = await import('./port-forward.svelte');
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)!(payload);
+}
+
+describe('portForwardStore watch lifetime', () => {
+  beforeEach(() => {
+    portForwardStore.initialize();
+    sent.length = 0;
+  });
+
+  it('a disconnected session stops being watched and its ports are forgotten', () => {
+    emit('sm:connected', { sessionManagerId: 'sm-a' });
+    emit('sm:connected', { sessionManagerId: 'sm-b' });
+    emit('forward:detected', {
+      sessionManagerId: 'sm-a', host: 'box', remotePort: 3000, protocol: 'tcp', policy: 'ask', active: false,
+    });
+    emit('forward:detected', {
+      sessionManagerId: 'sm-b', host: 'box', remotePort: 8080, protocol: 'tcp', policy: 'ask', active: false,
+    });
+    expect(portForwardStore.forwards).toHaveLength(2);
+    expect(portForwardStore.prompts).toHaveLength(2);
+    sent.length = 0;
+
+    emit('sm:disconnected', { sessionManagerId: 'sm-a' });
+
+    expect(sent).toEqual([{ type: 'forward:unwatch', payload: { sessionManagerId: 'sm-a' } }]);
+    expect(portForwardStore.forwards.map((f) => f.sessionManagerId)).toEqual(['sm-b']);
+    expect(portForwardStore.prompts.map((p) => p.sessionManagerId)).toEqual(['sm-b']);
+  });
+
+  it('a session that reconnects under the same id is watched again', () => {
+    emit('sm:connected', { sessionManagerId: 'sm-a' });
+    emit('sm:disconnected', { sessionManagerId: 'sm-a' });
+    sent.length = 0;
+
+    portForwardStore.ensureWatching('sm-a');
+
+    expect(sent).toEqual([{ type: 'forward:watch', payload: { sessionManagerId: 'sm-a' } }]);
+  });
+
+  it('a disconnect for a session never watched sends nothing', () => {
+    emit('sm:disconnected', { sessionManagerId: 'sm-unknown' });
+    expect(sent).toEqual([]);
+  });
+});

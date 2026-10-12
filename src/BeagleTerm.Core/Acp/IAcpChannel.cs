@@ -135,8 +135,12 @@ public interface IAcpChannel
     /// separate restore path.
     /// </para>
     /// </summary>
+    /// <param name="takeover">
+    /// The client to displace, when the session is held by another window and the user chose to
+    /// take it over. Null attaches only a session nobody else holds.
+    /// </param>
     Task AttachSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default);
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null);
 
     Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default);
 

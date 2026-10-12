@@ -242,6 +242,46 @@ public sealed class TreeUploadTests : IDisposable
         finally { Directory.Delete(rootLink); }
     }
 
+    /// <summary>
+    /// The target was opened with File.Create before the first byte was copied, so an upload
+    /// that failed or was cancelled part-way had already truncated the file it was replacing.
+    /// </summary>
+    [Fact]
+    public async Task CopyFile_InterruptedCopy_LeavesTheExistingTargetIntact_AndNoTempFile()
+    {
+        var dir = Path.Combine(_root, "interrupted");
+        Directory.CreateDirectory(dir);
+        var source = Path.Combine(dir, "new.bin");
+        var target = Path.Combine(dir, "existing.txt");
+        await File.WriteAllBytesAsync(source, new byte[256 * 1024]);
+        await File.WriteAllTextAsync(target, "original");
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => LocalTreeCopy.CopyFileAsync(source, target, cts.Token));
+
+        Assert.Equal("original", await File.ReadAllTextAsync(target));
+        Assert.Equal(["existing.txt", "new.bin"],
+            Directory.GetFiles(dir).Select(Path.GetFileName).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task CopyFile_ReplacesAnExistingTarget()
+    {
+        var dir = Path.Combine(_root, "replace");
+        Directory.CreateDirectory(dir);
+        var source = Path.Combine(dir, "new.txt");
+        var target = Path.Combine(dir, "existing.txt");
+        await File.WriteAllTextAsync(source, "replacement");
+        await File.WriteAllTextAsync(target, "original");
+
+        var copied = await LocalTreeCopy.CopyFileAsync(source, target, CancellationToken.None);
+
+        Assert.Equal("replacement".Length, copied);
+        Assert.Equal("replacement", await File.ReadAllTextAsync(target));
+    }
+
     [Fact]
     public async Task LocalCopy_CancelledDirectoryOnlyTree_DoesNotCreateDestination()
     {
@@ -332,7 +372,10 @@ public sealed class TreeUploadTests : IDisposable
         Assert.Contains("DST='/home/me/dest dir'", script);
         Assert.Contains("command -v rsync", script);
         Assert.Contains("rsync -a \"$SRC\" \"$DST/\"", script);
-        Assert.Contains("cp -a \"$SRC\" \"$DST/\"", script);
+        // cp writes its target in place, so it copies into staging and is committed at the end.
+        Assert.Contains("cp -a \"$SRC\" \"$STG/\"", script);
+        Assert.DoesNotContain("cp -a \"$SRC\" \"$DST/\"", script);
+        Assert.Contains("if [ \"$M\" = cp ]; then " + StagedPlacementScript.Commit, script);
         Assert.StartsWith("set -e;", script);
         Assert.EndsWith("echo \"METHOD=$M\"", script);
     }
@@ -352,11 +395,78 @@ public sealed class TreeUploadTests : IDisposable
         => Assert.Equal(expected, WslTreeUploadScript.ParseMethod(stdout));
 
     [Fact]
-    public void SshCommand_MakesTheDirectoryAndUnpacksIntoIt()
+    public void SshCommand_UnpacksIntoStaging_NeverIntoTheDestination()
     {
-        Assert.Equal("mkdir -p '/srv/app' && tar xzf - -C '/srv/app'", SshTreeUploadCommand.Build("/srv/app"));
-        Assert.Equal("mkdir -p \"$HOME\"/'in' && tar xzf - -C \"$HOME\"/'in'", SshTreeUploadCommand.Build("~/in"));
-        Assert.Equal("mkdir -p '/a'\\''b' && tar xzf - -C '/a'\\''b'", SshTreeUploadCommand.Build("/a'b"));
+        var script = SshTreeUploadCommand.BuildScript("/srv/app");
+
+        Assert.StartsWith("set -e; DST='/srv/app'; mkdir -p \"$DST\"; ", script);
+        Assert.Contains("tar xzf - -C \"$STG\"; ", script);
+        Assert.DoesNotContain("-C \"$DST\"", script);
+        Assert.EndsWith(StagedPlacementScript.Commit, script);
+        Assert.StartsWith("DST=\"$HOME\"/'in'; ", SshTreeUploadCommand.BuildScript("~/in")["set -e; ".Length..]);
+        Assert.Contains("DST='/a'\\''b'; ", SshTreeUploadCommand.BuildScript("/a'b"));
+    }
+
+    [Fact]
+    public void SshCommand_IsHandedToShWhole()
+        => Assert.Equal("sh -c " + PosixShell.Quote(SshTreeUploadCommand.BuildScript("/a'b")), SshTreeUploadCommand.Build("/a'b"));
+
+    /// <summary>
+    /// The staged script, run for real: a stream cut short must leave the file it would have
+    /// replaced exactly as it was, and a complete one must replace it and merge into the tree.
+    /// </summary>
+    [SkippableFact]
+    public async Task SshScript_ACutStreamLeavesTheExistingFileWhole_ACompleteOnePlacesEverything()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "needs a POSIX sh and tar");
+
+        var source = Path.Combine(_root, "src");
+        var dest = Path.Combine(_root, "dest dir");
+        Directory.CreateDirectory(Path.Combine(source, "proj", "sub"));
+        Directory.CreateDirectory(Path.Combine(source, "proj", "empty"));
+        await File.WriteAllTextAsync(Path.Combine(source, "proj", "a.txt"), new string('n', 200_000));
+        await File.WriteAllTextAsync(Path.Combine(source, "proj", "sub", "it's b.txt"), "b");
+        Directory.CreateDirectory(Path.Combine(dest, "proj"));
+        await File.WriteAllTextAsync(Path.Combine(dest, "proj", "a.txt"), "OLD");
+        await File.WriteAllTextAsync(Path.Combine(dest, "proj", "keep.txt"), "keep");
+
+        using var archive = new MemoryStream();
+        await TarTreeStreamer.WriteAsync([Path.Combine(source, "proj")], archive, null, default);
+        var bytes = archive.ToArray();
+
+        var cut = await RunShAsync(SshTreeUploadCommand.BuildScript(dest), bytes.AsMemory(0, bytes.Length / 2));
+        Assert.NotEqual(0, cut);
+        Assert.Equal("OLD", await File.ReadAllTextAsync(Path.Combine(dest, "proj", "a.txt")));
+        Assert.Equal(["proj"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
+
+        var whole = await RunShAsync(SshTreeUploadCommand.BuildScript(dest), bytes);
+        Assert.Equal(0, whole);
+        Assert.Equal(200_000, new FileInfo(Path.Combine(dest, "proj", "a.txt")).Length);
+        Assert.Equal("keep", await File.ReadAllTextAsync(Path.Combine(dest, "proj", "keep.txt")));
+        Assert.Equal("b", await File.ReadAllTextAsync(Path.Combine(dest, "proj", "sub", "it's b.txt")));
+        Assert.True(Directory.Exists(Path.Combine(dest, "proj", "empty")));
+        Assert.Equal(["proj"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
+    }
+
+    private static async Task<int> RunShAsync(string script, ReadOnlyMemory<byte> stdin)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("sh")
+        {
+            RedirectStandardInput = true, RedirectStandardError = true, UseShellExecute = false,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(script);
+        using var process = System.Diagnostics.Process.Start(psi)!;
+        var stderr = process.StandardError.ReadToEndAsync();
+        try
+        {
+            await process.StandardInput.BaseStream.WriteAsync(stdin);
+        }
+        catch (IOException) { /* the script gave up on a cut stream before reading all of it */ }
+        process.StandardInput.Close();
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+        await stderr.WaitAsync(TimeSpan.FromSeconds(60));
+        return process.ExitCode;
     }
 
     /// <summary>Progress&lt;T&gt; posts to a sync context; tests want the report now.</summary>

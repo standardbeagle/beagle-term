@@ -1,7 +1,10 @@
 <script lang="ts">
   import { tick, flushSync } from 'svelte';
   import { send, on } from '$lib/stores/messages';
-  import { createAttemptHolder, startPendingAttempt, provesSessionGone } from '$lib/stores/agent-attempt';
+  import {
+    createAttemptHolder, startPendingAttempt, provesSessionGone,
+    heldElsewhereHolder, takeoverOffer, DISPLACED_MESSAGE
+  } from '$lib/stores/agent-attempt';
   import { interruptions } from '$lib/stores/interruptions.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
@@ -102,7 +105,7 @@
   /** Silence budget for a reattach — see the same constant and reasoning in AcpChat. */
   const ATTACH_SILENCE_MS = 20_000;
 
-  let reattachFailure = $state<{ message: string; onRetry: () => void } | null>(null);
+  let reattachFailure = $state<{ message: string; onRetry: () => void; actionLabel?: string } | null>(null);
 
   /** See AcpChat: set when `copilot:attached` says the transcript is a previous daemon's. */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
@@ -157,11 +160,15 @@
    * link dropping) turns an eternal "Starting…" into a stated failure with a Retry — and never
    * into a forgotten attachment.
    */
-  function sendAttach(sess: AiChatSession, sessionId: string) {
+  function sendAttach(sess: AiChatSession, sessionId: string, takeover?: string) {
     reattachFailure = null;
     replaying = true;
     attachingSessionId = sessionId;
-    send('copilot:attach', { sessionId, correlationId: sess.correlationId, sessionManagerId });
+    send('copilot:attach', {
+      sessionId, correlationId: sess.correlationId, sessionManagerId,
+      // Only ever the holder a refusal named, after the user chose to displace it.
+      ...(takeover ? { takeover } : {})
+    });
     attempts.begin({
       correlationId: sess.correlationId,
       timeoutMs: ATTACH_SILENCE_MS,
@@ -417,7 +424,27 @@
       });
     });
 
-    const unsubError = on<CopilotErrorPayload & { correlationId?: string; code?: string }>('copilot:error', (payload) => {
+    const unsubDisplaced = on<{ sessionId: string }>('copilot:displaced', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      // The session is alive and now answers to another window; nothing here is forgotten or
+      // closed. flushSync: state mutated from a WS handler — paint now.
+      flushSync(() => {
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        isAborting = false;
+        helpers.setActiveTool(null);
+        sess.pendingInputRequest = null;
+        sess.updateStatus('Open in another window', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(),
+          role: 'system' as const,
+          content: DISPLACED_MESSAGE,
+          timestamp: new Date()
+        }];
+      });
+    });
+
+    const unsubError = on<CopilotErrorPayload & { correlationId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
       const unboundAttach = !!attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId;
       settleAttach();
@@ -432,6 +459,11 @@
           // The host PROVED it holds no such session (a typed code, not an error string): drop
           // the desktop linkage so the next reload does not try it again.
           send('desktop:forgetAttachment', { id: attachSessionId });
+        } else if (heldElsewhereHolder(payload)) {
+          // Alive, in another window: the linkage stays and the takeover is the user's to choose.
+          const sessionId = attachSessionId!;
+          const holder = heldElsewhereHolder(payload)!;
+          reattachFailure = takeoverOffer(() => { sess.renewCorrelationId(); sendAttach(sess, sessionId, holder); });
         } else if (sessionManagerId) {
           // Any other failure is "could not verify" — a bridge not yet registered, a transport
           // blip. The linkage is KEPT; the loss is reported with a retry instead.
@@ -565,6 +597,7 @@
       unsubExited();
       unsubAttached();
       unsubError();
+      unsubDisplaced();
       unsubToolStart();
       unsubToolComplete();
       unsubReasoning();

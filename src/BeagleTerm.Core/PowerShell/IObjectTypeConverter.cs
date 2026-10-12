@@ -72,7 +72,7 @@ internal static class ObjectTypeConverterHelpers
     internal static readonly ObjectAction OpenFileAction = new()
     {
         Icon = "▶", Label = "Open", Title = "Open file",
-        ActionType = "execute", Value = "Invoke-Item \"{FullName}\""
+        ActionType = "execute", Value = "Invoke-Item -LiteralPath", Arguments = ["FullName"]
     };
 
     internal static readonly ObjectAction EditFileAction = new()
@@ -84,7 +84,7 @@ internal static class ObjectTypeConverterHelpers
     internal static readonly ObjectAction ViewFileAction = new()
     {
         Icon = "👁", Label = "View", Title = "View file",
-        ActionType = "execute", Value = "/view \"{FullName}\""
+        ActionType = "view", Value = "{FullName}"
     };
 
     internal static readonly ObjectAction CopyPathAction = new()
@@ -96,13 +96,13 @@ internal static class ObjectTypeConverterHelpers
     internal static readonly ObjectAction CdAction = new()
     {
         Icon = "↵", Label = "CD", Title = "Change to this directory",
-        ActionType = "execute", Value = "Set-Location \"{FullName}\""
+        ActionType = "execute", Value = "Set-Location -LiteralPath", Arguments = ["FullName"]
     };
 
     internal static readonly ObjectAction OpenFolderAction = new()
     {
         Icon = "📂", Label = "Open", Title = "Open in file manager",
-        ActionType = "execute", Value = "Invoke-Item \"{FullName}\""
+        ActionType = "execute", Value = "Invoke-Item -LiteralPath", Arguments = ["FullName"]
     };
 
     internal static readonly ObjectAction DownloadAction = new()

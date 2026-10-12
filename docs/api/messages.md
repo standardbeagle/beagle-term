@@ -211,7 +211,7 @@ Native PowerShell job management.
 | Type | Payload | Description |
 |------|---------|-------------|
 | `listJobs` | *(none)* | List all PowerShell jobs |
-| `getJobOutput` | `{ instanceId: string }` | Get output for a job |
+| `getJobOutput` | `{ instanceId: string, sessionManagerId: string, after?: { output, errors, warnings }, keep?: boolean, correlationId }` | Read a job's output. With `after` (a cursor) the reply holds only what is past it and nothing is consumed; without it, `keep` peeks at everything retained and its absence consumes. Answered by `job:output`, or `getJobOutput:error`, both echoing `correlationId` |
 | `stopJob` | `{ instanceId: string }` | Stop a running job |
 | `removeJob` | `{ instanceId: string }` | Remove a completed job |
 
@@ -224,7 +224,7 @@ Native PowerShell job management.
 | `job:stateChanged` | `{ instanceId: string, state: string, hasMoreData: boolean, endTime?: string }` | Job state changed |
 | `job:removed` | `{ instanceId: string }` | Job removed |
 | `job:outputAvailable` | `{ id: number, instanceId: string }` | New output available |
-| `job:output` | `{ instanceId: string, outputs: Output[], hasMoreData: boolean, state: string }` | Job output data |
+| `job:output` | `{ instanceId: string, output: unknown[], errors: string[], warnings: string[], hasMoreData: boolean, droppedCount: number, next?: { output, errors, warnings }, droppedTotal?: number, correlationId }` | Reply to `getJobOutput`. On a cursor read `next` is the cursor to send back and `droppedTotal` the job's total discarded entries (replace, do not add) |
 | `job:stopped` | `{ instanceId: string, success: boolean }` | Job stop acknowledged |
 
 ## Processes (PTY and pipes)
@@ -345,7 +345,7 @@ Copilot SDK integration (StreamJsonRpc over stdio).
 | `copilot:listModels` | *(none)* | List available Copilot models |
 | `copilot:authStatus` | *(none)* | Check Copilot authentication status |
 | `copilot:list` | `{ sessionManagerId?: string, correlationId?: string }` | What that host is still holding, for restore. `acp:list` → `acp:sessions` is the identical pair for ACP |
-| `copilot:attach` | `{ sessionId: string, sessionManagerId?: string, correlationId?: string }` | Reclaim a surviving session; the transcript replays behind a synthesized `copilot:created` |
+| `copilot:attach` | `{ sessionId: string, sessionManagerId?: string, correlationId?: string, takeover?: string }` | Reclaim a surviving session; the transcript replays behind a synthesized `copilot:created`. A session another live window holds is REFUSED (`copilot:error` with `code: "held-elsewhere"` and `holderClientId`) unless `takeover` names that holder; the displaced window then receives `copilot:displaced { sessionId, byClientId }`. `acp:attach` / `acp:error` / `acp:displaced` are the same |
 
 ### Backend to Frontend
 
@@ -472,27 +472,26 @@ System environment variable management.
 
 ## Process Watching
 
-Monitor running processes by PID.
+Live metrics for the process rows of a listing. A watch belongs to the one table that minted its
+`watchId`, and is sampled on the host of the session manager that produced the rows (the daemon's
+`procinfo.sample`) — a pid means nothing on any other machine. Every backend message carries the
+`watchId`; a table applies only its own.
 
 ### Frontend to Backend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `process:viewDetails` | `{ pid: number }` | View process details |
-| `process:watch` | `{ pids: number[] }` | Start watching processes |
-| `process:unwatch` | `{ pids: number[] }` | Stop watching processes |
-| `process:unwatchAll` | *(none)* | Stop watching all processes |
+| `process:watch` | `{ watchId: string, pids: number[], sessionManagerId?: string }` | Start (or replace) this table's watch. A missing `sessionManagerId` means the local session |
+| `process:unwatch` | `{ watchId: string }` | End this table's watch. Other tables' watches are untouched |
 
 ### Backend to Frontend
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `process:details` | `ProcessDetails` | Detailed process information |
-| `process:updated` | `{ pid: number, processName: string, cpuPercent: number, workingSet: number, threadCount: number, handleCount: number }` | Process metrics update |
-| `process:exited` | `{ pid: number }` | Watched process exited |
-| `process:watching` | `{ pids: number[], watchedCount: number }` | Watch confirmed |
-| `process:unwatched` | `{ pids: number[], watchedCount: number }` | Unwatch confirmed |
-| `process:unwatchedAll` | `{ watchedCount: number }` | All unwatched |
+| `process:watching` | `{ watchId: string, sessionManagerId?: string, pids: number[] }` | Watch accepted |
+| `process:updated` | `{ watchId: string, pid: number, processName: string, cpuPercent: number \| null, workingSet: number, threadCount: number, handleCount: number }` | Metrics moved. `cpuPercent` is a share of one core over the host's own sampling interval; `null` when the host withholds the process's CPU time |
+| `process:exited` | `{ watchId: string, pid: number }` | A watched process is gone. Shares its name with the PTY exit (`{ processId, exitCode }`); tell them apart by `watchId` |
+| `process:watchError` | `{ watchId: string, error: string }` | The watch ended: it was refused, or the session's host could not be sampled |
 
 ## PowerShell Modules
 
@@ -502,12 +501,12 @@ Module management (install, import, update, remove, search).
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `modules:list` | *(none)* | List installed modules |
-| `modules:import` | `{ name: string }` | Import a module into the session |
-| `modules:install` | `{ name: string, version?: string }` | Install a module from PSGallery |
-| `modules:update` | `{ name: string }` | Update an installed module |
-| `modules:remove` | `{ name: string }` | Remove an installed module |
-| `modules:search` | `{ query: string }` | Search PSGallery |
+| `modules:list` | `{ sessionManagerId?: string }` | List the modules of the named session's host (the default session when unnamed) |
+| `modules:import` | `{ name: string, version?: string, sessionManagerId: string }` | Import a module (that version of it, when given) into the named session. `sessionManagerId` is REQUIRED for import / install / update / remove: a request that changes a host does not fall back to a default |
+| `modules:install` | `{ name: string, version?: string, sessionManagerId: string }` | Download a module from PSGallery (on the GUI machine, at most 50 MiB) and install it on the named session's own host (`sm.modules.install`). Dependencies the package declares and the host does not already satisfy are installed first (at most 32 packages) |
+| `modules:update` | `{ name: string, sessionManagerId: string }` | Install the gallery's latest version of a module beside the installed ones, through the same installer as `modules:install` |
+| `modules:remove` | `{ name: string, version?: string, path?: string, sessionManagerId: string }` | Remove ONE installed version (`path` is the row's manifest path, picking between two copies of a version). A module in the user module directory is deleted directly; elsewhere `Uninstall-Module` runs. Without `version`, every version is uninstalled |
+| `modules:search` | `{ query: string, sessionManagerId?: string }` | Search PSGallery; `isInstalled` is judged against the named session's host. Every `modules:*:result` echoes the request's `correlationId` and the `sessionManagerId` that answered |
 
 ### Backend to Frontend
 
@@ -515,8 +514,8 @@ Module management (install, import, update, remove, search).
 |------|---------|-------------|
 | `modules:list:result` | `{ modules: ModuleInfo[], error?: string }` | Installed modules list |
 | `modules:import:result` | `{ name: string, success: boolean, error?: string }` | Import result |
-| `modules:install:result` | `{ name: string, success: boolean, installedVersion?: string, error?: string }` | Install result |
-| `modules:update:result` | `{ name: string, success: boolean, newVersion?: string, error?: string }` | Update result |
+| `modules:install:result` | `{ name: string, success: boolean, installedVersion?: string, installedDependencies?: string[], error?: string }` | Install result; `installedDependencies` lists `"Name version"` for each dependency installed with it |
+| `modules:update:result` | `{ name: string, success: boolean, newVersion?: string, alreadyCurrent?: boolean, installedDependencies?: string[], error?: string }` | Update result; `alreadyCurrent` when the host already had the latest |
 | `modules:remove:result` | `{ name: string, success: boolean, error?: string }` | Remove result |
 | `modules:search:result` | `{ results: SearchResult[], error?: string }` | Search results |
 

@@ -31,13 +31,23 @@ public static class AtomicFile
         var temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await using (var stream = new FileStream(temp, new FileStreamOptions
+            var options = new FileStreamOptions
             {
                 Mode = FileMode.CreateNew,
                 Access = FileAccess.Write,
                 Share = FileShare.None,
                 Options = FileOptions.Asynchronous,
-            }))
+            };
+            // The temp file holds the replacement's contents for the whole write, and the
+            // original's mode is only carried over afterwards. Created with the process default
+            // (0666 & ~umask) it was world-readable in the meantime, so saving a 0600 file showed
+            // its new contents to anyone who could list the directory. Owner-only from the
+            // open(2) that creates it; a file that did not exist before has no mode to protect
+            // and keeps the umask default it would have been created with anyway.
+            if (!OperatingSystem.IsWindows() && File.Exists(target))
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+            await using (var stream = new FileStream(temp, options))
             {
                 await writer(stream, cancellationToken).ConfigureAwait(false);
                 await stream.FlushAsync(cancellationToken).ConfigureAwait(false);

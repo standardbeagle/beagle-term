@@ -51,7 +51,6 @@ internal sealed class EventBridge : IDisposable
         // MessageRouter recreation regressions (Fix-4 scope).
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_start");
 
-        WireProcessWatcherEvents();
         WirePtySessionEvents();
         WireCopilotEvents();
         // ACP events are NOT wired here. LocalAcpChannel owns that forwarding, so that one
@@ -65,41 +64,6 @@ internal sealed class EventBridge : IDisposable
         WireLayoutEvents();
 
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_complete");
-    }
-
-    private void WireProcessWatcherEvents()
-    {
-        Action<ProcessUpdate> onUpdated = update =>
-        {
-            try
-            {
-                _sender.Send("process:updated", new
-                {
-                    pid = update.Pid,
-                    processName = update.ProcessName,
-                    cpuPercent = update.CpuPercent,
-                    workingSet = update.WorkingSet,
-                    threadCount = update.ThreadCount,
-                    handleCount = update.HandleCount
-                });
-            }
-            catch (Exception ex)
-            {
-                DiagnosticLog.Log($"Failed to send process:updated: {ex.Message}");
-            }
-        };
-        _tracker.Track(
-            () => _services.ProcessWatcher.ProcessUpdated += onUpdated,
-            () => _services.ProcessWatcher.ProcessUpdated -= onUpdated);
-
-        Action<int> onExited = pid =>
-        {
-            try { _sender.Send("process:exited", new { pid }); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send process:exited: {ex.Message}"); }
-        };
-        _tracker.Track(
-            () => _services.ProcessWatcher.ProcessExited += onExited,
-            () => _services.ProcessWatcher.ProcessExited -= onExited);
     }
 
     private void WirePtySessionEvents()

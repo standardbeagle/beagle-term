@@ -43,11 +43,13 @@ public sealed class SharedSessionServerFixture : IAsyncLifetime
 
         // "Local" context uses LocalTransportConfig (connectionKey == "local")
         var localConfig = new LocalTransportConfig();
-        LocalContext = new BridgeSessionContext(BridgeManager, localConfig, LocalSessionId);
+        // Connected, not just constructed: ps.* requires a session manager the daemon holds
+        // (it no longer creates one for whatever id it is handed), which is what sm.connect makes.
+        LocalContext = await MultiSessionTestHelpers.ConnectAsync(BridgeManager, localConfig, LocalSessionId);
 
         // "Remote" context uses WslTransportConfig (connectionKey == distro name)
         var remoteConfig = new WslTransportConfig { Distro = RemoteDistro };
-        RemoteContext = new BridgeSessionContext(BridgeManager, remoteConfig, RemoteSessionId);
+        RemoteContext = await MultiSessionTestHelpers.ConnectAsync(BridgeManager, remoteConfig, RemoteSessionId);
     }
 
     public async Task DisposeAsync()

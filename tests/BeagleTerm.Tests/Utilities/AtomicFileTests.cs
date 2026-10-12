@@ -42,6 +42,29 @@ public sealed class AtomicFileTests : IDisposable
         Assert.Single(Directory.GetFileSystemEntries(_root));
     }
 
+    [SkippableFact]
+    public async Task TempFile_IsOwnerOnlyWhileWritten_AndTheOriginalModeIsRestored()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix file modes");
+
+        var path = Path.Combine(_root, "secret.txt");
+        await File.WriteAllTextAsync(path, "original");
+        const UnixFileMode Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
+        File.SetUnixFileMode(path, Mode);
+
+        UnixFileMode? duringWrite = null;
+        await AtomicFile.WriteAsync(path, async (stream, ct) =>
+        {
+            await stream.WriteAsync(new byte[] { 1 }, ct);
+            var temp = Directory.GetFiles(_root).Single(f => f != path);
+            duringWrite = File.GetUnixFileMode(temp);
+        }).WaitAsync(TimeSpan.FromSeconds(30));
+
+        // Not the umask default: nobody but the owner could read the replacement mid-write.
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, duringWrite);
+        Assert.Equal(Mode, File.GetUnixFileMode(path));
+    }
+
     [Fact]
     public async Task Write_CreatesMissingFile()
     {

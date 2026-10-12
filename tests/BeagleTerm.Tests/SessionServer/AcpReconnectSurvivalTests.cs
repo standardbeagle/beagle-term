@@ -362,7 +362,10 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         Assert.Equal(succeed, (await create).TryGetProperty("result", out _));
         Assert.Same(succeed ? reserved : recovered, GetJournalEntry());
         Assert.Equal(succeed ? ownerId : null, journal.OwnerOf("reserved-attach"));
-        var attached = await RequestAsync(other, "acp.attach", new { sessionId = "reserved-attach" });
+        // After a successful create the owner holds it live, so the second client has to name
+        // the holder it displaces; after a failed one nobody holds the recovered entry.
+        var attached = await RequestAsync(other, "acp.attach",
+            new { sessionId = "reserved-attach", takeover = succeed ? ownerId : null });
         Assert.False(attached.TryGetProperty("error", out _));
         await ReadUntilAsync(other, "acp.attached");
 
@@ -611,7 +614,8 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         var response = await RequestAsync(conn, "acp.attach", new { sessionId = "never-existed" });
 
         Assert.True(response.TryGetProperty("error", out var error));
-        Assert.Equal(JsonRpcProtocol.InvalidParams, error.GetProperty("code").GetInt32());
+        // The typed "no such session": the one answer a client may act on by forgetting.
+        Assert.Equal(JsonRpcProtocol.SessionGone, error.GetProperty("code").GetInt32());
         Assert.Contains("not found", error.GetProperty("message").GetString(),
             StringComparison.OrdinalIgnoreCase);
     }

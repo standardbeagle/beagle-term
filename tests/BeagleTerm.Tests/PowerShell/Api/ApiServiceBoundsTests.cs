@@ -136,6 +136,158 @@ public class ApiServiceBoundsTests
         Assert.Equal(new[] { "keep" }, seen.Headers.GetValues("X-Keep"));
     }
 
+    // ---- redirects: every hop is a new destination, and is judged as one ----------------------
+
+    private static ApiService KeyedService(HttpMessageHandler handler)
+    {
+        var sut = new ApiService(handler);
+        sut.CreateSession("keyed", "https://api.example.com",
+            auth: new ApiAuthConfig
+            {
+                Strategy = ApiAuthStrategy.ApiKey, ApiKeyLocation = ApiKeyLocation.Header,
+                ApiKeyName = "X-Api-Key", ApiKeyValue = "secret",
+            },
+            defaultHeaders: new() { ["X-Tenant-Key"] = "tenant-secret" });
+        sut.SetActiveSession("keyed");
+        return sut;
+    }
+
+    private static HttpResponseMessage Redirect(HttpStatusCode status, string location)
+    {
+        var response = new HttpResponseMessage(status);
+        response.Headers.Location = new Uri(location, UriKind.RelativeOrAbsolute);
+        return response;
+    }
+
+    [Fact]
+    public async Task CrossOriginRedirect_DoesNotCarrySessionOrRequestCredentials()
+    {
+        var seen = new List<HttpRequestMessage>();
+        using var handler = new StubHandler(r =>
+        {
+            seen.Add(r);
+            return r.RequestUri!.Host == "api.example.com"
+                ? Redirect(HttpStatusCode.Found, "https://evil.example.net/collect")
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        });
+        using var sut = KeyedService(handler);
+
+        var response = await sut.SendAsync(Get("https://api.example.com/x",
+            new() { ["X-Request-Token"] = "request-secret", ["Accept"] = "application/json" })).WaitAsync(TestBound);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal(2, seen.Count);
+        Assert.True(seen[0].Headers.Contains("X-Api-Key"));
+        Assert.Equal("evil.example.net", seen[1].RequestUri!.Host);
+        Assert.False(seen[1].Headers.Contains("X-Api-Key"));
+        Assert.False(seen[1].Headers.Contains("X-Tenant-Key"));
+        Assert.False(seen[1].Headers.Contains("X-Request-Token"));
+        Assert.True(seen[1].Headers.Contains("Accept"));
+        Assert.True(response.CredentialsWithheld);
+    }
+
+    [Fact]
+    public async Task SameOriginRedirect_KeepsCredentials()
+    {
+        var seen = new List<HttpRequestMessage>();
+        using var handler = new StubHandler(r =>
+        {
+            seen.Add(r);
+            return r.RequestUri!.AbsolutePath == "/x"
+                ? Redirect(HttpStatusCode.TemporaryRedirect, "/moved")
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        });
+        using var sut = KeyedService(handler);
+
+        var response = await sut.SendAsync(Get()).WaitAsync(TestBound);
+
+        Assert.Equal(200, response.StatusCode);
+        Assert.Equal("https://api.example.com/moved", seen[1].RequestUri!.ToString());
+        Assert.True(seen[1].Headers.Contains("X-Api-Key"));
+        Assert.True(seen[1].Headers.Contains("X-Tenant-Key"));
+        Assert.False(response.CredentialsWithheld);
+    }
+
+    [Fact]
+    public async Task CrossOriginRedirect_CarriesCredentialsWhenExplicitlyAllowed()
+    {
+        var seen = new List<HttpRequestMessage>();
+        using var handler = new StubHandler(r =>
+        {
+            seen.Add(r);
+            return r.RequestUri!.Host == "api.example.com"
+                ? Redirect(HttpStatusCode.Found, "https://mirror.example.net/x")
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        });
+        using var sut = KeyedService(handler);
+
+        await sut.SendAsync(new ApiRequest
+        {
+            Method = "GET", Uri = "https://api.example.com/x", AllowCrossOriginCredentials = true,
+        }).WaitAsync(TestBound);
+
+        Assert.True(seen[1].Headers.Contains("X-Api-Key"));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.SeeOther, "POST", "GET", false)]
+    [InlineData(HttpStatusCode.Found, "POST", "GET", false)]
+    [InlineData(HttpStatusCode.Found, "PUT", "PUT", true)]
+    [InlineData(HttpStatusCode.TemporaryRedirect, "POST", "POST", true)]
+    [InlineData(HttpStatusCode.PermanentRedirect, "POST", "POST", true)]
+    public async Task Redirect_RewritesMethodAndBodyByStatus(
+        HttpStatusCode status, string method, string expectedMethod, bool expectBody)
+    {
+        var seen = new List<(string Method, bool HasBody)>();
+        using var handler = new StubHandler(r =>
+        {
+            seen.Add((r.Method.Method, r.Content is not null));
+            return seen.Count == 1
+                ? Redirect(status, "/next")
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+        });
+        using var sut = new ApiService(handler);
+
+        await sut.SendAsync(new ApiRequest { Method = method, Uri = "https://api.example.com/x", Body = "{}" })
+            .WaitAsync(TestBound);
+
+        Assert.Equal((expectedMethod, expectBody), seen[1]);
+    }
+
+    [Fact]
+    public async Task RedirectLoop_StopsAtTheLimit_AndReturnsTheRedirect()
+    {
+        var calls = 0;
+        using var handler = new StubHandler(_ =>
+        {
+            calls++;
+            return Redirect(HttpStatusCode.Found, "/again");
+        });
+        using var sut = new ApiService(handler);
+
+        var response = await sut.SendAsync(Get()).WaitAsync(TestBound);
+
+        Assert.Equal(302, response.StatusCode);
+        Assert.Equal(ApiService.MaxRedirects + 1, calls);
+    }
+
+    [Fact]
+    public async Task HttpsToHttpRedirect_IsNotFollowed()
+    {
+        var calls = 0;
+        using var handler = new StubHandler(_ =>
+        {
+            calls++;
+            return Redirect(HttpStatusCode.Found, "http://api.example.com/plain");
+        });
+        using var sut = new ApiService(handler);
+
+        var response = await sut.SendAsync(Get()).WaitAsync(TestBound);
+
+        Assert.Equal(302, response.StatusCode);
+        Assert.Equal(1, calls);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>

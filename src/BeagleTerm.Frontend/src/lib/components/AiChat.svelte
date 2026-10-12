@@ -77,7 +77,7 @@
      * user's escape from a stuck reattach must not be ending an agent that is probably still
      * running.
      */
-    reattachFailure?: { message: string; onRetry: () => void } | null;
+    reattachFailure?: { message: string; onRetry: () => void; actionLabel?: string } | null;
     /**
      * The transcript on screen was read back from a previous session daemon's store: the agent
      * that produced it is gone, and nothing typed here can reach it. Shown as a standing notice
@@ -489,7 +489,7 @@
   {#if reattachFailure}
     <div class="reattach-failure" role="alert" data-testid="reattach-failure">
       <span>{reattachFailure.message}</span>
-      <button type="button" class="reattach-retry" onclick={reattachFailure.onRetry}>Retry</button>
+      <button type="button" class="reattach-retry" onclick={reattachFailure.onRetry}>{reattachFailure.actionLabel ?? 'Retry'}</button>
     </div>
   {/if}
 

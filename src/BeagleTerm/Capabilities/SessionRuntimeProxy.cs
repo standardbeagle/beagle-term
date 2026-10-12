@@ -37,8 +37,13 @@ internal sealed class SessionRuntimeProxy
     public Task<SessionRuntimeResult> ListJobsAsync(CancellationToken ct = default)
         => CallAsync("sm.jobs.list", new { }, ct);
 
-    public Task<SessionRuntimeResult> GetJobOutputAsync(string instanceId, bool keep, CancellationToken ct = default)
-        => CallAsync("sm.jobs.output", new { instanceId, keep }, ct);
+    /// <param name="after">
+    /// A reader's cursor (<c>{ output, errors, warnings }</c>). When given, the read returns only
+    /// what is past it and consumes nothing; <paramref name="keep"/> is then irrelevant.
+    /// </param>
+    public Task<SessionRuntimeResult> GetJobOutputAsync(string instanceId, bool keep, JsonElement? after = null,
+        CancellationToken ct = default)
+        => CallAsync("sm.jobs.output", new { instanceId, keep, after }, ct);
 
     public Task<SessionRuntimeResult> StopJobAsync(string instanceId, CancellationToken ct = default)
         => CallAsync("sm.jobs.stop", new { instanceId }, ct);
@@ -64,14 +69,21 @@ internal sealed class SessionRuntimeProxy
     public Task<SessionRuntimeResult> ImportModuleAsync(string name, string? version, CancellationToken ct = default)
         => CallAsync("sm.modules.import", new { name, version }, ct);
 
-    public Task<SessionRuntimeResult> UpdateModuleAsync(string name, CancellationToken ct = default)
-        => CallAsync("sm.modules.update", new { name }, ct);
-
-    public Task<SessionRuntimeResult> RemoveModuleAsync(string name, string? version, CancellationToken ct = default)
-        => CallAsync("sm.modules.remove", new { name, version }, ct);
+    /// <summary>
+    /// Removes one installed version; <paramref name="path"/> (its manifest path, as listed) picks
+    /// between two copies of the same version in different module directories.
+    /// </summary>
+    public Task<SessionRuntimeResult> RemoveModuleAsync(string name, string? version, string? path,
+        CancellationToken ct = default)
+        => CallAsync("sm.modules.remove", new { name, version, path }, ct);
 
     public Task<SessionRuntimeResult> AddModulePathAsync(string path, CancellationToken ct = default)
         => CallAsync("sm.modules.addPath", new { path }, ct);
+
+    /// <summary>Installs a downloaded module package on the manager's own host.</summary>
+    public Task<SessionRuntimeResult> InstallModuleAsync(string name, string version, byte[] package,
+        CancellationToken ct = default)
+        => CallAsync("sm.modules.install", new { name, version, package = Convert.ToBase64String(package) }, ct);
 
     private async Task<SessionRuntimeResult> CallAsync(string method, object extra, CancellationToken ct)
     {

@@ -12,13 +12,15 @@ internal sealed class CapabilityComposition : IDisposable
         CapabilitiesRpcHandler capabilities,
         FileTreeRpcHandler fileTree,
         GitRpcHandler git,
-        DbRpcHandler db)
+        DbRpcHandler db,
+        ProcessInfoRpcHandler processInfo)
     {
         Catalog = catalog;
         Capabilities = capabilities;
         FileTree = fileTree;
         Git = git;
         Db = db;
+        ProcessInfo = processInfo;
     }
 
     public CapabilityCatalog Catalog { get; }
@@ -26,6 +28,7 @@ internal sealed class CapabilityComposition : IDisposable
     public FileTreeRpcHandler FileTree { get; }
     public GitRpcHandler Git { get; }
     public DbRpcHandler Db { get; }
+    public ProcessInfoRpcHandler ProcessInfo { get; }
 
     public static CapabilityComposition Create()
     {
@@ -33,16 +36,19 @@ internal sealed class CapabilityComposition : IDisposable
         var fileTree = new FileTreeRpcHandler();
         var git = new GitRpcHandler();
         var db = new DbRpcHandler();
+        var processInfo = new ProcessInfoRpcHandler();
         catalog.Register(fileTree);
         catalog.Register(git);
         catalog.Register(db);
+        catalog.Register(processInfo);
 
         return new CapabilityComposition(
             catalog,
             new CapabilitiesRpcHandler(catalog),
             fileTree,
             git,
-            db);
+            db,
+            processInfo);
     }
 
     public void Dispose()

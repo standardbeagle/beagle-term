@@ -1,0 +1,68 @@
+#!/bin/bash
+# provision-e2e-distro.sh - make a bare Ubuntu rootfs into the dedicated E2E WSL distro.
+#
+# Run as root INSIDE the E2E distro by scripts/setup-e2e-wsl-distro.ps1; idempotent, so a
+# re-run repairs a half-provisioned distro instead of needing it rebuilt.
+#
+#   provision-e2e-distro.sh <user> <uid>
+#
+# What goes in is what the WSL specs ask of their host and nothing more:
+#   pwsh                 checkWslFixture gates every WSL spec on it
+#   dotnet-sdk-10.0      so the FD payload is the one deployed, as on a developer's distro.
+#                        The SDK, not the runtime: the deploy probe is `dotnet --version`, which
+#                        a runtime-only install cannot answer, so with the runtime alone
+#                        ServerDeployment picks SC and the FD path loses its WSL cover.
+#   htop rsync git sqlite3 procps   the PTY, drop-upload, git and db specs, and pkill itself
+#
+# The user gets an unusual uid on purpose. WSLg mounts one runtime directory per uid
+# (/run/user/<uid>) that every distro can see, and the daemon's socket lives under it, so two
+# distros whose users share a uid would share a daemon - the E2E run would then be driving,
+# and killing, the developer's own. setup-e2e-wsl-distro.ps1 proves the separation afterwards.
+
+set -euo pipefail
+
+E2E_USER="${1:?user name}"
+E2E_UID="${2:?uid}"
+
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -q
+apt-get install -y -q --no-install-recommends \
+    ca-certificates curl wget sudo procps psmisc less locales tar gzip \
+    htop rsync git sqlite3 dotnet-sdk-10.0
+
+if ! command -v pwsh >/dev/null 2>&1; then
+    . /etc/os-release
+    deb="$(mktemp --suffix=.deb)"
+    wget -q -O "$deb" "https://packages.microsoft.com/config/ubuntu/${VERSION_ID}/packages-microsoft-prod.deb"
+    dpkg -i "$deb"
+    rm -f "$deb"
+    apt-get update -q
+    apt-get install -y -q --no-install-recommends powershell
+fi
+
+locale-gen en_US.UTF-8 >/dev/null
+
+if ! id "$E2E_USER" >/dev/null 2>&1; then
+    useradd --create-home --uid "$E2E_UID" --shell /bin/bash "$E2E_USER"
+fi
+if [ "$(id -u "$E2E_USER")" != "$E2E_UID" ]; then
+    echo "FAIL: user $E2E_USER exists with uid $(id -u "$E2E_USER"), expected $E2E_UID" >&2
+    exit 1
+fi
+echo "$E2E_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/$E2E_USER"
+chmod 0440 "/etc/sudoers.d/$E2E_USER"
+
+# No systemd: nothing here needs it, and a distro without it costs less of the VM's memory.
+cat > /etc/wsl.conf <<EOF
+[user]
+default=$E2E_USER
+
+[boot]
+systemd=false
+EOF
+
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+
+echo "OK: provisioned for $E2E_USER (uid $E2E_UID): $(pwsh --version), dotnet $(dotnet --version)"

@@ -18,11 +18,11 @@ internal sealed class ServiceObjectConverter : IObjectTypeConverter
         var actions = new List<ObjectAction>
         {
             new() { Icon = "▶", Label = "Start", Title = "Start service",
-                ActionType = "execute", Value = "Start-Service -Name \"{Name}\"" },
+                ActionType = "execute", Value = "Start-Service -Name", Arguments = ["Name"] },
             new() { Icon = "⏹", Label = "Stop", Title = "Stop service",
-                ActionType = "execute", Value = "Stop-Service -Name \"{Name}\"" },
+                ActionType = "execute", Value = "Stop-Service -Name", Arguments = ["Name"] },
             new() { Icon = "↻", Label = "Restart", Title = "Restart service",
-                ActionType = "execute", Value = "Restart-Service -Name \"{Name}\"" },
+                ActionType = "execute", Value = "Restart-Service -Name", Arguments = ["Name"] },
         };
 
         return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues, actions: actions);

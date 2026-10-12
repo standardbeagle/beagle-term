@@ -482,7 +482,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         await _store.FlushAsync();
         Assert.NotNull(await _store.LoadAsync("acp", "s1"));
 
-        before.Forget("s1");
+        await before.ForgetAsync("s1");
 
         Assert.Null(await _store.LoadAsync("acp", "s1"));
         Assert.Equal(0, new AgentSessionJournal("acp", _store).RecoverFromStore());
@@ -535,11 +535,11 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     }
 
     [Fact]
-    public void Journal_WithoutAStore_IsMemoryOnly()
+    public async Task Journal_WithoutAStore_IsMemoryOnly()
     {
         var journal = new AgentSessionJournal("acp");
         journal.Register("s1", "client-a", null, null);
         Assert.Equal(0, journal.RecoverFromStore());
-        Assert.True(journal.Forget("s1"));
+        Assert.True(await journal.ForgetAsync("s1"));
     }
 }

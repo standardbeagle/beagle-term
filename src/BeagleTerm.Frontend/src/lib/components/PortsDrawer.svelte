@@ -23,6 +23,13 @@
 
   let { sessionManagerId, onClose }: Props = $props();
 
+  // Opening the drawer asks for the session's current ports. Detections are pushed once, when a
+  // listener appears, so a drawer that only ever waited for them showed nothing for a session
+  // that joined a connection whose listeners were already known.
+  $effect(() => {
+    if (sessionManagerId) portForwardStore.refresh(sessionManagerId);
+  });
+
   const forwards = $derived(
     sessionManagerId ? portForwardStore.forwardsForSession(sessionManagerId) : []
   );

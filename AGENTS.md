@@ -24,7 +24,9 @@ tman run --name frontend --replace --alias frontend   # :5273 (binds IPv4 on pur
 # E2E (needs the dev servers up)
 tman fixtures                              # Docker SSH auth-matrix + PTY fixtures
 tman run --name backend --replace --alias backend-e2e   # backend + SSH fixture aliases
-tman e2e                                   # full suite, in batches with health-gated restarts
+tman e2e-distro                            # once per machine: the dedicated WSL distro (beagle-e2e)
+tman e2e                                   # full suite: supervised, batched, journaled
+tman e2e resume | status | detach          # carry on a stopped run / read its journal / run it detached
 tman e2e1 tests/pty.spec.ts                # one spec (args forwarded to playwright; no --)
 
 # Opt-in chaos scenarios in tests/connect-restore-robustness.spec.ts (each kills or fails
@@ -72,6 +74,47 @@ break tests for the very reason this exists to prevent.
 A corollary for reading results: a test that fails in **0-2ms** did not run. That is a failed
 `beforeAll`, and it has two unrelated causes that look identical — cold Docker fixtures at the
 start of a run, or an exhausted backend late in one.
+
+**A full run has an owner, and a stop is not a failure.** The suite is an hour or more across
+five process trees — frontend, backend, the local daemon, playwright's browsers, and a WSL VM
+holding eight SSH containers — and on Windows nothing ties them together: a kill does not
+propagate down a tree, and a server whose runner died is an orphan the next `tman` call reaps.
+Every item below ended a run that reported it as test failures, or as nothing at all:
+the 30m alias cap was shorter than the suite; a backend that did not come back after a
+between-batch restart was ignored (`| Out-Null`) and the next batch failed every test in 0-2ms;
+the Docker fixture setup re-ran in every playwright process, ten times a run; the machine ran
+out of memory mid-batch and the run was killed by whatever launched it; the frontend, an orphan,
+was reaped mid-batch and the rest of the run skipped on `ERR_CONNECTION_REFUSED`.
+
+`scripts/run-e2e.ps1` now does four things about that. It **preflights every batch**: free
+memory above a floor (`BEAGLE_E2E_MIN_FREE_GB`, 5 — it waits up to `BEAGLE_E2E_MEM_WAIT_MIN`,
+then stops and names the largest processes), frontend up (started under its tman name if not),
+backend restarted and healthy. It sets the fixtures up **once**, before batch 1, and a setup
+failure stops the run instead of surfacing as skips. It **journals** each batch as it finishes
+under `test-results/e2e/<runId>/` (`run.json`, `batches.jsonl`, the playwright JSON report of
+every failing batch) and appends failed tests to `test-results/e2e/failures.jsonl`, so
+`tman e2e status` can say what a killed run did and `tman e2e resume` can carry it on. And it
+separates **stopped** from **failed**: exit 2 means the infrastructure ended the run and no
+verdict was reached; a failing batch that ends with a server down is recorded as void and run
+again, never counted. `tman e2e detach` starts the run under its own tman name so its lifetime
+is not its launcher's — from an agent, use that rather than a backgrounded shell.
+`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
+
+**The WSL specs drive a dedicated distro, `beagle-e2e`.** They used to run against the machine's
+default distro — a developer's working one — and four of them reset the host by killing every
+session daemon in it (`wsl-bootstrap`, the WSL half of `stale-binary-upgrade`, one test each in
+`connections` and `wsl-pty`), so they were held back by hand and the cold-bootstrap and redeploy
+paths went unexercised on most runs. `tman e2e-distro` (`scripts/setup-e2e-wsl-distro.ps1`)
+builds the distro from `docker export ubuntu:24.04`, provisions pwsh and the .NET **SDK** (the
+deploy probe is `dotnet --version`, which a runtime-only install cannot answer, so without the
+SDK every connect silently takes the SC path), and proves its daemon socket directory is not
+visible from any other running distro. `run-e2e.ps1` sets `BEAGLE_E2E_WSL_DISTRO` when the
+distro exists; `getDefaultWslDistro()` and every `wsl` probe honour it (`wslCommand()` — a bare
+`wsl <cmd>` runs in the default distro no matter what the spec connects to). The four are
+tagged `@destructive` and guarded by `destructiveWslAllowed()`, in `beforeAll` too, since
+that is where two of them do their killing: without the dedicated distro they **skip with a
+reason**, and `BEAGLE_E2E_DESTRUCTIVE=1` is the deliberate override. Docker stays in the default
+distro; `BEAGLE_E2E_WSL_DISTRO=default` opts a run back onto it.
 
 **A remote session is not ready when the textarea first says "Enter command".** With
 `?auto-session=wsl://…` the restored Desktop 1 comes up on its LOCAL session first and the remote

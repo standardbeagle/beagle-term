@@ -92,6 +92,59 @@ public class ExecQueueTests
     }
 
     [Fact]
+    public async Task RetainedBytes_StayChargedUntilTheItemFinishes_AndOverBudgetIsRefused()
+    {
+        var shared = new ExecByteBudget(capacity: 1000);
+        var queue = new ExecQueue(capacity: 16, byteCapacity: 100, sharedBudget: shared);
+        var headStarted = NewGate();
+        var headRelease = NewGate();
+        var tailDone = NewGate();
+
+        // Far over the byte budget, but nothing is in front of it: an idle queue always runs.
+        Assert.Equal(ExecQueue.EnqueueResult.Accepted, queue.Enqueue(
+            async () => { headStarted.SetResult(); await headRelease.Task.WaitAsync(Bound); }, 500));
+        await headStarted.Task.WaitAsync(Bound);
+
+        // RUNNING, not waiting — and still charged, which is the whole point.
+        Assert.Equal(0, queue.Waiting);
+        Assert.Equal(500, queue.ChargedBytes);
+        Assert.Equal(500, shared.Charged);
+        Assert.Equal(ExecQueue.EnqueueResult.TooLarge, queue.Enqueue(() => Task.CompletedTask, 1));
+        Assert.Equal(500, queue.ChargedBytes);
+
+        headRelease.SetResult();
+        var deadline = DateTime.UtcNow + Bound;
+        while (queue.ChargedBytes != 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "charge was never released");
+            await Task.Delay(5);
+        }
+        Assert.Equal(0, shared.Charged);
+
+        Assert.Equal(ExecQueue.EnqueueResult.Accepted,
+            queue.Enqueue(() => { tailDone.SetResult(); return Task.CompletedTask; }, 60));
+        await tailDone.Task.WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task TheSharedBudget_BoundsManagersTogether()
+    {
+        var shared = new ExecByteBudget(capacity: 100);
+        var a = new ExecQueue(byteCapacity: 1000, sharedBudget: shared);
+        var b = new ExecQueue(byteCapacity: 1000, sharedBudget: shared);
+        var started = NewGate();
+        var release = NewGate();
+
+        a.Enqueue(async () => { started.SetResult(); await release.Task.WaitAsync(Bound); }, 80);
+        await started.Task.WaitAsync(Bound);
+
+        // b is idle and well inside its own budget; the daemon-wide one is what refuses it.
+        Assert.Equal(ExecQueue.EnqueueResult.TooLarge, b.Enqueue(() => Task.CompletedTask, 30));
+        Assert.Equal(ExecQueue.EnqueueResult.Accepted, b.Enqueue(() => Task.CompletedTask, 20));
+        release.SetResult();
+    }
+
+    [Fact]
     public async Task AFaultingItem_DoesNotStopTheItemsBehindIt()
     {
         var queue = new ExecQueue();

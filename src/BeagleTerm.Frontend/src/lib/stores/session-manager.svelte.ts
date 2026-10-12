@@ -235,6 +235,22 @@ function createSessionManagerStore() {
       })
     );
 
+    // A disconnected manager is closed on its host: its id will never be valid again. Keeping
+    // the model listed (as `connected`, no less) is what let other stores go on treating it as
+    // live — the port-forward watch re-armed itself for a session that no longer existed.
+    unsubscribes.push(
+      on<{ sessionManagerId?: string }>('sm:disconnected', (payload) => {
+        const id = payload.sessionManagerId;
+        if (!id || !managers.has(id)) return;
+
+        const next = new Map(managers);
+        next.delete(id);
+        managers = next;
+        clearConnecting(undefined, id);
+        flushSync();
+      })
+    );
+
     unsubscribes.push(
       on<SmCompletePayload>('sm:complete', (payload) => {
         const existing = managers.get(payload.sessionId);

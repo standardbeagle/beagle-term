@@ -6,7 +6,7 @@
 
 任何 `X.SomeEvent += handler`，若 `X` 為：
 
-- 靜態單例（`WorkspaceConnectionManager.Default`、`ProcessWatcher`）
+- 靜態單例（`WorkspaceConnectionManager.Default`）
 - 跨 GUI 重連存活之服務
 - 生命期長於訂閱者之長壽物件
 

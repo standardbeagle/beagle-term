@@ -19,7 +19,9 @@ vi.mock('$lib/stores/rpc', () => ({
   }
 }));
 
-import { createAttemptHolder, provesSessionGone, startPendingAttempt } from './agent-attempt';
+import {
+  createAttemptHolder, provesSessionGone, startPendingAttempt, heldElsewhereHolder, takeoverOffer
+} from './agent-attempt';
 
 describe('agent attempt lifecycle', () => {
   beforeEach(() => {
@@ -86,5 +88,26 @@ describe('agent attempt lifecycle', () => {
     holder.settle();
     expect(linkHandlers.size).toBe(0);
     holder.settle(); // safe with nothing pending
+  });
+});
+
+describe('held elsewhere', () => {
+  it('names the holder only for a typed refusal that carries one', () => {
+    expect(heldElsewhereHolder({ code: 'held-elsewhere', holderClientId: 'client-a' })).toBe('client-a');
+    // No holder, nothing to name in a takeover — so nothing to offer.
+    expect(heldElsewhereHolder({ code: 'held-elsewhere' })).toBeNull();
+    expect(heldElsewhereHolder({ code: 'held-elsewhere', holderClientId: '' })).toBeNull();
+    // Another failure that happens to carry an id is not a refusal.
+    expect(heldElsewhereHolder({ code: 'session-gone', holderClientId: 'client-a' })).toBeNull();
+    expect(heldElsewhereHolder(null)).toBeNull();
+  });
+
+  it('offers the takeover as an act the user chooses, not a retry', () => {
+    const takeOver = vi.fn();
+    const offer = takeoverOffer(takeOver);
+    expect(offer.actionLabel).toBe('Take over');
+    expect(takeOver).not.toHaveBeenCalled();
+    offer.onRetry();
+    expect(takeOver).toHaveBeenCalledTimes(1);
   });
 });

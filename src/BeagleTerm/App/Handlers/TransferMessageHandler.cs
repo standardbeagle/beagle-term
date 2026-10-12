@@ -82,19 +82,31 @@ internal sealed class TransferMessageHandler : IMessageHandler
                 if (el.ValueKind == JsonValueKind.String && el.GetString() is { Length: > 0 } p) localPaths.Add(p);
         }
 
+        // The transfer has an identity before anything is checked, so a request refused by
+        // validation is a FAILED TRANSFER the frontend can show and retry, not an id-less error
+        // nobody is listening for (see SendError).
+        var transferId = Guid.NewGuid().ToString("N");
+        var label = localPaths.Count == 1
+            ? Path.GetFileName(Path.TrimEndingDirectorySeparator(localPaths[0]))
+            : $"{localPaths.Count} items";
+        var retry = RetryDescriptor("transfer:uploadTree", new Dictionary<string, object?>
+        {
+            ["localPaths"] = localPaths, ["targetDir"] = targetDir, ["sessionManagerId"] = sessionKey
+        });
+
         if (localPaths.Count == 0)
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "localPaths is required" });
+            SendError(transferId, ids, "localPaths is required", null, "upload");
             return;
         }
         if (string.IsNullOrWhiteSpace(targetDir))
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "targetDir is required" });
+            SendError(transferId, ids, "targetDir is required", label, "upload");
             return;
         }
         if (PathContainsTraversal(targetDir) || localPaths.Any(PathContainsTraversal))
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "path contains invalid traversal sequence" });
+            SendError(transferId, ids, "path contains invalid traversal sequence", label, "upload");
             return;
         }
         // Every source is a real item on this machine, or the whole drop is refused up front —
@@ -102,16 +114,13 @@ internal sealed class TransferMessageHandler : IMessageHandler
         var missing = localPaths.FirstOrDefault(p => !File.Exists(p) && !Directory.Exists(p));
         if (missing is not null)
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "Dropped item not found", fileName = Path.GetFileName(missing) });
+            SendError(transferId, ids, "Item not found on this machine",
+                Path.GetFileName(Path.TrimEndingDirectorySeparator(missing)), "upload", retry);
             return;
         }
 
-        var transferId = Guid.NewGuid().ToString("N");
         var cts = new CancellationTokenSource();
         _activeTransfers[transferId] = cts;
-        var label = localPaths.Count == 1
-            ? Path.GetFileName(Path.TrimEndingDirectorySeparator(localPaths[0]))
-            : $"{localPaths.Count} items";
 
         try
         {
@@ -121,16 +130,12 @@ internal sealed class TransferMessageHandler : IMessageHandler
             // Dictionaries, not anonymous objects: the payload carries both spellings the two
             // sides use (`fileName`/`operation` here, `filename`/`direction` in the store), and
             // System.Text.Json refuses an anonymous type whose members differ only by case.
-            _sender.Send("transfer:started", new Dictionary<string, object?>
+            _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
             {
                 ["transferId"] = transferId, ["operation"] = "upload", ["direction"] = "upload",
                 ["fileName"] = label, ["filename"] = label, ["totalBytes"] = totalBytes,
                 ["files"] = files, ["targetDir"] = targetDir, ["host"] = context.Host,
-                ["correlationId"] = ids.CorrelationId,
-                ["retry"] = RetryDescriptor("transfer:uploadTree", new Dictionary<string, object?>
-                {
-                    ["localPaths"] = localPaths, ["targetDir"] = targetDir, ["sessionManagerId"] = sessionKey
-                })
+                ["retry"] = retry
             });
 
             var sw = Stopwatch.StartNew();
@@ -172,12 +177,12 @@ internal sealed class TransferMessageHandler : IMessageHandler
         }
         catch (OperationCanceledException)
         {
-            _sender.Send("transfer:error", new { transferId, error = "Transfer cancelled", fileName = label });
+            SendError(transferId, ids, "Transfer cancelled", label, "upload", retry);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[TransferMessageHandler] HandleUploadTree failed: {ex}");
-            _sender.Send("transfer:error", new { transferId, error = ErrorSanitizer.ForClient(ex), fileName = label, correlationId = ids.CorrelationId });
+            SendError(transferId, ids, ErrorSanitizer.ForClient(ex), label, "upload", retry);
         }
         finally
         {
@@ -190,21 +195,29 @@ internal sealed class TransferMessageHandler : IMessageHandler
     {
         var path = payload.TryGetProperty("path", out var pathEl) ? pathEl.GetString() : null;
         var localPath = payload.TryGetProperty("localPath", out var lpEl) ? lpEl.GetString() : null;
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var ids = RequestIds.From(payload);
+        // The session the request NAMES, under either spelling. Reading `sessionId` alone sent a
+        // request that named its session manager to the local default instead.
+        var sessionId = ids.RoutingSessionId;
+        var transferId = Guid.NewGuid().ToString("N");
 
         if (string.IsNullOrWhiteSpace(path))
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "path is required" });
+            SendError(transferId, ids, "path is required", null, "download");
             return;
         }
 
+        var fileName = GetRemoteFileName(path);
         if (PathContainsTraversal(path))
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "path contains invalid traversal sequence" });
+            SendError(transferId, ids, "path contains invalid traversal sequence", fileName, "download");
             return;
         }
 
-        var transferId = Guid.NewGuid().ToString("N");
+        var retry = RetryDescriptor("transfer:download", new Dictionary<string, object?>
+        {
+            ["path"] = path, ["localPath"] = localPath, ["sessionId"] = sessionId
+        });
         var cts = new CancellationTokenSource();
         _activeTransfers[transferId] = cts;
 
@@ -212,20 +225,16 @@ internal sealed class TransferMessageHandler : IMessageHandler
         {
             var context = _contextResolver(sessionId);
             var hostLabel = context.Host ?? "remote";
-            var retry = RetryDescriptor("transfer:download", new Dictionary<string, object?>
-            {
-                ["path"] = path, ["localPath"] = localPath, ["sessionId"] = sessionId
-            });
-            await DownloadViaSessionBridge(transferId, path, localPath, hostLabel, context, retry, cts.Token);
+            await DownloadViaSessionBridge(transferId, ids, path, localPath, hostLabel, context, retry, cts.Token);
         }
         catch (OperationCanceledException)
         {
-            _sender.Send("transfer:error", new { transferId, error = "Transfer cancelled", fileName = Path.GetFileName(path) });
+            SendError(transferId, ids, "Transfer cancelled", fileName, "download", retry);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[TransferMessageHandler] HandleDownload failed: {ex}");
-            _sender.Send("transfer:error", new { transferId, error = ErrorSanitizer.ForClient(ex), fileName = Path.GetFileName(path) });
+            SendError(transferId, ids, ErrorSanitizer.ForClient(ex), fileName, "download", retry);
         }
         finally
         {
@@ -238,21 +247,29 @@ internal sealed class TransferMessageHandler : IMessageHandler
     {
         var localPath = payload.TryGetProperty("localPath", out var lpEl) ? lpEl.GetString() : null;
         var remotePath = payload.TryGetProperty("remotePath", out var rpEl) ? rpEl.GetString() : null;
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl) ? sidEl.GetString() : null;
+        var ids = RequestIds.From(payload);
+        // The session the request NAMES, under either spelling. Reading `sessionId` alone sent a
+        // request that named its session manager to the local default instead.
+        var sessionId = ids.RoutingSessionId;
+        var transferId = Guid.NewGuid().ToString("N");
 
         if (string.IsNullOrWhiteSpace(localPath))
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "localPath is required" });
+            SendError(transferId, ids, "localPath is required", null, "upload");
             return;
         }
 
+        var fileName = Path.GetFileName(localPath);
         if (PathContainsTraversal(localPath))
         {
-            _sender.Send("transfer:error", new { transferId = (string?)null, error = "localPath contains invalid traversal sequence" });
+            SendError(transferId, ids, "localPath contains invalid traversal sequence", fileName, "upload");
             return;
         }
 
-        var transferId = Guid.NewGuid().ToString("N");
+        var retry = RetryDescriptor("transfer:upload", new Dictionary<string, object?>
+        {
+            ["localPath"] = localPath, ["remotePath"] = remotePath, ["sessionId"] = sessionId
+        });
         var cts = new CancellationTokenSource();
         _activeTransfers[transferId] = cts;
 
@@ -262,25 +279,26 @@ internal sealed class TransferMessageHandler : IMessageHandler
             var (sourceExists, _, sourceError) = await ProbeLocalFileAsync(localPath, cts.Token);
             if (!sourceExists)
             {
-                _sender.Send("transfer:error", new { transferId, error = sourceError ?? "Local file not found", fileName = Path.GetFileName(localPath) });
+                // A folder is the usual cause: this path writes ONE file. Say so, rather than
+                // "not found" for something the user can see in Explorer.
+                var reason = Directory.Exists(localPath)
+                    ? "That is a folder; use /sync up <folder> to upload a directory tree"
+                    : sourceError ?? "Local file not found";
+                SendError(transferId, ids, reason, fileName, "upload", retry);
                 return;
             }
 
             var context = _contextResolver(sessionId);
-            var retry = RetryDescriptor("transfer:upload", new Dictionary<string, object?>
-            {
-                ["localPath"] = localPath, ["remotePath"] = remotePath, ["sessionId"] = sessionId
-            });
-            await UploadViaSessionBridge(transferId, localPath, remotePath, context, retry, cts.Token);
+            await UploadViaSessionBridge(transferId, ids, localPath, remotePath, context, retry, cts.Token);
         }
         catch (OperationCanceledException)
         {
-            _sender.Send("transfer:error", new { transferId, error = "Transfer cancelled", fileName = Path.GetFileName(localPath) });
+            SendError(transferId, ids, "Transfer cancelled", fileName, "upload", retry);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[TransferMessageHandler] HandleUpload failed: {ex}");
-            _sender.Send("transfer:error", new { transferId, error = ErrorSanitizer.ForClient(ex), fileName = Path.GetFileName(localPath) });
+            SendError(transferId, ids, ErrorSanitizer.ForClient(ex), fileName, "upload", retry);
         }
         finally
         {
@@ -303,7 +321,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// <summary>
     /// Downloads a file from a remote host via the session bridge RPC.
     /// </summary>
-    private async Task DownloadViaSessionBridge(string transferId, string remotePath,
+    private async Task DownloadViaSessionBridge(string transferId, RequestIds ids, string remotePath,
         string? localPath, string hostLabel, ISessionContext context, object retry, CancellationToken ct)
     {
         var fileName = GetRemoteFileName(remotePath);
@@ -312,7 +330,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         EnsureDirectoryExists(destDir);
 
         // Dictionary, not an anonymous type: `fileName`/`filename` differ only by case.
-        _sender.Send("transfer:started", new Dictionary<string, object?>
+        _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
         {
             ["transferId"] = transferId, ["operation"] = "download", ["direction"] = "download",
             ["fileName"] = fileName, ["filename"] = fileName, ["totalBytes"] = null, ["retry"] = retry
@@ -323,7 +341,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         if (error is not null || bytes is null)
         {
-            _sender.Send("transfer:error", new { transferId, error = error ?? "Missing file content", fileName });
+            SendError(transferId, ids, error ?? "Missing file content", fileName, "download", retry);
             return;
         }
 
@@ -350,7 +368,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
     /// <summary>
     /// Uploads a local file to a remote host via the session bridge RPC.
     /// </summary>
-    private async Task UploadViaSessionBridge(string transferId, string localPath,
+    private async Task UploadViaSessionBridge(string transferId, RequestIds ids, string localPath,
         string? remotePath, ISessionContext context, object retry, CancellationToken ct)
     {
         var fileName = Path.GetFileName(localPath);
@@ -359,11 +377,11 @@ internal sealed class TransferMessageHandler : IMessageHandler
         var totalBytes = source.Length;
         if (totalBytes > MaxUploadBytes)
         {
-            _sender.Send("transfer:error", new { transferId, error = "File exceeds the 50 MiB upload limit", fileName });
+            SendError(transferId, ids, "File exceeds the 50 MiB upload limit", fileName, "upload", retry);
             return;
         }
 
-        _sender.Send("transfer:started", new Dictionary<string, object?>
+        _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
         {
             ["transferId"] = transferId, ["operation"] = "upload", ["direction"] = "upload",
             ["fileName"] = fileName, ["filename"] = fileName, ["totalBytes"] = totalBytes, ["retry"] = retry
@@ -375,7 +393,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         // Do not let a growing source expand the allocation or reach bridge encoding.
         if (await source.ReadAsync(new byte[1], ct) != 0)
         {
-            _sender.Send("transfer:error", new { transferId, error = "File grew during upload; retry with a file no larger than 50 MiB", fileName });
+            SendError(transferId, ids, "File grew during upload; retry with a file no larger than 50 MiB", fileName, "upload", retry);
             return;
         }
 
@@ -387,7 +405,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         if (!success || error is not null)
         {
-            _sender.Send("transfer:error", new { transferId, error = error ?? "File upload failed", fileName });
+            SendError(transferId, ids, error ?? "File upload failed", fileName, "upload", retry);
             return;
         }
 
@@ -404,6 +422,27 @@ internal sealed class TransferMessageHandler : IMessageHandler
             transferId, filesTransferred = 1, totalSize = totalBytes,
             bytesTransferred = totalBytes, duration = sw.ElapsedMilliseconds, localPath = resolvedPath ?? targetPath
         });
+    }
+
+    /// <summary>
+    /// Reports a failed transfer. EVERY failure carries a transfer id, the request's own ids, the
+    /// name and direction, and (when the request can be replayed) its retry descriptor — including
+    /// the ones raised before <c>transfer:started</c>. Those used to go out with a null transfer id
+    /// and nothing else: the frontend's store keys on the id of a transfer it has seen start, so a
+    /// missing file or an oversized upload left "Uploading…" on screen with no reason and no retry.
+    /// </summary>
+    private void SendError(string transferId, RequestIds ids, string error, string? fileName,
+        string direction, object? retry = null)
+    {
+        // A dictionary: `fileName`/`filename` differ only by case (see transfer:started).
+        var fields = new Dictionary<string, object?>
+        {
+            ["transferId"] = transferId, ["error"] = error,
+            ["fileName"] = fileName, ["filename"] = fileName,
+            ["operation"] = direction, ["direction"] = direction
+        };
+        if (retry is not null) fields["retry"] = retry;
+        _sender.ReplyAs("transfer:error", ids, fields);
     }
 
     /// <summary>

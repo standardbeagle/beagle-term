@@ -174,15 +174,27 @@ internal sealed class AiRpcHandler : RpcHandlerBase
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request, _journal.OwnerOf(sessionId), cancellationToken))
             return;
 
+        // An entry with no live session behind it is a close whose transcript delete failed
+        // earlier; the retry has only the forgetting left to do.
         var closed = _aiManager.Close(sessionId);
-        if (!closed)
+        bool forgotten;
+        try
+        {
+            forgotten = await _journal.ForgetAsync(sessionId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _journal.MarkExited(sessionId);
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "ai.close", ex, cancellationToken);
+            return;
+        }
+        if (!closed && !forgotten)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                 $"AI session '{sessionId}' not found", cancellationToken);
             return;
         }
 
-        _journal.Forget(sessionId);
         ServerLog.Log($"AI session closed: id={sessionId}");
         await client.WriteResponseAsync(request.Id, new { sessionId, closed = true },
             cancellationToken);
@@ -266,7 +278,10 @@ internal sealed class AiRpcHandler : RpcHandlerBase
             return;
         }
 
-        var entry = _journal.Attach(sessionId, client.Id);
+        var claim = await AgentSessionAttach.ClaimAsync(
+            _journal, _clients, client, request, sessionId, "ai", cancellationToken);
+        if (claim.HeldBy is not null) return;
+        var entry = claim.Entry;
         if (entry is null)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,

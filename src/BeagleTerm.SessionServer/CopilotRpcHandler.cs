@@ -427,7 +427,19 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             // No live handle, but the journal may still hold an EXITED entry (the SDK shut the
             // session down and it is waiting for the retention sweep). Closing that chat is a
             // valid request and simply forgets it.
-            if (_journal.Forget(sessionId))
+            bool forgotten;
+            try
+            {
+                forgotten = await _journal.ForgetAsync(sessionId, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The transcript is still on disk and the entry still listed: the kill can be retried.
+                await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.kill", ex,
+                    cancellationToken);
+                return;
+            }
+            if (forgotten)
             {
                 await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
                 return;
@@ -449,13 +461,13 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
             // Send BEFORE forgetting: dropping the journal entry first would discard the exit
             // notification, which is exactly what the old owner-map ordering did. Marked exited
-            // before the Forget, because Forget deletes the transcript and that delete can be
-            // rejected (a full store queue): the entry must then say "exited", not "running" —
+            // before the forget, because that deletes the transcript and the delete can be
+            // rejected (a full store queue) or fail on disk: the entry must then say "exited", not "running" —
             // the SDK session is already disposed, and a running entry with no handle behind it
             // keeps the daemon alive (HasRunningAgents) and lists as live forever.
             SendToOwner(sessionId, "copilot.exited", new { sessionId });
             _journal.MarkExited(sessionId);
-            _journal.Forget(sessionId);
+            await _journal.ForgetAsync(sessionId, cancellationToken);
             ServerLog.Log($"Copilot session killed: id={sessionId}");
             await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
         }
@@ -655,7 +667,10 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        var entry = _journal.Attach(sessionId, client.Id);
+        var claim = await AgentSessionAttach.ClaimAsync(
+            _journal, _clients, client, request, sessionId, "copilot", cancellationToken);
+        if (claim.HeldBy is not null) return;
+        var entry = claim.Entry;
         if (entry is null)
         {
             await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),

@@ -362,7 +362,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             var exitChains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
                 .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
             if (exitChains.TryGetValue("s", out var exitTail)) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
-            _journal.Forget("s");
+            await _journal.ForgetAsync("s");
             output.SetLength(0);
             output.Position = 0;
         }

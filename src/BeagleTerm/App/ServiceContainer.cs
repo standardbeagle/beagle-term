@@ -34,7 +34,6 @@ internal sealed class ServiceContainer : IDisposable
         PtySessionManager = new PtySessionManager();
         CopilotService = new CopilotService();
         AcpService = new Acp.AcpService(msg => DiagnosticLog.Log(msg));
-        ProcessWatcher = new ProcessWatcher();
         NotificationService = new NotificationService(BackgroundManager, PtySessionManager, sessionManager.JobManager);
         PluginService = new PluginService();
         PluginService.ScanPlugins();
@@ -61,7 +60,6 @@ internal sealed class ServiceContainer : IDisposable
     public PtySessionManager PtySessionManager { get; }
     public CopilotService CopilotService { get; }
     public Acp.AcpService AcpService { get; }
-    public ProcessWatcher ProcessWatcher { get; }
     public NotificationService NotificationService { get; }
     public PluginService PluginService { get; }
     public ControlSocket ControlSocket { get; }
@@ -113,7 +111,6 @@ internal sealed class ServiceContainer : IDisposable
         PtySessionManager.Dispose();
         CopilotService.DisposeAsync().AsTask().GetAwaiter().GetResult();
         AcpService.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        ProcessWatcher.Dispose();
         NotificationService.Dispose();
         SessionContextManager.Dispose();
         _localBridgeManager.Dispose();

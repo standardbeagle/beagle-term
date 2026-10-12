@@ -41,36 +41,133 @@ internal static partial class SmModuleScripts
     }
 
     /// <summary>
-    /// Lists every available module as compressed JSON. The user module directory is put on the
-    /// search path for the duration of the call only: PSModulePath is process-global (every
-    /// session on the daemon shares it), so leaving it changed would leak across sessions.
+    /// Runs <paramref name="body"/> with the user module directory on the search path, for the
+    /// duration of the call only: PSModulePath is process-global (every session on the daemon
+    /// shares it), so leaving it changed would leak across sessions. Every script that looks a
+    /// module up goes through this — the panel installs into that directory, so a lookup without
+    /// it cannot see what the panel itself installed.
     /// </summary>
-    public static string ListAvailable(string userModulesPath) =>
+    private static string WithUserModulePath(string userModulesPath, string body) =>
         $"$__old = $env:PSModulePath; try {{ $env:PSModulePath = {Quote(userModulesPath)} + [IO.Path]::PathSeparator + $env:PSModulePath; " +
+        body + " } finally { $env:PSModulePath = $__old }";
+
+    /// <summary>Lists every available module — every installed VERSION of each — as compressed JSON.</summary>
+    public static string ListAvailable(string userModulesPath) => WithUserModulePath(userModulesPath,
         "$mods = Get-Module -ListAvailable | Select-Object Name, @{N='Version';E={$_.Version.ToString()}}, Description, Author, ModuleType, Path, " +
         "@{N='ExportedCommands';E={$_.ExportedCommands.Keys -join ','}}, @{N='RequiredModules';E={$_.RequiredModules.Name -join ','}}, " +
         "@{N='CompatiblePSEditions';E={$_.CompatiblePSEditions -join ','}}, RepositorySourceLocation; " +
-        "if ($mods) { $mods | ConvertTo-Json -Depth 2 -Compress } else { '[]' } } finally { $env:PSModulePath = $__old }";
+        "if ($mods) { $mods | ConvertTo-Json -Depth 2 -Compress } else { '[]' }");
 
-    public const string ListLoaded = "Get-Module | Select-Object -ExpandProperty Name";
+    /// <summary>One <c>Name|Version</c> line per loaded module: which VERSION is loaded matters.</summary>
+    public const string ListLoaded = "Get-Module | ForEach-Object { $_.Name + '|' + $_.Version.ToString() }";
 
-    public const string ListInstalledNames = "Get-Module -ListAvailable | Select-Object -ExpandProperty Name -Unique";
+    /// <summary>One <c>Name|Version</c> line per installed module version.</summary>
+    public static string ListInstalled(string userModulesPath) => WithUserModulePath(userModulesPath,
+        "Get-Module -ListAvailable | ForEach-Object { $_.Name + '|' + $_.Version.ToString() }");
 
-    public static string Import(string name, string? version) => string.IsNullOrEmpty(version)
-        ? $"Import-Module -Name {Quote(name)} -ErrorAction Stop"
-        : $"Import-Module -Name {Quote(name)} -RequiredVersion {Quote(version)} -ErrorAction Stop";
+    /// <summary>Splits a <c>Name|Version</c> line; null when it is not one.</summary>
+    public static (string Name, string Version)? ParseNameVersion(string line)
+    {
+        var trimmed = line.Trim();
+        var bar = trimmed.IndexOf('|');
+        if (bar <= 0) return null;
+        return (trimmed[..bar], trimmed[(bar + 1)..]);
+    }
 
-    public static string Update(string name) =>
-        $"Update-Module -Name {Quote(name)} -Force -ErrorAction Stop; " +
-        $"$m = Get-Module -Name {Quote(name)} -ListAvailable | Select-Object -First 1; if ($m) {{ $m.Version.ToString() }}";
+    public static string Import(string userModulesPath, string name, string? version) =>
+        WithUserModulePath(userModulesPath, string.IsNullOrEmpty(version)
+            ? $"Import-Module -Name {Quote(name)} -ErrorAction Stop"
+            : $"Import-Module -Name {Quote(name)} -RequiredVersion {Quote(version)} -ErrorAction Stop");
 
-    public static string Unload(string name) =>
-        $"Remove-Module -Name {Quote(name)} -Force -ErrorAction SilentlyContinue";
+    /// <summary>Unloads a module; with a version, only that version (another may be the one in use).</summary>
+    public static string Unload(string name, string? version) => string.IsNullOrEmpty(version)
+        ? $"Remove-Module -Name {Quote(name)} -Force -ErrorAction SilentlyContinue"
+        : $"Get-Module -Name {Quote(name)} | Where-Object {{ $_.Version.ToString() -eq {Quote(version)} }} | " +
+          "Remove-Module -Force -ErrorAction SilentlyContinue";
 
+    /// <summary>
+    /// Prints the directory holding one installed module version (its <c>ModuleBase</c>), narrowed
+    /// to the manifest <paramref name="path"/> when the caller knows which copy it means — the
+    /// same name and version can be installed in two module directories.
+    /// </summary>
+    public static string ResolveModuleBase(string userModulesPath, string name, string version, string? path)
+    {
+        var pathFilter = string.IsNullOrEmpty(path) ? "" : $" -and $_.Path -eq {Quote(path)}";
+        return WithUserModulePath(userModulesPath,
+            $"Get-Module -ListAvailable -Name {Quote(name)} | Where-Object {{ $_.Version.ToString() -eq {Quote(version)}{pathFilter} }} | " +
+            "Select-Object -First 1 -ExpandProperty ModuleBase");
+    }
+
+    /// <summary>
+    /// PowerShellGet's uninstall, for a module that does NOT live in the user module directory
+    /// (see <see cref="UserModuleDirectory"/>). It only knows modules it installed itself.
+    /// </summary>
     public static string Uninstall(string name, string? version)
     {
         var versionArg = string.IsNullOrEmpty(version) ? " -AllVersions" : $" -RequiredVersion {Quote(version)}";
         return $"Uninstall-Module -Name {Quote(name)}{versionArg} -Force -ErrorAction Stop";
+    }
+
+    /// <summary>
+    /// The directory to delete to remove one module version, or null when
+    /// <paramref name="moduleBase"/> is not a module the panel may delete by hand.
+    ///
+    /// <para>
+    /// A module the panel installed has no PowerShellGet metadata, so <c>Uninstall-Module</c>
+    /// answers "was not installed by using Install-Module" and it could never be removed. What
+    /// the panel extracted, the panel deletes — but only exactly
+    /// <c>&lt;user modules&gt;/&lt;name&gt;/&lt;version&gt;</c> (or the unversioned
+    /// <c>&lt;user modules&gt;/&lt;name&gt;</c> layout), rebuilt here from validated components
+    /// rather than trusted from the runspace, and never through a link.
+    /// </para>
+    /// </summary>
+    public static string? UserModuleDirectory(string moduleBase, string userModulesPath, string name, string version)
+    {
+        if (!IsValidName(name) || !IsValidVersion(version) || name.Contains("..") || version.Contains("..")) return null;
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(userModulesPath));
+        var actual = Path.TrimEndingDirectorySeparator(Path.GetFullPath(moduleBase));
+        var moduleDir = Path.Combine(root, name);
+        var versionDir = Path.Combine(moduleDir, version);
+
+        string candidate;
+        if (string.Equals(actual, versionDir, comparison)) candidate = versionDir;
+        else if (string.Equals(actual, moduleDir, comparison)) candidate = moduleDir;
+        else return null;
+
+        foreach (var dir in new[] { moduleDir, candidate })
+        {
+            var info = new DirectoryInfo(dir);
+            if (!info.Exists || info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                return null;
+        }
+        return candidate;
+    }
+
+    /// <summary>
+    /// Removes a module directory as one step: renamed aside first, then deleted. A module in use
+    /// (a loaded binary module's DLL is locked on Windows) fails the RENAME and leaves the module
+    /// whole, where deleting in place would have left half of it.
+    /// </summary>
+    public static void RemoveModuleDirectory(string directory)
+    {
+        var parent = Path.GetDirectoryName(directory)!;
+        var aside = Path.Combine(parent, $".{Path.GetFileName(directory)}.removing-{Guid.NewGuid():N}");
+        Directory.Move(directory, aside);
+        try { Directory.Delete(aside, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Out of the module path already, so the module IS removed; the leftover is litter.
+            ServerLog.Log($"Module directory cleanup deferred: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        // The last version gone leaves an empty <name> directory that lists as nothing.
+        try
+        {
+            if (!Directory.EnumerateFileSystemEntries(parent).Any()) Directory.Delete(parent);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public static string AddToModulePath(string modulesRoot) =>

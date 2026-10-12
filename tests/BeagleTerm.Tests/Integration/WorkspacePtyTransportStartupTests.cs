@@ -349,7 +349,8 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
         // more PTY sessions (for TUI apps) simultaneously.
 
         var transport = CreateTransport();
-        using var remoteContext = new BridgeSessionContext(_manager, _config, "concurrent-test");
+        // Connected through sm.connect: ps.execute needs a session manager the daemon holds.
+        using var remoteContext = await MultiSessionTestHelpers.ConnectAsync(_manager, _config, "concurrent-test");
 
         await transport.StartAsync(new TransportStartOptions
         {

@@ -761,6 +761,29 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.Equal("default", key);
     }
 
+    /// <summary>
+    /// What per-manager state outside the registry (port-forward watchers) hangs its cleanup on.
+    /// The config rides the event because it can no longer be looked up once the id is gone.
+    /// </summary>
+    [Fact]
+    public void SessionTransportRegistry_Unregister_AnnouncesTheRemovedManagerWithItsConfig()
+    {
+        var registry = new SessionTransportRegistry();
+        var config = new WorkspaceTransportConfig { Hostname = "myhost", Port = 22, Username = "alice" };
+        registry.Register("sm-1", config);
+        var removed = new List<(string Id, TransportConfig Config)>();
+        registry.Unregistered += (id, cfg) => removed.Add((id, cfg));
+
+        registry.Unregister("sm-1");
+        registry.Unregister("sm-1");        // already gone: nothing to announce
+        registry.Unregister("never-there");
+
+        var only = Assert.Single(removed);
+        Assert.Equal("sm-1", only.Id);
+        Assert.Same(config, only.Config);
+        Assert.False(registry.TryGet("sm-1", out _));
+    }
+
     [Fact]
     public void SessionTransportRegistry_GetConnectionKey_WorkspaceConfig()
     {

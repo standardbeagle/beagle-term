@@ -15,6 +15,8 @@ import {
   checkSshFixture,
   checkDockerFixture,
   getDefaultWslDistro,
+  destructiveWslAllowed,
+  DESTRUCTIVE_WSL_SKIP_REASON,
   checkWslFixture,
   checkWslSessionServer,
   checkWorkspaceServer,
@@ -240,7 +242,8 @@ test.describe('WSL workspace session', () => {
 // returns rich object output — proving the daemon survived the bootstrap
 // wsl.exe exit and the bridge successfully connected to it.
 
-test.describe('WSL daemon survival (regression)', () => {
+// @destructive: beforeAll kills the distro's session daemons so the connect must bootstrap.
+test.describe('WSL daemon survival (regression)', { tag: '@destructive' }, () => {
   let context: BrowserContext;
   let page: Page;
   let distro: string | null = null;
@@ -248,7 +251,7 @@ test.describe('WSL daemon survival (regression)', () => {
   let sessionServerDeployed = false;
 
   test.beforeAll(async ({ browser }) => {
-    if (!isWindows) return;
+    if (!isWindows || !destructiveWslAllowed()) return;
     wslAvailable = await checkWslFixture();
     if (wslAvailable) distro = await getDefaultWslDistro();
     sessionServerDeployed = await checkWslSessionServer();
@@ -292,6 +295,10 @@ test.describe('WSL daemon survival (regression)', () => {
   });
 
   test.beforeEach(async () => {
+    if (isWindows && !destructiveWslAllowed()) {
+      test.skip(true, DESTRUCTIVE_WSL_SKIP_REASON);
+      return;
+    }
     if (!isWindows || !wslAvailable || !distro) {
       test.skip(true, 'WSL not available or no distros with pwsh installed');
       return;

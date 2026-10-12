@@ -3,18 +3,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const handlers = new Map<string, (payload: any) => void>();
 const sent: { type: string; payload: any }[] = [];
 
+// Several listeners per type: the store listens, and so does each in-flight run().
+const listeners = new Map<string, Set<(payload: any) => void>>();
+const connectionHandlers = new Set<(change: { status: string }) => void>();
+
 vi.mock('$lib/stores/messages', () => ({
   send: (type: string, payload: unknown) => { sent.push({ type, payload }); },
   on: (type: string, handler: (payload: any) => void) => {
     handlers.set(type, handler);
-    return () => { handlers.delete(type); };
+    if (!listeners.has(type)) listeners.set(type, new Set());
+    listeners.get(type)!.add(handler);
+    return () => { handlers.delete(type); listeners.get(type)?.delete(handler); };
   },
+  onConnectionChange: (handler: (change: { status: string }) => void) => {
+    connectionHandlers.add(handler);
+    return () => { connectionHandlers.delete(handler); };
+  },
+  discardQueued: () => {},
 }));
 
 const { transferStore } = await import('./transfer.svelte');
 
 function emit(type: string, payload: unknown) {
-  handlers.get(type)!(payload);
+  for (const handler of [...(listeners.get(type) ?? [])]) handler(payload);
 }
 
 describe('transferStore wire contract', () => {
@@ -74,5 +85,58 @@ describe('transferStore wire contract', () => {
     transferStore.retry('t5');
 
     expect(sent).toEqual([]);
+  });
+
+  it('a transfer refused before it starts becomes a visible failed entry with its retry', () => {
+    const retry = { type: 'transfer:upload', payload: { localPath: 'C:\\gone.bin', sessionId: 's' } };
+    // No transfer:started ever arrives for a missing file.
+    emit('transfer:error', {
+      transferId: 't-early', error: 'Local file not found', fileName: 'gone.bin', operation: 'upload', retry,
+    });
+
+    const entry = transferStore.get('t-early');
+    expect(entry?.status).toBe('error');
+    expect(entry?.error).toBe('Local file not found');
+    expect(entry?.filename).toBe('gone.bin');
+
+    transferStore.retry('t-early');
+    expect(sent).toEqual([{ type: 'transfer:upload', payload: retry.payload }]);
+  });
+
+  it('run() settles with the reason when the backend refuses before starting', async () => {
+    const pending = transferStore.run('transfer:upload', { localPath: 'C:\\gone.bin' });
+    const correlationId = sent[0].payload.correlationId;
+    expect(correlationId).toBeTruthy();
+
+    emit('transfer:error', { transferId: 't-r1', correlationId, error: 'Local file not found', fileName: 'gone.bin' });
+
+    await expect(pending).resolves.toEqual({ ok: false, transferId: 't-r1', error: 'Local file not found' });
+  });
+
+  it('run() follows a started transfer to completion', async () => {
+    const pending = transferStore.run('transfer:download', { path: '/srv/a.bin' });
+    const correlationId = sent[0].payload.correlationId;
+
+    emit('transfer:started', { transferId: 't-r2', correlationId, fileName: 'a.bin', operation: 'download', totalBytes: null });
+    await Promise.resolve();
+    emit('transfer:complete', { transferId: 't-r2', totalSize: 7, duration: 1, localPath: 'C:\\dl\\a.bin' });
+
+    const outcome = await pending;
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(outcome.entry.bytesTransferred).toBe(7);
+      expect(outcome.localPath).toBe('C:\\dl\\a.bin');
+    }
+  });
+
+  it('run() reports a failure that arrives after the transfer started', async () => {
+    const pending = transferStore.run('transfer:download', { path: '/srv/a.bin' });
+    const correlationId = sent[0].payload.correlationId;
+
+    emit('transfer:started', { transferId: 't-r3', correlationId, fileName: 'a.bin', operation: 'download', totalBytes: null });
+    await Promise.resolve();
+    emit('transfer:error', { transferId: 't-r3', error: 'Access denied' });
+
+    await expect(pending).resolves.toEqual({ ok: false, transferId: 't-r3', error: 'Access denied' });
   });
 });

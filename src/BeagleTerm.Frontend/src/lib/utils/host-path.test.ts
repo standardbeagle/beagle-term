@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAbsoluteHostPath, resolveHostPath } from './host-path';
+import { isAbsoluteHostPath, parentDirectory, resolveHostPath } from './host-path';
 
 describe('resolveHostPath', () => {
   it('keeps absolute Windows, UNC and POSIX paths as typed', () => {
@@ -31,5 +31,23 @@ describe('resolveHostPath', () => {
     expect(isAbsoluteHostPath('/')).toBe(false);
     expect(isAbsoluteHostPath('C:app.db')).toBe(false);
     expect(isAbsoluteHostPath('relative.db')).toBe(false);
+  });
+});
+
+describe('parentDirectory', () => {
+  it('keeps the separator of a Windows drive root', () => {
+    expect(parentDirectory('C:\\file.txt')).toBe('C:\\');
+    expect(parentDirectory('d:/file.txt')).toBe('d:/');
+  });
+
+  it('drops the separator everywhere else', () => {
+    expect(parentDirectory('C:\\Users\\me\\file.txt')).toBe('C:\\Users\\me');
+    expect(parentDirectory('/home/me/file.txt')).toBe('/home/me');
+    expect(parentDirectory('\\\\server\\share\\file.txt')).toBe('\\\\server\\share');
+  });
+
+  it('answers the POSIX root for an entry directly under it, and nothing for a bare name', () => {
+    expect(parentDirectory('/etc')).toBe('/');
+    expect(parentDirectory('file.txt')).toBe('');
   });
 });

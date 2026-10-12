@@ -181,7 +181,7 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
                 new ObjectAction
                 {
                     Icon = "⏹", Label = "Kill", Title = "Kill process",
-                    ActionType = "execute", Value = "Stop-Process -Id {PID} -Force"
+                    ActionType = "execute", Value = "Stop-Process -Force -Id", Arguments = ["PID"]
                 }
             ]);
     }
@@ -254,13 +254,13 @@ internal sealed class PsBashObjectConverter : IObjectTypeConverter
         if (isDir)
             return
             [
-                new() { Icon = "↵", Label = "CD", Title = "Change to this directory", ActionType = "execute", Value = "Set-Location \"{FullPath}\"" },
+                new() { Icon = "↵", Label = "CD", Title = "Change to this directory", ActionType = "execute", Value = "Set-Location -LiteralPath", Arguments = ["FullPath"] },
                 new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
             ];
 
         List<ObjectAction> actions =
         [
-            new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "execute", Value = "/view \"{FullPath}\"" },
+            new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "view", Value = "{FullPath}" },
             new() { Icon = "✎", Label = "Edit", Title = "Edit file", ActionType = "edit", Value = "{FullPath}" },
             new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
         ];

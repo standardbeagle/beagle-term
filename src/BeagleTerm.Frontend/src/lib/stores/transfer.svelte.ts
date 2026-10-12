@@ -1,4 +1,5 @@
-import { on, send } from '$lib/stores/messages';
+import { on, send, onConnectionChange } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
 
 export type TransferStatus = 'active' | 'complete' | 'error';
 export type TransferDirection = 'upload' | 'download';
@@ -52,9 +53,21 @@ interface TransferCompletePayload {
 }
 
 interface TransferErrorPayload {
-  transferId: string;
+  // Null/absent only from a backend older than the one that mints an id before validating.
+  transferId?: string | null;
   error: string;
+  correlationId?: string;
+  filename?: string;
+  fileName?: string;
+  direction?: TransferDirection;
+  operation?: TransferDirection;
+  retry?: TransferRetryDescriptor;
 }
+
+/** How a transfer started with {@link TransferStore.run} ended. */
+export type TransferOutcome =
+  | { ok: true; transferId: string; entry: TransferEntry; localPath?: string; filesTransferred?: number }
+  | { ok: false; transferId?: string; error: string };
 
 const MAX_SPEED_SAMPLES = 5;
 
@@ -124,16 +137,31 @@ class TransferStore {
       }),
 
       on<TransferErrorPayload>('transfer:error', (payload) => {
-        const existing = this.transfers.get(payload.transferId);
-        if (!existing) return;
+        // A transfer can fail before it ever starts — a missing file, an oversized upload, a
+        // refused drop. There is no entry to update then, and returning here is what left
+        // "Uploading…" on screen with no reason and nothing to retry. The failure IS the
+        // transfer's first and last event, so record it as one.
+        const transferId = payload.transferId || payload.correlationId;
+        if (!transferId) return;
 
-        const updated: TransferEntry = {
-          ...existing,
-          status: 'error',
-          error: payload.error,
-        };
+        const existing = this.transfers.get(transferId);
+        const updated: TransferEntry = existing
+          ? { ...existing, status: 'error', error: payload.error, retry: existing.retry ?? payload.retry }
+          : {
+              transferId,
+              filename: payload.filename ?? payload.fileName ?? '',
+              direction: payload.direction ?? payload.operation ?? 'upload',
+              status: 'error',
+              bytesTransferred: 0,
+              totalBytes: 0,
+              startedAt: Date.now(),
+              completedAt: Date.now(),
+              error: payload.error,
+              speedSamples: [],
+              retry: payload.retry,
+            };
         const next = new Map(this.transfers);
-        next.set(payload.transferId, updated);
+        next.set(transferId, updated);
         this.transfers = next;
       })
     );
@@ -152,6 +180,68 @@ class TransferStore {
     // rather than send a request the backend would reject or misroute.
     if (!entry.retry) return;
     send(entry.retry.type, { ...entry.retry.payload });
+  }
+
+  /**
+   * Sends a transfer request and follows it to its end.
+   *
+   * A bare `send('transfer:…')` learns nothing: the reply stream is keyed by a transfer id the
+   * sender does not have yet, so a caller could show "Uploading…" and never find out it was
+   * refused. This correlates the request with its `transfer:started` (or the `transfer:error`
+   * that came instead), then waits on that transfer's id. Resolves — never rejects — when the
+   * transfer completes, fails, or the link drops.
+   */
+  async run(type: string, payload: Record<string, unknown>): Promise<TransferOutcome> {
+    type FirstReply = Partial<TransferStartedPayload> & Partial<TransferErrorPayload>;
+    // The error is listened for as a RESULT so its payload (transfer id, retry) is kept; as an
+    // error type only its text would survive.
+    const first = await tryRequest<FirstReply>(type, payload, {
+      resultTypes: ['transfer:started', 'transfer:error'],
+      errorTypes: [],
+      errorField: false,
+    });
+    if (!first.ok) return { ok: false, error: first.error.message };
+
+    const transferId = first.value.transferId ?? undefined;
+    if (typeof first.value.error === 'string' && first.value.error !== '') {
+      return { ok: false, transferId, error: first.value.error };
+    }
+    if (!transferId) return { ok: false, error: `${type}: the backend started a transfer without an id` };
+
+    return new Promise<TransferOutcome>((resolve) => {
+      const unsubs: (() => void)[] = [];
+      const settle = (outcome: TransferOutcome) => {
+        for (const unsub of unsubs.splice(0)) unsub();
+        resolve(outcome);
+      };
+      const completed = (extra: { localPath?: string; filesTransferred?: number } = {}) => {
+        const entry = this.transfers.get(transferId);
+        if (entry) settle({ ok: true, transferId, entry, ...extra });
+        else settle({ ok: false, transferId, error: 'The transfer is no longer tracked' });
+      };
+
+      unsubs.push(
+        on<TransferCompletePayload & { localPath?: string; filesTransferred?: number }>(
+          'transfer:complete',
+          (p) => {
+            if (p.transferId !== transferId) return;
+            completed({ localPath: p.localPath, filesTransferred: p.filesTransferred });
+          }
+        ),
+        on<TransferErrorPayload>('transfer:error', (p) => {
+          if (p.transferId === transferId) settle({ ok: false, transferId, error: p.error });
+        }),
+        onConnectionChange((change) => {
+          if (change.status !== 'disconnected') return;
+          settle({ ok: false, transferId, error: 'The connection to the backend dropped' });
+        })
+      );
+
+      // Settled between the first reply and the subscriptions above.
+      const now = this.transfers.get(transferId);
+      if (now?.status === 'complete') completed();
+      else if (now?.status === 'error') settle({ ok: false, transferId, error: now.error ?? 'Transfer failed' });
+    });
   }
 
   cancel(transferId: string) {

@@ -19,9 +19,7 @@
 # with `EventSubscriptionTracker.Track(subscribe, unsubscribe)` OR earn an
 # entry here (with rationale). See .claude/rules/event-subscriptions.md.
 
-src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Error.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
-src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::_powershell.Streams.Warning.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
-src/BeagleTerm.Core/PowerShell/BeagleJobManager.cs::outputCollection.DataAdded += (sender, e) =>  # per-job PSDataCollection; job lifetime
+src/BeagleTerm.Core/PowerShell/FormatRecordRenderer.cs::output.DataAdded += (sender, e) =>  # per-render PSDataCollection local to Open(); unreachable once that Out-String pipeline is closed
 src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Debug.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
 src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Error.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
 src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Information.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec

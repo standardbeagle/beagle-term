@@ -324,6 +324,44 @@ internal sealed class AgentSessionJournal
         }
     }
 
+    /// <summary>
+    /// <see cref="Attach(string,string,out bool)"/> under the takeover contract PTY attach has
+    /// (<see cref="AttachTakeover"/>): a session a DIFFERENT live client holds is not handed over
+    /// unless the caller names that holder.
+    ///
+    /// <para>
+    /// Attach used to transfer ownership unconditionally. On the shared default instance a second
+    /// window restoring the same desktop took every agent chat from the first, whose panel went
+    /// on showing a conversation it would never hear from again — no error, no notice, and the
+    /// two windows traded the chat back and forth on every reload.
+    /// </para>
+    /// </summary>
+    /// <param name="isLive">
+    /// Whether a client id is still connected. A holder that is not is no holder: its disconnect
+    /// cleanup has simply not run yet, and refusing on its behalf would strand the session.
+    /// </param>
+    public AgentAttachResult TryAttach(string sessionId, string clientId, string? takeover,
+        Func<string, bool>? isLive = null)
+    {
+        lock (_entries)
+        {
+            if (_reservedCreates.ContainsKey(sessionId)
+                || !_entries.TryGetValue(sessionId, out var entry)) return default;
+
+            string? displaced = null;
+            var holder = entry.OwnerClientId;
+            if (holder is not null && holder != clientId && (isLive?.Invoke(holder) ?? true))
+            {
+                if (!string.Equals(takeover, holder, StringComparison.Ordinal))
+                    return new AgentAttachResult(null, false, holder, null);
+                displaced = holder;
+            }
+
+            var replayAlreadyInFlight = entry.Attach(clientId);
+            return new AgentAttachResult(entry, replayAlreadyInFlight, null, displaced);
+        }
+    }
+
     public void Detach(string sessionId, string clientId)
     {
         lock (_entries)
@@ -364,14 +402,26 @@ internal sealed class AgentSessionJournal
     /// <summary>
     /// Drops a session from the journal AND its persisted transcript (the user closed the chat —
     /// the one act that means "I am done with this conversation").
+    ///
+    /// <para>
+    /// The entry goes only once the transcript is actually gone. Queueing the delete and dropping
+    /// the entry at once let the caller answer "closed" for a file the writer then failed to
+    /// remove: nothing was left to retry with, and the next daemon start read the transcript back
+    /// as a recovered conversation the user had closed. A rejected or failed delete throws and
+    /// leaves the entry in place, so the same close can be sent again.
+    /// </para>
     /// </summary>
-    public bool Forget(string sessionId)
+    public async Task<bool> ForgetAsync(string sessionId, CancellationToken ct = default)
     {
+        _entries.TryGetValue(sessionId, out var entry);
+        if (_store is { } store) await store.DeleteAsync(_kind, sessionId, ct).ConfigureAwait(false);
         lock (_entries)
         {
-            _store?.Delete(_kind, sessionId);
             _reservedCreates.Remove(sessionId);
-            return _entries.TryRemove(sessionId, out _);
+            // Only the entry whose transcript was deleted: an id can be registered again while
+            // the delete is in flight, and that session is not the one being closed.
+            return entry is not null
+                && _entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry));
         }
     }
 
@@ -428,6 +478,14 @@ internal sealed class AgentSessionJournal
 
     public int Count => _entries.Count;
 }
+
+/// <summary>
+/// The outcome of <see cref="AgentSessionJournal.TryAttach"/>. <see cref="Entry"/> null with
+/// <see cref="HeldBy"/> null means the session is unknown; with <see cref="HeldBy"/> set, a live
+/// client holds it and was not named. <see cref="Displaced"/> is the holder a takeover removed.
+/// </summary>
+internal readonly record struct AgentAttachResult(
+    AgentSessionEntry? Entry, bool ReplayAlreadyInFlight, string? HeldBy, string? Displaced);
 
 /// <summary>One agent chat session's ownership and buffered transcript.</summary>
 internal sealed class AgentSessionEntry
@@ -656,6 +714,37 @@ internal sealed class AgentSessionEntry
 /// </summary>
 internal static class AgentSessionAttach
 {
+    /// <summary>
+    /// Claims <paramref name="sessionId"/> for <paramref name="client"/> under the takeover
+    /// contract, writing the refusal when a live client holds it unnamed and telling a displaced
+    /// holder it was displaced. The caller answers "not found" itself (each surface words that
+    /// differently) when the returned entry is null and nothing is held.
+    /// </summary>
+    public static async Task<AgentAttachResult> ClaimAsync(
+        AgentSessionJournal journal, System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient> clients,
+        ServerClient client, BeagleTerm.Terminal.JsonRpcRequest request, string sessionId, string surface,
+        CancellationToken ct)
+    {
+        var result = journal.TryAttach(sessionId, client.Id, AttachTakeover.Parse(request), clients.ContainsKey);
+
+        if (result.HeldBy is { } holder)
+        {
+            await client.WriteErrorAsync(request.Id, BeagleTerm.Terminal.JsonRpcProtocol.InternalError,
+                AttachTakeover.RefusedMessage, new { holderClientId = holder }, ct).ConfigureAwait(false);
+            return result;
+        }
+
+        // Not recorded in the transcript: it is about this moment and this client, and replaying
+        // it to whoever attaches next would tell them they had lost a chat they hold.
+        if (result.Displaced is { } displaced && clients.TryGetValue(displaced, out var previous))
+        {
+            ServerLog.Log($"{surface} session {sessionId} taken over from {displaced[..Math.Min(8, displaced.Length)]}");
+            _ = previous.WriteLineAsync(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification(
+                $"{surface}.displaced", new { sessionId, byClientId = client.Id }), CancellationToken.None);
+        }
+        return result;
+    }
+
     /// <summary>
     /// Hands <paramref name="client"/> the notifications it missed, oldest first, then closes the
     /// replay window so live events resume. Stops on a faulted transport rather than spinning

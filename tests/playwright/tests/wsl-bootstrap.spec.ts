@@ -10,6 +10,8 @@ import {
   checkWslFixture,
   checkWslSessionServer,
   getDefaultWslDistro,
+  destructiveWslAllowed,
+  DESTRUCTIVE_WSL_SKIP_REASON,
   assertTextOutput,
   isWindows,
 } from '../fixtures';
@@ -33,7 +35,8 @@ import {
 // All tests run serially — they share a single WSL context and mutate daemon state.
 test.describe.configure({ mode: 'serial' });
 
-test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
+// @destructive: every test here kills the distro's session daemons to force a bootstrap.
+test.describe('WSL sm:connect round-trip after fresh bootstrap', { tag: '@destructive' }, () => {
   let wslContext: BrowserContext;
   let wslPage: Page;
   let distro: string | null = null;
@@ -41,7 +44,7 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
   let sessionServerDeployed = false;
 
   test.beforeAll(async ({ browser }) => {
-    if (!isWindows) return;
+    if (!isWindows || !destructiveWslAllowed()) return;
     wslAvailable = await checkWslFixture();
     if (wslAvailable) distro = await getDefaultWslDistro();
     sessionServerDeployed = await checkWslSessionServer();
@@ -71,6 +74,10 @@ test.describe('WSL sm:connect round-trip after fresh bootstrap', () => {
   function skipIfUnavailable() {
     if (!isWindows) {
       test.skip(true, 'WSL tests only run on Windows');
+      return true;
+    }
+    if (!destructiveWslAllowed()) {
+      test.skip(true, DESTRUCTIVE_WSL_SKIP_REASON);
       return true;
     }
     if (!wslAvailable || !distro) {

@@ -46,6 +46,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
             ["acp.configOptions"] = "acp:configOptions",
             ["acp.update"] = "acp:update",
             ["acp.attached"] = "acp:attached",
+            // Another client named this bridge in a takeover and the host handed it the chat.
+            ["acp.displaced"] = "acp:displaced",
         };
 
     private readonly BridgeSessionContext _context;
@@ -155,8 +157,8 @@ internal sealed class RemoteAcpChannel : IAcpChannel, IDisposable
     }
 
     public Task AttachSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default)
-        => _context.AttachAcpSessionAsync(sessionId, correlationId, ct);
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
+        => _context.AttachAcpSessionAsync(sessionId, correlationId, ct, takeover);
 
     public Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default)
         => _context.SendAcpMessageAsync(sessionId, content, ct);

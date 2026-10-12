@@ -178,10 +178,10 @@ function Invoke-Sql {
     }
 
     $result = $null
+    $timeoutArg = if ($PSBoundParameters.ContainsKey('Timeout')) { $Timeout } else { $null }
     if ($NonQuery) {
-        $result = $svc.ExecuteNonQueryAsync($connName, $Query, $params, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+        $result = $svc.ExecuteNonQueryAsync($connName, $Query, $params, [System.Threading.CancellationToken]::None, $timeoutArg).GetAwaiter().GetResult()
     } else {
-        $timeoutArg = if ($PSBoundParameters.ContainsKey('Timeout')) { $Timeout } else { $null }
         $result = $svc.ExecuteQueryAsync($connName, $Query, $params, [System.Threading.CancellationToken]::None, $timeoutArg).GetAwaiter().GetResult()
     }
 

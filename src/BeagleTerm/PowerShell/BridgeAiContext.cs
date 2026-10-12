@@ -156,13 +156,15 @@ internal sealed class BridgeAiContext
     /// to <paramref name="correlationId"/>, so the caller binds before the backlog arrives.
     /// </summary>
     public async Task AttachCopilotSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default)
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
     {
         var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("copilot.attach", new { sessionId, correlationId }, ct);
+        var response = await bridge.SendRequestAsync("copilot.attach", new { sessionId, correlationId, takeover }, ct);
 
         if (response.IsError)
         {
+            if (BeagleTerm.Acp.AgentSessionHeldException.HolderFrom(response.Error!.Data) is { } holder)
+                throw new BeagleTerm.Acp.AgentSessionHeldException(holder);
             if (response.Error!.Code == BeagleTerm.Terminal.JsonRpcProtocol.SessionGone)
                 throw new BeagleTerm.Acp.AgentSessionGoneException(response.Error.Message);
             throw new InvalidOperationException(
@@ -240,13 +242,15 @@ internal sealed class BridgeAiContext
     /// <paramref name="correlationId"/>, so the caller binds before the backlog arrives.
     /// </summary>
     public async Task AttachAcpSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default)
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
     {
         var bridge = await _getBridge(ct);
-        var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId }, ct);
+        var response = await bridge.SendRequestAsync("acp.attach", new { sessionId, correlationId, takeover }, ct);
 
         if (response.IsError)
         {
+            if (BeagleTerm.Acp.AgentSessionHeldException.HolderFrom(response.Error!.Data) is { } holder)
+                throw new BeagleTerm.Acp.AgentSessionHeldException(holder);
             if (response.Error!.Code == BeagleTerm.Terminal.JsonRpcProtocol.SessionGone)
                 throw new BeagleTerm.Acp.AgentSessionGoneException(response.Error.Message);
             throw new BeagleTerm.Acp.AcpUserFacingException(response.Error.Message);

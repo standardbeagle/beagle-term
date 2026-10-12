@@ -16,6 +16,9 @@ public static class CapabilityIds
 
     /// <summary>Database connect/query/schema (Phase 4 greenfield).</summary>
     public const string Database = "db";
+
+    /// <summary>Live process metrics, read on the host that runs the processes.</summary>
+    public const string ProcessInfo = "procinfo";
 }
 
 /// <summary>

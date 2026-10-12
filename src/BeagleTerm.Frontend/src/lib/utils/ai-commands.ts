@@ -87,7 +87,7 @@ const BUILTIN_SLASH_COMMANDS: { name: string; description: string }[] = [
 	{ name: '/rename', description: 'Rename current session' },
 	{ name: '/download', description: 'Download file from remote' },
 	{ name: '/upload', description: 'Upload file to remote' },
-	{ name: '/sync', description: 'Sync remote CWD' },
+	{ name: '/sync', description: 'Upload a local folder to the remote CWD (/sync up <dir>)' },
 	{ name: '/doctor', description: 'Run connection diagnostics' },
 	{ name: '/help', description: 'Show help' },
 ];

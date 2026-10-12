@@ -95,6 +95,32 @@ public class BeagleJobManagerTests : IDisposable
         Assert.Single(_manager.GetJobs());
     }
 
+    /// <summary>
+    /// A REAL pipeline, not the Record*ForTest seams: the cap on the job's own queues was already
+    /// tested and already held, while the SDK collections those queues were copied from kept every
+    /// record. Only a running job has SDK collections to leak.
+    /// </summary>
+    [Fact]
+    public async Task RunningJob_DoesNotRetainRecordsInTheSdkCollections()
+    {
+        var job = _manager.StartJob(
+            "1..500 | ForEach-Object { $_; Write-Warning \"w$_\"; Write-Error \"e$_\" }");
+
+        var completed = await _manager.WaitJob(job.Id, timeoutMs: 30_000);
+        Assert.NotNull(completed);
+        Assert.NotEqual(BeagleJobState.Running, completed.State);
+
+        Assert.Equal(0, job.SdkRetainedCount);
+
+        var received = job.Receive();
+        Assert.Equal(500, received.Output.Count);
+        Assert.Equal(1, received.Output[0]);
+        Assert.Equal(500, received.Output[^1]);
+        Assert.Equal(500, received.Warnings.Count);
+        Assert.Equal("w1", received.Warnings[0]);
+        Assert.Equal(500, received.Errors.Count);
+    }
+
     [Fact]
     public void ClearAllJobs_WithMultipleJobs_ClearsAll()
     {

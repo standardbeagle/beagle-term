@@ -41,6 +41,68 @@ public class BeagleJobOutputBoundTests
         Assert.Equal($"line-{cap - 1}", received.Output[^1]);
     }
 
+    /// <summary>
+    /// The read an open job panel uses. A refresh used to ask for a `keep` snapshot — everything
+    /// retained, again — and the panel appended it, doubling the output on every click.
+    /// </summary>
+    [Fact]
+    public void CursorRead_ReturnsOnlyWhatIsNew_AndConsumesNothing()
+    {
+        using var job = NewJob();
+        job.RecordOutputForTest("a");
+        job.RecordOutputForTest("b");
+        job.RecordErrorForTest("e1");
+
+        var first = job.ReceiveAfter(default);
+        Assert.Equal(new object[] { "a", "b" }, first.Output);
+        Assert.Equal(new[] { "e1" }, first.Errors);
+        Assert.Equal(new JobOutputCursor(2, 1, 0), first.Next);
+
+        // Nothing new: a refresh repeats nothing.
+        var idle = job.ReceiveAfter(first.Next!.Value);
+        Assert.Empty(idle.Output);
+        Assert.Empty(idle.Errors);
+        Assert.Equal(first.Next, idle.Next);
+
+        job.RecordOutputForTest("c");
+        var second = job.ReceiveAfter(first.Next.Value);
+        Assert.Equal(new object[] { "c" }, second.Output);
+
+        // Not consumed: Receive-Job (and any other reader) still gets the whole job.
+        Assert.Equal(new object[] { "a", "b", "c" }, job.Receive().Output);
+    }
+
+    [Fact]
+    public void CursorRead_SurvivesAConsumingReadBySomeoneElse()
+    {
+        using var job = NewJob();
+        job.RecordOutputForTest("a");
+        job.RecordOutputForTest("b");
+        var cursor = job.ReceiveAfter(default).Next!.Value;
+
+        // Receive-Job without -Keep takes the head away...
+        job.Receive();
+        job.RecordOutputForTest("c");
+
+        // ...and the cursor still means "after the second entry", not "after index 2 of what is left".
+        var next = job.ReceiveAfter(cursor);
+        Assert.Equal(new object[] { "c" }, next.Output);
+        Assert.Equal(3, next.Next!.Value.Output);
+    }
+
+    [Fact]
+    public void CursorRead_ReportsTheTotalLoss_EveryTime()
+    {
+        using var job = NewJob();
+        for (int i = 0; i < BeagleJob.MaxRetainedPerStream + 9; i++)
+            job.RecordOutputForTest($"line-{i}");
+
+        var first = job.ReceiveAfter(default);
+        Assert.Equal(9, first.DroppedCount);
+        // A total to replace, not an increment to add: asking again reports the same figure.
+        Assert.Equal(9, job.ReceiveAfter(first.Next!.Value).DroppedCount);
+    }
+
     [Fact]
     public void Output_BeyondCap_ReportsDroppedCount()
     {

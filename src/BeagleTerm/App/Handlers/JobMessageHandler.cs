@@ -91,10 +91,12 @@ internal sealed class JobMessageHandler : IMessageHandler
     {
         var ids = RequestIds.From(payload);
         var keep = payload.TryGetProperty("keep", out var keepEl) && keepEl.ValueKind == JsonValueKind.True;
+        JsonElement? after = payload.TryGetProperty("after", out var afterEl) && afterEl.ValueKind == JsonValueKind.Object
+            ? afterEl.Clone() : null;
 
         await WithJobAsync("getJobOutput", payload, ids, async (proxy, instanceId) =>
         {
-            var result = await proxy.GetJobOutputAsync(instanceId, keep);
+            var result = await proxy.GetJobOutputAsync(instanceId, keep, after);
             if (result.Value is not { } value)
             {
                 _sender.ReplyError("getJobOutput", ids, result.Error ?? $"Failed to get output for job: {instanceId}");
@@ -104,7 +106,9 @@ internal sealed class JobMessageHandler : IMessageHandler
             var fields = JsonSerializer.Deserialize<Dictionary<string, object?>>(value.GetRawText()) ?? [];
             fields["sessionManagerId"] = proxy.SessionManagerId;
             fields.TryAdd("instanceId", instanceId);
-            _sender.Send("job:output", fields);
+            // Echoes the request's ids: the reader matches its own answer instead of every open
+            // list consuming every job's output, and a failure settles the same request.
+            _sender.ReplyAs("job:output", ids, fields);
         });
     }
 

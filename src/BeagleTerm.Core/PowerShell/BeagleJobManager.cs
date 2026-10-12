@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.PowerShell;
 
@@ -24,6 +25,8 @@ public sealed class BeagleJob : IDisposable
 
     private readonly Runspace _runspace;
     private readonly System.Management.Automation.PowerShell _powershell;
+    private readonly PSDataCollection<PSObject> _sdkOutput = new();
+    private readonly EventSubscriptionTracker _subscriptions = new();
     private readonly ConcurrentQueue<object> _output = new();
     private readonly ConcurrentQueue<string> _errors = new();
     private readonly ConcurrentQueue<string> _warnings = new();
@@ -31,6 +34,15 @@ public sealed class BeagleJob : IDisposable
     // Entries refused by the cap, not yet reported to a reader. Written from PowerShell stream
     // callbacks (any thread) and read/cleared by Receive.
     private int _droppedCount;
+    // Every entry ever refused by the cap. Never reset: a cursor read reports the job's whole
+    // loss each time, so the reader replaces its figure instead of adding to it.
+    private int _droppedTotal;
+    // Entries a consuming read has removed from the head of each stream. A retained entry's
+    // absolute position is (consumed + its index in the queue), which is what a cursor names.
+    private int _outputConsumed, _errorsConsumed, _warningsConsumed;
+    // Serializes readers with each other. Writers only ever append, so they need no lock for a
+    // reader's positions to stay valid.
+    private readonly object _readLock = new();
     private bool _disposed;
 
     public int Id { get; }
@@ -78,6 +90,7 @@ public sealed class BeagleJob : IDisposable
         if (queue.Count >= MaxRetainedPerStream)
         {
             Interlocked.Increment(ref _droppedCount);
+            Interlocked.Increment(ref _droppedTotal);
             return;
         }
         queue.Enqueue(item);
@@ -89,37 +102,49 @@ public sealed class BeagleJob : IDisposable
     internal void RecordWarningForTest(string message) => EnqueueCapped(_warnings, message);
 
     /// <summary>
+    /// Records still held by the SDK's own output / error / warning collections. Zero whenever the
+    /// job is idle between writes: every record is moved out as it arrives (see <see cref="Start"/>).
+    /// </summary>
+    internal int SdkRetainedCount =>
+        _sdkOutput.Count + _powershell.Streams.Error.Count + _powershell.Streams.Warning.Count;
+
+    /// <summary>
     /// Start executing the job asynchronously
     /// </summary>
     public void Start()
     {
         _powershell.AddScript(Command);
 
-        // Wire up output collection
-        var outputCollection = new PSDataCollection<PSObject>();
-        outputCollection.DataAdded += (sender, e) =>
+        // Each record is DRAINED from the SDK collection as it arrives (ReadAll removes what it
+        // returns). Reading by index left every record in the SDK's own list for the life of the
+        // job, so the cap on our queues bounded the copy and not the original: a job that never
+        // stopped emitting grew the daemon's heap exactly as if there were no cap at all.
+        EventHandler<DataAddedEventArgs> onOutput = (sender, _) =>
         {
-            var collection = (PSDataCollection<PSObject>)sender!;
-            var item = collection[e.Index];
-            EnqueueCapped(_output, item?.BaseObject ?? item?.ToString() ?? "null");
+            foreach (var item in ((PSDataCollection<PSObject>)sender!).ReadAll())
+                EnqueueCapped(_output, item?.BaseObject ?? item?.ToString() ?? "null");
+        };
+        EventHandler<DataAddedEventArgs> onError = (sender, _) =>
+        {
+            foreach (var error in ((PSDataCollection<ErrorRecord>)sender!).ReadAll())
+                EnqueueCapped(_errors, error.Exception?.Message ?? error.ToString());
+        };
+        EventHandler<DataAddedEventArgs> onWarning = (sender, _) =>
+        {
+            foreach (var warning in ((PSDataCollection<WarningRecord>)sender!).ReadAll())
+                EnqueueCapped(_warnings, warning.Message);
         };
 
-        _powershell.Streams.Error.DataAdded += (sender, e) =>
-        {
-            var collection = (PSDataCollection<ErrorRecord>)sender!;
-            var error = collection[e.Index];
-            EnqueueCapped(_errors, error.Exception?.Message ?? error.ToString());
-        };
-
-        _powershell.Streams.Warning.DataAdded += (sender, e) =>
-        {
-            var collection = (PSDataCollection<WarningRecord>)sender!;
-            var warning = collection[e.Index];
-            EnqueueCapped(_warnings, warning.Message);
-        };
+        _subscriptions.Track(() => _sdkOutput.DataAdded += onOutput, () => _sdkOutput.DataAdded -= onOutput);
+        _subscriptions.Track(
+            () => _powershell.Streams.Error.DataAdded += onError,
+            () => _powershell.Streams.Error.DataAdded -= onError);
+        _subscriptions.Track(
+            () => _powershell.Streams.Warning.DataAdded += onWarning,
+            () => _powershell.Streams.Warning.DataAdded -= onWarning);
 
         // Start async execution
-        var asyncResult = _powershell.BeginInvoke<PSObject, PSObject>(null, outputCollection);
+        var asyncResult = _powershell.BeginInvoke<PSObject, PSObject>(null, _sdkOutput);
 
         // Monitor completion in background
         Task.Run(async () =>
@@ -182,31 +207,82 @@ public sealed class BeagleJob : IDisposable
 
         int dropped;
 
-        if (keep)
+        lock (_readLock)
         {
-            // Peek without removing — so the drop tally must survive for the reader that
-            // actually consumes, or the loss would be reported to a peeker and then lost.
-            output.AddRange(_output.ToArray());
-            errors.AddRange(_errors.ToArray());
-            warnings.AddRange(_warnings.ToArray());
-            dropped = Volatile.Read(ref _droppedCount);
+            if (keep)
+            {
+                // Peek without removing — so the drop tally must survive for the reader that
+                // actually consumes, or the loss would be reported to a peeker and then lost.
+                output.AddRange(_output.ToArray());
+                errors.AddRange(_errors.ToArray());
+                warnings.AddRange(_warnings.ToArray());
+                dropped = Volatile.Read(ref _droppedCount);
+            }
+            else
+            {
+                // Dequeue all
+                while (_output.TryDequeue(out var item))
+                {
+                    output.Add(item);
+                    _outputConsumed++;
+                }
+                while (_errors.TryDequeue(out var error))
+                {
+                    errors.Add(error);
+                    _errorsConsumed++;
+                }
+                while (_warnings.TryDequeue(out var warning))
+                {
+                    warnings.Add(warning);
+                    _warningsConsumed++;
+                }
+
+                // Consume the tally with the data: this reader has been told, so a later read must
+                // not re-report the same loss.
+                dropped = Interlocked.Exchange(ref _droppedCount, 0);
+            }
+
+            return new JobOutput(output, errors, warnings, HasMoreData, dropped);
         }
-        else
+    }
+
+    /// <summary>
+    /// Reads what has arrived since <paramref name="after"/> without consuming anything, and
+    /// returns the cursor to pass next time.
+    ///
+    /// <para>
+    /// This is the read a viewer that stays open needs. <see cref="Receive"/> offers a snapshot
+    /// (<c>keep</c>) or a consuming read, and a viewer that refreshes cannot use either: the
+    /// snapshot returns everything it already has, which it then showed twice, and consuming
+    /// takes the output away from <c>Receive-Job</c> and from any other viewer. A cursor read
+    /// repeats nothing and removes nothing.
+    /// </para>
+    /// <para>
+    /// <see cref="JobOutput.DroppedCount"/> here is the job's TOTAL loss, not the loss since the
+    /// last read — replace, do not add.
+    /// </para>
+    /// </summary>
+    public JobOutput ReceiveAfter(JobOutputCursor after)
+    {
+        lock (_readLock)
         {
-            // Dequeue all
-            while (_output.TryDequeue(out var item))
-                output.Add(item);
-            while (_errors.TryDequeue(out var error))
-                errors.Add(error);
-            while (_warnings.TryDequeue(out var warning))
-                warnings.Add(warning);
-
-            // Consume the tally with the data: this reader has been told, so a later read must
-            // not re-report the same loss.
-            dropped = Interlocked.Exchange(ref _droppedCount, 0);
+            var (output, outputNext) = Slice(_output, _outputConsumed, after.Output);
+            var (errors, errorsNext) = Slice(_errors, _errorsConsumed, after.Errors);
+            var (warnings, warningsNext) = Slice(_warnings, _warningsConsumed, after.Warnings);
+            return new JobOutput(output, errors, warnings, HasMoreData, Volatile.Read(ref _droppedTotal),
+                new JobOutputCursor(outputNext, errorsNext, warningsNext));
         }
+    }
 
-        return new JobOutput(output, errors, warnings, HasMoreData, dropped);
+    /// <summary>
+    /// The retained entries at absolute position <paramref name="after"/> or later. Entries a
+    /// consuming read already took are simply gone: the slice starts at whatever is left.
+    /// </summary>
+    private static (List<T> Items, int Next) Slice<T>(ConcurrentQueue<T> queue, int consumed, int after)
+    {
+        var retained = queue.ToArray();
+        var skip = (int)Math.Clamp((long)after - consumed, 0, retained.Length);
+        return (retained.Skip(skip).ToList(), consumed + retained.Length);
     }
 
     public void Dispose()
@@ -215,6 +291,7 @@ public sealed class BeagleJob : IDisposable
         _disposed = true;
 
         _cts.Cancel();
+        _subscriptions.Dispose();
         _powershell.Dispose();
         try { _runspace.Close(); } catch { /* best effort */ }
         _runspace.Dispose();
@@ -227,12 +304,22 @@ public sealed class BeagleJob : IDisposable
 /// summed across the output/error/warning streams. Non-zero means this is a partial view —
 /// surface it rather than presenting the retained head as the complete job output.
 /// </param>
+/// <param name="Next">
+/// Set by a cursor read (<see cref="BeagleJob.ReceiveAfter"/>): where the next one starts.
+/// </param>
 public record JobOutput(
     List<object> Output,
     List<string> Errors,
     List<string> Warnings,
     bool HasMoreData,
-    int DroppedCount = 0);
+    int DroppedCount = 0,
+    JobOutputCursor? Next = null);
+
+/// <summary>
+/// A reader's position in a job's three streams: how many entries of each it has been given,
+/// counted from the start of the job (not from the head of what is currently retained).
+/// </summary>
+public readonly record struct JobOutputCursor(int Output, int Errors, int Warnings);
 
 public enum BeagleJobState
 {
@@ -371,6 +458,12 @@ public sealed class BeagleJobManager : IDisposable
     public JobOutput? ReceiveJob(int id, bool keep = false)
     {
         return _jobs.TryGetValue(id, out var job) ? job.Receive(keep) : null;
+    }
+
+    /// <summary>Non-consuming read of what a job produced after <paramref name="after"/>.</summary>
+    public JobOutput? ReceiveJobAfter(int id, JobOutputCursor after)
+    {
+        return _jobs.TryGetValue(id, out var job) ? job.ReceiveAfter(after) : null;
     }
 
     /// <summary>

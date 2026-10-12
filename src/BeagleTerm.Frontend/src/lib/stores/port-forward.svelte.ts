@@ -211,6 +211,31 @@ function createPortForwardStore() {
         if (p.sessionManagerId) ensureWatching(p.sessionManagerId);
       })
     );
+
+    // ...and a closed one stops. Its ports are on a host this session no longer reaches.
+    unsubscribes.push(
+      on<{ sessionManagerId?: string }>('sm:disconnected', (p) => {
+        if (p.sessionManagerId) stopWatching(p.sessionManagerId);
+      })
+    );
+  }
+
+  /**
+   * Ends the watch for a session manager that has gone and forgets what it reported. Without
+   * this a watch lasted until the app closed: every session ever connected stayed in `watched`,
+   * its ports and prompts stayed listed under an id nothing could act on, and the backend kept
+   * addressing notifications to it.
+   */
+  function stopWatching(sessionManagerId: string): void {
+    if (watched.delete(sessionManagerId)) send('forward:unwatch', { sessionManagerId });
+    // Mutate, then flush bare: flushSync(fn) does not call fn under vitest (flush-sync rule).
+    const next = new Map(entries);
+    for (const [key, entry] of next) {
+      if (entry.sessionManagerId === sessionManagerId) next.delete(key);
+    }
+    entries = next;
+    prompts = prompts.filter((q) => q.sessionManagerId !== sessionManagerId);
+    flushSync();
   }
 
   /** Idempotently asks the backend to watch a session's remote listeners. */
@@ -311,6 +336,7 @@ function createPortForwardStore() {
     initialize,
     cleanup,
     ensureWatching,
+    stopWatching,
     refresh,
     startForward,
     stopForward,

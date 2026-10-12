@@ -745,8 +745,8 @@ public sealed class BridgeSessionContext : ISessionContext
     /// Reattaches to a Copilot session that outlived the GUI; the host replays what it missed.
     /// </summary>
     public Task AttachCopilotSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default)
-        => _aiContext.AttachCopilotSessionAsync(sessionId, correlationId, ct);
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
+        => _aiContext.AttachCopilotSessionAsync(sessionId, correlationId, ct, takeover);
 
     /// <summary>
     /// Lists available Copilot models on the remote host.
@@ -844,8 +844,8 @@ public sealed class BridgeSessionContext : ISessionContext
 
     /// <summary>Reclaims a surviving ACP session and replays what it produced while detached.</summary>
     public Task AttachAcpSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default)
-        => _aiContext.AttachAcpSessionAsync(sessionId, correlationId, ct);
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
+        => _aiContext.AttachAcpSessionAsync(sessionId, correlationId, ct, takeover);
 
     /// <summary>Closes an ACP session on the remote host.</summary>
     public Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)

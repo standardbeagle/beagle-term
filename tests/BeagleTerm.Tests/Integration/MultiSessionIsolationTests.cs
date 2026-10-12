@@ -30,6 +30,36 @@ internal static class MultiSessionTestHelpers
 
     /// <summary>Normalises a path for cross-session comparison (trailing-separator + case insensitive).</summary>
     public static string NormPath(string p) => p.TrimEnd('/', '\\');
+
+    /// <summary>
+    /// A context bound to a session manager the daemon actually holds, opened (or reattached, for
+    /// a <paramref name="sessionKey"/> seen before) through <c>sm.connect</c> — the way the GUI
+    /// gets one. <c>ps.*</c> used to create a manager for any id it was handed; it now requires
+    /// one that exists, so a context that names an id nobody connected is answered "Session
+    /// manager not found", which is what these tests did until they connected first.
+    /// </summary>
+    public static async Task<BridgeSessionContext> ConnectAsync(
+        ISessionBridgeManager manager, TransportConfig config, string sessionKey)
+    {
+        var bridge = await manager.GetOrCreateBridgeAsync(config);
+        var response = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
+        Assert.False(response.IsError, $"sm.connect failed: {response.Error?.Message}");
+        var smId = response.Result!.Value.GetProperty("sessionManagerId").GetString();
+        Assert.False(string.IsNullOrEmpty(smId), "sm.connect returned no sessionManagerId");
+
+        return new BridgeSessionContext(manager, config, sessionKey) { SessionManagerId = smId! };
+    }
+
+    /// <summary>Ends a manager's work on its daemon. Best effort: cleanup must not fail a test.</summary>
+    public static async Task StopAsync(ISessionBridgeManager manager, TransportConfig config, BridgeSessionContext ctx)
+    {
+        try
+        {
+            var bridge = await manager.GetOrCreateBridgeAsync(config);
+            await bridge.SendRequestAsync("sm.disconnect", new { sessionManagerId = ctx.SessionManagerId });
+        }
+        catch (Exception) { }
+    }
 }
 
 /// <summary>
@@ -47,17 +77,17 @@ internal static class MultiSessionTestHelpers
 [Collection("IntegrationServer")]
 public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
 {
-    private BridgeSessionContext NewSession(TransportConfig config) =>
-        new(fixture.BridgeManager, config, $"iso-{Guid.NewGuid():N}");
+    private Task<BridgeSessionContext> NewSession(TransportConfig config) =>
+        MultiSessionTestHelpers.ConnectAsync(fixture.BridgeManager, config, $"iso-{Guid.NewGuid():N}");
 
-    private BridgeSessionContext NewRemote() => NewSession(new WslTransportConfig { Distro = "iso-remote" });
-    private BridgeSessionContext NewLocal() => NewSession(new LocalTransportConfig());
+    private Task<BridgeSessionContext> NewRemote() => NewSession(new WslTransportConfig { Distro = "iso-remote" });
+    private Task<BridgeSessionContext> NewLocal() => NewSession(new LocalTransportConfig());
 
     [Fact]
     public async Task TwoRemoteSessions_HaveIsolatedVariables()
     {
-        var a = NewRemote();
-        var b = NewRemote();
+        var a = await NewRemote();
+        var b = await NewRemote();
         try
         {
             await MultiSessionTestHelpers.RunAsync(a, "$BeagleMarker = 'alpha'");
@@ -82,8 +112,8 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
         var dirB = Directory.CreateDirectory(
             Path.Combine(Path.GetTempPath(), $"beagle-iso-b-{Guid.NewGuid():N}")).FullName;
 
-        var a = NewRemote();
-        var b = NewRemote();
+        var a = await NewRemote();
+        var b = await NewRemote();
         try
         {
             await MultiSessionTestHelpers.RunAsync(a, $"Set-Location '{dirA}'");
@@ -111,8 +141,8 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
     public async Task LocalAndRemoteSession_CoexistWithIsolatedState()
     {
         // A desktop hosts a local terminal and a remote connection at the same time.
-        var local = NewLocal();
-        var remote = NewRemote();
+        var local = await NewLocal();
+        var remote = await NewRemote();
         try
         {
             await MultiSessionTestHelpers.RunAsync(local, "$BeagleWhere = 'local-pane'");
@@ -135,8 +165,8 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
     [Fact]
     public async Task ConcurrentExecution_RoutesOutputToCorrectSession()
     {
-        var a = NewRemote();
-        var b = NewRemote();
+        var a = await NewRemote();
+        var b = await NewRemote();
         try
         {
             await MultiSessionTestHelpers.RunAsync(a, "$BeagleId = 'AAA'");
@@ -170,7 +200,7 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
         var sessionId = $"reattach-{Guid.NewGuid():N}";
         var config = new WslTransportConfig { Distro = "iso-reattach" };
 
-        var first = new BridgeSessionContext(fixture.BridgeManager, config, sessionId);
+        var first = await MultiSessionTestHelpers.ConnectAsync(fixture.BridgeManager, config, sessionId);
         try
         {
             await MultiSessionTestHelpers.RunAsync(first, "$BeaglePersist = 'survived-detach'");
@@ -181,8 +211,10 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
             first.Dispose(); // detach — must NOT destroy server-side session state
         }
 
-        // Reattach: a brand-new client object bound to the same server session.
-        var second = new BridgeSessionContext(fixture.BridgeManager, config, sessionId);
+        // Reattach: a brand-new client object, and sm.connect under the same key hands back the
+        // same server session rather than a new one.
+        var second = await MultiSessionTestHelpers.ConnectAsync(fixture.BridgeManager, config, sessionId);
+        Assert.Equal(first.SessionManagerId, second.SessionManagerId);
         try
         {
             Assert.Equal("survived-detach", await MultiSessionTestHelpers.RunAsync(second, "$BeaglePersist"));
@@ -198,8 +230,8 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
     [Fact]
     public async Task ClosingOneSession_DoesNotAffectAnother()
     {
-        var a = NewRemote();
-        var b = NewRemote();
+        var a = await NewRemote();
+        var b = await NewRemote();
         try
         {
             await MultiSessionTestHelpers.RunAsync(a, "$BeagleKeep = 'still-here'");
@@ -228,8 +260,10 @@ public class MultiSessionIsolationTests(SharedSessionServerFixture fixture)
 [Collection("WslIntegration")]
 public class WslMultiSessionIsolationTests
 {
-    private static BridgeSessionContext NewWslSession(string sessionId) =>
-        new(WslConnectionManager.Default, new WslTransportConfig(), sessionId);
+    private static readonly WslTransportConfig Config = new();
+
+    private static Task<BridgeSessionContext> NewWslSession(string sessionId) =>
+        MultiSessionTestHelpers.ConnectAsync(WslConnectionManager.Default, Config, sessionId);
 
     [SkippableFact]
     public async Task TwoWslSessions_HaveIsolatedVariablesAndSurviveReattach()
@@ -239,8 +273,8 @@ public class WslMultiSessionIsolationTests
         var idA = $"wsl-iso-a-{Guid.NewGuid():N}";
         var idB = $"wsl-iso-b-{Guid.NewGuid():N}";
 
-        var a = NewWslSession(idA);
-        var b = NewWslSession(idB);
+        var a = await NewWslSession(idA);
+        var b = await NewWslSession(idB);
         try
         {
             // Two distinct runspaces on the same WSL daemon ⇒ isolated variables.
@@ -256,13 +290,17 @@ public class WslMultiSessionIsolationTests
         }
 
         // Reattach to session A — the WSL daemon kept its runspace alive across detach.
-        var aReattached = NewWslSession(idA);
+        var aReattached = await NewWslSession(idA);
         try
         {
             Assert.Equal("wsl-alpha", await MultiSessionTestHelpers.RunAsync(aReattached, "$BeagleMarker"));
         }
         finally
         {
+            // This is the user's real WSL daemon: end both managers rather than leave two idle
+            // runspaces on it after every run.
+            await MultiSessionTestHelpers.StopAsync(WslConnectionManager.Default, Config, aReattached);
+            await MultiSessionTestHelpers.StopAsync(WslConnectionManager.Default, Config, b);
             aReattached.Dispose();
         }
     }

@@ -62,6 +62,19 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     // answers, so without the deadline-side release eight of those held the whole pool for the
     // daemon's lifetime and every later list/stat answered "capacity reached".
     private int _lostNativeSlots;
+    /// <summary>
+    /// Wedged syscalls whose slot may be reclaimed while they are still running. Reclaiming is
+    /// what keeps a dead mount from disabling the pool, but each reclaim leaves a thread parked in
+    /// the kernel and hands its slot to a new one, so unbounded it turned the "eight operations"
+    /// limit into eight NEW threads every <see cref="ListStatTimeout"/> for as long as a client
+    /// kept asking about that mount. Past this many, a timed-out call keeps its slot until its
+    /// syscall really ends: blocked threads are capped at
+    /// <see cref="MaxNativeOperations"/> + this, and a mount that dead answers "capacity reached".
+    /// </summary>
+    internal const int MaxAbandonedNativeOperations = 16;
+    private readonly int _maxAbandoned;
+    // Abandoned (slot reclaimed) and still running.
+    private int _abandonedRunning;
 
     public override string CapabilityId => CapabilityIds.FileTree;
 
@@ -86,12 +99,17 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// <summary>Slots the deadline reclaimed from still-wedged syscalls. Test/diagnostic seam.</summary>
     internal int LostNativeSlots => Volatile.Read(ref _lostNativeSlots);
 
+    /// <summary>Timed-out syscalls still parked on a thread after their slot was reclaimed.</summary>
+    internal int AbandonedNativeOperations => Volatile.Read(ref _abandonedRunning);
+
     public FileTreeRpcHandler() : this(new SemaphoreSlim(MaxNativeOperations, MaxNativeOperations), ListStatTimeout) { }
 
-    internal FileTreeRpcHandler(SemaphoreSlim nativeSlots, TimeSpan listStatTimeout)
+    internal FileTreeRpcHandler(SemaphoreSlim nativeSlots, TimeSpan listStatTimeout,
+        int maxAbandoned = MaxAbandonedNativeOperations)
     {
         _nativeSlots = nativeSlots;
         _listStatTimeout = listStatTimeout;
+        _maxAbandoned = maxAbandoned;
         Register("filetree.list", HandleList);
         Register("filetree.stat", HandleStat);
         Register("filetree.watch", HandleWatch);
@@ -194,7 +212,9 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
     /// not starve the pool that serves control RPCs), holding one slot of the per-handler native
     /// pool, under the list/stat deadline. The deadline releases the slot when the syscall is
     /// still wedged — the slot is counted lost rather than held until the mount answers, which
-    /// for a dead one is never.
+    /// for a dead one is never — but only for the first <see cref="MaxAbandonedNativeOperations"/>
+    /// such calls at a time; beyond that the slot stays with its thread, so the number of threads
+    /// parked in the kernel has a ceiling.
     /// </summary>
     internal async Task<T> RunNativeAsync<T>(CancellationToken connectionToken,
         Func<CancellationToken, T> compute)
@@ -235,9 +255,15 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
         // 0 = undecided, 1 = work finished first (its result goes to the caller), 2 = the caller
         // gave up first (a result produced later has no owner and must be disposed here).
         var resultState = 0;
+        // 0 = not abandoned, 1 = counted in _abandonedRunning, 2 = the work has ended. The two
+        // sides exchange through it so the count is taken and returned exactly once whichever
+        // of "deadline abandons" and "work ends" gets there first.
+        var abandonState = 0;
         _inFlight[id] = work;
         _ = work.ContinueWith(t =>
         {
+            if (Interlocked.Exchange(ref abandonState, 2) == 1)
+                Interlocked.Decrement(ref _abandonedRunning);
             // Observe faults even when the request already returned a timeout or disconnected.
             _ = t.Exception;
             if (t.IsCompletedSuccessfully &&
@@ -270,9 +296,23 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             if (connectionToken.IsCancellationRequested)
                 throw new OperationCanceledException();
             // The deadline, not the client, ended this. The syscall is still wedged — reclaim
-            // its slot (idempotent with the work's own release) and count it lost.
-            ReleaseSlot();
-            Interlocked.Increment(ref _lostNativeSlots);
+            // its slot (idempotent with the work's own release) and count it lost, unless too
+            // many abandoned calls are already parked: then the slot stays held, and the work's
+            // own finally returns it whenever the syscall does.
+            if (Interlocked.Increment(ref _abandonedRunning) > _maxAbandoned)
+            {
+                Interlocked.Decrement(ref _abandonedRunning);
+            }
+            else if (Interlocked.CompareExchange(ref abandonState, 1, 0) != 0)
+            {
+                // The work ended in the meantime: nothing is parked, and its slot is already back.
+                Interlocked.Decrement(ref _abandonedRunning);
+            }
+            else
+            {
+                ReleaseSlot();
+                Interlocked.Increment(ref _lostNativeSlots);
+            }
             throw new OperationCanceledException("Filesystem operation timed out");
         }
         return await work.ConfigureAwait(false);

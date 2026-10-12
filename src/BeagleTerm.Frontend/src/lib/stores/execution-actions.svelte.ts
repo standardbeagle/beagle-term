@@ -339,8 +339,8 @@ export function createExecutionActions(ctx: DesktopContext) {
     });
   }
 
-  function addSystemInfo(command: string, message: string) {
-    addSystemMessage(command, message, 'info');
+  function addSystemInfo(command: string, message: string, target?: ExecutionTarget) {
+    addSystemMessage(command, message, 'info', target);
   }
 
   /** Add an error-styled system message (e.g. unknown slash command). */

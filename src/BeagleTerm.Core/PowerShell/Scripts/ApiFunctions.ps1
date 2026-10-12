@@ -175,6 +175,11 @@ function Invoke-Api {
         [Parameter()]
         [string]$Session,
 
+        # Send the session's auth and default headers to a URL on a different origin than the
+        # session's base URL. Off by default: credentials stay with the API they were made for.
+        [Parameter()]
+        [switch]$AllowCrossOrigin,
+
         [Parameter()]
         [switch]$Raw
     )
@@ -195,9 +200,14 @@ function Invoke-Api {
         Body = $Body
         ContentType = $ContentType
         SessionName = if ($PSBoundParameters.ContainsKey('Session')) { $Session } else { $null }
+        AllowCrossOriginCredentials = [bool]$AllowCrossOrigin
     }
 
     $response = $svc.SendAsync($request, [System.Threading.CancellationToken]::None).GetAwaiter().GetResult()
+
+    if ($response.CredentialsWithheld) {
+        Write-Warning "The session's credentials were not sent: $Uri is not on the session's origin. Use -AllowCrossOrigin to send them anyway."
+    }
 
     if ($Raw) {
         $response.RawBody
@@ -235,12 +245,14 @@ function Get-Api {
         [Parameter()] [hashtable]$Headers,
         [Parameter()] [string]$ContentType = 'application/json',
         [Parameter()] [string]$Session,
+        [Parameter()] [switch]$AllowCrossOrigin,
         [Parameter()] [switch]$Raw
     )
     $params = @{ Method = 'GET'; Uri = $Uri; ContentType = $ContentType }
     if ($Body) { $params['Body'] = $Body }
     if ($Headers) { $params['Headers'] = $Headers }
     if ($Session) { $params['Session'] = $Session }
+    if ($AllowCrossOrigin) { $params['AllowCrossOrigin'] = $true }
     if ($Raw) { $params['Raw'] = $true }
     Invoke-Api @params
 }
@@ -254,12 +266,14 @@ function Post-Api {
         [Parameter()] [hashtable]$Headers,
         [Parameter()] [string]$ContentType = 'application/json',
         [Parameter()] [string]$Session,
+        [Parameter()] [switch]$AllowCrossOrigin,
         [Parameter()] [switch]$Raw
     )
     $params = @{ Method = 'POST'; Uri = $Uri; ContentType = $ContentType }
     if ($Body) { $params['Body'] = $Body }
     if ($Headers) { $params['Headers'] = $Headers }
     if ($Session) { $params['Session'] = $Session }
+    if ($AllowCrossOrigin) { $params['AllowCrossOrigin'] = $true }
     if ($Raw) { $params['Raw'] = $true }
     Invoke-Api @params
 }
@@ -273,12 +287,14 @@ function Put-Api {
         [Parameter()] [hashtable]$Headers,
         [Parameter()] [string]$ContentType = 'application/json',
         [Parameter()] [string]$Session,
+        [Parameter()] [switch]$AllowCrossOrigin,
         [Parameter()] [switch]$Raw
     )
     $params = @{ Method = 'PUT'; Uri = $Uri; ContentType = $ContentType }
     if ($Body) { $params['Body'] = $Body }
     if ($Headers) { $params['Headers'] = $Headers }
     if ($Session) { $params['Session'] = $Session }
+    if ($AllowCrossOrigin) { $params['AllowCrossOrigin'] = $true }
     if ($Raw) { $params['Raw'] = $true }
     Invoke-Api @params
 }
@@ -292,12 +308,14 @@ function Patch-Api {
         [Parameter()] [hashtable]$Headers,
         [Parameter()] [string]$ContentType = 'application/json',
         [Parameter()] [string]$Session,
+        [Parameter()] [switch]$AllowCrossOrigin,
         [Parameter()] [switch]$Raw
     )
     $params = @{ Method = 'PATCH'; Uri = $Uri; ContentType = $ContentType }
     if ($Body) { $params['Body'] = $Body }
     if ($Headers) { $params['Headers'] = $Headers }
     if ($Session) { $params['Session'] = $Session }
+    if ($AllowCrossOrigin) { $params['AllowCrossOrigin'] = $true }
     if ($Raw) { $params['Raw'] = $true }
     Invoke-Api @params
 }
@@ -311,12 +329,14 @@ function Delete-Api {
         [Parameter()] [hashtable]$Headers,
         [Parameter()] [string]$ContentType = 'application/json',
         [Parameter()] [string]$Session,
+        [Parameter()] [switch]$AllowCrossOrigin,
         [Parameter()] [switch]$Raw
     )
     $params = @{ Method = 'DELETE'; Uri = $Uri; ContentType = $ContentType }
     if ($Body) { $params['Body'] = $Body }
     if ($Headers) { $params['Headers'] = $Headers }
     if ($Session) { $params['Session'] = $Session }
+    if ($AllowCrossOrigin) { $params['AllowCrossOrigin'] = $true }
     if ($Raw) { $params['Raw'] = $true }
     Invoke-Api @params
 }

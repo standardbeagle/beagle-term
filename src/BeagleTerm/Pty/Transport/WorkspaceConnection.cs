@@ -39,9 +39,11 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>
     /// An SSH host cannot see the local disk, so the tree travels as one gzip tar streamed into
     /// <c>tar xzf -</c> on the connection this session already holds: a single channel,
-    /// compressed, no temp file on either side, and nothing to install on Windows (rsync is not
-    /// there by default; tar is on every Unix host this app deploys to). Disposing the stdin
-    /// stream sends EOF, which is what ends the remote tar.
+    /// compressed, and nothing to install on Windows (rsync is not there by default; tar is on
+    /// every Unix host this app deploys to). The host unpacks into a staging directory and places
+    /// the files only once the archive is complete (<see cref="SshTreeUploadCommand"/>), so a
+    /// cancelled upload or a lost connection never leaves a half-written file where a whole one
+    /// was. Disposing the stdin stream sends EOF, which is what ends the remote tar.
     /// </summary>
     public async Task<TreeUploadResult> UploadTreeAsync(
         IReadOnlyList<string> localPaths, string remoteDir,
@@ -66,7 +68,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             if (exitCode != 0)
             {
                 throw new InvalidOperationException(
-                    $"tar on {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
+                    $"upload to {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
             }
             return result;
         }

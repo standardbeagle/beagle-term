@@ -15,6 +15,7 @@
   import ConnectionDoctor from './ConnectionDoctor.svelte';
   import DropZone from './DropZone.svelte';
   import { parseTransferCommand } from '$lib/utils/transfer-commands';
+  import { transferStore, formatBytes } from '$lib/stores/transfer.svelte';
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
@@ -236,7 +237,7 @@
           '  /rename <name>  Rename current session',
           '  /download <path> Download file from remote',
           '  /upload <path>  Upload file to remote',
-          '  /sync <dir>     Sync remote CWD (down|up)',
+          '  /sync up <dir>  Upload a local folder to the remote CWD',
           '  /summarize <text> Summarize text using AI',
           '  /doctor         Run connection diagnostics',
           '  /help           Show this help',
@@ -452,27 +453,54 @@
       case '/download':
       case '/upload':
       case '/sync': {
-        const activeDesktop = desktopStore.activeDesktop;
-        const activeProc = activeDesktop?.foregroundProcessId
-          ? activeDesktop.processes.find((p) => p.id === activeDesktop.foregroundProcessId)
-          : undefined;
+        // Captured at the keypress: the transfer finishes later, and its result belongs under the
+        // command that started it, not in whichever tab is in front by then.
+        const target = desktopStore.captureExecutionTarget();
+        const activeProc = target ? desktopStore.resolveExecutionTarget(target) : undefined;
         const sessionId = activeProc?.sessionId ?? undefined;
-        const result = parseTransferCommand(trimmed, sessionId);
+        const result = parseTransferCommand(trimmed, sessionId, {
+          sessionManagerId: activeProc?.sessionManagerId,
+          cwd: sessionManagerStore.getCwd(activeProc?.sessionManagerId)
+        });
         if (!result) return false;
         if (!result.ok) {
-          desktopStore.addSystemInfo(command, result.error);
+          desktopStore.addSystemError(command, result.error, target ?? undefined);
           return true;
         }
         const { type: msgType, ...payload } = result.payload;
-        send(msgType, payload);
-        const label = cmd === '/sync' ? `Syncing (${parts[1]})...` : `${cmd.slice(1).charAt(0).toUpperCase() + cmd.slice(2)}ing...`;
-        desktopStore.addSystemInfo(command, label);
+        const verb = cmd === '/download' ? 'Download' : cmd === '/upload' ? 'Upload' : 'Sync';
+        desktopStore.addSystemInfo(command, `${verb}ing...`, target ?? undefined);
+        followTransfer(command, verb, msgType, payload, target ?? undefined);
         return true;
       }
 
       default:
         return false;
     }
+  }
+
+  /**
+   * Sends a transfer and reports how it ended under the command that started it. A transfer is
+   * a request with an outcome; announcing "Uploading..." and never saying whether it worked left
+   * a refused upload (missing file, over the size limit) indistinguishable from a slow one.
+   */
+  function followTransfer(
+    command: string, verb: string, type: string, payload: Record<string, unknown>,
+    target: ExecutionTarget | undefined
+  ) {
+    void transferStore.run(type, payload).then((outcome) => {
+      if (!outcome.ok) {
+        desktopStore.addSystemError(command, `${verb} failed: ${outcome.error}`, target);
+        return;
+      }
+      const name = outcome.entry.filename || 'transfer';
+      const where = outcome.localPath ? ` -> ${outcome.localPath}` : '';
+      desktopStore.addSystemInfo(
+        command,
+        `${verb} complete: ${name} (${formatBytes(outcome.entry.bytesTransferred)})${where}`,
+        target
+      );
+    });
   }
 
   /**
@@ -1068,12 +1096,12 @@
       desktopStore.addSystemInfo('(file drop)', 'The session has no known working directory yet');
       return;
     }
-    send('transfer:uploadTree', {
+    followTransfer('(file drop)', 'Upload', 'transfer:uploadTree', {
       localPaths: result.files.map((f) => f.path),
       targetDir,
       sessionManagerId: proc?.sessionManagerId,
       sessionId: proc?.sessionId ?? undefined
-    });
+    }, desktopStore.captureExecutionTarget() ?? undefined);
 
     const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
     desktopStore.addSystemInfo(

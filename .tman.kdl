@@ -24,7 +24,8 @@
 // E2E (needs the dev servers up):
 //   tman fixtures              # start/refresh Docker SSH + PTY fixtures
 //   tman dev-e2e               # backend wired to the SSH fixture host aliases
-//   tman e2e                   # full Playwright suite
+//   tman e2e                   # full Playwright suite (supervised; `resume`, `status`, `detach`)
+//   tman e2e-distro            # dedicated WSL distro for the suite (once per machine)
 //   tman e2e1 tests/pty.spec.ts      # one spec
 //   tman demo --all            # recorded demo scenarios -> demo-results/ (video + PDF report)
 //
@@ -140,9 +141,31 @@ alias "fixtures" {
 // (backend is already built from current source); BASE_URL pins IPv4 so localhost
 // does not resolve to ::1. The WSL tier finds its binaries via the repo-output
 // fallback in checkWslSessionServer() — no build-root pinning needed.
+//
+// The full run supervises itself (scripts/run-e2e.ps1): fixtures once, a memory and
+// server preflight before every batch, a journal under test-results/e2e/<runId>/.
+//   tman e2e                   # full suite
+//   tman e2e resume            # carry on the last unfinished run
+//   tman e2e status            # what the last run did, batch by batch
+//   tman e2e detach            # start it detached (survives the shell that launched it)
+//
+// max-time is the SUITE's length, not a batch's: ten batches of 4-10 min plus restarts.
+// At the old 30m the cap killed every full run somewhere around batch 4, and the kill
+// left no record. The script's own stops (exit 2) are the ones that can say why.
 alias "e2e" {
     command "pwsh"
     args "-NoProfile" "-File" "scripts/run-e2e.ps1"
+    stall "10m"
+    max-time "4h"
+}
+
+// The dedicated WSL distro the suite drives (beagle-e2e), so the tests that kill session
+// daemons never touch a working distro. Idempotent: create if missing, provision, verify.
+//   tman e2e-distro
+//   pwsh scripts/setup-e2e-wsl-distro.ps1 -Remove
+alias "e2e-distro" {
+    command "pwsh"
+    args "-NoProfile" "-File" "scripts/setup-e2e-wsl-distro.ps1"
     stall "10m"
     max-time "30m"
 }

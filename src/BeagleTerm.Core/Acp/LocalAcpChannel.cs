@@ -141,7 +141,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     /// </para>
     /// </summary>
     public Task AttachSessionAsync(
-        string sessionId, string? correlationId, CancellationToken ct = default)
+        string sessionId, string? correlationId, CancellationToken ct = default, string? takeover = null)
     {
         if (!_service.HasSession(sessionId))
             throw new KeyNotFoundException($"ACP session '{sessionId}' not found");

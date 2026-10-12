@@ -1085,6 +1085,9 @@ public sealed class SessionServer : IAsyncDisposable
                 case var m when m.StartsWith("db."):
                     await _capabilities.Db.HandleAsync(m, client, request, cancellationToken);
                     break;
+                case var m when m.StartsWith("procinfo."):
+                    await _capabilities.ProcessInfo.HandleAsync(m, client, request, cancellationToken);
+                    break;
                 case var m when m.StartsWith("process."):
                     await _processHandler.HandleAsync(m, client, request, cancellationToken);
                     break;

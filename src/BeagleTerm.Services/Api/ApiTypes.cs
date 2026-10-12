@@ -57,6 +57,14 @@ public record ApiRequest
     public string? Body { get; init; }
     public string? ContentType { get; init; }
     public string? SessionName { get; init; }
+
+    /// <summary>
+    /// Send the session's authentication and default headers even though the request goes to a
+    /// different origin than the session's base URL. Off by default: a session's credentials
+    /// belong to the API it was created for, and an absolute URL (pasted from a response, a
+    /// redirect target, a typo) must not carry them somewhere else.
+    /// </summary>
+    public bool AllowCrossOriginCredentials { get; init; }
 }
 
 /// <summary>
@@ -87,6 +95,12 @@ public record ApiResponse
     public long? ContentLength { get; init; }
     public ApiTimingInfo? Timing { get; init; }
     public ApiRequest? Request { get; init; }
+
+    /// <summary>
+    /// True when the session had authentication or default headers and they were NOT sent because
+    /// the request's origin is not the session's. Lets a caller explain an unexpected 401.
+    /// </summary>
+    public bool CredentialsWithheld { get; init; }
 }
 
 /// <summary>

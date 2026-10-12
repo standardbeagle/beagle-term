@@ -6,7 +6,7 @@
   import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { send, on } from '$lib/stores/messages';
   import { silenceDeadline } from '$lib/stores/rpc';
-  import { provesSessionGone } from '$lib/stores/agent-attempt';
+  import { provesSessionGone, heldElsewhereHolder, takeoverOffer, DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -300,7 +300,7 @@
   const ATTACH_SILENCE_MS = 20_000;
 
   /** Set when an attach was neither confirmed nor refused — see AiChat's `reattachFailure`. */
-  let reattachFailure = $state<{ message: string; onRetry: () => void } | null>(null);
+  let reattachFailure = $state<{ message: string; onRetry: () => void; actionLabel?: string } | null>(null);
 
   /**
    * Set when `acp:attached` says the transcript came from a previous session daemon: the
@@ -325,7 +325,7 @@
    * liveness check and this attach — the panel used to sit on "Starting…" forever, and the only
    * control left was Close, which KILLS an agent that is probably still running.
    */
-  function sendAttach(sess: AiChatSession, sessionId: string) {
+  function sendAttach(sess: AiChatSession, sessionId: string, takeover?: string) {
     reattachFailure = null;
     settleAttach();
     replaying = true;
@@ -334,7 +334,11 @@
     // The host answers a retry that overlaps its first replay without replaying again, and the
     // created handler below ignores a second created once bound — so retrying is safe even when
     // the first attempt was merely slow rather than lost.
-    send('acp:attach', { sessionId, correlationId: sess.correlationId, sessionManagerId });
+    send('acp:attach', {
+      sessionId, correlationId: sess.correlationId, sessionManagerId,
+      // Only ever the holder a refusal named, after the user chose to displace it.
+      ...(takeover ? { takeover } : {})
+    });
     clearAttachDeadline = silenceDeadline(sess.correlationId, ATTACH_SILENCE_MS, () => {
       // Dispose, not just forget: the deadline's own progress subscription must go too, or every
       // retry leaves one more behind (.claude/rules/cleanup-on-destroy).
@@ -586,9 +590,28 @@
       }
     );
 
+    const unsubDisplaced = on<{ sessionId: string }>('acp:displaced', (payload) => {
+      if (payload.sessionId !== sess.sessionId) return;
+      // The agent is alive and now answers to another window; nothing here is forgotten or
+      // closed. flushSync: state mutated from a WS handler — paint now.
+      flushSync(() => {
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        helpers.setActiveTool(null);
+        sess.updateStatus('Open in another window', sess.lastResponse);
+        sess.messages = [...sess.messages, {
+          id: crypto.randomUUID(),
+          role: 'system' as const,
+          content: DISPLACED_MESSAGE,
+          timestamp: new Date()
+        }];
+      });
+    });
+
     const unsubError = on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
       const unbound = !sess.sessionId;
+      let heldOffer: typeof reattachFailure = null;
       settleAttach();
       // The create itself was refused: nothing was created, so there is nothing to close later.
       if (unbound) pendingCreateId = null;
@@ -606,6 +629,13 @@
         if (provesSessionGone(payload as { code?: unknown })) {
           send('desktop:forgetAttachment', { id: attachSessionId });
         }
+        // Held by another window: alive, so the linkage stays, and the takeover is the user's
+        // to choose. A fresh correlation id for it — see the silence retry in sendAttach.
+        const holder = heldElsewhereHolder(payload as { code?: unknown; holderClientId?: unknown });
+        if (holder) {
+          const heldSessionId = attachSessionId;
+          heldOffer = takeoverOffer(() => { sess.renewCorrelationId(); sendAttach(sess, heldSessionId, holder); });
+        }
         replaying = false;
       }
 
@@ -618,9 +648,9 @@
         if (unbound) {
           // The create or attach itself failed: there is no agent behind this panel.
           sess.isConnected = false;
-          reattachFailure = null;
+          reattachFailure = heldOffer;
         }
-        sess.updateStatus('Error', sess.lastResponse);
+        sess.updateStatus(heldOffer ? 'Open in another window' : 'Error', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
           role: 'system' as const,
@@ -732,6 +762,7 @@
       unsubIdle();
       unsubExited();
       unsubError();
+      unsubDisplaced();
       unsubUpdate();
       unsubToolStart();
       unsubToolComplete();

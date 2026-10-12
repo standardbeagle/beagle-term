@@ -30,6 +30,14 @@ internal sealed class SessionTransportRegistry
     public string? DefaultSessionManagerId => _defaultSessionManagerId;
 
     /// <summary>
+    /// Raised after a session manager leaves the registry, with the config it had. Anything keyed
+    /// by a session manager id that lives outside this class (port-forward watchers) hangs its
+    /// cleanup here: once the id is gone the config can no longer be looked up, so a handler that
+    /// tried to clean up later by id found nothing and kept its state forever.
+    /// </summary>
+    public event Action<string, TransportConfig>? Unregistered;
+
+    /// <summary>
     /// Associates a session manager ID with the transport config used to reach
     /// its bridge. If this is the first registration, the ID also becomes the
     /// default. Also indexes by connection key for reverse lookup.
@@ -73,9 +81,10 @@ internal sealed class SessionTransportRegistry
     /// </summary>
     public void Unregister(string sessionManagerId)
     {
-        if (_configs.TryRemove(sessionManagerId, out var config))
+        var removed = _configs.TryRemove(sessionManagerId, out var config);
+        if (removed)
         {
-            var key = GetConnectionKey(config);
+            var key = GetConnectionKey(config!);
             if (key is not null && _byConnectionKey.TryGetValue(key, out var set))
             {
                 set.TryRemove(sessionManagerId, out _);
@@ -85,6 +94,7 @@ internal sealed class SessionTransportRegistry
         {
             _defaultSessionManagerId = null;
         }
+        if (removed) Unregistered?.Invoke(sessionManagerId, config!);
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -51,9 +52,9 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
         Register("sm.modules.list", HandleModulesList);
         Register("sm.modules.installed", HandleModulesInstalled);
         Register("sm.modules.import", HandleModulesImport);
-        Register("sm.modules.update", HandleModulesUpdate);
         Register("sm.modules.remove", HandleModulesRemove);
         Register("sm.modules.addPath", HandleModulesAddPath);
+        Register("sm.modules.install", HandleModulesInstall);
     }
 
     /// <summary>Whether <paramref name="method"/> belongs to this handler (routed before the generic <c>sm.</c> case).</summary>
@@ -94,8 +95,11 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
                 return;
             }
 
+            // `after` makes this a cursor read: only what is new to that reader, nothing consumed.
+            // Without it the historical semantics hold (`keep` peeks at everything, else consume).
+            var after = ReadCursor(request.GetParam("after"));
             var keep = request.GetParam("keep") is { ValueKind: JsonValueKind.True };
-            var output = jobs.ReceiveJob(job.Id, keep);
+            var output = after is { } cursor ? jobs.ReceiveJobAfter(job.Id, cursor) : jobs.ReceiveJob(job.Id, keep);
             if (output is null)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
@@ -113,9 +117,25 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
                 warnings = output.Warnings,
                 hasMoreData = output.HasMoreData,
                 // Non-zero => this is the retained head, not the whole job output.
-                droppedCount = output.DroppedCount
+                droppedCount = output.DroppedCount,
+                // Cursor reads only: where the next read starts, and the job's TOTAL loss (a
+                // figure to replace, where droppedCount on a consuming read is one to add).
+                next = output.Next is { } next
+                    ? new { output = next.Output, errors = next.Errors, warnings = next.Warnings }
+                    : null,
+                droppedTotal = output.Next is null ? (int?)null : output.DroppedCount
             }, ct);
         });
+
+    /// <summary>An <c>after</c> cursor off the wire; missing or negative fields read as 0.</summary>
+    internal static JobOutputCursor? ReadCursor(JsonElement? element)
+    {
+        if (element is not { ValueKind: JsonValueKind.Object } cursor) return null;
+        static int Field(JsonElement cursor, string name) =>
+            cursor.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number
+            && el.TryGetInt32(out var value) && value > 0 ? value : 0;
+        return new JobOutputCursor(Field(cursor, "output"), Field(cursor, "errors"), Field(cursor, "warnings"));
+    }
 
     private Task HandleJobsStop(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithManager(client, request, ct, async sm =>
@@ -247,16 +267,23 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
                 return;
             }
 
-            var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Loaded is a fact about one VERSION. Marking by name showed every installed version
+            // of a loaded module as loaded, so none of them offered Import or Remove.
+            var loaded = new HashSet<(string, Version?)>();
             var loadedErrors = new StringBuilder();
             await sm.RunInternalAsync(SmModuleScripts.ListLoaded,
-                o => { var n = o.Content.Trim(); if (n.Length > 0) loaded.Add(n); },
+                o =>
+                {
+                    if (SmModuleScripts.ParseNameVersion(o.Content) is { } m)
+                        loaded.Add((m.Name.ToLowerInvariant(), ModuleVersionRange.ParseVersion(m.Version)));
+                },
                 e => loadedErrors.AppendLine(e), ModuleWait, ct);
 
             foreach (var mod in modules)
             {
                 if (mod.TryGetValue("name", out var nameObj) && nameObj is string name)
-                    mod["isLoaded"] = loaded.Contains(name);
+                    mod["isLoaded"] = loaded.Contains((name.ToLowerInvariant(),
+                        ModuleVersionRange.ParseVersion(mod.GetValueOrDefault("version") as string)));
             }
 
             await client.WriteResponseAsync(request.Id, new { modules }, ct);
@@ -265,47 +292,87 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
     private Task HandleModulesInstalled(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithManager(client, request, ct, async sm =>
         {
-            var names = new List<string>();
-            await sm.RunInternalAsync(SmModuleScripts.ListInstalledNames,
-                o => { var n = o.Content.Trim(); if (n.Length > 0) names.Add(n); },
+            // `names` for "is it installed at all"; `modules` for "is a good enough version
+            // installed", which is what resolving a package's dependencies asks.
+            var modules = new List<object>();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await sm.RunInternalAsync(SmModuleScripts.ListInstalled(SmModuleScripts.UserModulesPath()),
+                o =>
+                {
+                    if (SmModuleScripts.ParseNameVersion(o.Content) is not { } m) return;
+                    names.Add(m.Name);
+                    modules.Add(new { name = m.Name, version = m.Version });
+                },
                 _ => { }, ModuleWait, ct);
-            await client.WriteResponseAsync(request.Id, new { names }, ct);
+            await client.WriteResponseAsync(request.Id, new { names, modules }, ct);
         });
 
     private Task HandleModulesImport(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithModuleNameAndVersion(client, request, ct, async (sm, name, version) =>
         {
-            var error = await RunForError(sm, SmModuleScripts.Import(name, version), ct);
+            var error = await RunForError(sm,
+                SmModuleScripts.Import(SmModuleScripts.UserModulesPath(), name, version), ct);
             await client.WriteResponseAsync(request.Id,
                 error is null ? new { name, success = true, error = (string?)null }
                               : new { name, success = false, error = (string?)error }, ct);
         });
 
-    private Task HandleModulesUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
-        WithModuleNameAndVersion(client, request, ct, async (sm, name, _) =>
-        {
-            string? newVersion = null;
-            var errors = new StringBuilder();
-            await sm.RunInternalAsync(SmModuleScripts.Update(name),
-                o =>
-                {
-                    var v = o.Content.Trim();
-                    if (v.Length > 0 && !v.Contains("ERROR")) newVersion = v;
-                },
-                e => errors.AppendLine(e), ModuleWait, ct);
-
-            var error = errors.Length > 0 ? errors.ToString().Trim() : null;
-            await client.WriteResponseAsync(request.Id,
-                error is null ? new { name, success = true, newVersion, error = (string?)null }
-                              : new { name, success = false, newVersion = (string?)null, error = (string?)error }, ct);
-        });
-
+    /// <summary>
+    /// Removes ONE installed module version (all of them only when no version is named). A module
+    /// in the user module directory is deleted directly — that is where the panel installs, with
+    /// no PowerShellGet record, so <c>Uninstall-Module</c> refused every module the panel itself
+    /// had installed. Anything elsewhere is PowerShellGet's to uninstall.
+    /// </summary>
     private Task HandleModulesRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         WithModuleNameAndVersion(client, request, ct, async (sm, name, version) =>
         {
-            // Unload first (best effort — an unloaded module just says so), then uninstall.
-            await sm.RunInternalAsync(SmModuleScripts.Unload(name), _ => { }, _ => { }, ModuleWait, ct);
-            var error = await RunForError(sm, SmModuleScripts.Uninstall(name, version), ct);
+            var path = request.GetStringParam("path");
+            if (path is not null && path.IndexOfAny(['\r', '\n', '\0']) >= 0)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Invalid module 'path' parameter", ct);
+                return;
+            }
+
+            // Unload first (best effort — an unloaded module just says so), then remove.
+            await sm.RunInternalAsync(SmModuleScripts.Unload(name, version), _ => { }, _ => { }, ModuleWait, ct);
+
+            string? error;
+            if (version is null)
+            {
+                error = await RunForError(sm, SmModuleScripts.Uninstall(name, null), ct);
+            }
+            else
+            {
+                var userModules = SmModuleScripts.UserModulesPath();
+                string? moduleBase = null;
+                await sm.RunInternalAsync(SmModuleScripts.ResolveModuleBase(userModules, name, version, path),
+                    o => { var b = o.Content.Trim(); if (b.Length > 0) moduleBase ??= b; },
+                    _ => { }, ModuleWait, ct);
+
+                if (moduleBase is null)
+                {
+                    error = $"Module '{name}' version {version} is not installed on this host";
+                }
+                else if (SmModuleScripts.UserModuleDirectory(moduleBase, userModules, name, version) is { } directory)
+                {
+                    try
+                    {
+                        await Task.Run(() => SmModuleScripts.RemoveModuleDirectory(directory), ct);
+                        error = null;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        RpcErrorScrub.LogFault("sm.modules.remove", ex);
+                        error = "Could not remove the module's files; it may be in use by a running session";
+                    }
+                }
+                else
+                {
+                    error = await RunForError(sm, SmModuleScripts.Uninstall(name, version), ct);
+                }
+            }
+
             await client.WriteResponseAsync(request.Id,
                 error is null ? new { name, success = true, error = (string?)null }
                               : new { name, success = false, error = (string?)error }, ct);
@@ -324,6 +391,62 @@ internal sealed class SmRuntimeRpcHandler : RpcHandlerBase
 
             var error = await RunForError(sm, SmModuleScripts.AddToModulePath(path), ct);
             await client.WriteResponseAsync(request.Id, new { success = error is null, error }, ct);
+        });
+
+    /// <summary>
+    /// Installs a module package INTO THIS HOST's user module directory. The caller downloaded the
+    /// package (the GUI machine is the one known to reach the gallery) and sends its bytes; the
+    /// extraction happens here, because "installed" means installed where the session runs. It used
+    /// to be extracted on the GUI machine, whose path was then handed to the session — so a WSL/SSH
+    /// session was told the install succeeded and never received a file.
+    /// </summary>
+    private Task HandleModulesInstall(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithModuleNameAndVersion(client, request, ct, async (sm, name, version) =>
+        {
+            if (version is null)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing module 'version' parameter", ct);
+                return;
+            }
+
+            byte[] package;
+            try
+            {
+                package = Convert.FromBase64String(request.GetStringParam("package") ?? "");
+            }
+            catch (FormatException)
+            {
+                package = [];
+            }
+            if (package.Length == 0 || package.Length > FileRpcHandler.MaxFileBytes)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    "Missing, invalid or oversized module 'package' parameter", ct);
+                return;
+            }
+
+            string? error = null;
+            try
+            {
+                // Zip extraction is synchronous disk work; keep it off the dispatch thread.
+                await Task.Run(() => ModulePackageInstaller.InstallStaged(
+                    package, SmModuleScripts.UserModulesPath(), name, version), ct);
+            }
+            catch (InvalidDataException ex)
+            {
+                // The installer's own fixed, client-safe refusals (bad path, too large, ...).
+                error = ex.Message;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                RpcErrorScrub.LogFault("sm.modules.install", ex);
+                error = "Could not write the module to this host's module directory";
+            }
+
+            await client.WriteResponseAsync(request.Id,
+                error is null ? new { name, success = true, installedVersion = (string?)version, error = (string?)null }
+                              : new { name, success = false, installedVersion = (string?)null, error = (string?)error }, ct);
         });
 
     private static async Task<string?> RunForError(SessionManagerInstance sm, string script, CancellationToken ct)

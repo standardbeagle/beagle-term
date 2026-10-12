@@ -481,7 +481,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 new List<ObjectAction>
                 {
                     new() { Icon = "⏹", Label = "Stop", Title = "Stop process",
-                        ActionType = "execute", Value = "Stop-Process -Id {Id}" }
+                        ActionType = "execute", Value = "Stop-Process -Id", Arguments = ["Id"] }
                 }),
             _ => (ObjectKind.Generic, null as string, null as string, false,
                 new List<ObjectAction>())

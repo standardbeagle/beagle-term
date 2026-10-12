@@ -6,9 +6,11 @@
     JobStateChangedPayload,
     JobRemovedPayload,
     JobOutputPayload,
+    JobOutputCursor,
     JobListPayload
   } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
+  import { tryRequest } from '$lib/stores/rpc';
 
   interface Props {
     expandedSection: string | null;
@@ -20,8 +22,26 @@
 
   let jobs = $state<PowerShellJob[]>([]);
   let expandedJobId = $state<string | null>(null);
-  let jobOutputs = $state<Map<string, { output: unknown[]; errors: string[]; warnings: string[]; dropped: number }>>(new Map());
+  /**
+   * What this list has been given of one job's output. `cursor` is how far it has read: every
+   * request asks only for what lies past it, so a refresh appends what is new instead of the
+   * retained output all over again.
+   */
+  interface JobOutputState {
+    output: unknown[];
+    errors: string[];
+    warnings: string[];
+    dropped: number;
+    cursor?: JobOutputCursor;
+    /** Why the last read failed. Cleared by the next one that succeeds. */
+    readError?: string;
+  }
+
+  let jobOutputs = $state<Map<string, JobOutputState>>(new Map());
   let loadingJobOutputs = $state<Set<string>>(new Set());
+
+  let destroyed = false;
+  const lifetime = new AbortController();
 
   // Jobs belong to the session manager that announced them; every control is addressed to it.
   function ownerOf(instanceId: string): string | undefined {
@@ -89,41 +109,78 @@
         }
         jobOutputs = new Map([...jobOutputs].filter(([key]) => key !== payload.instanceId));
       }),
-      on<JobOutputPayload>('job:output', (payload) => {
-        const existing = jobOutputs.get(payload.instanceId);
-        // Each read consumes and reports only the drops since the last read, so accumulate
-        // across chunks to show the job's total loss rather than the most recent batch's.
-        const dropped = (existing?.dropped ?? 0) + (payload.droppedCount ?? 0);
-        if (existing) {
-          jobOutputs = new Map(jobOutputs).set(payload.instanceId, {
-            output: [...existing.output, ...payload.output],
-            errors: [...existing.errors, ...payload.errors],
-            warnings: [...existing.warnings, ...payload.warnings],
-            dropped
-          });
-        } else {
-          jobOutputs = new Map(jobOutputs).set(payload.instanceId, {
-            output: payload.output,
-            errors: payload.errors,
-            warnings: payload.warnings,
-            dropped
-          });
-        }
-        loadingJobOutputs = new Set([...loadingJobOutputs].filter((id) => id !== payload.instanceId));
-      }),
       on<{ id: number; instanceId: string }>('job:outputAvailable', (payload) => {
         jobs = jobs.map((j) => (j.instanceId === payload.instanceId ? { ...j, hasMoreData: true } : j));
-        if (expandedJobId === payload.instanceId && !loadingJobOutputs.has(payload.instanceId)) {
-          loadingJobOutputs = new Set([...loadingJobOutputs, payload.instanceId]);
-          send('getJobOutput', { instanceId: payload.instanceId, keep: false, sessionManagerId: ownerOf(payload.instanceId) });
-        }
+        if (expandedJobId === payload.instanceId) void readOutput(payload.instanceId);
       })
     ];
 
     send('listJobs', {});
 
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      destroyed = true;
+      lifetime.abort();
+      unsubs.forEach((u) => u());
+    };
   });
+
+  /**
+   * Reads what a job has produced since this list last read it.
+   *
+   * A correlated request, so every way it can end clears the spinner: the reply, a backend error
+   * (which arrives as `getJobOutput:error` and used to have no listener at all), silence, and a
+   * dropped link. One read per job at a time — a second would ask from the same cursor and
+   * append the same entries twice.
+   */
+  async function readOutput(instanceId: string) {
+    if (loadingJobOutputs.has(instanceId)) return;
+    loadingJobOutputs = new Set([...loadingJobOutputs, instanceId]);
+
+    const before = jobOutputs.get(instanceId);
+    const outcome = await tryRequest<JobOutputPayload>(
+      'getJobOutput',
+      {
+        instanceId,
+        // A cursor read never consumes; `keep` only matters to a host too old to know cursors.
+        keep: true,
+        after: before?.cursor ?? { output: 0, errors: 0, warnings: 0 },
+        sessionManagerId: ownerOf(instanceId)
+      },
+      { resultTypes: ['job:output'], errorTypes: ['getJobOutput:error'], signal: lifetime.signal }
+    );
+    if (destroyed) return;
+
+    loadingJobOutputs = new Set([...loadingJobOutputs].filter((id) => id !== instanceId));
+    // Removed while the read was in flight: there is nothing to attach the answer to.
+    if (!jobs.some((j) => j.instanceId === instanceId)) return;
+
+    const current = jobOutputs.get(instanceId);
+    if (!outcome.ok) {
+      if (outcome.error.code === 'aborted') return;
+      jobOutputs = new Map(jobOutputs).set(instanceId, {
+        output: current?.output ?? [],
+        errors: current?.errors ?? [],
+        warnings: current?.warnings ?? [],
+        dropped: current?.dropped ?? 0,
+        cursor: current?.cursor,
+        readError: outcome.error.message
+      });
+      return;
+    }
+
+    const payload = outcome.value;
+    // No cursor in the reply means the host answered with a whole snapshot (`keep`): that
+    // REPLACES what is shown. Appending a snapshot is what duplicated every line on refresh.
+    const incremental = payload.next !== undefined && payload.next !== null && current !== undefined;
+    jobOutputs = new Map(jobOutputs).set(instanceId, {
+      output: incremental ? [...current.output, ...payload.output] : payload.output,
+      errors: incremental ? [...current.errors, ...payload.errors] : payload.errors,
+      warnings: incremental ? [...current.warnings, ...payload.warnings] : payload.warnings,
+      // Both figures are totals for the job as retained, so they replace rather than add.
+      dropped: payload.droppedTotal ?? payload.droppedCount ?? 0,
+      cursor: payload.next ?? undefined
+    });
+  }
 
   function toggleExpand(instanceId: string) {
     if (expandedJobId === instanceId) {
@@ -132,16 +189,13 @@
     } else {
       expandedJobId = instanceId;
       onExpandSection('job');
-      if (!jobOutputs.has(instanceId)) {
-        loadingJobOutputs = new Set([...loadingJobOutputs, instanceId]);
-        send('getJobOutput', { instanceId, keep: true, sessionManagerId: ownerOf(instanceId) });
-      }
+      // Always: a job that kept running while collapsed has output past the cursor.
+      void readOutput(instanceId);
     }
   }
 
   function refreshOutput(instanceId: string) {
-    loadingJobOutputs = new Set([...loadingJobOutputs, instanceId]);
-    send('getJobOutput', { instanceId, keep: true, sessionManagerId: ownerOf(instanceId) });
+    void readOutput(instanceId);
   }
 
   function stopJob(instanceId: string) {
@@ -253,10 +307,15 @@
         </div>
 
         <div class="output-content">
-          {#if isLoading}
-            <div class="loading">Receiving output...</div>
-          {:else if !output || (output.output.length === 0 && output.errors.length === 0 && output.warnings.length === 0)}
-            <div class="no-output">{job.hasMoreData ? 'Click Receive to get output' : 'No output'}</div>
+          {#if output?.readError}
+            <div class="error-output">Could not read the job's output: {output.readError}</div>
+          {/if}
+          {#if !output || (output.output.length === 0 && output.errors.length === 0 && output.warnings.length === 0)}
+            {#if isLoading}
+              <div class="loading">Receiving output...</div>
+            {:else if !output?.readError}
+              <div class="no-output">{job.hasMoreData ? 'Click Receive to get output' : 'No output'}</div>
+            {/if}
           {:else}
             {#if output.errors.length > 0}
               {#each output.errors as error}

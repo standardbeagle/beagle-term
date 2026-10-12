@@ -55,14 +55,14 @@ internal sealed class FileSystemObjectConverter : IObjectTypeConverter
         // FileEntry objects use FullPath (not FullName like FileInfo/DirectoryInfo)
         if (isDir)
             return [
-                new() { Icon = "↵", Label = "CD", Title = "Change to this directory", ActionType = "execute", Value = "Set-Location \"{FullPath}\"" },
-                new() { Icon = "📂", Label = "Open", Title = "Open in file manager", ActionType = "execute", Value = "Invoke-Item \"{FullPath}\"" },
+                new() { Icon = "↵", Label = "CD", Title = "Change to this directory", ActionType = "execute", Value = "Set-Location -LiteralPath", Arguments = ["FullPath"] },
+                new() { Icon = "📂", Label = "Open", Title = "Open in file manager", ActionType = "execute", Value = "Invoke-Item -LiteralPath", Arguments = ["FullPath"] },
                 new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
             ];
 
         List<ObjectAction> actions = [
-            new() { Icon = "▶", Label = "Open", Title = "Open file", ActionType = "execute", Value = "Invoke-Item \"{FullPath}\"" },
-            new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "execute", Value = "/view \"{FullPath}\"" },
+            new() { Icon = "▶", Label = "Open", Title = "Open file", ActionType = "execute", Value = "Invoke-Item -LiteralPath", Arguments = ["FullPath"] },
+            new() { Icon = "👁", Label = "View", Title = "View file", ActionType = "view", Value = "{FullPath}" },
             new() { Icon = "✎", Label = "Edit", Title = "Edit file", ActionType = "edit", Value = "{FullPath}" },
             new() { Icon = "📋", Label = "Copy Path", Title = "Copy path to clipboard", ActionType = "copy", Value = "{FullPath}" },
         ];

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { flushSync, onMount } from 'svelte';
   import type { ObjectData, ObjectActionDef, ChildrenResultPayload, ColumnDef } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
@@ -11,20 +11,41 @@
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
+  import { parentDirectory } from '$lib/utils/host-path';
+  import { buildActionCommand, findSessionProcess, processIdOf, resolveActionValue } from '$lib/utils/object-actions';
   import DropZone from './DropZone.svelte';
 
   const overlayManager = getOverlayManager();
 
   interface Props {
     objects: ObjectData[];
-    /** Session-manager id of the process that produced these objects. Tree expansion
-     *  (sm:children) MUST run on the producing session so a WSL/SSH listing's children
-     *  are listed on the same host — not the local default. Falls back to the active
-     *  foreground process for callers that don't (yet) thread it. */
+    /** Session-manager id of the process that produced these objects. Everything a row can
+     *  do — expand, run a command, download, open, watch — MUST happen on the producing
+     *  session, so a WSL/SSH listing acts on its own host and not on whichever session is in
+     *  front by the time the user clicks. Falls back to the active foreground process only
+     *  for callers that don't (yet) thread it. */
     sessionManagerId?: string;
   }
 
   let { objects, sessionManagerId }: Props = $props();
+
+  /** The session these rows belong to: the one that produced them, when the caller said. */
+  function producingSessionManagerId(): string | undefined {
+    return sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
+  }
+
+  /**
+   * The process to act through for a row action, or null when the session that produced the
+   * listing is no longer held by any process. Null is final: the action is refused, never
+   * rerouted to the foreground session — that is how an old listing came to download from
+   * another host and run Stop-Process there.
+   */
+  function producingProcess(): { desktopId: string; processId: string } | null {
+    if (!sessionManagerId) return desktopStore.captureExecutionTarget();
+    return findSessionProcess(desktopStore.desktops, desktopStore.activeDesktopId, sessionManagerId);
+  }
+
+  const SESSION_GONE = 'The session that produced this listing is no longer connected.';
 
   // Track expanded states
   let treeExpandedRows = $state<Set<string>>(new Set());
@@ -37,13 +58,19 @@
   // @ts-ignore bound via bind:this in template
   let gridEl = $state<HTMLDivElement>(undefined!);
 
-  // Live process updates
+  // Live process updates. The watch is THIS table's: its id is on every message, so two tables
+  // watching at once neither read each other's numbers nor end each other's watch.
+  const watchId = crypto.randomUUID();
   let processUpdates = $state<Map<number, ProcessUpdateData>>(new Map());
   let watchedPids = $state<Set<number>>(new Set());
   let isWatching = $state(false);
+  let watchError = $state<string | null>(null);
+  // Plain, not $state: read in the unmount teardown, where signals show pre-batch values.
+  let watchRequested = false;
 
   interface ProcessUpdateData {
-    cpuPercent: number;
+    /** Null when the host will not disclose the process's CPU time. */
+    cpuPercent: number | null;
     workingSet: number;
     threadCount: number;
     handleCount: number;
@@ -53,12 +80,8 @@
   // Track active transfers per file path for inline progress
   let rowTransfers = $state<Map<string, string>>(new Map()); // path -> transferId
 
-  // Detect remote session for showing download actions
-  const isRemoteSession = $derived(() => {
-    const proc = desktopStore.activeForegroundProcess;
-    if (!proc) return false;
-    return isTransferEligible(proc.sessionManagerId);
-  });
+  // Download is offered when the session the rows came from is remote.
+  const isRemoteSession = $derived(() => isTransferEligible(producingSessionManagerId()));
 
   function isFileKind(kind: string): boolean {
     return kind === 'fileInfo' || kind === 'directoryInfo' || kind === 'fileEntry';
@@ -67,12 +90,21 @@
   function requestDownload(obj: ObjectData) {
     const path = getPath(obj);
     if (!path) return;
-    const sessionId = desktopStore.activeSessionId;
-    if (!sessionId) return;
-    send('transfer:download', { path, sessionId });
+    const smId = producingSessionManagerId();
+    if (!smId) return;
     // Track transfer for this path -- the transferStore will be updated
     // when transfer:started fires with the transferId from the backend
     rowTransfers = new Map(rowTransfers).set(path, 'pending');
+    // Followed to its end: a download refused before it starts has no transfer:started to
+    // resolve the pending row, which then showed "pending" forever.
+    void transferStore.run('transfer:download', { path, sessionManagerId: smId }).then((outcome) => {
+      if (outcome.ok || rowTransfers.get(path) !== 'pending') return;
+      const next = new Map(rowTransfers);
+      // With an id the row shows the store's failed entry (reason + what to retry).
+      if (outcome.transferId && transferStore.get(outcome.transferId)) next.set(path, outcome.transferId);
+      else next.delete(path);
+      rowTransfers = next;
+    });
   }
 
   function getRowTransfer(obj: ObjectData): TransferEntry | undefined {
@@ -94,42 +126,49 @@
   function getProcessPids(): number[] {
     return objects
       .filter(obj => isProcessKind(obj.kind))
-      .map(obj => {
-        const pid = obj.properties?.Id ?? obj.properties?.ProcessId;
-        return typeof pid === 'number' ? pid : parseInt(String(pid), 10);
-      })
-      .filter(pid => !isNaN(pid));
+      .map(processIdOf)
+      .filter((pid): pid is number => pid !== null);
   }
 
-  /**
-   * Resolve {PropertyName} placeholders in an action template against an object's properties.
-   */
-  function resolveTemplate(template: string, obj: ObjectData): string {
-    return template.replace(/\{(\w+)\}/g, (_, key) => {
-      const val = obj.properties?.[key];
-      return val != null ? String(val) : obj.displayName ?? '';
-    });
+  function refuseAction(action: ObjectActionDef, reason: string) {
+    desktopStore.addSystemError(`(${action.label})`, reason);
   }
 
   /**
    * Dispatch a data-driven action from the backend.
    */
   function dispatchAction(action: ObjectActionDef, obj: ObjectData) {
-    const resolved = resolveTemplate(action.value, obj);
+    if (action.actionType === 'execute') {
+      // The command is built from fixed text plus quoted literals (never row text spliced into
+      // a template), and runs on the session that produced the row. Raw PowerShell, not bash
+      // mode: the quoting above is PowerShell's.
+      const built = buildActionCommand(action, obj);
+      if (!built.ok) return refuseAction(action, built.reason);
+      const target = producingProcess();
+      if (!target) return refuseAction(action, SESSION_GONE);
+      desktopStore.executeOn(target, built.command, false);
+      return;
+    }
+
+    const resolved = resolveActionValue(action.value, obj);
     switch (action.actionType) {
-      case 'execute':
-        if (resolved) desktopStore.execute(resolved);
-        break;
       case 'copy':
         if (resolved) navigator.clipboard.writeText(resolved);
         break;
       case 'edit':
-        // Opens the editor overlay directly. This used to send `file:edit`, which no handler has
-        // ever registered — the action silently did nothing. Routed through the overlay manager so
-        // it lands in the same state `/edit` uses, rather than becoming a third way in.
+      case 'view':
+        // Opens the overlay directly, owned by the process whose session listed the file. Edit
+        // used to send `file:edit`, which no handler has ever registered, and View was sent to
+        // the session as the text `/view "<path>"`, which only the prompt understands — both
+        // silently did nothing. Routed through the overlay manager so they land in the same
+        // state `/edit` and `/view` use.
         if (resolved) {
           const overlay = overlayManager.activeOverlay;
-          if (overlay) overlayManager.openEditor(overlay, resolved);
+          const target = producingProcess();
+          if (!target) return refuseAction(action, SESSION_GONE);
+          if (!overlay) return;
+          if (action.actionType === 'edit') overlayManager.openEditor(overlay, resolved, { ownerProcessId: target.processId });
+          else overlayManager.openViewer(overlay, resolved, { ownerProcessId: target.processId });
         }
         break;
       case 'database':
@@ -180,12 +219,8 @@
    * rows carry no path.
    */
   const listedDirectory = $derived.by(() => {
-    const first = objects[0] ? getPath(objects[0]) : '';
-    const cut = Math.max(first.lastIndexOf('/'), first.lastIndexOf('\\'));
-    if (cut > 0) return first.slice(0, cut);
-    if (cut === 0) return first.slice(0, 1);
-    const smId = sessionManagerId ?? desktopStore.activeForegroundProcess?.sessionManagerId;
-    return sessionManagerStore.getCwd(smId) ?? '';
+    const parent = parentDirectory(objects[0] ? getPath(objects[0]) : '');
+    return parent || (sessionManagerStore.getCwd(producingSessionManagerId()) ?? '');
   });
 
   let dropDepth = $state(0);
@@ -235,11 +270,17 @@
       return;
     }
 
-    send('transfer:uploadTree', {
+    const target = listedDirectory;
+    // Captured at the drop: a refusal arrives later and belongs in this tab, not the one in front.
+    const origin = desktopStore.captureExecutionTarget() ?? undefined;
+    void transferStore.run('transfer:uploadTree', {
       localPaths: result.files.map((f) => f.path),
-      targetDir: listedDirectory,
-      sessionManagerId: smId,
-      sessionId: desktopStore.activeSessionId ?? undefined
+      targetDir: target,
+      sessionManagerId: smId
+    }).then((outcome) => {
+      // Said under the same heading as the "Uploading…" line below; a refused drop used to
+      // leave that line as the last word.
+      if (!outcome.ok) desktopStore.addSystemError('(file drop)', `Upload to ${target} failed: ${outcome.error}`, origin);
     });
     const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
     desktopStore.addSystemInfo(
@@ -285,15 +326,18 @@
     // broadcast subscription needed, and a request that never answers now clears its spinner
     // instead of leaving the row loading forever.
 
-    // Handle process updates
+    // Process metrics for THIS table's watch. Anything without our watchId is another table's,
+    // or a PTY's `process:exited` (same message name, keyed by processId) — not ours.
     unsubs.push(on<{
+      watchId?: string;
       pid: number;
       processName: string;
-      cpuPercent: number;
+      cpuPercent: number | null;
       workingSet: number;
       threadCount: number;
       handleCount: number;
     }>('process:updated', (payload) => {
+      if (payload.watchId !== watchId) return;
       processUpdates = new Map(processUpdates).set(payload.pid, {
         cpuPercent: payload.cpuPercent,
         workingSet: payload.workingSet,
@@ -301,22 +345,31 @@
         handleCount: payload.handleCount,
         lastUpdate: Date.now()
       });
+      flushSync();
     }));
 
-    // Handle process exit
-    unsubs.push(on<{ pid: number }>('process:exited', (payload) => {
+    unsubs.push(on<{ watchId?: string; pid: number }>('process:exited', (payload) => {
+      if (payload.watchId !== watchId) return;
       processUpdates = new Map([...processUpdates].filter(([pid]) => pid !== payload.pid));
       watchedPids = new Set([...watchedPids].filter(p => p !== payload.pid));
+      if (watchedPids.size === 0) isWatching = false; // the backend ends a watch with nothing left
+      flushSync();
+    }));
+
+    // The host stopped answering, or cannot sample at all: say so instead of a frozen "Live".
+    unsubs.push(on<{ watchId?: string; error: string }>('process:watchError', (payload) => {
+      if (payload.watchId !== watchId) return;
+      stopWatchingLocally();
+      watchError = payload.error;
+      flushSync();
     }));
 
     return () => {
       unsubs.forEach(u => u());
       cleanupTimers.forEach(id => clearTimeout(id));
       cleanupTimers.clear();
-      // Stop watching when component unmounts
-      if (isWatching) {
-        send('process:unwatchAll', {});
-      }
+      // End this table's watch — and only this table's.
+      if (watchRequested) send('process:unwatch', { watchId });
     };
   });
 
@@ -544,56 +597,53 @@
     }
   }
 
+  function stopWatchingLocally() {
+    watchRequested = false;
+    isWatching = false;
+    watchedPids = new Set();
+    processUpdates = new Map();
+  }
+
   // Toggle live process watching
   function toggleWatching() {
+    watchError = null;
     if (isWatching) {
-      send('process:unwatchAll', {});
-      isWatching = false;
-      watchedPids = new Set();
-      processUpdates = new Map();
+      send('process:unwatch', { watchId });
+      stopWatchingLocally();
     } else {
       const pids = getProcessPids();
       if (pids.length > 0) {
-        send('process:watch', { pids });
+        // Sampled on the host that listed these pids: the same number names a different
+        // process — or none — on any other machine, this one included.
+        send('process:watch', { watchId, pids, sessionManagerId: producingSessionManagerId() });
+        watchRequested = true;
         isWatching = true;
         watchedPids = new Set(pids);
       }
     }
   }
 
+  function liveUpdate(obj: ObjectData): ProcessUpdateData | undefined {
+    if (!isProcessKind(obj.kind)) return undefined;
+    const pid = processIdOf(obj);
+    return pid === null ? undefined : processUpdates.get(pid);
+  }
+
   // Get live CPU value for a process
   function getLiveCpu(obj: ObjectData): string | null {
-    if (!isProcessKind(obj.kind)) return null;
-    const pid = obj.properties?.Id ?? obj.properties?.ProcessId;
-    const pidNum = typeof pid === 'number' ? pid : parseInt(String(pid), 10);
-    const update = processUpdates.get(pidNum);
-    if (update) {
-      return update.cpuPercent.toFixed(1);
-    }
-    return null;
+    const cpu = liveUpdate(obj)?.cpuPercent;
+    return cpu == null ? null : cpu.toFixed(1);
   }
 
   function getLiveMemory(obj: ObjectData): string | null {
-    if (!isProcessKind(obj.kind)) return null;
-    const pid = obj.properties?.Id ?? obj.properties?.ProcessId;
-    const pidNum = typeof pid === 'number' ? pid : parseInt(String(pid), 10);
-    const update = processUpdates.get(pidNum);
-    if (update) {
-      return formatBytes(update.workingSet);
-    }
-    return null;
+    const update = liveUpdate(obj);
+    return update ? formatBytes(update.workingSet) : null;
   }
 
   // Check if a value was recently updated (within last 2 seconds)
   function isRecentlyUpdated(obj: ObjectData): boolean {
-    if (!isProcessKind(obj.kind)) return false;
-    const pid = obj.properties?.Id ?? obj.properties?.ProcessId;
-    const pidNum = typeof pid === 'number' ? pid : parseInt(String(pid), 10);
-    const update = processUpdates.get(pidNum);
-    if (update) {
-      return Date.now() - update.lastUpdate < 2000;
-    }
-    return false;
+    const update = liveUpdate(obj);
+    return update ? Date.now() - update.lastUpdate < 2000 : false;
   }
 
   function formatBytes(bytes: number): string {
@@ -780,6 +830,8 @@
         </button>
         {#if isWatching}
           <span class="watching-count">{watchedPids.size} processes</span>
+        {:else if watchError}
+          <span class="watching-count watch-error" role="status">Live updates stopped: {watchError}</span>
         {/if}
       </div>
     {/if}
@@ -945,6 +997,10 @@
   .watching-count {
     font-size: 0.8em;
     color: var(--fg-muted);
+  }
+
+  .watch-error {
+    color: var(--intent-error);
   }
 
   .object-grid {

@@ -328,6 +328,42 @@ public sealed class CopilotOwnershipTests
         Assert.True(kill[^1].TryGetProperty("result", out _));
     }
 
+    /// <summary>
+    /// Attach is the takeover the destructive methods were already protected from: a second
+    /// window may not take a chat a live window holds without naming it, and the window that
+    /// loses one is told — it used to keep showing a conversation it would never hear from again.
+    /// </summary>
+    [Fact]
+    public async Task AttachDoesNotTakeAHeldSession_UntilTheHolderIsNamed_AndThenTellsIt()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        var ownerOutput = new MemoryStream();
+        await using var owner = NewClient(ownerOutput);
+        clients[owner.Id] = owner;
+        handler.SeedOwnedNullSessionForTest("held-3", owner.Id);
+        var output = new MemoryStream();
+        await using var second = NewClient(output);
+        clients[second.Id] = second;
+
+        var refused = await CallAsync(handler, second, output,
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.attach","params":{"sessionId":"held-3"}}""");
+        var error = Assert.Single(refused).GetProperty("error");
+        Assert.Equal(AttachTakeover.RefusedMessage, error.GetProperty("message").GetString());
+        Assert.Equal(owner.Id, error.GetProperty("data").GetProperty("holderClientId").GetString());
+        Assert.Equal(0, ownerOutput.Length);
+
+        var taken = await CallAsync(handler, second, output,
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"copilot.attach\",\"params\":{\"sessionId\":\"held-3\",\"takeover\":\""
+            + owner.Id + "\"}}");
+        Assert.True(taken[0].TryGetProperty("result", out _));
+
+        var told = JsonDocument.Parse(Encoding.UTF8.GetString(ownerOutput.ToArray()).Trim()).RootElement;
+        Assert.Equal("copilot.displaced", told.GetProperty("method").GetString());
+        Assert.Equal("held-3", told.GetProperty("params").GetProperty("sessionId").GetString());
+        Assert.Equal(second.Id, told.GetProperty("params").GetProperty("byClientId").GetString());
+    }
+
     [Fact]
     public async Task ADetachedSessionIsKillableByAnyone()
     {

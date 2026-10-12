@@ -481,7 +481,10 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, execCts, acked.Task));
+            sm, sessionId, executionId, command, cwd, bashMode, execCts, acked.Task),
+            // Charged until the command has finished, not merely until it is acknowledged: the
+            // dispatcher's allowance for this request ends at the ack below.
+            ExecQueue.BytesOf(command, cwd));
 
         if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
@@ -489,8 +492,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             execCts.Dispose();
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "Command queue is full",
-                    new { sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity },
+                    ExecQueue.RefusalMessage(admitted),
+                    new
+                    {
+                        sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity,
+                        byteLimit = sm.ExecQueue.ByteCapacity
+                    },
                     cancellationToken);
             return;
         }

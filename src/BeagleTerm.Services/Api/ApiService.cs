@@ -36,7 +36,13 @@ public sealed class ApiService : IDisposable
     private int _nextHistoryId;
     private long _historyBytes;
 
-    public ApiService() : this(new HttpClientHandler()) { }
+    /// <summary>Redirects followed for one request before the 3xx itself is returned.</summary>
+    internal const int MaxRedirects = 10;
+
+    // Redirects are followed HERE, one hop at a time (see SendAsync). The handler's own
+    // auto-redirect re-sends every header but Authorization to wherever Location points, which
+    // carried a header API key and the session's default headers to another origin.
+    public ApiService() : this(new HttpClientHandler { AllowAutoRedirect = false }) { }
 
     internal ApiService(HttpMessageHandler handler)
     {
@@ -134,53 +140,59 @@ public sealed class ApiService : IDisposable
             return CreateErrorResponse(request, 0, "Invalid URI: cannot resolve request URI");
         }
 
-        // Append API key to query string if needed
-        if (session?.Auth is { Strategy: ApiAuthStrategy.ApiKey, ApiKeyLocation: ApiKeyLocation.Query } auth
-            && auth.ApiKeyName is not null && auth.ApiKeyValue is not null)
-        {
-            var uriBuilder = new UriBuilder(uri);
-            var separator = string.IsNullOrEmpty(uriBuilder.Query) ? "" : "&";
-            uriBuilder.Query = uriBuilder.Query.TrimStart('?') + separator +
-                Uri.EscapeDataString(auth.ApiKeyName) + "=" +
-                Uri.EscapeDataString(auth.ApiKeyValue);
-            uri = uriBuilder.Uri;
-        }
-
-        // Build the HttpRequestMessage
-        using var httpRequest = new HttpRequestMessage(new HttpMethod(request.Method), uri);
-
-        // Merge session default headers with request headers case-insensitively
-        // (request wins on conflict) so an override replaces rather than appends.
-        var mergedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (session is not null)
-        {
-            foreach (var (key, value) in session.DefaultHeaders)
-                mergedHeaders[key] = value;
-        }
-
-        foreach (var (key, value) in request.Headers)
-            mergedHeaders[key] = value;
-
-        foreach (var (key, value) in mergedHeaders)
-            httpRequest.Headers.TryAddWithoutValidation(key, value);
-
-        // Apply authentication
-        if (session?.Auth is not null)
-            ApplyAuth(httpRequest, session.Auth);
-
-        // Apply body
-        if (request.Body is not null)
-        {
-            var contentType = request.ContentType ?? "application/json";
-            httpRequest.Content = new StringContent(request.Body, Encoding.UTF8, contentType);
-        }
+        var method = new HttpMethod(request.Method);
+        var requestBody = request.Body;
+        var initialUri = uri;
+        var credentialsWithheld = false;
 
         // Send and capture timing
         try
         {
             var sendStopwatch = Stopwatch.StartNew();
-            using var httpResponse = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct)
-                .ConfigureAwait(false);
+            HttpResponseMessage httpResponse;
+            for (var hop = 0; ; hop++)
+            {
+                // The session's credentials are scoped to the session's origin. ResolveUri takes
+                // an absolute request URI as-is, so without this every absolute URL — whatever
+                // host it names — was sent the active session's bearer token, basic password or
+                // API key, and its default headers (which is where hand-rolled auth lives). Same
+                // origin, or the request says so explicitly. Decided again for EVERY hop: a
+                // redirect is the server choosing the next URL, and the first URL passing the
+                // check says nothing about the one it points to.
+                var hopSession = session is not null
+                    && (request.AllowCrossOriginCredentials || IsSessionOrigin(uri, session))
+                    ? session : null;
+                if (session is not null && hopSession is null
+                    && (session.Auth is { Strategy: not ApiAuthStrategy.None } || session.DefaultHeaders.Count > 0))
+                    credentialsWithheld = true;
+
+                // The request's own headers were written for the URL the caller named. On a hop to
+                // another origin only content negotiation follows; anything else may be a credential.
+                var negotiationOnly = !request.AllowCrossOriginCredentials && !IsSameOrigin(uri, initialUri);
+
+                using var httpRequest = BuildHttpRequest(request, method, uri, hopSession, requestBody, negotiationOnly,
+                    out var requestHeadersWithheld);
+                credentialsWithheld |= requestHeadersWithheld;
+
+                httpResponse = await _httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, ct)
+                    .ConfigureAwait(false);
+
+                var next = hop < MaxRedirects ? RedirectTarget(httpResponse, uri) : null;
+                if (next is null) break;
+
+                // 303 turns everything but HEAD into a GET; 301/302 do that to POST only (what
+                // every client does, whatever the RFC first said); 307/308 repeat the request.
+                var status = (int)httpResponse.StatusCode;
+                if ((status == 303 && method != HttpMethod.Head)
+                    || (status is 300 or 301 or 302 && method == HttpMethod.Post))
+                {
+                    method = HttpMethod.Get;
+                    requestBody = null;
+                }
+                httpResponse.Dispose();
+                uri = next;
+            }
+            using var responseLifetime = httpResponse;
             var serverProcessingTime = sendStopwatch.Elapsed;
 
             var downloadStopwatch = Stopwatch.StartNew();
@@ -246,6 +258,7 @@ public sealed class ApiService : IDisposable
                 ContentLength = contentLength,
                 Timing = timing,
                 Request = request,
+                CredentialsWithheld = credentialsWithheld,
             };
 
             AddToHistory(request, response);
@@ -328,6 +341,88 @@ public sealed class ApiService : IDisposable
         return encoding.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
+    // Headers that describe the exchange rather than authorize it.
+    private static readonly HashSet<string> NegotiationHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Content-Type", "User-Agent",
+    };
+
+    private static HttpRequestMessage BuildHttpRequest(
+        ApiRequest request, HttpMethod method, Uri uri, ApiSession? session, string? body,
+        bool negotiationOnly, out bool requestHeadersWithheld)
+    {
+        requestHeadersWithheld = false;
+
+        // Append API key to query string if needed
+        if (session?.Auth is { Strategy: ApiAuthStrategy.ApiKey, ApiKeyLocation: ApiKeyLocation.Query } auth
+            && auth.ApiKeyName is not null && auth.ApiKeyValue is not null)
+        {
+            var uriBuilder = new UriBuilder(uri);
+            var separator = string.IsNullOrEmpty(uriBuilder.Query) ? "" : "&";
+            uriBuilder.Query = uriBuilder.Query.TrimStart('?') + separator +
+                Uri.EscapeDataString(auth.ApiKeyName) + "=" +
+                Uri.EscapeDataString(auth.ApiKeyValue);
+            uri = uriBuilder.Uri;
+        }
+
+        var httpRequest = new HttpRequestMessage(method, uri);
+
+        // Merge session default headers with request headers case-insensitively
+        // (request wins on conflict) so an override replaces rather than appends.
+        var mergedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (session is not null)
+        {
+            foreach (var (key, value) in session.DefaultHeaders)
+                mergedHeaders[key] = value;
+        }
+
+        foreach (var (key, value) in request.Headers)
+        {
+            if (negotiationOnly && !NegotiationHeaders.Contains(key))
+            {
+                requestHeadersWithheld = true;
+                continue;
+            }
+            mergedHeaders[key] = value;
+        }
+
+        foreach (var (key, value) in mergedHeaders)
+            httpRequest.Headers.TryAddWithoutValidation(key, value);
+
+        // Apply authentication
+        if (session?.Auth is not null)
+            ApplyAuth(httpRequest, session.Auth);
+
+        // Apply body
+        if (body is not null)
+        {
+            var contentType = request.ContentType ?? "application/json";
+            httpRequest.Content = new StringContent(body, Encoding.UTF8, contentType);
+        }
+
+        return httpRequest;
+    }
+
+    /// <summary>
+    /// Where a redirect response points, or null when it is not one to follow: not a 3xx with a
+    /// Location, not http(s), or a downgrade from https to http.
+    /// </summary>
+    private static Uri? RedirectTarget(HttpResponseMessage response, Uri current)
+    {
+        if ((int)response.StatusCode is not (300 or 301 or 302 or 303 or 307 or 308)) return null;
+        if (response.Headers.Location is not { } location) return null;
+
+        var target = location.IsAbsoluteUri ? location : new Uri(current, location);
+        if (target.Scheme != Uri.UriSchemeHttp && target.Scheme != Uri.UriSchemeHttps) return null;
+        if (current.Scheme == Uri.UriSchemeHttps && target.Scheme == Uri.UriSchemeHttp) return null;
+        return target;
+    }
+
+    private static bool IsSameOrigin(Uri a, Uri b) =>
+        string.Equals(a.Scheme, b.Scheme, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(a.IdnHost, b.IdnHost, StringComparison.OrdinalIgnoreCase)
+        && a.Port == b.Port;
+
     private static Uri? ResolveUri(string requestUri, ApiSession? session)
     {
         // Absolute URI - use as-is
@@ -343,6 +438,15 @@ public sealed class ApiService : IDisposable
         return Uri.TryCreate($"{baseUrl}/{relative}", UriKind.Absolute, out var combined)
             ? combined
             : null;
+    }
+
+    /// <summary>
+    /// True when <paramref name="uri"/> has the same scheme, host and port as the session's base
+    /// URL. A session whose base URL is not an absolute URI has no origin to match.
+    /// </summary>
+    internal static bool IsSessionOrigin(Uri uri, ApiSession session)
+    {
+        return Uri.TryCreate(session.BaseUrl, UriKind.Absolute, out var baseUri) && IsSameOrigin(uri, baseUri);
     }
 
     private static void ApplyAuth(HttpRequestMessage request, ApiAuthConfig auth)

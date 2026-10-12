@@ -212,7 +212,7 @@ public sealed class MessageRouter : IDisposable
 
             _environmentHandler,
 
-            new ProcessWatchHandler(_dispatcher.Sender, _services.ProcessWatcher),
+            _processWatchHandler = new ProcessWatchHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             new NotificationHandler(_dispatcher.Sender, _services.NotificationService),
 
@@ -341,6 +341,8 @@ public sealed class MessageRouter : IDisposable
         _aiChatHandler?.Dispose();
         _acpHandler?.Dispose();
         _portForwardHandler?.Dispose();
+        // Its watches poll session hosts on a timer; a reloaded page never unwatches.
+        _processWatchHandler?.Dispose();
         _services.ControlSocket.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Dispose();
     }
@@ -354,5 +356,6 @@ public sealed class MessageRouter : IDisposable
     private AiChatMessageHandler _aiChatHandler = null!;
     private AcpMessageHandler _acpHandler = null!;
     private PortForwardMessageHandler _portForwardHandler = null!;
+    private ProcessWatchHandler _processWatchHandler = null!;
     private WorkspaceMessageHandler _workspaceHandler = null!;
 }

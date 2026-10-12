@@ -28,8 +28,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>
     /// A WSL distro reads the Windows filesystem through its own <c>/mnt</c> view, so the
     /// whole copy runs inside the distro: <c>wslpath</c> translates the dropped Windows path,
-    /// then <c>rsync -a</c> when the distro has it (delta transfer, permissions, resumable),
-    /// <c>cp -a</c> otherwise. Nothing crosses the bridge but the script and its exit status.
+    /// then <c>rsync -a</c> when the distro has it (delta transfer, permissions, each file
+    /// renamed into place), <c>cp -a</c> into a staging directory otherwise — neither writes an
+    /// existing file in place. Nothing crosses the bridge but the script and its exit status.
     /// </summary>
     public async Task<TreeUploadResult> UploadTreeAsync(
         IReadOnlyList<string> localPaths, string remoteDir,

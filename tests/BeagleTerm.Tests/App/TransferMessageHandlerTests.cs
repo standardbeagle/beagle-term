@@ -390,6 +390,54 @@ public class TransferMessageHandlerTests
             StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// A failure raised before <c>transfer:started</c> is still a transfer: it has an id, echoes
+    /// the request's correlation id, names the file and direction, and says how to retry. It used
+    /// to carry a null transfer id and nothing else, which the frontend's store (keyed on the id
+    /// of a transfer it had seen start) dropped — "Uploading…" with no reason and no retry.
+    /// </summary>
+    [Fact]
+    public async Task Upload_RefusedBeforeStarting_IsAnIdentifiedRetryableFailure()
+    {
+        var fakePath = Path.Combine(Path.GetTempPath(), $"nonexistent-{Guid.NewGuid():N}.txt");
+        await Dispatch("transfer:upload", new { localPath = fakePath, sessionId = "s-1", correlationId = "corr-7" });
+
+        var msgs = GetMessages();
+        Assert.DoesNotContain(msgs, m => m.Type == "transfer:started");
+        var error = Assert.Single(msgs, m => m.Type == "transfer:error").Payload;
+
+        Assert.False(string.IsNullOrEmpty(error.GetProperty("transferId").GetString()));
+        Assert.Equal("corr-7", error.GetProperty("correlationId").GetString());
+        Assert.Equal(Path.GetFileName(fakePath), error.GetProperty("fileName").GetString());
+        Assert.Equal("upload", error.GetProperty("direction").GetString());
+        var retry = error.GetProperty("retry");
+        Assert.Equal("transfer:upload", retry.GetProperty("type").GetString());
+        Assert.Equal(fakePath, retry.GetProperty("payload").GetProperty("localPath").GetString());
+    }
+
+    [Fact]
+    public async Task Upload_OfAFolder_SaysSoInsteadOfNotFound()
+    {
+        var dir = Directory.CreateTempSubdirectory("beagle-upload-dir-");
+        try
+        {
+            await Dispatch("transfer:upload", new { localPath = dir.FullName });
+            var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error").Payload;
+            Assert.Contains("folder", error.GetProperty("error").GetString());
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Download_ValidationFailure_StillCarriesATransferIdAndTheCorrelation()
+    {
+        await Dispatch("transfer:download", new { path = "../../etc/passwd", correlationId = "corr-8" });
+        var error = Assert.Single(GetMessages(), m => m.Type == "transfer:error").Payload;
+        Assert.False(string.IsNullOrEmpty(error.GetProperty("transferId").GetString()));
+        Assert.Equal("corr-8", error.GetProperty("correlationId").GetString());
+        Assert.Equal("download", error.GetProperty("direction").GetString());
+    }
+
     [Fact]
     public async Task Upload_LocalToLocal_Success()
     {
@@ -416,6 +464,33 @@ public class TransferMessageHandlerTests
             if (Directory.Exists(sourceDir)) Directory.Delete(sourceDir, recursive: true);
             if (Directory.Exists(destDir)) Directory.Delete(destDir, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// A listing downloads from the session that produced it. The handler read <c>sessionId</c>
+    /// alone, so a request naming its session manager fell through to the local default.
+    /// </summary>
+    [Theory]
+    [InlineData("transfer:download")]
+    [InlineData("transfer:upload")]
+    public async Task SingleFileTransfer_ResolvesTheSessionManagerTheRequestNames(string type)
+    {
+        var asked = new List<string?>();
+        var context = new LocalFileContext();
+        new TransferMessageHandler(_sender, id => { asked.Add(id); return context; })
+            .Register((t, handler) => _routes[t] = handler);
+        var root = Directory.CreateTempSubdirectory("beagle-named-session-").FullName;
+        try
+        {
+            var source = Path.Combine(root, "n.bin");
+            await File.WriteAllBytesAsync(source, new byte[4]);
+            await Dispatch(type, type == "transfer:download"
+                ? new { path = source, localPath = Path.Combine(root, "dest"), sessionManagerId = "sm-ssh" }
+                : (object)new { localPath = source, remotePath = Path.Combine(root, "up.bin"), sessionManagerId = "sm-ssh" });
+
+            Assert.Equal(["sm-ssh"], asked);
+        }
+        finally { Directory.Delete(root, recursive: true); }
     }
 
     [Fact]

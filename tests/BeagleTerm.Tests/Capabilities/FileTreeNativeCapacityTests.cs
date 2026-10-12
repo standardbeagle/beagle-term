@@ -100,6 +100,62 @@ public class FileTreeNativeCapacityTests
         Assert.Equal(1, nativeSlots.CurrentCount);
     }
 
+    /// <summary>
+    /// Reclaiming a wedged call's slot leaves its thread parked, so it is rationed. Once the
+    /// ration is used a timed-out call KEEPS its slot: the next request is refused at capacity
+    /// instead of being given a fresh thread to wedge on the same dead mount, which is what let
+    /// repeated requests exceed the nominal operation bound without limit.
+    /// </summary>
+    [Fact]
+    public async Task AbandonedSyscallsAreBounded_PastTheBoundATimedOutCallKeepsItsSlot()
+    {
+        using var nativeSlots = new SemaphoreSlim(2, 2);
+        // A deadline long enough that the dedicated thread has certainly started under suite load:
+        // work cancelled BEFORE it starts returns its slot at once, which is a different path.
+        using var handler = new FileTreeRpcHandler(nativeSlots, TimeSpan.FromMilliseconds(750), maxAbandoned: 1);
+        using var release = new ManualResetEventSlim();
+        var bound = TimeSpan.FromSeconds(10);
+
+        Task Wedge(TaskCompletionSource started) => handler.RunNativeAsync<object>(CancellationToken.None, _ =>
+        {
+            started.SetResult();
+            release.Wait();
+            return new { };
+        });
+
+        try
+        {
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wedge(firstStarted).WaitAsync(bound));
+            await firstStarted.Task.WaitAsync(bound);
+            // Within the ration: abandoned, slot handed back.
+            Assert.Equal(1, handler.AbandonedNativeOperations);
+            Assert.Equal(2, nativeSlots.CurrentCount);
+
+            var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Wedge(secondStarted).WaitAsync(bound));
+            await secondStarted.Task.WaitAsync(bound);
+            // Past it: still only one abandoned, and this call's slot stays with its thread.
+            Assert.Equal(1, handler.AbandonedNativeOperations);
+            Assert.Equal(1, nativeSlots.CurrentCount);
+            Assert.Equal(1, handler.LostNativeSlots);
+        }
+        finally
+        {
+            release.Set();
+            await handler.WaitForInFlightAsync().WaitAsync(bound);
+        }
+
+        // Both syscalls ended: every slot is back and nothing is counted as parked. The count is
+        // returned by the work's continuation, which can trail the task's completion by a beat.
+        var deadline = DateTime.UtcNow + bound;
+        while (handler.AbandonedNativeOperations != 0 || nativeSlots.CurrentCount != 2)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "abandoned work was never accounted as finished");
+            await Task.Delay(5);
+        }
+    }
+
     /// <summary>The pool lives on the handler instance, never static: two default-constructed
     /// handlers (two in-process daemons, or a daemon and its test twin) must not share it.</summary>
     [Fact]

@@ -133,6 +133,7 @@ public sealed class DbService : IDisposable
                 command.CommandTimeout = timeout;
             ApplyParameters(command, parameters);
 
+            using var interrupt = InterruptOnCancel(entry.Connection, token);
             await using var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
 
             var columns = new List<DbColumn>();
@@ -157,17 +158,31 @@ public sealed class DbService : IDisposable
                     break;
                 }
 
+                // A row that would cross the cap is never buffered — the first one included. The
+                // old check exempted row zero, so one large BLOB went through whole and unreported.
                 var row = new Dictionary<string, object?>(columns.Count);
+                var fits = true;
                 for (var i = 0; i < reader.FieldCount; i++)
                 {
+                    // Sized BEFORE it is read: GetValue copies the whole value into a managed
+                    // array, which is the allocation the cap exists to refuse.
+                    var pending = PendingValueBytes(reader, i);
+                    if (pending > MaxResultBytes - approxBytes)
+                    {
+                        fits = false;
+                        break;
+                    }
+
                     var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
-                    approxBytes += EstimateValueBytes(value);
+                    approxBytes += pending >= 0 ? pending : EstimateValueBytes(value);
                     row[columns[i].Name] = value;
                 }
 
-                if (approxBytes > MaxResultBytes && rows.Count > 0)
+                if (!fits || approxBytes > MaxResultBytes)
                 {
-                    truncationReason = $"Result truncated at about {MaxResultBytes} bytes ({rows.Count} rows)";
+                    truncationReason = rows.Count == 0
+                        ? $"Result truncated: the first row alone exceeds the limit of about {MaxResultBytes} bytes"
+                        : $"Result truncated at about {MaxResultBytes} bytes ({rows.Count} rows)";
                     break;
                 }
                 rows.Add(row);
@@ -186,8 +201,10 @@ public sealed class DbService : IDisposable
                 TruncationReason = truncationReason,
             };
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeoutCts.IsCancellationRequested)
+        catch (Exception ex) when (IsCancellation(ex, token))
         {
+            // The caller's own cancellation propagates; only the deadline becomes a result.
+            ct.ThrowIfCancellationRequested();
             stopwatch.Stop();
             return new DbQueryResult
             {
@@ -213,7 +230,8 @@ public sealed class DbService : IDisposable
     /// Returns an error result on failure rather than throwing.
     /// </summary>
     public async Task<DbQueryResult> ExecuteNonQueryAsync(
-        string connectionName, string query, Dictionary<string, object?>? parameters = null, CancellationToken ct = default)
+        string connectionName, string query, Dictionary<string, object?>? parameters = null, CancellationToken ct = default,
+        int? timeoutSeconds = null)
     {
         var stopwatch = Stopwatch.StartNew();
 
@@ -228,13 +246,23 @@ public sealed class DbService : IDisposable
             };
         }
 
+        // The same deadline a query gets: explicit, else the session's; <= 0 means none.
+        var timeout = timeoutSeconds ?? entry.Session.Config.TimeoutSeconds;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (timeout > 0)
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeout));
+        var token = timeoutCts.Token;
+
         try
         {
             await using var command = entry.Connection.CreateCommand();
             command.CommandText = query;
+            if (timeout > 0)
+                command.CommandTimeout = timeout;
             ApplyParameters(command, parameters);
 
-            var affected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            using var interrupt = InterruptOnCancel(entry.Connection, token);
+            var affected = await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
 
             stopwatch.Stop();
 
@@ -243,6 +271,18 @@ public sealed class DbService : IDisposable
                 AffectedRows = affected,
                 Query = query,
                 IsNonQuery = true,
+                ExecutionTime = stopwatch.Elapsed,
+            };
+        }
+        catch (Exception ex) when (IsCancellation(ex, token))
+        {
+            ct.ThrowIfCancellationRequested();
+            stopwatch.Stop();
+            return new DbQueryResult
+            {
+                Query = query,
+                IsNonQuery = true,
+                Error = $"Statement timed out after {timeout} seconds",
                 ExecutionTime = stopwatch.Elapsed,
             };
         }
@@ -450,6 +490,42 @@ public sealed class DbService : IDisposable
         foreach (var (_, connection) in _sessions.Values)
             connection.Dispose();
         _sessions.Clear();
+    }
+
+    private const int SqliteInterrupt = 9; // SQLITE_INTERRUPT
+
+    /// <summary>
+    /// Interrupts the connection's running statement when <paramref name="token"/> fires.
+    /// Microsoft.Data.Sqlite's async methods run synchronously and look at their token only
+    /// between steps, so one long statement — a write, or a scan that yields no row — would
+    /// otherwise outlive both the deadline and the caller's cancellation.
+    /// </summary>
+    private static CancellationTokenRegistration InterruptOnCancel(DbConnection connection, CancellationToken token)
+        => connection is SqliteConnection { Handle: { } handle }
+            ? token.Register(() => SQLitePCL.raw.sqlite3_interrupt(handle))
+            : default;
+
+    /// <summary>A cancelled token surfacing as itself, or as the interrupt it triggered.</summary>
+    private static bool IsCancellation(Exception ex, CancellationToken token)
+        => token.IsCancellationRequested
+           && ex is OperationCanceledException or SqliteException { SqliteErrorCode: SqliteInterrupt };
+
+    /// <summary>
+    /// The buffered size of the value at <paramref name="ordinal"/> before it is read, or -1 when
+    /// it cannot be known up front (not SQLite, or not a variable-length value).
+    /// </summary>
+    private static long PendingValueBytes(DbDataReader reader, int ordinal)
+    {
+        if (reader is not SqliteDataReader { Handle: { } statement })
+            return -1;
+
+        // Only TEXT and BLOB: asking the byte count of a numeric column converts it in place.
+        return SQLitePCL.raw.sqlite3_column_type(statement, ordinal) switch
+        {
+            SQLitePCL.raw.SQLITE_TEXT => 2L * SQLitePCL.raw.sqlite3_column_bytes(statement, ordinal),
+            SQLitePCL.raw.SQLITE_BLOB => SQLitePCL.raw.sqlite3_column_bytes(statement, ordinal),
+            _ => -1,
+        };
     }
 
     private static long EstimateValueBytes(object? value) => value switch

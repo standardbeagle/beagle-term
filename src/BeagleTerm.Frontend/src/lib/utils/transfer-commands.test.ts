@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseTransferCommand } from './transfer-commands';
+import { parseTransferCommand, tokenizeTransferCommand } from './transfer-commands';
 
 describe('parseTransferCommand', () => {
   // -- /download ---------------------------------------------------------
@@ -89,69 +89,60 @@ describe('parseTransferCommand', () => {
   // -- /sync -------------------------------------------------------------
 
   describe('/sync', () => {
-    it('parses sync down with default path', () => {
-      const result = parseTransferCommand('/sync down', 'sess-3');
-      expect(result).toEqual({
-        ok: true,
-        payload: {
-          type: 'transfer:download',
-          path: '.',
-          sessionId: 'sess-3',
-          recursive: true,
-        },
-      });
-    });
+    const ctx = { sessionManagerId: 'sm-3', cwd: '/home/u/work' };
 
-    it('parses sync down with explicit path', () => {
-      const result = parseTransferCommand('/sync down /var/www', 'sess-3');
+    it('sync up is a TREE upload into the session cwd, not a single-file upload', () => {
+      const result = parseTransferCommand('/sync up C:\\src\\project', 'sess-3', ctx);
       expect(result).toEqual({
         ok: true,
         payload: {
-          type: 'transfer:download',
-          path: '/var/www',
-          sessionId: 'sess-3',
-          recursive: true,
-        },
-      });
-    });
-
-    it('parses sync up with default path', () => {
-      const result = parseTransferCommand('/sync up', 'sess-3');
-      expect(result).toEqual({
-        ok: true,
-        payload: {
-          type: 'transfer:upload',
-          localPath: '.',
+          type: 'transfer:uploadTree',
+          localPaths: ['C:\\src\\project'],
+          targetDir: '/home/u/work',
+          sessionManagerId: 'sm-3',
           sessionId: 'sess-3',
         },
       });
     });
 
-    it('parses sync up with explicit path', () => {
+    it('sync up takes an explicit remote directory', () => {
+      const result = parseTransferCommand('/sync up /home/user/project /srv/in', 'sess-3', ctx);
+      expect(result?.ok && result.payload).toMatchObject({
+        type: 'transfer:uploadTree',
+        localPaths: ['/home/user/project'],
+        targetDir: '/srv/in',
+      });
+    });
+
+    it('sync up needs a local folder: there is no local cwd to default to', () => {
+      expect(parseTransferCommand('/sync up', 'sess-3', ctx)).toEqual({
+        ok: false,
+        error: 'Usage: /sync up <local-folder> [remote-dir]',
+      });
+    });
+
+    it('sync up without a known session cwd asks for the remote directory', () => {
       const result = parseTransferCommand('/sync up /home/user/project', 'sess-3');
-      expect(result).toEqual({
-        ok: true,
-        payload: {
-          type: 'transfer:upload',
-          localPath: '/home/user/project',
-          sessionId: 'sess-3',
-        },
-      });
+      expect(result?.ok).toBe(false);
+    });
+
+    it('sync down is refused rather than sent as a one-file download', () => {
+      const result = parseTransferCommand('/sync down /var/www', 'sess-3', ctx);
+      expect(result?.ok).toBe(false);
+      if (result && !result.ok) expect(result.error).toContain('/download');
     });
 
     it('returns error for missing direction', () => {
-      const result = parseTransferCommand('/sync', 'sess-3');
-      expect(result).toEqual({
+      expect(parseTransferCommand('/sync', 'sess-3')).toEqual({
         ok: false,
-        error: 'Usage: /sync <down|up> [path]',
+        error: 'Usage: /sync up <local-folder> [remote-dir]',
       });
     });
 
     it('returns error for invalid direction', () => {
-      const result = parseTransferCommand('/sync left', 'sess-3');
-      expect(result).toEqual({
+      expect(parseTransferCommand('/sync left', 'sess-3')).toEqual({
         ok: false,
-        error: 'Usage: /sync <down|up> [path]',
+        error: 'Usage: /sync up <local-folder> [remote-dir]',
       });
     });
   });
@@ -190,11 +181,82 @@ describe('parseTransferCommand', () => {
     });
 
     it('is case-insensitive for sync direction', () => {
-      const result = parseTransferCommand('/sync DOWN /tmp', 'sess-1');
+      const result = parseTransferCommand('/sync UP /tmp/dir /srv', 'sess-1');
       expect(result?.ok).toBe(true);
       if (result?.ok) {
-        expect(result.payload.type).toBe('transfer:download');
+        expect(result.payload.type).toBe('transfer:uploadTree');
       }
+    });
+  });
+
+  // -- quoted paths --------------------------------------------------------
+
+  describe('quoted paths', () => {
+    it('keeps a double-quoted Windows path with spaces whole', () => {
+      const result = parseTransferCommand('/upload "C:\\My Files\\a.txt" /tmp/a.txt', 'sess-1');
+      expect(result).toEqual({
+        ok: true,
+        payload: {
+          type: 'transfer:upload',
+          localPath: 'C:\\My Files\\a.txt',
+          remotePath: '/tmp/a.txt',
+          sessionId: 'sess-1',
+        },
+      });
+    });
+
+    it('quotes either argument of /download', () => {
+      const result = parseTransferCommand(`/download '/var/my logs/app.log' "C:\\Users\\me\\My Docs"`, 's');
+      expect(result?.ok).toBe(true);
+      if (result?.ok) {
+        expect((result.payload as any).path).toBe('/var/my logs/app.log');
+        expect((result.payload as any).localPath).toBe('C:\\Users\\me\\My Docs');
+      }
+    });
+
+    it('quotes the folder and the target of /sync up', () => {
+      const result = parseTransferCommand('/sync up "C:\\My Project" "/srv/my app"', 's');
+      expect(result?.ok).toBe(true);
+      if (result?.ok) {
+        expect((result.payload as any).localPaths).toEqual(['C:\\My Project']);
+        expect((result.payload as any).targetDir).toBe('/srv/my app');
+      }
+    });
+
+    it('reports an unterminated quote instead of guessing', () => {
+      const result = parseTransferCommand('/upload "C:\\My Files\\a.txt /tmp/a.txt', 's');
+      expect(result?.ok).toBe(false);
+    });
+
+    it('does not claim a non-transfer command with an odd quote', () => {
+      expect(parseTransferCommand(`echo "it's`, 's')).toBeNull();
+    });
+  });
+
+  describe('tokenizeTransferCommand', () => {
+    it('leaves backslashes in a Windows path alone', () => {
+      expect(tokenizeTransferCommand('/upload C:\\Users\\me\\a.txt')).toEqual(['/upload', 'C:\\Users\\me\\a.txt']);
+    });
+
+    it('treats a backslash before a space as an escaped space', () => {
+      expect(tokenizeTransferCommand('/download /tmp/my\\ file.txt out')).toEqual(
+        ['/download', '/tmp/my file.txt', 'out']);
+    });
+
+    it('joins a quoted run to the word it sits in', () => {
+      expect(tokenizeTransferCommand('/upload C:\\"My Files"\\a.txt')).toEqual(['/upload', 'C:\\My Files\\a.txt']);
+    });
+
+    it('lets one kind of quote carry the other', () => {
+      expect(tokenizeTransferCommand(`/upload "it's here.txt"`)).toEqual(['/upload', "it's here.txt"]);
+    });
+
+    it('keeps an empty quoted argument', () => {
+      expect(tokenizeTransferCommand('/upload "" x')).toEqual(['/upload', '', 'x']);
+    });
+
+    it('returns null for an unterminated quote', () => {
+      expect(tokenizeTransferCommand('/upload "abc')).toBeNull();
     });
   });
 });

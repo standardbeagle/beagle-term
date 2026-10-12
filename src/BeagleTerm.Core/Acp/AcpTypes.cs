@@ -46,6 +46,33 @@ public static class AttachErrorCodes
 {
     /// <summary>The <c>code</c> on an <c>acp:error</c>/<c>copilot:error</c> that proves the session is gone.</summary>
     public const string SessionGone = "session-gone";
+
+    /// <summary>
+    /// The <c>code</c> when another live client holds the session and the host would not hand it
+    /// over. The session is alive: the chat keeps its linkage and may take over by naming the
+    /// <c>holderClientId</c> the same error carries.
+    /// </summary>
+    public const string HeldElsewhere = "held-elsewhere";
+}
+
+/// <summary>
+/// The host refused an attach because another live client holds the session (the daemon's
+/// <c>AttachTakeover</c> contract). Carries the holder so the caller can name it in a takeover.
+/// </summary>
+public sealed class AgentSessionHeldException : Exception
+{
+    public AgentSessionHeldException(string holderClientId)
+        : base("Another window holds this chat") => HolderClientId = holderClientId;
+
+    public string HolderClientId { get; }
+
+    /// <summary>The holder a host's attach refusal names in <c>error.data</c>, or null when it is not one.</summary>
+    public static string? HolderFrom(System.Text.Json.JsonElement? errorData)
+        => errorData is { ValueKind: System.Text.Json.JsonValueKind.Object } data
+           && data.TryGetProperty("holderClientId", out var holder)
+           && holder.ValueKind == System.Text.Json.JsonValueKind.String
+           && holder.GetString() is { Length: > 0 } id
+            ? id : null;
 }
 
 public sealed class AgentSessionGoneException : Exception

@@ -79,6 +79,76 @@ public class DbServiceBoundsTests
     }
 
     [Fact]
+    public async Task Query_FirstRowAloneOverByteCap_IsRefusedAndReported()
+    {
+        using var sut = new DbService { MaxResultBytes = 10_000 };
+        await OpenAsync(sut);
+
+        var result = await sut.ExecuteQueryAsync("t", "SELECT zeroblob(50000) AS b").WaitAsync(TestBound);
+
+        Assert.Null(result.Error);
+        Assert.True(result.Truncated);
+        Assert.Empty(result.Rows);
+        Assert.Contains("first row", result.TruncationReason);
+    }
+
+    [Fact]
+    public async Task Query_OversizedValueInLaterRow_KeepsTheRowsBeforeIt()
+    {
+        using var sut = new DbService { MaxResultBytes = 10_000 };
+        await OpenAsync(sut);
+
+        var result = await sut.ExecuteQueryAsync("t",
+            "SELECT 'small' AS v UNION ALL SELECT hex(zeroblob(50000))").WaitAsync(TestBound);
+
+        Assert.True(result.Truncated);
+        Assert.Equal("small", Assert.Single(result.Rows)["v"]);
+    }
+
+    [Fact]
+    public async Task Query_SingleStatementThatYieldsNoRow_StillTimesOut()
+    {
+        using var sut = new DbService { MaxResultRows = int.MaxValue, MaxResultBytes = long.MaxValue };
+        await OpenAsync(sut);
+
+        // One step that never returns a row: nothing but an interrupt can end it.
+        var result = await sut.ExecuteQueryAsync("t", $"SELECT count(*) FROM ({EndlessRows})", null, default, timeoutSeconds: 1)
+            .WaitAsync(TestBound);
+
+        Assert.Contains("timed out", result.Error);
+    }
+
+    [Fact]
+    public async Task NonQuery_ExceedingTimeout_ReturnsTimeoutError()
+    {
+        using var sut = new DbService();
+        await OpenAsync(sut);
+        await sut.ExecuteNonQueryAsync("t", "CREATE TABLE n (x INTEGER)").WaitAsync(TestBound);
+
+        var result = await sut.ExecuteNonQueryAsync("t", $"INSERT INTO n {EndlessRows}", null, default, timeoutSeconds: 1)
+            .WaitAsync(TestBound);
+
+        Assert.True(result.IsNonQuery);
+        Assert.Contains("timed out", result.Error);
+        // The connection is usable afterwards: the interrupt ended one statement, not the session.
+        var after = await sut.ExecuteQueryAsync("t", "SELECT 1 AS a").WaitAsync(TestBound);
+        Assert.Null(after.Error);
+    }
+
+    [Fact]
+    public async Task NonQuery_CallerCancellation_StillPropagates()
+    {
+        using var sut = new DbService();
+        await OpenAsync(sut);
+        await sut.ExecuteNonQueryAsync("t", "CREATE TABLE n (x INTEGER)").WaitAsync(TestBound);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => sut.ExecuteNonQueryAsync("t", $"INSERT INTO n {EndlessRows}", null, cts.Token, timeoutSeconds: 0)
+                .WaitAsync(TestBound));
+    }
+
+    [Fact]
     public async Task Query_WithinCaps_IsNotTruncated()
     {
         using var sut = new DbService();

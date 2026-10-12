@@ -27,6 +27,12 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     // whichever desktop happened to create the service first.
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _watchers = new();
     private readonly EventSubscriptionTracker _tracker = new();
+    // Serializes every transition of a connection key's watcher set and service: join, leave,
+    // create, dispose, rebuild. The two maps are each thread-safe, but "last watcher left, so
+    // dispose the service" spans both, and a watch that joined between the emptiness check and the
+    // removal was handed a service the leaving thread then disposed — a watcher with no forwards
+    // and no notifications until something recreated it.
+    private readonly Lock _lifecycle = new();
 
     public PortForwardMessageHandler(
         MessageSender sender,
@@ -44,6 +50,35 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         _tracker.Track(
             () => _connections.Reconnected += OnReconnected,
             () => _connections.Reconnected -= OnReconnected);
+
+        // A disconnected session manager stops watching. Nothing else ends a watch: the frontend
+        // never sent forward:unwatch, and by the time anything could, the registry no longer
+        // resolved the id to a connection — so notifications kept fanning out to manager ids
+        // that no longer existed, and the last one never released its service.
+        _tracker.Track(
+            () => _registry.Unregistered += OnSessionUnregistered,
+            () => _registry.Unregistered -= OnSessionUnregistered);
+    }
+
+    private void OnSessionUnregistered(string sessionManagerId, TransportConfig config)
+        => ReleaseWatcher(sessionManagerId);
+
+    /// <summary>
+    /// Drops <paramref name="sessionManagerId"/> from every connection it watches, disposing a
+    /// service nobody watches any more. Searches the watcher sets rather than asking the registry
+    /// for the connection key, because the usual caller is a manager that has just left it.
+    /// </summary>
+    private void ReleaseWatcher(string sessionManagerId)
+    {
+        lock (_lifecycle)
+        {
+            foreach (var (key, set) in _watchers)
+            {
+                if (!set.TryRemove(sessionManagerId, out _) || !set.IsEmpty) continue;
+                _watchers.TryRemove(key, out _);
+                if (_services.TryRemove(key, out var svc)) svc.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -54,12 +89,15 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private void OnReconnected(object? sender, WorkspaceReconnectedEventArgs e)
     {
-        if (!_services.TryRemove(e.Key, out var old)) return;
-        var owner = old.SessionManagerId;
-        old.Dispose();
-        var svc = BuildService(owner, e.Key, e.NewConnection);
-        if (_services.TryAdd(e.Key, svc)) svc.Start();
-        else svc.Dispose();
+        lock (_lifecycle)
+        {
+            if (!_services.TryRemove(e.Key, out var old)) return;
+            var owner = old.SessionManagerId;
+            old.Dispose();
+            var svc = BuildService(owner, e.Key, e.NewConnection);
+            _services[e.Key] = svc;
+            svc.Start();
+        }
     }
 
     private PortForwardService BuildService(string sessionManagerId, string connectionKey, WorkspaceConnection connection)
@@ -75,19 +113,9 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             _sender.Send(type, PortForwardReplyRouting.Retarget(payload, id));
     }
 
-    private void AddWatcher(string key, string sessionManagerId)
+    /// <summary>True when <paramref name="sessionManagerId"/> was not watching the key before.</summary>
+    private bool AddWatcher(string key, string sessionManagerId)
         => _watchers.GetOrAdd(key, _ => new()).TryAdd(sessionManagerId, 0);
-
-    /// <summary>Removes one watcher; <paramref name="wasLast"/> is true when none remain.</summary>
-    private bool RemoveWatcher(string key, string sessionManagerId, out bool wasLast)
-    {
-        wasLast = true;
-        if (!_watchers.TryGetValue(key, out var set)) return true;
-        set.TryRemove(sessionManagerId, out _);
-        wasLast = set.IsEmpty;
-        if (wasLast) _watchers.TryRemove(key, out _);
-        return true;
-    }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
@@ -110,14 +138,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = GetString(p, "sessionManagerId");
         if (string.IsNullOrEmpty(sessionManagerId)) return;
-        if (_registry.TryGet(sessionManagerId, out var config) &&
-            config is WorkspaceTransportConfig &&
-            SessionTransportRegistry.GetConnectionKey(config) is { } key &&
-            RemoveWatcher(key, sessionManagerId, out var wasLast) && wasLast &&
-            _services.TryRemove(key, out var svc))
-        {
-            svc.Dispose();
-        }
+        ReleaseWatcher(sessionManagerId);
     }
 
     private async Task HandleStart(JsonElement p)
@@ -177,36 +198,39 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         var key = SessionTransportRegistry.GetConnectionKey(config);
         if (key is null) return null;
 
-        // Dedupe by connection: many session managers can share one SSH host.
-        if (_services.TryGetValue(key, out var existing))
+        lock (_lifecycle)
         {
-            AddWatcher(key, sessionManagerId);
-            return existing;
-        }
-
-        if (!_connections.TryGetConnection(key, out var connection))
-        {
-            _sender.Send("forward:error", new
+            // Dedupe by connection: many session managers can share one SSH host.
+            if (_services.TryGetValue(key, out var existing))
             {
-                sessionManagerId,
-                error = "connection not ready for port forwarding",
-            });
-            return null;
+                // A second session on a connection that is already being watched. The listeners
+                // found so far were announced before it joined and will not be announced again,
+                // so it is handed the current set — addressed to it alone; the sessions already
+                // watching have it.
+                if (AddWatcher(key, sessionManagerId))
+                {
+                    _sender.Send("forward:list:result",
+                        PortForwardReplyRouting.Retarget(existing.Snapshot(), sessionManagerId));
+                }
+                return existing;
+            }
+
+            if (!_connections.TryGetConnection(key, out var connection))
+            {
+                _sender.Send("forward:error", new
+                {
+                    sessionManagerId,
+                    error = "connection not ready for port forwarding",
+                });
+                return null;
+            }
+
+            AddWatcher(key, sessionManagerId);
+            var svc = BuildService(sessionManagerId, key, connection);
+            _services[key] = svc;
+            svc.Start();
+            return svc;
         }
-
-        AddWatcher(key, sessionManagerId);
-        var svc = BuildService(sessionManagerId, key, connection);
-
-        if (!_services.TryAdd(key, svc))
-        {
-            // Never started, so disposing it sends no net.unwatch (which would unwatch the
-            // winner's identical bridge-level watch).
-            svc.Dispose();
-            return _services.TryGetValue(key, out var winner) ? winner : null;
-        }
-
-        svc.Start();
-        return svc;
     }
 
     private static string? GetString(JsonElement p, string name)
@@ -225,10 +249,13 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     public void Dispose()
     {
         _tracker.Dispose();
-        foreach (var svc in _services.Values)
-            svc.Dispose();
-        _services.Clear();
-        _watchers.Clear();
+        lock (_lifecycle)
+        {
+            foreach (var svc in _services.Values)
+                svc.Dispose();
+            _services.Clear();
+            _watchers.Clear();
+        }
     }
 }
 

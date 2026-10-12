@@ -83,10 +83,15 @@ export interface ObjectActionDef {
   icon: string;
   label: string;
   title: string;
-  /** "execute" = run PS command, "copy" = clipboard, "edit" = open in editor, "download" = file transfer */
+  /** "execute" = run PS command, "copy" = clipboard, "edit" / "view" / "database" = open in that overlay, "download" = file transfer */
   actionType: string;
-  /** Template string with {PropertyName} placeholders */
+  /**
+   * For "execute": the command's fixed text — row data comes through `arguments`, never by
+   * substitution. For the other types: a template with {PropertyName} placeholders.
+   */
   value: string;
+  /** For "execute": properties appended to `value`, each as one quoted literal. */
+  arguments?: string[];
 }
 
 // Widget types for rich output rendering

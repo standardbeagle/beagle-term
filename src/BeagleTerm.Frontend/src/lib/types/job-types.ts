@@ -61,6 +61,17 @@ export interface JobOutputPayload {
    * read. >0 means this is the retained head of the job's output, not all of it.
    */
   droppedCount?: number;
+  /** Cursor reads only: pass this as `after` to get what comes next. */
+  next?: JobOutputCursor | null;
+  /** Cursor reads only: the job's total discarded entries — replace, do not add. */
+  droppedTotal?: number | null;
+}
+
+/** A reader's position in a job's output: entries of each stream it has already been given. */
+export interface JobOutputCursor {
+  output: number;
+  errors: number;
+  warnings: number;
 }
 
 export interface JobListPayload {
@@ -109,6 +120,8 @@ export interface ModuleInstallResultPayload {
   name: string;
   success: boolean;
   installedVersion?: string;
+  /** `"Name version"` for each dependency installed along with the module. */
+  installedDependencies?: string[];
   error?: string;
 }
 
@@ -120,6 +133,9 @@ export interface ModuleUpdateResultPayload {
   name: string;
   success: boolean;
   newVersion?: string;
+  /** True when the host already had the gallery's latest version and nothing was installed. */
+  alreadyCurrent?: boolean;
+  installedDependencies?: string[];
   error?: string;
 }
 

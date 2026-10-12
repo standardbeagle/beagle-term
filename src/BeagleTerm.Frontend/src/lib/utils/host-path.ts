@@ -23,6 +23,19 @@ export function resolveHostPath(input: string, cwd: string | null | undefined): 
   return `${base}${separator}${trimmed}`;
 }
 
+/**
+ * The directory holding `path`, in the path's own flavour. A drive root keeps its separator:
+ * the parent of `C:\file.txt` is `C:\`, not `C:` — that one is drive-RELATIVE and means the
+ * drive's current directory, which is somewhere else entirely. Empty when `path` names no parent.
+ */
+export function parentDirectory(path: string): string {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  if (cut < 0) return '';
+  if (cut === 0) return path.slice(0, 1);
+  const parent = path.slice(0, cut);
+  return /^[A-Za-z]:$/.test(parent) ? path.slice(0, cut + 1) : parent;
+}
+
 /** A fully qualified Windows path, a UNC path, or a POSIX-rooted one. Mirrors `DbConnectRequest.IsAbsoluteHostPath`. */
 export function isAbsoluteHostPath(path: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\') || (path.length > 1 && path.startsWith('/'));

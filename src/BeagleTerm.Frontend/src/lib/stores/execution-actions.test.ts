@@ -1402,6 +1402,17 @@ describe('explicit execution targets', () => {
     expect(ctx.processStates.get('p-local')!.executions).toHaveLength(1);
     expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
   });
+
+  it('writes a late result (a finished transfer) into the captured tab, not the one in front', () => {
+    const { ctx, actions, switchTo } = setup();
+    const target = actions.captureTarget()!;
+    switchTo('remote');
+
+    actions.addSystemInfo('/upload a.txt', 'Upload complete: a.txt (1 KB)', target);
+
+    expect(ctx.processStates.get('p-local')!.executions).toHaveLength(1);
+    expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
+  });
 });
 
 /**

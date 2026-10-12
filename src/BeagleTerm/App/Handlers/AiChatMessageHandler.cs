@@ -57,6 +57,8 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             // The daemon's closing statement after an attach replay: what is live NOW (exited,
             // recovered from a previous daemon). Same role as acp.attached.
             ["copilot.attached"] = "copilot:attached",
+            // Another client named this bridge in a takeover and the host handed it the chat.
+            ["copilot.displaced"] = "copilot:displaced",
         };
 
     // No SessionManager. It was here only to reach GetOrCreateDefaultSession() for a cwd, and a
@@ -226,7 +228,22 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             EnsureCopilotForwarding(remote);
             _remoteSessions[sessionId] = remote;
-            await remote.AttachCopilotSessionAsync(sessionId, correlationId);
+            var takeover = payload.TryGetProperty("takeover", out var tk) && tk.ValueKind == JsonValueKind.String
+                ? tk.GetString() : null;
+            await remote.AttachCopilotSessionAsync(sessionId, correlationId, takeover: takeover);
+        }
+        catch (BeagleTerm.Acp.AgentSessionHeldException ex)
+        {
+            // Alive, and in another window — see AcpMessageHandler.HandleAttachAsync.
+            _remoteSessions.TryRemove(sessionId, out _);
+            _sender.Send("copilot:error", new Dictionary<string, object?>
+            {
+                ["sessionId"] = sessionId,
+                ["correlationId"] = correlationId,
+                ["error"] = "Another window holds this chat.",
+                ["code"] = BeagleTerm.Acp.AttachErrorCodes.HeldElsewhere,
+                ["holderClientId"] = ex.HolderClientId,
+            });
         }
         catch (Exception ex)
         {

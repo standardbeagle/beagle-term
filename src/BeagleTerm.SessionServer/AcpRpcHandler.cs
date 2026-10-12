@@ -535,7 +535,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         {
             await _acp.CloseSessionAsync(sessionId, ct);
             _journal.MarkExited(sessionId);
-            try { _journal.Forget(sessionId); }
+            try { await _journal.ForgetAsync(sessionId, ct); }
             finally { ForgetPending(sessionId); }
             ServerLog.Log($"ACP session closed: id={sessionId}");
             await client.WriteResponseAsync(request.Id, new { sessionId, closed = true }, ct);
@@ -692,7 +692,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        var entry = _journal.Attach(sessionId, client.Id, out var replayAlreadyInFlight);
+        var claim = await AgentSessionAttach.ClaimAsync(_journal, _clients, client, request, sessionId, "acp", ct);
+        if (claim.HeldBy is not null) return;
+        var entry = claim.Entry;
+        var replayAlreadyInFlight = claim.ReplayAlreadyInFlight;
         if (entry is null)
         {
             await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),

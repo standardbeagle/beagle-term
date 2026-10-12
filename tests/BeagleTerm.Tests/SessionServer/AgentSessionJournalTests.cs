@@ -271,6 +271,93 @@ public class AgentSessionJournalTests
         Assert.False(journal.HasRunningSessions());
     }
 
+    /// <summary>
+    /// Attach used to hand a session to whoever asked. A second window restoring the same desktop
+    /// took every chat from the first, which was never told. Now a live holder keeps it unless
+    /// the caller names that holder — the contract PTY attach already had.
+    /// </summary>
+    [Fact]
+    public void TryAttach_RefusesASessionALiveClientHolds_UnlessThatHolderIsNamed()
+    {
+        var journal = JournalWithSession("s1", "client-a", out var entry);
+        static bool Live(string _) => true;
+
+        var refused = journal.TryAttach("s1", "client-b", takeover: null, Live);
+        Assert.Null(refused.Entry);
+        Assert.Equal("client-a", refused.HeldBy);
+        Assert.Equal("client-a", journal.OwnerOf("s1"));
+
+        // Naming somebody else displaces nobody.
+        Assert.Equal("client-a", journal.TryAttach("s1", "client-b", "client-z", Live).HeldBy);
+
+        var taken = journal.TryAttach("s1", "client-b", "client-a", Live);
+        Assert.Same(entry, taken.Entry);
+        Assert.Equal("client-a", taken.Displaced);
+        Assert.Equal("client-b", journal.OwnerOf("s1"));
+    }
+
+    [Fact]
+    public void TryAttach_NeedsNoTakeover_ForItsOwnSession_ADetachedOne_OrADeadHolders()
+    {
+        var journal = JournalWithSession("s1", "client-a", out _);
+
+        // The holder itself (a reload re-attaches through the same bridge client).
+        var own = journal.TryAttach("s1", "client-a", null, _ => true);
+        Assert.NotNull(own.Entry);
+        Assert.Null(own.Displaced);
+
+        // A holder whose connection is gone but whose cleanup has not run yet.
+        var afterDeath = journal.TryAttach("s1", "client-b", null, id => id != "client-a");
+        Assert.NotNull(afterDeath.Entry);
+        Assert.Null(afterDeath.Displaced);
+
+        // Nobody holds it.
+        journal.DetachClient("client-b");
+        Assert.NotNull(journal.TryAttach("s1", "client-c", null, _ => true).Entry);
+
+        // Unknown is neither attached nor "held".
+        var unknown = journal.TryAttach("never-existed", "client-c", null, _ => true);
+        Assert.Null(unknown.Entry);
+        Assert.Null(unknown.HeldBy);
+    }
+
+    /// <summary>
+    /// Closing a chat used to queue the transcript delete and drop the entry in the same breath,
+    /// so "closed" was answered for a file the writer then failed to remove — and the next daemon
+    /// read it back as a recovered conversation. The entry now outlives a failed delete.
+    /// </summary>
+    [Fact]
+    public async Task Forget_WhoseTranscriptDeleteFails_KeepsTheEntry_AndCanBeRetried()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-journal-forget-{Guid.NewGuid():N}");
+        try
+        {
+            await using var store = new TranscriptStore(root);
+            var journal = new AgentSessionJournal("acp", store);
+            journal.Register("s1", "client-a", null, null);
+            await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+            // A non-empty directory where the transcript file was: File.Delete refuses it on
+            // every platform, which an open handle does not (Unix unlinks an open file).
+            var file = Assert.Single(Directory.GetFiles(Path.Combine(root, "acp")));
+            File.Delete(file);
+            Directory.CreateDirectory(file);
+            File.WriteAllText(Path.Combine(file, "blocker"), "");
+
+            await Assert.ThrowsAnyAsync<Exception>(
+                () => journal.ForgetAsync("s1").WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(journal.TryGet("s1", out _));
+
+            Directory.Delete(file, recursive: true);
+            Assert.True(await journal.ForgetAsync("s1").WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.False(journal.TryGet("s1", out _));
+
+            // The failed delete is also remembered for the next flush; consume it so disposal is clean.
+            try { await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception) { }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     /// <summary>Drains a replay the way <see cref="AgentSessionAttach"/> does, capturing it.</summary>
     private static Task<List<string>> DrainReplayAsync(AgentSessionEntry entry, string clientId)
     {

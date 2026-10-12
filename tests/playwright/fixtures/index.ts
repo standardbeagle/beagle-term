@@ -572,20 +572,75 @@ export async function checkNoDotnetFixture(): Promise<boolean> {
 }
 
 /**
- * Returns the name of the default WSL distro, or null if WSL is unavailable.
+ * The dedicated E2E distro, when the run names one (`BEAGLE_E2E_WSL_DISTRO`, set by
+ * scripts/run-e2e.ps1 whenever scripts/setup-e2e-wsl-distro.ps1 has created it).
+ *
+ * Without it the WSL specs drive the machine's default distro — the developer's working one.
+ * Every probe and every connect must agree on which distro that is: a bare `wsl <cmd>` runs in
+ * the default distro regardless, so a check written that way would gate the specs on one distro
+ * and then connect them to another.
+ */
+export function e2eWslDistro(): string | null {
+  return process.env.BEAGLE_E2E_WSL_DISTRO?.trim() || null;
+}
+
+/** `wsl` plus the `-d <distro>` that targets the distro under test. For probes run via execSync. */
+export function wslCommand(): string {
+  const distro = e2eWslDistro();
+  return distro ? `wsl -d ${distro}` : "wsl";
+}
+
+/**
+ * Whether tests that kill every session daemon in the WSL distro may run.
+ *
+ * They reset the host with `pkill`, which is how a cold bootstrap is tested and also how a
+ * developer loses every terminal they had open in that distro. In a dedicated distro there is
+ * nothing of theirs to lose, so that is the condition; `BEAGLE_E2E_DESTRUCTIVE=1` is the
+ * deliberate override for running them against the default distro anyway.
+ */
+export function destructiveWslAllowed(): boolean {
+  return e2eWslDistro() != null || process.env.BEAGLE_E2E_DESTRUCTIVE === "1";
+}
+
+export const DESTRUCTIVE_WSL_SKIP_REASON =
+  "kills every session daemon in the WSL distro: run scripts/setup-e2e-wsl-distro.ps1 for a " +
+  "dedicated one, or set BEAGLE_E2E_DESTRUCTIVE=1 to run it against the default distro";
+
+/**
+ * Returns the WSL distro the specs run against: the dedicated E2E distro when one is named,
+ * otherwise the machine's default. Null if WSL is unavailable.
  */
 export async function getDefaultWslDistro(): Promise<string | null> {
   if (process.platform !== "win32") return null;
+  const dedicated = e2eWslDistro();
+  if (dedicated) return dedicated;
   try {
-    const { execSync } = await import("child_process");
-    // wsl -l -q outputs UTF-16LE on Windows; read as buffer and decode properly
-    const buf = execSync("wsl -l -q", { encoding: "buffer", stdio: "pipe" });
-    const list = buf.toString("utf16le").replace(/\0/g, "").trim();
-    const distro = list.split(/\r?\n/).find((d) => d.trim()) ?? null;
-    return distro;
+    return (await listWslDistros())[0] ?? null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Registered WSL distro names, default first. Throws when WSL is not installed.
+ *
+ * `wsl -l -q` prints UTF-16LE unless WSL_UTF8=1 is in its environment, and which of the two a
+ * caller gets used to depend on whatever launched the test run — decoding the wrong one yields
+ * names that match nothing, which reads as "no WSL fixture" and skips the whole tier. Asking
+ * for UTF-8 explicitly makes the answer the same from every launcher.
+ */
+export async function listWslDistros(): Promise<string[]> {
+  const { execSync } = await import("child_process");
+  const out = execSync("wsl -l -q", {
+    encoding: "utf8",
+    stdio: "pipe",
+    env: { ...process.env, WSL_UTF8: "1" },
+  });
+  return out
+    .replace(/\0/g, "")
+    .split(/\r?\n/)
+    .map((d) => d.trim())
+    .filter(Boolean);
 }
 
 /**
@@ -881,7 +936,7 @@ export async function checkWslClaudeCli(): Promise<boolean> {
   if (process.platform !== "win32") return false;
   try {
     const { execSync } = await import("child_process");
-    execSync("wsl which claude", { stdio: "pipe" });
+    execSync(`${wslCommand()} which claude`, { stdio: "pipe" });
     return true;
   } catch {
     return false;
@@ -900,7 +955,7 @@ export async function checkWslAcpAgent(agent: string): Promise<boolean> {
   if (process.platform !== "win32") return false;
   try {
     const { execSync } = await import("child_process");
-    const out = execSync(`wsl bash -ic "command -v ${agent}"`, {
+    const out = execSync(`${wslCommand()} bash -ic "command -v ${agent}"`, {
       stdio: "pipe",
       encoding: "utf8",
       timeout: 30_000,
@@ -956,14 +1011,18 @@ export async function checkWslFixture(): Promise<boolean> {
   try {
     const { execSync } = await import("child_process");
     // Check if WSL is installed and has at least one distro
-    // wsl -l -q outputs UTF-16LE; decode via buffer to avoid garbled text
-    const wslListBuf = execSync("wsl -l -q", { encoding: "buffer", stdio: "pipe" });
-    const wslList = wslListBuf.toString("utf16le").replace(/\0/g, "");
-    if (!wslList.trim()) {
+    const distros = await listWslDistros();
+    if (distros.length === 0) {
+      return false;
+    }
+    // A named E2E distro that is not registered is an absent fixture, not a reason to fall
+    // back to the default distro: falling back is how a destructive test reaches the wrong one.
+    const dedicated = e2eWslDistro();
+    if (dedicated && !distros.includes(dedicated)) {
       return false;
     }
     // Check if PowerShell Core is available in WSL
-    execSync("wsl which pwsh", { stdio: "pipe" });
+    execSync(`${wslCommand()} which pwsh`, { stdio: "pipe" });
     return true;
   } catch {
     return false;

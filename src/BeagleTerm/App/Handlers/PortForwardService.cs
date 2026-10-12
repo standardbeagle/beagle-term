@@ -336,7 +336,14 @@ internal sealed class PortForwardService : IDisposable
     }
 
     /// <summary>Emits the current detected/active set (for panel open / reattach).</summary>
-    public void EmitList()
+    public void EmitList() => _send("forward:list:result", Snapshot());
+
+    /// <summary>
+    /// The current detected/active set as a <c>forward:list:result</c> payload. Detection is
+    /// edge-triggered — a listener is announced once, when it appears — so this is the only way
+    /// someone who started watching afterwards learns what is already there.
+    /// </summary>
+    public object Snapshot()
     {
         var forwards = _detected.Values.Select(d =>
         {
@@ -353,7 +360,7 @@ internal sealed class PortForwardService : IDisposable
             };
         }).ToList();
 
-        _send("forward:list:result", new { sessionManagerId = _sessionManagerId, host = _host, forwards });
+        return new { sessionManagerId = _sessionManagerId, host = _host, forwards };
     }
 
     private async Task AcceptLoopAsync(ActiveForward forward, CancellationToken ct)

@@ -200,14 +200,19 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         // parked on the exec gate: unbounded, unordered, and free to run between another
         // command's pipeline and its completion report.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            client, sm, sessionId, executionId, command, cwd, acked.Task, cancellationToken));
+            client, sm, sessionId, executionId, command, cwd, acked.Task, cancellationToken),
+            ExecQueue.BytesOf(command, cwd));
 
         if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "Command queue is full",
-                    new { sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity },
+                    ExecQueue.RefusalMessage(admitted),
+                    new
+                    {
+                        sessionManagerId = sessionId, limit = ExecQueue.DefaultCapacity,
+                        byteLimit = sm.ExecQueue.ByteCapacity
+                    },
                     cancellationToken);
             return;
         }

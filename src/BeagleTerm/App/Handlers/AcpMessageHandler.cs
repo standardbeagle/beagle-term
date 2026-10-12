@@ -386,7 +386,21 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
 
         try
         {
-            await channel.AttachSessionAsync(sessionId, correlationId);
+            await channel.AttachSessionAsync(sessionId, correlationId, takeover: GetString(payload, "takeover"));
+        }
+        catch (AgentSessionHeldException ex)
+        {
+            // Alive, and in another window. Not a failure to forget anything over: the chat
+            // keeps its linkage and offers the takeover, which has to name this holder.
+            _sessionHosts.TryRemove(sessionId, out _);
+            _sender.Send("acp:error", new Dictionary<string, object?>
+            {
+                ["sessionId"] = sessionId,
+                ["correlationId"] = correlationId,
+                ["error"] = "Another window holds this chat.",
+                ["code"] = AttachErrorCodes.HeldElsewhere,
+                ["holderClientId"] = ex.HolderClientId,
+            });
         }
         catch (Exception ex)
         {

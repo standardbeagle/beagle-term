@@ -18,7 +18,7 @@ internal sealed class ProcessObjectConverter : IObjectTypeConverter
         var actions = new List<ObjectAction>
         {
             new() { Icon = "⏹", Label = "Stop", Title = "Stop process",
-                ActionType = "execute", Value = "Stop-Process -Id {Id}" }
+                ActionType = "execute", Value = "Stop-Process -Id", Arguments = ["Id"] }
         };
 
         return BuildObjectData(psObject, kind.Value, widget, displayName, columns, columnValues, actions: actions);

@@ -246,13 +246,34 @@ public static class LocalTreeCopy
         return Path.TrimEndingDirectorySeparator(resolved);
     }
 
-    private static async Task<long> CopyFileAsync(string source, string target, CancellationToken ct)
+    /// <summary>
+    /// Copies into a sibling temp file and renames it over <paramref name="target"/>. Writing the
+    /// target directly (<c>File.Create</c>) truncates whatever was there before the first byte is
+    /// copied, so a cancelled or failed upload destroyed the file it was meant to replace and left
+    /// a partial one in its place. The rename is the only moment the target changes.
+    /// </summary>
+    internal static async Task<long> CopyFileAsync(string source, string target, CancellationToken ct)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        await using var input = File.OpenRead(source);
-        await using var output = File.Create(target);
-        await input.CopyToAsync(output, ct);
-        return output.Length;
+        var directory = Path.GetDirectoryName(target)!;
+        Directory.CreateDirectory(directory);
+        var temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            long length;
+            await using (var input = File.OpenRead(source))
+            await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                await input.CopyToAsync(output, ct);
+                length = output.Length;
+            }
+            File.Move(temp, target, overwrite: true);
+            return length;
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
     }
 }
 
@@ -395,9 +416,43 @@ public static class PosixShell
 }
 
 /// <summary>
+/// Staged placement on a POSIX host — the remote counterpart of <see cref="LocalTreeCopy.CopyFileAsync"/>.
+/// Incoming files land in a staging directory INSIDE the destination (so the same filesystem),
+/// and only once every byte has arrived is each one renamed over its target. <c>tar xzf -</c> and
+/// <c>cp -a</c> write their targets in place: a cancelled upload or a dropped connection left an
+/// existing file truncated to however much had arrived. Staged, an interruption costs the staging
+/// directory and nothing else, and a rename is the only moment a target changes.
+/// </summary>
+public static class StagedPlacementScript
+{
+    /// <summary>
+    /// Makes <c>$DST</c> absolute and creates <c>$STG</c> under it, removed however the script
+    /// ends. A signal is turned into an exit so the EXIT trap runs for it too (dash does not run
+    /// one on an untrapped signal), which is what a dropped SSH channel delivers.
+    /// </summary>
+    public const string Begin =
+        "DST=$(cd \"$DST\" && pwd); STG=$(mktemp -d \"$DST/.beagle-upload.XXXXXX\"); " +
+        "trap 'rm -rf \"$STG\"' EXIT; trap 'exit 1' HUP INT TERM; ";
+
+    /// <summary>
+    /// Moves the staged tree into <c>$DST</c>: directories are created (merging into ones already
+    /// there), then every other entry is renamed into place. A file is never moved INTO an
+    /// existing directory of its own name — plain <c>mv</c> would nest it there silently.
+    /// </summary>
+    public const string Commit =
+        "(cd \"$STG\" && " +
+        "find . -type d -exec sh -c 'for d; do mkdir -p \"$0/$d\" || exit 1; done' \"$DST\" {} + && " +
+        "find . ! -type d -exec sh -c 'for f; do " +
+        "if [ -d \"$0/$f\" ] && [ ! -L \"$0/$f\" ]; then echo \"$f: a directory is in the way\" >&2; exit 1; fi; " +
+        "mv -f \"$f\" \"$0/$f\" || exit 1; done' \"$DST\" {} +)";
+}
+
+/// <summary>
 /// The script a WSL distro runs to place dropped items: the Windows path is translated by the
 /// distro's own <c>wslpath</c> (never a hand-rolled <c>/mnt/c</c> rewrite), then <c>rsync -a</c>
-/// when the distro has it, <c>cp -a</c> otherwise. Pure, so it is unit-testable without WSL.
+/// when the distro has it — rsync writes each file beside its target and renames it, so it is
+/// already staged — and otherwise <c>cp -a</c> into a staging directory that is committed at the
+/// end (<see cref="StagedPlacementScript"/>). Pure, so it is unit-testable without WSL.
 /// </summary>
 public static class WslTreeUploadScript
 {
@@ -405,12 +460,14 @@ public static class WslTreeUploadScript
     {
         var sb = new StringBuilder();
         sb.Append("set -e; DST=").Append(PosixShell.DirectoryExpression(remoteDir)).Append("; mkdir -p \"$DST\"; ");
-        sb.Append("if command -v rsync >/dev/null 2>&1; then M=rsync; else M=cp; fi; ");
+        sb.Append("if command -v rsync >/dev/null 2>&1; then M=rsync; else M=cp; ")
+            .Append(StagedPlacementScript.Begin).Append("fi; ");
         foreach (var path in windowsPaths)
         {
             sb.Append("SRC=$(wslpath -u ").Append(PosixShell.Quote(path)).Append("); ");
-            sb.Append("if [ \"$M\" = rsync ]; then rsync -a \"$SRC\" \"$DST/\"; else cp -a \"$SRC\" \"$DST/\"; fi; ");
+            sb.Append("if [ \"$M\" = rsync ]; then rsync -a \"$SRC\" \"$DST/\"; else cp -a \"$SRC\" \"$STG/\"; fi; ");
         }
+        sb.Append("if [ \"$M\" = cp ]; then ").Append(StagedPlacementScript.Commit).Append("; fi; ");
         sb.Append("echo \"METHOD=$M\"");
         return sb.ToString();
     }
@@ -423,12 +480,21 @@ public static class WslTreeUploadScript
     }
 }
 
-/// <summary>The command an SSH host runs to receive a streamed tree.</summary>
+/// <summary>
+/// The command an SSH host runs to receive a streamed tree: unpack into a staging directory, and
+/// place it only when the whole archive arrived (<see cref="StagedPlacementScript"/>). A stream cut
+/// short ends <c>tar</c> with an error, the script stops there, and the destination is untouched.
+/// </summary>
 public static class SshTreeUploadCommand
 {
-    public static string Build(string remoteDir)
-    {
-        var dst = PosixShell.DirectoryExpression(remoteDir);
-        return $"mkdir -p {dst} && tar xzf - -C {dst}";
-    }
+    /// <summary>The script itself, as <c>sh</c> reads it.</summary>
+    public static string BuildScript(string remoteDir)
+        => "set -e; DST=" + PosixShell.DirectoryExpression(remoteDir) + "; mkdir -p \"$DST\"; " +
+           StagedPlacementScript.Begin + "tar xzf - -C \"$STG\"; " + StagedPlacementScript.Commit;
+
+    /// <summary>
+    /// Wrapped in <c>sh -c</c>: an exec request is run by the account's login shell, which need
+    /// not be a POSIX one.
+    /// </summary>
+    public static string Build(string remoteDir) => "sh -c " + PosixShell.Quote(BuildScript(remoteDir));
 }

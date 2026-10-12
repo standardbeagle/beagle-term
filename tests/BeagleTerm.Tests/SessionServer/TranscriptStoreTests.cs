@@ -387,7 +387,7 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
             store.Append("acp", "s", "one");
             store.Append("acp", "s", "two");
-            Assert.Throws<InvalidOperationException>(() => journal.Forget("s"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => journal.ForgetAsync("s"));
             Assert.True(journal.TryGet("s", out var retained));
             Assert.Same(entry, retained);
             Assert.Throws<InvalidOperationException>(() => journal.SetAgentSessionId("s", "provider-id"));

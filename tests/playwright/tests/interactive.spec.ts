@@ -5,7 +5,7 @@ import path from 'path';
 import {
   gotoAppWithConnection, resetAppState,
   textarea, xtermContainer, activePty, ptyHeader, checkSshFixture,
-  getDefaultWslDistro, checkWslFixture, checkWorkspaceServer, focusXterm,
+  getDefaultWslDistro, wslCommand, checkWslFixture, checkWorkspaceServer, focusXterm,
   isWindows,
 } from '../fixtures';
 
@@ -274,17 +274,13 @@ test.describe('htop (auto-PTY in workspace sessions)', () => {
       if (!isWindows) return;
       try {
         const { execSync } = await import('child_process');
-        execSync('wsl which htop', { stdio: 'ignore' });
+        // The probe and the connect below must name the same distro (fixtures: wslCommand).
+        execSync(`${wslCommand()} which htop`, { stdio: 'ignore' });
         htopInWsl = true;
       } catch { }
       if (!htopInWsl) return;
 
-      const distro = await (async () => {
-        const { execSync } = await import('child_process');
-        const buf = execSync('wsl -l -q', { encoding: 'buffer', stdio: 'pipe' });
-        const list = buf.toString('utf16le').replace(/\0/g, '').trim();
-        return list.split(/\r?\n/).find((d) => d.trim()) ?? null;
-      })();
+      const distro = await getDefaultWslDistro();
       if (!distro) return;
 
       const { waitForSession: ws } = await import('../fixtures');

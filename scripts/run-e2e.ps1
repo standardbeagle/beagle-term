@@ -1,11 +1,15 @@
 # Playwright E2E against the ALREADY-RUNNING dev servers.
 #
 # Usage (prefer via tman, which also sweeps orphaned daemons):
-#   tman e2e                                  # full suite
-#   tman e2e1 -- tests/pty.spec.ts            # one spec
-#   tman e2e1 -- --grep "keeps its cwd"       # filtered
+#   tman e2e                                  # full suite, supervised and journaled
+#   tman e2e resume                           # carry on the last unfinished full run
+#   tman e2e status                           # what the last full run did, batch by batch
+#   tman e2e detach [resume]                  # start the full run detached and return at once
+#   tman e2e1 tests/pty.spec.ts               # one spec
+#   tman e2e1 --grep "keeps its cwd"          # filtered
 #
-# Any arguments are forwarded verbatim to `playwright test`.
+# Anything that is not one of the leading words above is forwarded verbatim to
+# `playwright test`.
 #
 # BEAGLE_SKIP_SESSION_SERVER_BUILD bypasses the pre-existing global-setup NU1403 —
 # the backend is already built from current source. BASE_URL pins IPv4 so `localhost`
@@ -21,6 +25,15 @@ $env:BEAGLE_SKIP_SESSION_SERVER_BUILD = 'true'
 $env:BASE_URL = 'http://127.0.0.1:5273'
 
 $repo = Split-Path $PSScriptRoot -Parent
+
+# Leading bare words are this script's own; the first argument that is not one starts what
+# playwright gets. They are words rather than switches for the reason given above.
+$modes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$forward = @($args)
+while ($forward.Count -gt 0 -and $forward[0] -in @('resume', 'status', 'detach')) {
+    [void]$modes.Add([string]$forward[0])
+    $forward = @($forward | Select-Object -Skip 1)
+}
 
 # The Claude specs gate on BEAGLE_CLAUDE_PATH — it is how they know a deterministic CLI is
 # in place rather than a real, possibly unauthenticated, `claude`. The value must match what
@@ -39,31 +52,61 @@ if (-not $env:BEAGLE_ACP_COMMAND) {
     $env:BEAGLE_ACP_COMMAND = "node $acpMock"
 }
 
-Set-Location (Join-Path $repo 'tests\playwright')
+# ── Which WSL distro the suite drives ────────────────────────────────────────────────────
+#
+# The dedicated one, whenever scripts/setup-e2e-wsl-distro.ps1 has created it. The specs read
+# BEAGLE_E2E_WSL_DISTRO for every probe and every connect, and the tests that kill the
+# distro's session daemons (@destructive) run only when it is set — so with the distro in
+# place the whole suite runs unattended, and without it those tests skip, visibly, instead of
+# taking a developer's live terminals with them. Nothing here makes the backend choose a
+# distro: a spec asks for `wsl://<name>` by URI.
+# BEAGLE_E2E_WSL_DISTRO=default opts out: the machine's default distro, as before.
+$e2eDistroName = 'beagle-e2e'
+if ($env:BEAGLE_E2E_WSL_DISTRO -eq 'default') {
+    Remove-Item Env:BEAGLE_E2E_WSL_DISTRO
+} elseif (-not $env:BEAGLE_E2E_WSL_DISTRO) {
+    # wsl.exe prints UTF-16 unless asked not to. Asked only for this one call: left set, it
+    # changes the encoding every child process sees, and a consumer decoding the other one
+    # reads distro names that match nothing.
+    $env:WSL_UTF8 = '1'
+    $registered = @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
+    Remove-Item Env:WSL_UTF8
+    if ($registered -contains $e2eDistroName) { $env:BEAGLE_E2E_WSL_DISTRO = $e2eDistroName }
+}
+function Write-DistroNotice {
+    if ($env:BEAGLE_E2E_WSL_DISTRO) {
+        Write-Host "[e2e] WSL specs run against the dedicated distro '$($env:BEAGLE_E2E_WSL_DISTRO)' (daemon-killing tests included)" -ForegroundColor Cyan
+    } elseif ($env:BEAGLE_E2E_DESTRUCTIVE -eq '1') {
+        Write-Host '[e2e] BEAGLE_E2E_DESTRUCTIVE=1: daemon-killing tests WILL run against the default WSL distro' -ForegroundColor Yellow
+    } else {
+        Write-Host '[e2e] WSL specs run against the DEFAULT distro; the @destructive (daemon-killing) tests will skip. `tman e2e-distro` creates a dedicated one.' -ForegroundColor Yellow
+    }
+}
 
+$playwrightDir = Join-Path $repo 'tests\playwright'
 $pnpm = (Get-Command pnpm -ErrorAction SilentlyContinue)?.Source
 if (-not $pnpm) { $pnpm = 'C:\Program Files\nodejs\pnpm.cmd' }
 
-# ── Backend health, and restarting it between batches ────────────────────────────────────
-#
-# The dev backend degrades as a run proceeds: PowerShell runspaces accumulate and session
-# construction eventually stops working, while /health still answers 200. Past ~70 tests that
-# produces failures that have nothing to do with the code under test — a full suite ended with
-# smoke, theme and viewer failing at 1-2ms each, all of which pass on a fresh backend. AGENTS.md
-# has recorded 'restart the backend between large test runs' as advice for a while; nothing
-# enforced it, so every long run has been reporting a tail of failures it manufactured itself.
-#
-# The restart happens BETWEEN playwright processes, never inside one. Many specs hold a
-# worker-scoped page with a live remote session in beforeAll; restarting under them would break
-# tests for the very reason this exists to prevent. Batching by file gives a safe seam: each
-# process re-establishes its own state from scratch.
+# ── Health ───────────────────────────────────────────────────────────────────────────────
 
-$healthUrl   = 'http://127.0.0.1:5280/health/session-capacity'
-$batchSize   = if ($env:BEAGLE_E2E_BATCH)          { [int]$env:BEAGLE_E2E_BATCH }          else { 8 }
+$backendHealth  = 'http://127.0.0.1:5280/health'
+$capacityUrl    = 'http://127.0.0.1:5280/health/session-capacity'
+$frontendUrl    = 'http://127.0.0.1:5273/'
+$backendCommand = "Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend-e2e' -WindowStyle Hidden"
+$frontendCommand = "Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden"
+
+function Test-Url([string]$Url) {
+    try { return (Invoke-WebRequest $Url -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop).StatusCode -eq 200 }
+    catch { return $false }
+}
+
+function Get-FreeGb {
+    [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+}
 
 function Get-BackendCapacity {
     try {
-        $r = Invoke-WebRequest $healthUrl -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
+        $r = Invoke-WebRequest $capacityUrl -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
         return ($r.Content | ConvertFrom-Json)
     } catch {
         # A 503 carries the same JSON body and is exactly the 'degraded' case we act on.
@@ -72,6 +115,26 @@ function Get-BackendCapacity {
     }
 }
 
+# ── Restarting the backend between batches ───────────────────────────────────────────────
+#
+# The dev backend degrades as a run proceeds: PowerShell runspaces accumulate and session
+# construction eventually stops working, while /health still answers 200. Past ~70 tests that
+# produces failures that have nothing to do with the code under test — a full suite ended with
+# smoke, theme and viewer failing at 1-2ms each, all of which pass on a fresh backend.
+#
+# The restart happens BETWEEN playwright processes, never inside one. Many specs hold a
+# worker-scoped page with a live remote session in beforeAll; restarting under them would break
+# tests for the very reason this exists to prevent. Batching by file gives a safe seam: each
+# process re-establishes its own state from scratch.
+#
+# It is done between EVERY batch, not only when a health signal fires. Gating on
+# /health/session-capacity was tried: measured against the real suite the gate never fired and
+# the backend degraded anyway — batch wall time grew 3.9min -> 7.5min -> 9.6min across the
+# first three batches while status stayed "ok" and the session count stayed well under the cap,
+# and specs began failing in 1.2-1.4s with "wsl session manager was not available". The
+# endpoint reports liveness, not capacity to do more work. A restart costs ~20-30s against
+# batches that take minutes, so it is cheaper to pay it every time than to guess. The capacity
+# probe is still consulted, purely to say WHY in the log.
 function Restart-Backend {
     param([string]$Why)
     Write-Host "[e2e] restarting backend: $Why" -ForegroundColor Yellow
@@ -79,65 +142,406 @@ function Restart-Backend {
     $deadline = (Get-Date).AddSeconds(300)
     do {
         Start-Sleep -Seconds 5
-        $ok = $false
-        try { $ok = (Invoke-WebRequest 'http://127.0.0.1:5280/health' -TimeoutSec 3 -UseBasicParsing).StatusCode -eq 200 } catch { }
+        $ok = Test-Url $backendHealth
     } while (-not $ok -and (Get-Date) -lt $deadline)
-    if (-not $ok) { Write-Host '[e2e] backend did not come back healthy' -ForegroundColor Red }
     return $ok
 }
 
-# Restart between EVERY batch, not only when a health signal fires.
-#
-# The first version of this gated on /health/session-capacity — status != ok, or sessions past a
-# cap. Measured against the real suite, that gate never fired and the backend degraded anyway:
-# batch wall time grew 3.9min -> 7.5min -> 9.6min across the first three batches while status
-# stayed "ok" and the session count stayed well under the cap. Meanwhile specs began failing in
-# 1.2-1.4s with "wsl session manager was not available" — a failed beforeAll, which is the
-# signature of a backend that can no longer build sessions.
-#
-# So the health endpoint reports liveness, not capacity to do more work, and it is not a usable
-# trigger on its own. A restart costs ~20-30s against batches that were taking minutes and
-# growing, so it is cheaper to pay it every time than to keep guessing when it is needed. The
-# capacity probe is still consulted, purely to say WHY in the log.
-function Restart-BetweenBatches {
-    if ($env:BEAGLE_E2E_NO_RESTART) { return }
+function Get-RestartReason {
     $cap = Get-BackendCapacity
-    $why = if ($null -eq $cap) { 'health endpoint unreachable' }
-           elseif ($cap.status -ne 'ok') { "status=$($cap.status)" }
-           else { "sessions=$($cap.sessions) handles=$($cap.processHandleCount)" }
-    Restart-Backend $why | Out-Null
+    if ($null -eq $cap) { return 'health endpoint unreachable' }
+    if ($cap.status -ne 'ok') { return "status=$($cap.status)" }
+    return "sessions=$($cap.sessions) handles=$($cap.processHandleCount)"
 }
 
-if ($args.Count -gt 0) {
+# The frontend is restarted only when it is DOWN. It holds no session state, so it does not
+# degrade the way the backend does — but it does disappear: a dev server whose tman runner is
+# gone is an orphan, and the next tman call of any kind reaps it. That took the frontend out
+# from under a batch in the middle of a run, and every later spec skipped or failed on
+# ERR_CONNECTION_REFUSED. Started here under its tman name, it is owned by a live runner.
+function Start-FrontendIfDown {
+    if (Test-Url $frontendUrl) { return $true }
+    Write-Host '[e2e] frontend (:5273) is not answering; starting it' -ForegroundColor Yellow
+    Start-Process tman -ArgumentList 'run','--name','frontend','--replace','--alias','frontend' -WindowStyle Hidden
+    $deadline = (Get-Date).AddSeconds(120)
+    do {
+        Start-Sleep -Seconds 3
+        $ok = Test-Url $frontendUrl
+    } while (-not $ok -and (Get-Date) -lt $deadline)
+    return $ok
+}
+
+# ── Targeted run ─────────────────────────────────────────────────────────────────────────
+
+if ($forward.Count -gt 0) {
     # A targeted run is short and its results are read directly; batching would only obscure
-    # them. Behaviour here is unchanged.
-    & $pnpm exec playwright test --reporter=list @args
+    # them. What it does get is the one check that saves the most time: a dead server makes
+    # every test fail in a way that reads as a product bug, so say so before running any.
+    $down = @()
+    if (-not (Test-Url $backendHealth)) { $down += "backend (:5280) is not answering. Start it with:`n    $backendCommand" }
+    if (-not (Test-Url $frontendUrl))   { $down += "frontend (:5273) is not answering. Start it with:`n    $frontendCommand" }
+    if ($down) {
+        $down | ForEach-Object { Write-Host "[e2e] $_" -ForegroundColor Red }
+        exit 2
+    }
+    Write-DistroNotice
+    Set-Location $playwrightDir
+    & $pnpm exec playwright test --reporter=list @forward
     exit $LASTEXITCODE
 }
 
+# ── Full run: supervised ─────────────────────────────────────────────────────────────────
+#
+# A full run is an hour or more of work spread across five process trees — frontend, backend,
+# the local daemon, playwright's browsers, and a WSL VM holding eight SSH containers — and it
+# used to have no owner. Each of the following cost a run before it was written down here:
+#
+#   * The backend failed to come back after a between-batch restart; the result was discarded
+#     and the next batch ran anyway, reporting every test as failed in 0-2ms.
+#   * Each playwright process re-ran the Docker fixture setup (global-setup runs per process),
+#     so a ten-batch run rebuilt and restarted the eight containers ten times.
+#   * The machine ran out of memory mid-batch and whatever was supervising the run killed it.
+#   * A killed run left only scrollback: no record of which specs had run, nothing to resume.
+#   * tman's 30m cap on the alias was shorter than the suite.
+#
+#   * The frontend dev server vanished mid-batch (an orphan, reaped by an unrelated tman call)
+#     and the rest of the run failed or skipped on a refused connection.
+#
+# So: preflight before every batch (memory, both servers), fixtures set up ONCE and loudly,
+# an infrastructure failure STOPS the run instead of manufacturing test failures, and every
+# batch is journaled under test-results/e2e/<runId>/ as it finishes — which is what makes
+# `resume` possible and makes a killed run a fact rather than a mystery.
+#
+# Exit code: 0 green, 1 tests failed, 2 the run was stopped by its infrastructure (resumable).
+
+$batchSize   = if ($env:BEAGLE_E2E_BATCH)         { [int]$env:BEAGLE_E2E_BATCH }            else { 8 }
+# Free physical memory required before a batch starts. A batch that begins below this is the
+# one that gets the whole run killed; waiting costs minutes, a killed run costs the hour.
+$minFreeGb   = if ($env:BEAGLE_E2E_MIN_FREE_GB)   { [double]$env:BEAGLE_E2E_MIN_FREE_GB }   else { 5 }
+$memWaitMin  = if ($env:BEAGLE_E2E_MEM_WAIT_MIN)  { [int]$env:BEAGLE_E2E_MEM_WAIT_MIN }     else { 15 }
+
+$e2eRoot = Join-Path $repo 'test-results\e2e'
+
+function Get-RunDirs {
+    if (-not (Test-Path $e2eRoot)) { return @() }
+    @(Get-ChildItem $e2eRoot -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'run.json') } | Sort-Object Name)
+}
+function Read-Run([string]$Dir) { Get-Content (Join-Path $Dir 'run.json') -Raw | ConvertFrom-Json }
+function Write-Run([string]$Dir, $Run) {
+    # Sibling temp + rename: a kill mid-write must not leave a run.json nobody can parse.
+    $target = Join-Path $Dir 'run.json'
+    $temp = "$target.$PID.tmp"
+    $Run | ConvertTo-Json -Depth 6 | Set-Content -Path $temp -Encoding utf8
+    Move-Item -Path $temp -Destination $target -Force
+}
+function Read-Batches([string]$Dir) {
+    $file = Join-Path $Dir 'batches.jsonl'
+    if (-not (Test-Path $file)) { return @() }
+    @(Get-Content $file | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+}
+
+function Show-Status {
+    $last = Get-RunDirs | Select-Object -Last 1
+    if (-not $last) { Write-Host '[e2e] no full run has been recorded yet'; return }
+    $run = Read-Run $last.FullName
+    $batches = Read-Batches $last.FullName
+    $total = [Math]::Ceiling($run.specs.Count / $run.batchSize)
+    $finished = @($batches | Where-Object { -not $_.infrastructure } | ForEach-Object { $_.batch } | Sort-Object -Unique).Count
+    $state = $run.state
+    if ($state -eq 'running' -and -not (Get-Process -Id $run.pid -ErrorAction SilentlyContinue)) {
+        $state = 'killed (its process is gone and it never recorded an end)'
+    }
+    Write-Host "[e2e] run $($run.runId)  state: $state  commit: $($run.commit)$(if ($run.dirty) { ' (dirty)' })  batches: $finished/$total"
+    if ($run.reason) { Write-Host "[e2e] stopped: $($run.reason)" -ForegroundColor Yellow }
+    foreach ($b in $batches) {
+        if ($b.infrastructure) {
+            Write-Host ("  batch {0,2}  VOID: {1}; to be run again" -f $b.batch, $b.infrastructure) -ForegroundColor Yellow
+            continue
+        }
+        $colour = if ($b.exitCode -eq 0) { 'Green' } else { 'Red' }
+        Write-Host ("  batch {0,2}  exit {1}  passed {2,3}  failed {3,3}  skipped {4,3}  {5,5:N1} min  free {6} -> {7} GB" -f `
+            $b.batch, $b.exitCode, $b.passed, $b.failed, $b.skipped, $b.minutes, $b.freeGbStart, $b.freeGbEnd) -ForegroundColor $colour
+        foreach ($f in @($b.failures)) { Write-Host "      x $($f.file) > $($f.title)" -ForegroundColor Red }
+        if ($b.didNotRun -gt 0) {
+            Write-Host "      $($b.didNotRun) of those failed in under 5ms: a failed beforeAll, not a test that ran" -ForegroundColor Yellow
+        }
+    }
+    if ($state -ne 'done') { Write-Host '[e2e] `tman e2e resume` carries on from the first batch not listed above.' }
+}
+
+if ($modes.Contains('status')) { Show-Status; exit 0 }
+
+if ($modes.Contains('detach')) {
+    # The run's lifetime must not be its launcher's. Started as a child of an agent's
+    # background shell or of a terminal that later closes, it dies with that parent, mid-batch
+    # — the same reason the dev servers are started this way. Progress is in the journal.
+    # Its own lock name: `tman e2e detach` is itself a run of the e2e alias and holds that
+    # alias's lock until this script returns, so a child claiming the same name is refused.
+    $runArgs = @('run', '--name', 'e2e-detached', '--alias', 'e2e')
+    if ($modes.Contains('resume')) { $runArgs += 'resume' }
+    Start-Process tman -ArgumentList $runArgs -WorkingDirectory $repo -WindowStyle Hidden
+    Write-Host '[e2e] full run started detached. Follow it with:'
+    Write-Host '    tman e2e status          # batches finished so far'
+    Write-Host '    Get-Content .tman\e2e.log -Tail 30 -Wait'
+    Write-Host '    tman kill e2e-detached   # stop it (takes the backend with it), then `tman e2e resume`'
+    exit 0
+}
+
 if ($env:BEAGLE_E2E_NO_RESTART) {
+    # The unbatched experiment AGENTS.md describes (confirming the accumulation is gone).
+    Write-DistroNotice
+    Set-Location $playwrightDir
     & $pnpm test
     exit $LASTEXITCODE
 }
 
-$specs = Get-ChildItem (Join-Path (Join-Path $repo 'tests') (Join-Path 'playwright' 'tests')) -Filter '*.spec.ts' |
-         Sort-Object Name | ForEach-Object { "tests/$($_.Name)" }
+# ── Open or resume the journal ───────────────────────────────────────────────────────────
 
-if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
+if ($modes.Contains('resume')) {
+    $open = Get-RunDirs | Where-Object { (Read-Run $_.FullName).state -ne 'done' } | Select-Object -Last 1
+    if (-not $open) { Write-Host '[e2e] nothing to resume: the last full run finished. `tman e2e` starts a new one.'; exit 0 }
+    $runDir = $open.FullName
+    $run = Read-Run $runDir
+    # The spec list and batch size are the recorded ones, so batch N means what it meant.
+    $specs = @($run.specs)
+    $batchSize = [int]$run.batchSize
+    Write-Host "[e2e] resuming run $($run.runId) ($(@(Read-Batches $runDir | Where-Object { -not $_.infrastructure }).Count) batch(es) already finished)" -ForegroundColor Cyan
+} else {
+    $specs = @(Get-ChildItem (Join-Path $playwrightDir 'tests') -Filter '*.spec.ts' | Sort-Object Name | ForEach-Object { "tests/$($_.Name)" })
+    # A supervised subset: BEAGLE_E2E_SPECS='wsl-*,stale-*' keeps the batching, the preflight
+    # and the journal for a tier that is too long to read as one targeted run.
+    if ($env:BEAGLE_E2E_SPECS) {
+        $patterns = @($env:BEAGLE_E2E_SPECS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
+    }
+    if ($specs.Count -eq 0) { Write-Host '[e2e] no spec files found'; exit 1 }
+    $runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $runDir = Join-Path $e2eRoot $runId
+    New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    $run = [pscustomobject]@{
+        runId     = $runId
+        state     = 'running'
+        reason    = $null
+        pid       = $PID
+        startedAt = (Get-Date).ToString('o')
+        endedAt   = $null
+        commit    = (& git -C $repo rev-parse --short HEAD 2>$null)
+        dirty     = [bool](& git -C $repo status --porcelain 2>$null)
+        wslDistro = $env:BEAGLE_E2E_WSL_DISTRO
+        batchSize = $batchSize
+        specs     = $specs
+    }
+}
+$run.state = 'running'
+$run.reason = $null
+$run.pid = $PID
+Write-Run $runDir $run
 
-Write-Host "[e2e] $($specs.Count) spec files, batches of $batchSize, restarting the backend between each" -ForegroundColor Cyan
+$totalBatches = [Math]::Ceiling($specs.Count / $batchSize)
 
-$failed = 0
-for ($i = 0; $i -lt $specs.Count; $i += $batchSize) {
-    $batch = $specs[$i..([Math]::Min($i + $batchSize - 1, $specs.Count - 1))]
-    if ($i -gt 0) { Restart-BetweenBatches }
-    Write-Host "[e2e] batch $([int]($i / $batchSize) + 1): $($batch -join ' ')" -ForegroundColor Cyan
-    & $pnpm exec playwright test --reporter=list @batch
-    if ($LASTEXITCODE -ne 0) { $failed++ }
+function Stop-Run([string]$Reason) {
+    # Infrastructure, not a test result. Leaves the run resumable and says exactly why.
+    $run.state = 'aborted'
+    $run.reason = $Reason
+    $run.endedAt = (Get-Date).ToString('o')
+    Write-Run $runDir $run
+    Write-Host "[e2e] RUN STOPPED: $Reason" -ForegroundColor Red
+    Write-Host '[e2e] no further batches were run. Fix the cause, then `tman e2e resume`.' -ForegroundColor Red
+    exit 2
 }
 
-if ($failed -gt 0) {
-    Write-Host "[e2e] $failed of $([Math]::Ceiling($specs.Count / $batchSize)) batches failed" -ForegroundColor Red
+function Wait-ForMemory {
+    $free = Get-FreeGb
+    if ($free -ge $minFreeGb) { return $free }
+    $deadline = (Get-Date).AddMinutes($memWaitMin)
+    while ($free -lt $minFreeGb -and (Get-Date) -lt $deadline) {
+        # One line per poll: it is also what keeps a stall detector from reading the wait as a hang.
+        Write-Host ("[e2e] {0} GB free, need {1} GB before the next batch; waiting (until {2:HH:mm:ss})" -f $free, $minFreeGb, $deadline) -ForegroundColor Yellow
+        Start-Sleep -Seconds 20
+        $free = Get-FreeGb
+    }
+    if ($free -lt $minFreeGb) {
+        $top = Get-Process | Group-Object ProcessName |
+            ForEach-Object { [pscustomobject]@{ Name = $_.Name; GB = [math]::Round(($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1GB, 1) } } |
+            Sort-Object GB -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Name) $($_.GB) GB" }
+        Stop-Run "only $free GB of memory free after waiting $memWaitMin min (need $minFreeGb; BEAGLE_E2E_MIN_FREE_GB). Largest: $($top -join ', ')"
+    }
+    return $free
+}
+
+function Initialize-Fixtures([bool]$Fresh) {
+    # ONCE per run, here, instead of once per playwright process in global-setup. Setup
+    # rebuilds and restarts the SSH containers and redeploys the workspace server into each,
+    # so doing it per batch cost minutes and memory ten times over — and its failure was
+    # non-blocking there, surfacing as skips and 0-2ms failures somewhere down the run.
+    if ($env:BEAGLE_SKIP_FIXTURE_SETUP -eq 'true') {
+        Write-Host '[e2e] fixture setup skipped (BEAGLE_SKIP_FIXTURE_SETUP=true)' -ForegroundColor Yellow
+        return $false
+    }
+    $env:BEAGLE_SKIP_FIXTURE_SETUP = 'true'   # for every playwright process this run starts
+
+    & wsl.exe docker info *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '[e2e] Docker is not available in the default WSL distro: the SSH and Docker-PTY specs will skip' -ForegroundColor Yellow
+        return $false
+    }
+
+    $ssh = Join-Path $playwrightDir 'fixtures\ssh'
+    $docker = Join-Path $playwrightDir 'fixtures\docker'
+    if (-not $Fresh) {
+        # A resume only repairs: containers that are all up are left alone.
+        $sshOk = $true
+        foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229) {
+            & wsl.exe bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port' 2>/dev/null"
+            if ($LASTEXITCODE -ne 0) { $sshOk = $false; break }
+        }
+        $ptyOk = ((& wsl.exe docker inspect beagleterm-docker-fixture --format '{{.State.Running}}' 2>$null) -join '').Trim() -eq 'true'
+        if ($sshOk -and $ptyOk) { Write-Host '[e2e] fixtures are up; not rebuilding them for a resume'; return $false }
+    }
+
+    foreach ($fixture in @(@{ Name = 'SSH Docker'; Dir = $ssh }, @{ Name = 'Docker PTY'; Dir = $docker })) {
+        Write-Host "[e2e] setting up the $($fixture.Name) fixture (once for this run)" -ForegroundColor Cyan
+        $wslDir = ((& wsl.exe wslpath -a ($fixture.Dir -replace '\\', '/')) -join '').Trim()
+        & wsl.exe bash -lc "cd '$wslDir' && bash setup.sh"
+        if ($LASTEXITCODE -ne 0) {
+            if ($env:BEAGLE_E2E_ALLOW_FIXTURE_FAILURE -eq '1') {
+                Write-Host "[e2e] $($fixture.Name) fixture setup failed (exit $LASTEXITCODE); continuing because BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1" -ForegroundColor Yellow
+            } else {
+                Stop-Run "$($fixture.Name) fixture setup failed (exit $LASTEXITCODE). Its specs would have skipped or failed for a reason that is not theirs. BEAGLE_E2E_ALLOW_FIXTURE_FAILURE=1 runs without it."
+            }
+        }
+    }
+    # Setup restarted the containers under any connection the backend was holding.
+    return $true
+}
+
+function Get-FailedTests($Suite, [string]$File) {
+    # Walks playwright's JSON report: suites nest (file > describe > ...), specs hold tests.
+    # Absent arrays come back from ConvertFrom-Json as $null, and @($null) is ONE element:
+    # unfiltered, a leaf suite recursed into "its" null child without end.
+    if ($null -eq $Suite) { return }
+    $file = if ($Suite.file) { $Suite.file } else { $File }
+    foreach ($spec in @($Suite.specs | Where-Object { $null -ne $_ })) {
+        if ($spec.ok) { continue }
+        $result = @($spec.tests | ForEach-Object { $_.results } | Where-Object { $_ }) | Select-Object -Last 1
+        $message = if ($result.error.message) { ($result.error.message -replace "`e\[[0-9;]*m", '' -split "`n")[0] } else { $null }
+        [pscustomobject]@{
+            file       = $file
+            title      = $spec.title
+            durationMs = [int]$result.duration
+            error      = $message
+        }
+    }
+    foreach ($child in @($Suite.suites | Where-Object { $null -ne $_ })) { Get-FailedTests $child $file }
+}
+
+# ── Run ──────────────────────────────────────────────────────────────────────────────────
+
+Write-DistroNotice
+Write-Host "[e2e] run $($run.runId): $($specs.Count) spec files, $totalBatches batches of $batchSize, backend restarted between each; journal in $runDir" -ForegroundColor Cyan
+
+# A batch voided by its infrastructure is in the journal as evidence, not as a result: it is
+# not "done", so this run (or a resume) runs it again.
+$done = @{}
+foreach ($b in Read-Batches $runDir) { if (-not $b.infrastructure) { $done[[int]$b.batch] = $b } }
+
+if (-not (Start-FrontendIfDown)) {
+    Stop-Run "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
+}
+
+[void](Initialize-Fixtures (-not $modes.Contains('resume')))
+
+Set-Location $playwrightDir
+$firstBatch = $true
+for ($n = 1; $n -le $totalBatches; $n++) {
+    if ($done.ContainsKey($n)) { continue }
+    $start = ($n - 1) * $batchSize
+    $batch = @($specs[$start..([Math]::Min($start + $batchSize - 1, $specs.Count - 1))])
+
+    $freeStart = Wait-ForMemory
+    if (-not (Start-FrontendIfDown)) { Stop-Run "frontend (:5273) went down before batch $n and could not be restarted. Log: .tman\frontend.log" }
+
+    # Every batch starts on a fresh backend — the first one too: it follows fixture setup,
+    # and whatever the backend was doing before this run is not this run's to inherit.
+    $why = if ($firstBatch) { 'start of run' } else { Get-RestartReason }
+    if (-not (Restart-Backend $why)) {
+        # Once more before giving up: a restart can lose a race with the port's last holder.
+        if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
+            Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\debug-*.log"
+        }
+    }
+    $firstBatch = $false
+
+    Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free): $($batch -join ' ')" -ForegroundColor Cyan
+    $json = Join-Path $runDir "batch-$n.json"
+    Remove-Item $json -ErrorAction SilentlyContinue
+    $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
+    $began = Get-Date
+    & $pnpm exec playwright test '--reporter=list,json' @batch
+    $exit = $LASTEXITCODE
+    $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
+
+    $record = [ordered]@{
+        batch = $n; specs = $batch; exitCode = $exit; minutes = $minutes
+        passed = $null; failed = $null; skipped = $null; flaky = $null; didNotRun = 0
+        freeGbStart = $freeStart; freeGbEnd = (Get-FreeGb); endedAt = (Get-Date).ToString('o'); failures = @()
+        infrastructure = $null
+    }
+    # A server that is down at the end of a failing batch went down DURING it, and from that
+    # point on the batch was measuring the outage. Its failures are not test results.
+    if ($exit -ne 0) {
+        $lost = @()
+        if (-not (Test-Url $frontendUrl))   { $lost += 'frontend (:5273)' }
+        if (-not (Test-Url $backendHealth)) { $lost += 'backend (:5280)' }
+        if ($lost) { $record.infrastructure = "$($lost -join ' and ') went down during the batch" }
+    }
+    if (Test-Path $json) {
+        $report = Get-Content $json -Raw | ConvertFrom-Json
+        $record.passed  = $report.stats.expected
+        $record.failed  = $report.stats.unexpected
+        $record.skipped = $report.stats.skipped
+        $record.flaky   = $report.stats.flaky
+        $failures = @($report.suites | Where-Object { $null -ne $_ } | ForEach-Object { Get-FailedTests $_ $null })
+        $record.failures = $failures
+        # A test that "failed" in a few milliseconds did not run: that is a failed beforeAll —
+        # a cold fixture or a backend that can no longer build sessions — not the test's verdict.
+        $record.didNotRun = @($failures | Where-Object { $_.durationMs -lt 5 }).Count
+        foreach ($f in @($failures | Where-Object { -not $record.infrastructure })) {
+            [ordered]@{ runId = $run.runId; commit = $run.commit; dirty = $run.dirty; batch = $n; at = $record.endedAt
+                        file = $f.file; title = $f.title; durationMs = $f.durationMs; error = $f.error } |
+                ConvertTo-Json -Compress | Add-Content -Path (Join-Path $e2eRoot 'failures.jsonl') -Encoding utf8
+        }
+        # Retention by outcome, as for the unit tiers: a green batch's report is noise, a red
+        # one's is the evidence.
+        if ($exit -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
+    } elseif ($exit -ne 0) {
+        # No report at all: playwright itself did not get as far as running tests.
+        Stop-Run "playwright exited $exit in batch $n without writing a report (config, global setup or a crash) - nothing in this batch ran"
+    }
+    ([pscustomobject]$record) | ConvertTo-Json -Compress -Depth 5 | Add-Content -Path (Join-Path $runDir 'batches.jsonl') -Encoding utf8
+    if ($record.infrastructure) {
+        Stop-Run "$($record.infrastructure) (batch $n, $($record.failed) failure(s) discarded as not test results). The batch will run again on resume."
+    }
+    $done[$n] = [pscustomobject]$record
+
+    if ($record.didNotRun -gt 0) {
+        Write-Host "[e2e] batch $n`: $($record.didNotRun) test(s) failed in under 5ms - a failed beforeAll, not tests that ran" -ForegroundColor Yellow
+    }
+    Write-Host "[e2e] batch $n/$totalBatches exit $exit in $minutes min: passed $($record.passed) failed $($record.failed) skipped $($record.skipped)" -ForegroundColor $(if ($exit -eq 0) { 'Green' } else { 'Red' })
+}
+
+$failedBatches = @($done.Values | Where-Object { $_.exitCode -ne 0 })
+$run.state = 'done'
+$run.endedAt = (Get-Date).ToString('o')
+Write-Run $runDir $run
+
+$sum = { param($field) ($done.Values | ForEach-Object { [int]$_.$field } | Measure-Object -Sum).Sum }
+Write-Host "[e2e] run $($run.runId) finished: passed $(& $sum 'passed') failed $(& $sum 'failed') skipped $(& $sum 'skipped') across $totalBatches batches" -ForegroundColor $(if ($failedBatches) { 'Red' } else { 'Green' })
+if ($failedBatches) {
+    foreach ($b in ($failedBatches | Sort-Object batch)) {
+        foreach ($f in @($b.failures)) { Write-Host "  x batch $($b.batch): $($f.file) > $($f.title)" -ForegroundColor Red }
+    }
+    Write-Host "[e2e] $($failedBatches.Count) of $totalBatches batches failed; reports kept in $runDir" -ForegroundColor Red
     exit 1
 }
 exit 0

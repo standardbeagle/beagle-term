@@ -12,7 +12,9 @@
 
 param(
     [Parameter(Mandatory = $true)] [string]$Path,
-    [string]$Rid = 'win-x64'
+    [string]$Rid = 'win-x64',
+    # Artifact checks only. For a package directory whose daemon must not be started here.
+    [switch]$SkipSmoke
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,11 +84,70 @@ if ($dllCount -lt 20) {
     $problems += "only $dllCount top-level DLLs — looks single-file/bundled, which breaks the PowerShell SDK"
 }
 
+# Everything above asks "is the file there". None of it asks "does it run", and the two have
+# come apart before: a present DLL beside the wrong deps.json, a complete PowerShell SDK that
+# cannot find its own assemblies. So the packaged session server is actually started, twice:
+# --version proves the host resolves a runtime and the assembly graph from the package alone;
+# --run proves the PowerShell SDK boots from the package directory and executes a script — the
+# first thing a local session does. Only possible when this machine can execute the package's
+# RID; a cross-RID package says so instead of passing silently.
+function Invoke-PackagedServer([string[]]$ServerArgs, [int]$TimeoutSeconds) {
+    $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
+    $psi.ArgumentList.Add('exec')
+    $psi.ArgumentList.Add((Join-Path $Path 'BeagleTerm.SessionServer.dll'))
+    foreach ($a in $ServerArgs) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    # What LocalSessionBridge sets for the real daemon: the SDK looks for its files under PSHOME.
+    $psi.Environment['PSHOME'] = $Path
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEndAsync()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+        try { $proc.Kill($true) } catch { }
+        return @{ ExitCode = $null; Out = ''; Err = "no exit within ${TimeoutSeconds}s" }
+    }
+    return @{ ExitCode = $proc.ExitCode; Out = $stdout.GetAwaiter().GetResult(); Err = $stderr.GetAwaiter().GetResult() }
+}
+
+$hostOs = if ($IsWindows) { 'win' } elseif ($IsMacOS) { 'osx' } else { 'linux' }
+$hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+$canRun = ($Rid -eq "$hostOs-$hostArch")
+$smoke = 'skipped'
+if ($SkipSmoke) {
+    Write-Host 'Smoke run skipped (-SkipSmoke): artifacts checked, behaviour NOT exercised' -ForegroundColor Yellow
+} elseif (-not $canRun) {
+    Write-Host "Smoke run skipped: a $Rid package cannot execute on this $hostOs-$hostArch host; artifacts checked, behaviour NOT exercised" -ForegroundColor Yellow
+} elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    $problems += 'cannot smoke-run the session server: dotnet is not on PATH'
+} elseif (Test-Path (Join-Path $Path 'BeagleTerm.SessionServer.dll')) {
+    $version = Invoke-PackagedServer @('--version') 60
+    if ($version.ExitCode -ne 0 -or $version.Out -notmatch 'beagle-session-server') {
+        $problems += "packaged session server does not start (--version: exit $($version.ExitCode)): $(($version.Err + $version.Out).Trim())"
+    } else {
+        $script = Join-Path ([System.IO.Path]::GetTempPath()) "beagle-verify-$([guid]::NewGuid().ToString('N')).ps1"
+        try {
+            # Computed, so the marker cannot appear by echoing the script's own text.
+            Set-Content -Path $script -Value "'beagle-smoke-' + (20 + 22)"
+            $run = Invoke-PackagedServer @('--run', $script) 180
+            if ($run.ExitCode -ne 0 -or $run.Out -notmatch 'beagle-smoke-42') {
+                $problems += "packaged session server cannot run PowerShell (--run: exit $($run.ExitCode)): $(($run.Err + $run.Out).Trim())"
+            } else {
+                $smoke = 'session server started and ran PowerShell'
+            }
+        } finally {
+            Remove-Item $script -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 if ($problems) {
     Write-Host "Package verification FAILED for $Path" -ForegroundColor Red
     $problems | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
     exit 1
 }
 
-Write-Host "Package verified: $Path ($dllCount top-level DLLs)" -ForegroundColor Green
+Write-Host "Package verified: $Path ($dllCount top-level DLLs; smoke: $smoke)" -ForegroundColor Green
 exit 0
