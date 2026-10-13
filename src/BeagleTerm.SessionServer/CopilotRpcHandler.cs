@@ -217,7 +217,11 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             WireSessionEvents(session, sessionId, wrapper);
             // The success point: the reservation becomes the session, its (so far memory-only)
             // transcript starts persisting, and whatever entry it replaced is gone for good.
-            _journal.CommitCreate(registration, agentSessionId: null);
+            // The SDK's own id for the conversation. Equal to ours on a fresh create; after a
+            // resume it is the ORIGINAL session's, while this entry lives under the new id the GUI
+            // minted — so a second restart that resumed by the journal key asked the SDK for a
+            // session it never had and silently started over under a button labelled Resume.
+            _journal.CommitCreate(registration, agentSessionId: session.SessionId);
             committed = true;
         }
         catch (Exception ex)
@@ -261,6 +265,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         // write a second reply to a request that already has one.
         if (!string.IsNullOrWhiteSpace(initialPrompt))
         {
+            if (_sessions.TryGetValue(sessionId, out var created)) created.TurnInFlight = true;
             try
             {
                 await session!.SendAsync(new MessageOptions { Prompt = initialPrompt })
@@ -268,6 +273,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             }
             catch (Exception ex)
             {
+                if (created is not null) created.TurnInFlight = false;
                 RpcErrorScrub.LogFault("copilot.create initialPrompt", ex);
                 SendToOwner(sessionId, "copilot.error", new
                 {
@@ -351,8 +357,17 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 var session = wrapper.Session
                     ?? throw new InvalidOperationException($"Session {sessionId} not initialized");
-                await session.SendAsync(new MessageOptions { Prompt = content })
-                    .ConfigureAwait(false);
+                wrapper.TurnInFlight = true;
+                try
+                {
+                    await session.SendAsync(new MessageOptions { Prompt = content })
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    wrapper.TurnInFlight = false;
+                    throw;
+                }
             }
 
             if (!request.IsNotification)
@@ -450,6 +465,10 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
+        // A question the SDK is still awaiting an answer to would otherwise hold its handler
+        // (and whatever the turn captured) for the life of the daemon — as OnSessionShutdown.
+        Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+
         try
         {
             if (wrapper.Session is { } session)
@@ -533,6 +552,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 switch (evt)
                 {
                     case AssistantMessageDeltaEvent delta:
+                        wrapper.TurnInFlight = true;
                         SendToOwner(sessionId, "copilot.delta", new
                         {
                             sessionId,
@@ -587,6 +607,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                         break;
 
                     case SessionIdleEvent:
+                        wrapper.TurnInFlight = false;
                         SendToOwner(sessionId, "copilot.idle", new { sessionId });
                         break;
 
@@ -643,6 +664,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             droppedNotifications = s.DroppedNotifications,
             recovered = s.Recovered,
             recoveredFromDaemonInstanceId = s.RecoveredFromDaemonInstanceId,
+            agentSessionId = s.AgentSessionId,
         }).ToList();
 
         // See AcpRpcHandler.HandleList.
@@ -706,14 +728,27 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         // What is live NOW, after the history — the same closing statement acp.attach makes. A
         // recovered transcript replays like a live one, so without this the chat has no way to
         // learn that the agent it just watched talk is gone with a previous daemon.
+        // Read again, after the replay: "now" is when this is sent, and a session that exited
+        // while its backlog was being replayed must not be reported as running.
+        var now = entry.Summarize();
+        _sessions.TryGetValue(sessionId, out var live);
         await client.WriteLineAsync(
             JsonRpcProtocol.SerializeNotification("copilot.attached", new
             {
                 sessionId,
                 correlationId,
-                exited = summary.Exited,
-                recovered = summary.Recovered,
-                recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
+                exited = now.Exited,
+                recovered = now.Recovered,
+                recoveredFromDaemonInstanceId = now.RecoveredFromDaemonInstanceId,
+                // A turn the reattaching window did not start is still a turn: without these the
+                // composer opened mid-answer, with no Stop, and took a second prompt (acp.attached
+                // has carried the same pair since its own version of this bug).
+                busy = !now.Exited && live is { TurnInFlight: true },
+                pendingInput = !now.Exited && live is not null
+                    && Volatile.Read(ref live.PendingInputRequest) is not null,
+                // What a Resume must name: the SDK's id for the conversation, which is not this
+                // entry's key once the chat has been resumed before.
+                agentSessionId = now.AgentSessionId,
             }), cancellationToken);
         ServerLog.Log($"Copilot session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
     }
@@ -853,6 +888,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         public string Id { get; } = id;
         public CopilotSession? Session { get; set; }
         public TaskCompletionSource<UserInputResponse>? PendingInputRequest;
+        /// <summary>A prompt has been sent and the SDK has not reported idle since.</summary>
+        public volatile bool TurnInFlight;
         public readonly ConcurrentDictionary<string, string> ToolCallIdToName = new();
     }
 }

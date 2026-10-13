@@ -638,6 +638,12 @@ function createDesktopStore() {
       sourceUri: owner?.source?.uri,
       daemonInstanceId
     });
+    restore.noteInlinePty(desktopId, {
+      sessionId,
+      command: execution?.command ?? '',
+      ownerProcessId: processId,
+      daemonInstanceId
+    });
   }
 
   /**
@@ -690,6 +696,7 @@ function createDesktopStore() {
     for (const [executionId, live] of liveInlinePtySessions) {
       if (live === sessionId) liveInlinePtySessions.delete(executionId);
     }
+    restore.dropInlinePty(sessionId);
     send('desktop:forgetAttachment', { id: sessionId });
   }
 

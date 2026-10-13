@@ -570,6 +570,31 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! grep -q 'workspace-server\\|SessionServer' /proc/$_PID/cmdline 2>/dev/null; then rm -f \"$SOCK\"; fi";
 
     /// <summary>
+    /// Probe lines that report where <c>dotnet</c> is (<c>DOTNET_PATH</c>) and what it is
+    /// (<c>DOTNET_VERSION</c>), each <c>MISSING</c> when absent. PATH first, then the standard
+    /// install locations: an exec session's PATH is sparse, and a host whose dotnet is off it
+    /// silently takes the self-contained payload. The WSL probe was a bare <c>dotnet --version</c>
+    /// for exactly that outcome while the SSH probe carried the fallback, and the doctor carried
+    /// a third spelling, so it could judge the FD marker on a host the connect treats as SC.
+    /// </summary>
+    internal const string RemoteDotnetProbeScript =
+        "_DOTNET=$(command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 || true); " +
+        "[ -n \"$_DOTNET\" ] && echo \"DOTNET_PATH=$_DOTNET\" || echo \"DOTNET_PATH=MISSING\"; " +
+        "echo \"DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)\"; ";
+
+    /// <summary>
+    /// Stops the daemon named by the pid file and removes its endpoint files, so the start that
+    /// follows binds a fresh socket. By PID, never <c>pkill -f</c>: the script that runs this also
+    /// carries the daemon's command line, and a pattern kill would match the shell running it.
+    /// Requires <see cref="RemoteSocketPathPrologue"/> to have run first.
+    /// </summary>
+    internal const string KillDaemonByPidFileScript =
+        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
+        "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
+        "sleep 0.3";
+
+    /// <summary>
     /// Head of every bootstrap probe. Two lines, both about surviving other people's kills.
     ///
     /// <para>
@@ -727,10 +752,15 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// usually installed the very build this one wanted, and re-probing turns the deploy into a
     /// no-op. Deploying anyway is what corrupts the directory.
     /// </para>
+    /// <para>
+    /// The owner line is what makes the lock answerable to (see <see cref="DeployLockOwner"/>): a
+    /// contended attempt prints the holder's, so the caller can tell a deployer that is still
+    /// running from one that was killed. <paramref name="waitSeconds"/> of 0 is a single attempt.
+    /// </para>
     /// </summary>
-    internal static string AcquireDeployLockScript =>
+    internal static string AcquireDeployLockScript(DeployLockOwner owner, int waitSeconds) =>
         DeployLockPathScript + "; _held=0; _i=0; " +
-        $"while [ $_i -lt {DeployLockWaitSeconds * 2} ]; do " +
+        $"while [ $_i -lt {Math.Max(1, waitSeconds * 2)} ]; do " +
         "  if mkdir \"$_LOCK\" 2>/dev/null; then _held=1; break; fi; " +
         // Abandoned holder: only when its age is READABLE and past the timeout. An unreadable
         // mtime is "cannot tell", and cannot tell must not break another process's lock.
@@ -747,13 +777,82 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "  _i=$((_i+1)); sleep 0.5; " +
         "done; " +
         "if [ $_held -eq 1 ]; then " +
-        "  printf 'pid=%s at=%s\\n' \"$$\" \"$(date +%s)\" > \"$_LOCK/owner\" 2>/dev/null; " +
+        $"  printf '%s at=%s\\n' '{owner.ToOwnerLine()}' \"$(date +%s)\" > \"$_LOCK/owner\" 2>/dev/null; " +
         $"  echo \"{DeployLockHeldMarker}\"; " +
-        $"else echo \"{DeployLockBusyMarker}\"; fi";
+        $"else echo \"{DeployLockBusyMarker}\"; " +
+        $"  printf '{DeployLockOwner.BusyOwnerPrefix}'; cat \"$_LOCK/owner\" 2>/dev/null; echo; fi";
 
-    /// <summary>Releases the deploy lock. Idempotent; safe when it was never taken.</summary>
-    internal static string ReleaseDeployLockScript =>
-        DeployLockPathScript + "; rm -rf \"$_LOCK\" 2>/dev/null; exit 0";
+    /// <summary>
+    /// Removes the deploy lock IF the named token holds it. Idempotent; safe when it was never
+    /// taken. Release and the early break of a dead holder's lock are the same act: both may only
+    /// ever remove the lock they can name, never whichever one happens to be there now.
+    /// </summary>
+    internal static string RemoveDeployLockScript(string token) =>
+        DeployLockPathScript +
+        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then rm -rf \"$_LOCK\" 2>/dev/null; fi; exit 0";
+
+    /// <summary>
+    /// Takes the host's deploy lock: null when another deployer holds it and the bounded wait ran
+    /// out, or when the host could not be asked — proceeding as though a lock were held when it
+    /// might not be is exactly the corruption the lock exists to prevent.
+    /// </summary>
+    /// <param name="run">
+    /// Runs a host script within the acquire budget, under the connect's cancellation.
+    /// </param>
+    /// <param name="runCleanup">
+    /// Runs a short host script on its own budget. It must still work once the connect has been
+    /// cancelled: that is the case it exists for.
+    /// </param>
+    internal static async Task<DeployLockOwner?> TakeDeployLockAsync(
+        Func<string, Task<string?>> run,
+        Func<string, Task> runCleanup,
+        Action<string> log,
+        DeployLockOwner? self = null,
+        Func<DeployLockOwner, bool>? holderIsProvablyDead = null)
+    {
+        var owner = self ?? DeployLockOwner.ForThisProcess();
+        try
+        {
+            // One attempt first, without waiting: the uncontended deploy costs the one round
+            // trip it always did, and a contended one learns WHO holds the lock before deciding
+            // to wait for them.
+            var first = await run(AcquireDeployLockScript(owner, waitSeconds: 0)).ConfigureAwait(false);
+            if (ParseDeployLockAcquired(first)) return owner;
+
+            var holder = DeployLockOwner.ParseBusyOutput(first);
+            if (holder is not null && (holderIsProvablyDead ?? DeployLockOwner.IsProvablyDeadOnThisMachine)(holder))
+            {
+                log($"The deploy lock's holder (pid {holder.Pid} on this machine) is gone; releasing its lock");
+                await run(RemoveDeployLockScript(holder.Token)).ConfigureAwait(false);
+            }
+
+            var output = await run(AcquireDeployLockScript(owner, DeployLockWaitSeconds)).ConfigureAwait(false);
+            return ParseDeployLockAcquired(output) ? owner : null;
+        }
+        catch (Exception ex)
+        {
+            // The host may have made the lock before the reply was lost or the connect was
+            // cancelled. Nothing above entered the caller's try/finally, so this is the only
+            // release it will get short of ageing out — and it removes the lock only if it is ours.
+            await ReleaseDeployLockAsync(owner, runCleanup, log).ConfigureAwait(false);
+            if (ex is OperationCanceledException) throw;
+            log($"Could not take the deploy lock: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Best effort: a lock left behind ages out after <see cref="DeployLockStaleSeconds"/>.</summary>
+    internal static async Task ReleaseDeployLockAsync(DeployLockOwner owner, Func<string, Task> runCleanup, Action<string> log)
+    {
+        try
+        {
+            await runCleanup(RemoveDeployLockScript(owner.Token)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            log($"Failed to release the deploy lock (it ages out): {ex.Message}");
+        }
+    }
 
     /// <summary>
     /// True only on an explicit <see cref="DeployLockHeldMarker"/>. Anything else — BUSY, empty

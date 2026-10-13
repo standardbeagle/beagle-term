@@ -128,6 +128,20 @@ public sealed class PsOwnershipTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResolveCommand_ForAnUnknownName_AnswersWithoutRegisteringThatName()
+    {
+        // A name the fast path cannot classify, so routing has to ask a runspace.
+        var reply = await Call("ps.resolveCommand",
+            new { sessionId = "sm-from-a-previous-daemon", command = "some-unknown-tool-xyz --flag" });
+
+        Assert.True(reply.GetProperty("result").TryGetProperty("recommendPty", out _));
+        // Registered under the stale name, the next sm.exec naming it would find a manager and
+        // run in an empty session instead of being told to reconnect.
+        Assert.False(_managers.ContainsKey("sm-from-a-previous-daemon"));
+        Assert.Equal(_client.Id, Assert.Single(_managers.Keys));
+    }
+
+    [Fact]
     public async Task ADetachedManager_HasNoHolder_AndStaysUsable()
     {
         var manager = new SessionManagerInstance(HeldId, "another-window");

@@ -197,6 +197,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
             var sessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
             lock (sessions) { sessions.Add(existingId); }
+            ReleaseIfClientIsGone(client, existing);
 
             var envInfo = existing.GetEnvironmentInfo();
             await client.WriteResponseAsync(request.Id, new
@@ -300,6 +301,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         var clientSessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
         lock (clientSessions) { clientSessions.Add(sessionId); }
+        ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
         await client.WriteResponseAsync(request.Id, new
@@ -313,6 +315,73 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             recoveredHistory = sm.Console.Recovery is not null,
             daemonInstanceId = SessionServer.InstanceId
         }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Releases a manager that <paramref name="client"/> was just given, when that client's
+    /// disconnect cleanup has already begun.
+    ///
+    /// <para>
+    /// Building a session manager takes seconds, and a handler is never cancelled by its client
+    /// going away, so an <c>sm.connect</c> can finish after the connection it answers is gone. The
+    /// cleanup that detaches a client's managers had by then already walked that client's set:
+    /// the late manager was registered as attached to a client that no longer exists, nothing
+    /// would ever stamp <c>DisconnectedAt</c> on it, and the abandonment sweep — which only looks
+    /// at detached managers — kept its runspace for the daemon's lifetime unless the same key
+    /// happened to reconnect.
+    /// </para>
+    /// <para>
+    /// It is left exactly as an on-time cleanup leaves it: detached, indexed, reattachable by the
+    /// next connect under its key, and sweepable if none comes. Never disposed — the reconnecting
+    /// GUI is the likeliest next caller. Called AFTER the manager is in the client's set: cleanup
+    /// raises its flag before it reads that set, so whichever of the two runs second sees the
+    /// other's write and the manager is released by at least one of them.
+    /// </para>
+    /// </summary>
+    private void ReleaseIfClientIsGone(ServerClient client, SessionManagerInstance sm)
+    {
+        if (!client.DisconnectCleanupStarted) return;
+
+        if (sm.MarkDisconnectedIf(client.Id))
+            ServerLog.Log($"sm.connect finished after its client disconnected; " +
+                $"left session manager {sm.Id[..Math.Min(8, sm.Id.Length)]} detached for reattach");
+
+        // The set this client's cleanup would have consumed. Drop the id, and the set with it
+        // once empty, so a dead client does not keep an entry for the daemon's lifetime.
+        if (_clientPsSessions.TryGetValue(client.Id, out var sessions))
+        {
+            lock (sessions)
+            {
+                sessions.Remove(sm.Id);
+                if (sessions.Count == 0)
+                    _clientPsSessions.TryRemove(
+                        new KeyValuePair<string, HashSet<string>>(client.Id, sessions));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> while holding the connect gate of <paramref name="indexKey"/>,
+    /// so it cannot interleave with an <c>sm.connect</c> reattaching the manager published under
+    /// that key. Returns false without running it when the gate is held — a connect or a stop for
+    /// the key is in flight. For the abandonment sweep, which must not judge a manager detached
+    /// and then dispose it after a reconnect has claimed it. A key with no gate has no connect to
+    /// race (the gate is published before the manager is), so the action simply runs.
+    /// </summary>
+    internal bool TryUnderConnectGate(string? indexKey, Action action)
+    {
+        SemaphoreSlim? gate = null;
+        if (indexKey is not null) _connectGates.TryGetValue(indexKey, out gate);
+        if (gate is not null && !gate.Wait(0)) return false;
+        try
+        {
+            action();
+            return true;
+        }
+        finally
+        {
+            gate?.Release();
+        }
     }
 
     private async Task HandleSmReconcile(ServerClient client, JsonRpcRequest request,

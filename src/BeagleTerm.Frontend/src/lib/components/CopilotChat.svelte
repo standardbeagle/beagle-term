@@ -11,6 +11,7 @@
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
+  import { closeAgentSession } from '$lib/stores/agent-close';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import type {
     CopilotDeltaPayload,
@@ -148,8 +149,7 @@
 
   function closeSuperseded() {
     if (!supersededSessionId) return;
-    send('copilot:close', { sessionId: supersededSessionId });
-    send('desktop:forgetAttachment', { id: supersededSessionId });
+    void closeAgentSession('copilot:close', supersededSessionId);
     supersededSessionId = null;
   }
 
@@ -258,6 +258,12 @@
    */
   let boundSessionId: string | null = null;
 
+  /**
+   * Whose model catalogue this chat shows: its session manager's host, or undefined for the
+   * in-GUI client (no session, or after "Run locally instead"). Plain — only handlers read it.
+   */
+  let modelsHost: string | undefined;
+
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     if (sess.sessionId) boundSessionId = sess.sessionId;
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
@@ -313,6 +319,8 @@
 
       // flushSync: streamed Copilot tokens mutate sess.messages from a WS handler — paint live.
       flushSync(() => {
+        // Output means a turn is running, whatever this chat believed — see AcpChat's delta.
+        sess.isProcessing = true;
         helpers.setActiveTool(null);
         sess.updateStatus('Responding...', sess.lastResponse);
         const existingIdx = sess.messages.findIndex(m => m.role === 'assistant' && m.isStreaming);
@@ -377,18 +385,29 @@
      */
     const unsubAttached = on<{
       sessionId: string; exited?: boolean; recovered?: boolean;
+      busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       replaying = false;
       if (!payload.recovered && !payload.exited) {
         // Live after all. A replayed `exited` (an earlier turn's agent, say) may have marked the
-        // chat disconnected on its way past; the snapshot is the authority.
-        if (!sess.isConnected) {
-          flushSync(() => {
-            sess.isConnected = true;
-            sess.updateStatus(sess.isProcessing ? 'Responding...' : 'Ready', sess.lastResponse);
-          });
-        }
+        // chat disconnected on its way past; the snapshot is the authority — for the turn as
+        // well: the replay is history, so whether an answer is being written or a question is
+        // waiting NOW is what the host says here, not what the last replayed event implied.
+        const busy = !!payload.busy;
+        const awaitingInput = !!payload.pendingInput && !!sess.pendingInputRequest;
+        flushSync(() => {
+          sess.isConnected = true;
+          sess.isProcessing = busy;
+          if (!busy) {
+            isAborting = false;
+            helpers.setActiveTool(null);
+            sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
+          }
+          if (!awaitingInput) sess.pendingInputRequest = null;
+          sess.updateStatus(
+            awaitingInput ? 'Waiting for input...' : busy ? 'Responding...' : 'Ready', sess.lastResponse);
+        });
         return;
       }
       // Reconcile the linkage from the snapshot. An exited agent with no transcript to reopen is
@@ -400,9 +419,11 @@
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         if (payload.recovered) {
-          // The daemon creates SDK sessions under our id, so the recovered id is the SDK's own
-          // and Resume hands it back; the SDK keeps its state on disk, past the daemon.
-          const resume = boundSessionId ?? sess.sessionId ?? undefined;
+          // The SDK keeps its state on disk, past the daemon, under ITS id — which the host
+          // reports. It equals ours until the chat has been resumed once: the resumed chat is a
+          // new session here over the original SDK conversation. An older daemon reports none,
+          // and its sessions were always created under our id.
+          const resume = payload.agentSessionId ?? boundSessionId ?? sess.sessionId ?? undefined;
           recoveredNotice = {
             message: 'Recovered transcript — this session ended when the session daemon restarted. '
               + 'Resume asks Copilot to continue this conversation.',
@@ -557,7 +578,11 @@
       });
     });
 
-    const unsubModels = on<CopilotModelsPayload>('copilot:models', (payload) => {
+    const unsubModels = on<CopilotModelsPayload & { sessionManagerId?: string }>('copilot:models', (payload) => {
+      // The reply echoes the session manager it was asked about (absent for the in-GUI client),
+      // and the bus is a broadcast: without this two chats on different hosts each took whichever
+      // catalogue arrived last.
+      if ((payload.sessionManagerId || undefined) !== modelsHost) return;
       // flushSync: model list mutated from a WS handler — paint now.
       flushSync(() => {
         availableModels = payload.models;
@@ -576,17 +601,24 @@
       });
     });
 
+    // The catalogue of the host this chat RUNS on. Sent bare, the backend could only answer from
+    // the GUI machine's own Copilot login, so a WSL/SSH chat offered models its host's account
+    // may not have. Omitted, not null, when the chat has no session manager — that is the request
+    // the in-GUI fallback answers.
+    modelsHost = sessionManagerId || undefined;
+    const listModelsRequest = modelsHost ? { sessionManagerId: modelsHost } : {};
+
     if (sess.sessionId) {
       // Already bound — see the same guard in AcpChat. setup() re-runs on any remount, and a
       // second copilot:attach would replay the whole transcript into a chat that already holds
       // it, doubling every token. Re-registering the handlers above is all a live session needs.
-      send('copilot:listModels', {});
+      send('copilot:listModels', listModelsRequest);
     } else if (attachSessionId) {
       sendAttach(sess, attachSessionId);
-      send('copilot:listModels', {});
+      send('copilot:listModels', listModelsRequest);
     } else {
       sendCreate(sess);
-      send('copilot:listModels', {});
+      send('copilot:listModels', listModelsRequest);
     }
 
     return () => {
@@ -621,14 +653,13 @@
           // Closed to be restarted, not discarded: the stored transcript and the desktop record
           // stay until the replacement's own session exists (`closeSuperseded`). See AcpChat.
         } else {
-          send('copilot:close', { sessionId: closing });
-          send('desktop:forgetAttachment', { id: closing });
+          // The record is forgotten by the close's answer, never alongside it — see agent-close.
+          void closeAgentSession('copilot:close', closing);
         }
       } else if (attachingSessionId && sess.closing) {
         // Closed while its reattach was still in flight: never bound, but the id is known, so
         // it is closed directly — see the same branch in AcpChat.
-        send('copilot:close', { sessionId: attachingSessionId });
-        send('desktop:forgetAttachment', { id: attachingSessionId });
+        void closeAgentSession('copilot:close', attachingSessionId);
       } else if (pendingCreateId && sess.closing) {
         // Closed before `copilot:created` came back — see the same branch in AcpChat. Only on a
         // CLOSE: an unmount that leaves the session open is followed by a remount that binds
@@ -748,6 +779,9 @@
             session.bridgeFailure = null;
             // A create again, under the same id: a close before its answer must still find it.
             pendingCreateId = session.correlationId;
+            // From here the chat runs on the in-GUI client, so its catalogue is this machine's.
+            modelsHost = undefined;
+            send('copilot:listModels', {});
             send('ai:localFallback', {
               provider: 'copilot',
               correlationId: session.correlationId,

@@ -15,7 +15,6 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
 {
     private readonly TransportConfig _config;
     private readonly ISessionBridgeManager _manager;
-    private readonly string _transportKind;
     // Not readonly: a manual reattach (TryReattachAsync) has to REOPEN the output path that
     // FinalizeDisconnect completed, and a completed PipeWriter cannot be revived.
     private Pipe _outputPipe = NewOutputPipe();
@@ -73,7 +72,7 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     public Stream WriterStream => _writeStream
         ?? throw new InvalidOperationException("Transport not started");
 
-    public string TransportKind => _transportKind;
+    public string TransportKind => _config.Kind;
 
     public string Host => _connection?.Host ?? BuildHostDisplay();
 
@@ -101,13 +100,10 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     /// </summary>
     /// <param name="manager">Bridge manager that provides shared connections.</param>
     /// <param name="config">Transport configuration (WorkspaceTransportConfig or WslTransportConfig).</param>
-    /// <param name="transportKind">Transport kind identifier ("workspace" or "wsl").</param>
-    internal WorkspacePtyTransport(ISessionBridgeManager manager, TransportConfig config,
-        string transportKind)
+    internal WorkspacePtyTransport(ISessionBridgeManager manager, TransportConfig config)
     {
         _manager = manager;
         _config = config;
-        _transportKind = transportKind;
     }
 
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
@@ -455,6 +451,17 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
         RaiseProcessExitedOnce(exitCode);
     }
 
+    /// <summary>
+    /// The bridge an attach is currently in flight on, and the signal that it was lost before the
+    /// attach was answered. <see cref="OnDisconnected"/> sets the signal; it is what lets a failed
+    /// attach tell "the daemon refused" from "the bridge this attach rode on died under it".
+    /// </summary>
+    private ISessionBridge? _attachingBridge;
+    private TaskCompletionSource? _attachingBridgeLost;
+
+    /// <summary>How long a failed attach waits for its bridge's own Disconnected to confirm the loss.</summary>
+    internal static TimeSpan AttachBridgeLossGrace { get; set; } = TimeSpan.FromSeconds(2);
+
     private void OnDisconnected(object? sender, TransportDisconnectedEventArgs e)
     {
         // Unsubscribe from the bridge that actually raised the event, not from whatever
@@ -474,7 +481,13 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
                 _connection = null;
             }
             else
+            {
+                // Not the bridge this session is ON — but it may be the one it is attaching
+                // THROUGH: the reconnected bridge dropped again before session.attach answered.
+                if (ReferenceEquals(Volatile.Read(ref _attachingBridge), dead))
+                    Volatile.Read(ref _attachingBridgeLost)?.TrySetResult();
                 return; // stale event from a superseded bridge; the live one is unaffected
+            }
         }
 
         _manager.BridgeReconnectFailed += OnManagerReconnectFailed;
@@ -497,7 +510,7 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     /// close" is two places for those four cases to drift apart.
     /// </summary>
     private Task ReattachSessionAsync(ISessionBridge newBridge)
-        => AttachToBridgeAsync(newBridge, CancellationToken.None);
+        => AttachToBridgeAsync(newBridge, CancellationToken.None, automatic: true);
 
     /// <summary>
     /// Re-runs <c>session.attach</c> for this session against <paramref name="newBridge"/>.
@@ -505,8 +518,12 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
     /// or errors, and <c>ProcessExited</c> only when the daemon itself reports the process gone.
     /// </summary>
     /// <returns>True only when the session was handed back and is live on this transport again.</returns>
-    private async Task<bool> AttachToBridgeAsync(ISessionBridge newBridge, CancellationToken ct)
+    private async Task<bool> AttachToBridgeAsync(
+        ISessionBridge newBridge, CancellationToken ct, bool automatic = false)
     {
+        var bridgeLost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Volatile.Write(ref _attachingBridgeLost, bridgeLost);
+        Volatile.Write(ref _attachingBridge, newBridge);
         try
         {
             // Re-open what a previous FinalizeDisconnect completed. No-op on the automatic path
@@ -623,9 +640,50 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
             }
             Console.Error.WriteLine(
                 $"[WorkspacePtyTransport] Session re-attach exception for {_sessionId}: {ex.Message}");
+
+            // The bridge the manager handed us dropped again before the attach was answered: a
+            // link that flaps on its way back up. That is a second LOSS, not a verdict on the
+            // session, and the manager is already reconnecting for it — so this stays where a
+            // first loss leaves it, waiting on BridgeReconnected (attach again) or
+            // BridgeReconnectFailed (unverified). Finalizing here unsubscribed both, and the
+            // reconnect that landed two seconds later found nobody listening: the pane said
+            // "could not re-attach" over a session that was running and reachable.
+            // Only the automatic path, and only when the bridge itself reported the loss — the
+            // manual Retry has no further event coming, so it must still get its answer here.
+            if (automatic && _disposed == 0 && _connection is null &&
+                await AttachBridgeWasLostAsync(bridgeLost.Task, ex).ConfigureAwait(false))
+            {
+                _manager.BridgeReconnectFailed -= OnManagerReconnectFailed;
+                _manager.BridgeReconnectFailed += OnManagerReconnectFailed;
+                _manager.BridgeReconnected -= OnManagerReconnected;
+                _manager.BridgeReconnected += OnManagerReconnected;
+                return false;
+            }
+
             FinalizeDisconnect(unverifiedReason: "Could not re-attach to the session after reconnect");
             return false;
         }
+        finally
+        {
+            Interlocked.CompareExchange(ref _attachingBridge, null, newBridge);
+            Interlocked.CompareExchange(ref _attachingBridgeLost, null, bridgeLost);
+        }
+    }
+
+    /// <summary>
+    /// True when the bridge an attach rode on reported its own loss. The exception usually beats
+    /// the bridge's Disconnected event by a moment, so a failure that LOOKS like a dead channel
+    /// waits briefly for the event; any other failure (a timeout, a protocol error) is answered
+    /// from what is known now. The event is the proof — an exception type alone is not, because
+    /// nothing would then be reconnecting and the session would wait forever.
+    /// </summary>
+    private static async Task<bool> AttachBridgeWasLostAsync(Task bridgeLost, Exception ex)
+    {
+        if (bridgeLost.IsCompleted) return true;
+        if (ex is not (IOException or ObjectDisposedException or InvalidOperationException)) return false;
+
+        await Task.WhenAny(bridgeLost, Task.Delay(AttachBridgeLossGrace)).ConfigureAwait(false);
+        return bridgeLost.IsCompleted;
     }
 
     /// <summary>
@@ -783,13 +841,7 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
         _ => "remote"
     };
 
-    private string BuildConnectionKey() => _config switch
-    {
-        WorkspaceTransportConfig ws =>
-            $"{ws.Username ?? Environment.UserName}@{ws.Hostname}:{ws.Port}",
-        WslTransportConfig wsl => wsl.Distro ?? "default",
-        _ => "unknown"
-    };
+    private string BuildConnectionKey() => _config.ConnectionKey ?? "unknown";
 
     public void Dispose()
     {

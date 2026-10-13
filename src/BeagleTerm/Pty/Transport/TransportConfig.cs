@@ -24,11 +24,14 @@ public static class TransportConfigProfileFactory
                 if (string.IsNullOrEmpty(profile.Hostname))
                     throw new ArgumentException("SSH profile requires a hostname");
 
-                return new SshTransportConfig
+                // An SSH profile connects through the session server, so it is the workspace
+                // config: the raw ssh:// one has no bridge manager and would be refused.
+                return new WorkspaceTransportConfig
                 {
                     Hostname = profile.Hostname,
                     Port = profile.Port,
-                    Username = profile.Username,
+                    // A blank user is "not given": the SSH config or the current account fills it.
+                    Username = string.IsNullOrEmpty(profile.Username) ? null : profile.Username,
                     AuthMethod = ParseAuthMethod(profile.AuthMethod),
                     IdentityFiles = ParseIdentityFiles(profile.IdentityFiles),
                 };
@@ -36,7 +39,8 @@ public static class TransportConfigProfileFactory
             case "wsl":
                 return new WslTransportConfig
                 {
-                    Distro = profile.Distro,
+                    // Null, not "", for the default distro: "" would be its own connection key.
+                    Distro = string.IsNullOrEmpty(profile.Distro) ? null : profile.Distro,
                 };
 
             case "docker":

@@ -5,13 +5,16 @@
   import { createAcpActivity } from '$lib/stores/acp-activity.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { send, on } from '$lib/stores/messages';
-  import { silenceDeadline } from '$lib/stores/rpc';
-  import { provesSessionGone, heldElsewhereHolder, takeoverOffer, DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
+  import { interruptions } from '$lib/stores/interruptions.svelte';
+  import {
+    provesSessionGone, heldElsewhereHolder, takeoverOffer, DISPLACED_MESSAGE, startPendingAttempt
+  } from '$lib/stores/agent-attempt';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
+  import { closeAgentSession } from '$lib/stores/agent-close';
 
   interface Props {
     session: AiChatSession;
@@ -204,8 +207,7 @@
 
   function closeSuperseded() {
     if (!supersededSessionId) return;
-    send('acp:close', { sessionId: supersededSessionId });
-    send('desktop:forgetAttachment', { id: supersededSessionId });
+    void closeAgentSession('acp:close', supersededSessionId);
     supersededSessionId = null;
   }
 
@@ -262,7 +264,9 @@
     };
     const unsubError = on<{ correlationId?: string }>('acp:error', failed);
     const unsubExited = on<{ correlationId?: string }>('acp:exited', failed);
-    const clearDeadline = silenceDeadline(correlationId, CREATE_SILENCE_MS, () => dispose());
+    const clearDeadline = startPendingAttempt({
+      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => dispose()
+    });
     dispose = () => {
       unsubCreated();
       unsubError();
@@ -279,7 +283,9 @@
       command, initialPrompt, cwd, correlationId: sess.correlationId, sessionManagerId,
       resumeAgentSessionId
     });
-    clearAttachDeadline = silenceDeadline(sess.correlationId, CREATE_SILENCE_MS, () => {
+    // Settles on silence AND on the link dropping (agent-attempt.ts): a bare deadline waited out
+    // its whole budget against a socket that had already gone, as Copilot's once did.
+    clearAttachDeadline = startPendingAttempt({ correlationId: sess.correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
       settleAttach();
       flushSync(() => {
         sess.updateStatus('Could not start', sess.lastResponse);
@@ -289,7 +295,7 @@
           onRetry: () => { sess.renewCorrelationId(); sendCreate(sess); }
         };
       });
-    });
+    } });
   }
 
   /**
@@ -339,7 +345,7 @@
       // Only ever the holder a refusal named, after the user chose to displace it.
       ...(takeover ? { takeover } : {})
     });
-    clearAttachDeadline = silenceDeadline(sess.correlationId, ATTACH_SILENCE_MS, () => {
+    clearAttachDeadline = startPendingAttempt({ correlationId: sess.correlationId, timeoutMs: ATTACH_SILENCE_MS, onSilence: () => {
       // Dispose, not just forget: the deadline's own progress subscription must go too, or every
       // retry leaves one more behind (.claude/rules/cleanup-on-destroy).
       settleAttach();
@@ -358,7 +364,7 @@
           onRetry: () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); }
         };
       });
-    });
+    } });
   }
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
@@ -598,6 +604,9 @@
         sess.isConnected = false;
         sess.isProcessing = false;
         helpers.setActiveTool(null);
+        // The question now belongs to the window that took the agent: an answer from here is
+        // refused, and the refusal's handler left this chat stuck on "processing".
+        pendingPermission = null;
         sess.updateStatus('Open in another window', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
@@ -635,6 +644,24 @@
         if (holder) {
           const heldSessionId = attachSessionId;
           heldOffer = takeoverOffer(() => { sess.renewCorrelationId(); sendAttach(sess, heldSessionId, holder); });
+        } else if (!provesSessionGone(payload as { code?: unknown })) {
+          // Neither gone nor held: "could not verify" — a bridge not yet registered, a transport
+          // blip. The record was kept above, so the panel must offer the way back to it; with
+          // neither a Retry nor an interruption it was a dead "Error" until the next reload.
+          // Same shape as CopilotChat's.
+          const sessionId = attachSessionId;
+          const retry = () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); };
+          heldOffer = { message: payload.error, onRetry: retry };
+          if (sessionManagerId) {
+            interruptions.report({
+              sessionManagerId,
+              sessionIds: [sessionId],
+              reason: 'unverified',
+              what: '/acp agent chat',
+              detail: payload.error,
+              retry
+            });
+          }
         }
         replaying = false;
       }
@@ -650,7 +677,7 @@
           sess.isConnected = false;
           reattachFailure = heldOffer;
         }
-        sess.updateStatus(heldOffer ? 'Open in another window' : 'Error', sess.lastResponse);
+        sess.updateStatus(heldOffer?.actionLabel ? 'Open in another window' : 'Error', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
           role: 'system' as const,
@@ -785,15 +812,14 @@
           // (`closeSuperseded`), and until then they are the only copy of the conversation — a
           // reload finds it again.
         } else {
-          send('acp:close', { sessionId: closing });
-          send('desktop:forgetAttachment', { id: closing });
+          // The record is forgotten by the close's answer, never alongside it — see agent-close.
+          void closeAgentSession('acp:close', closing);
         }
       } else if (attachingSessionId && sess.closing) {
         // Closed while its reattach was still in flight: never bound, but the id is known — a
         // direct close, no listener needed. Without it the agent ran on and the record reopened
         // the chat the user had just closed.
-        send('acp:close', { sessionId: attachingSessionId });
-        send('desktop:forgetAttachment', { id: attachingSessionId });
+        void closeAgentSession('acp:close', attachingSessionId);
       } else if (pendingCreateId && sess.closing) {
         // Closed before `acp:created` came back: no session id to close yet, and the handler
         // that would have learned it has just been unsubscribed. Only on a CLOSE — an unmount

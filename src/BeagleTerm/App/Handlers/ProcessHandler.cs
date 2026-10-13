@@ -15,8 +15,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 {
     private readonly MessageSender _sender;
     private readonly ISessionBridgeManager _localBridgeManager;
-    private readonly ITransportResolver? _transportResolver;
     private readonly SessionTransportRegistry _registry;
+    private readonly SessionManagerBridgeResolver _routes;
     private readonly BridgeNotificationRouter _notificationRouter;
 
     public ProcessHandler(
@@ -27,8 +27,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         _sender = sender;
         _localBridgeManager = localBridgeManager;
-        _transportResolver = transportResolver;
         _registry = registry;
+        _routes = new SessionManagerBridgeResolver(localBridgeManager, transportResolver, registry);
         _notificationRouter = new BridgeNotificationRouter(sender, new Dictionary<string, string>
         {
             ["process.output"] = "process:output",
@@ -56,7 +56,29 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:transcript", HandleProcessTranscriptAsync);
     }
 
-    private async Task<ISessionBridge?> GetLocalBridgeAsync(string? correlationId = null)
+    /// <summary>
+    /// Sends <c>process:error</c> carrying only the ids that are KNOWN. Absent, not null: a null
+    /// id on the wire compares equal to a caller that minted none, and a serializer that writes
+    /// nulls would turn every unstamped failure into one that matches them all
+    /// (.claude/rules/correlation-ids.md).
+    /// </summary>
+    /// <param name="processId">
+    /// Only where the caller matches on it. A chat treats a process:error naming its attach target
+    /// as "the reattach failed", so a failed keystroke, resize or state change that could not even
+    /// reach the daemon must not name the process — see <see cref="GetConnectedBridgeForInputAsync"/>.
+    /// </param>
+    private void SendProcessError(string error, string? correlationId = null,
+        string? sessionManagerId = null, string? processId = null)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
+        if (!string.IsNullOrEmpty(sessionManagerId)) fields["sessionManagerId"] = sessionManagerId;
+        if (!string.IsNullOrEmpty(correlationId)) fields["correlationId"] = correlationId;
+        if (!string.IsNullOrEmpty(processId)) fields["processId"] = processId;
+        _sender.Send("process:error", fields);
+    }
+
+    private async Task<ISessionBridge?> GetLocalBridgeAsync(string? correlationId = null,
+        string? attachProcessId = null)
     {
         try
         {
@@ -68,20 +90,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ProcessHandler] GetLocalBridgeAsync failed: {ex}");
-            _sender.Send("process:error", new
-            {
-                error = $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}",
-                correlationId
-            });
+            SendProcessError($"Session bridge not available: {ErrorSanitizer.ForClient(ex)}",
+                correlationId, processId: attachProcessId);
             return null;
         }
     }
 
     /// <summary>
-    /// Resolves the bridge for a given session. If the session is registered with a
-    /// non-local TransportConfig (WSL/SSH/Workspace), routes through the appropriate
-    /// remote bridge manager. Falls back to the local bridge otherwise.
-    /// Mirrors <see cref="SmHandler.GetBridgeForSessionAsync"/>.
+    /// Resolves the bridge for a given session, along the route
+    /// <see cref="SessionManagerBridgeResolver.RouteFor"/> gives it.
     /// </summary>
     /// <param name="correlationId">
     /// Correlation id of the request being served, echoed on any process:error emitted here.
@@ -89,39 +106,32 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// components that wait for process:spawned filter process:error on correlationId — so an
     /// unstamped failure is invisible to them and the caller hangs on its loading state forever.
     /// </param>
+    /// <param name="attachProcessId">
+    /// Stamped as <c>processId</c> ONLY for <c>process:attach</c>, whose caller matches its failure
+    /// on it — the same rule, for the same reason, as <see cref="TryBridgeCallAsync"/>. An attach
+    /// that could not reach the host at all used to be answered with an error naming nothing, so
+    /// the reattaching chat sat on "Reattached" until its silence deadline.
+    /// </param>
     private async Task<ISessionBridge?> GetBridgeForSessionAsync(
-        string? sessionManagerId, string? correlationId = null)
+        string? sessionManagerId, string? correlationId = null, string? attachProcessId = null)
     {
-        if (sessionManagerId != null &&
-            _registry.TryGet(sessionManagerId, out var config) &&
-            config is not LocalTransportConfig &&
-            _transportResolver is not null)
-        {
-            var manager = _transportResolver.GetBridgeManager(config);
-            if (manager != null)
-            {
-                try
-                {
-                    var bridge = await manager.GetOrCreateBridgeAsync(config);
-                    // DESIGN-1a: pass sessionManagerId for correlation tuple injection.
-                    WireIfNeeded(bridge, sessionManagerId);
-                    return bridge;
-                }
-                catch (Exception ex)
-                {
-                    DiagnosticLog.Log($"[ProcessHandler] GetBridgeForSessionAsync failed: {ex}");
-                    _sender.Send("process:error", new
-                    {
-                        error = $"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}",
-                        sessionManagerId,
-                        correlationId
-                    });
-                    return null;
-                }
-            }
-        }
+        var route = _routes.RouteFor(sessionManagerId);
+        if (route.IsLocal) return await GetLocalBridgeAsync(correlationId, attachProcessId);
 
-        return await GetLocalBridgeAsync(correlationId);
+        try
+        {
+            var bridge = await route.Manager.GetOrCreateBridgeAsync(route.Config);
+            // DESIGN-1a: pass sessionManagerId for correlation tuple injection.
+            WireIfNeeded(bridge, sessionManagerId);
+            return bridge;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] GetBridgeForSessionAsync failed: {ex}");
+            SendProcessError($"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}",
+                correlationId, sessionManagerId, attachProcessId);
+            return null;
+        }
     }
 
     /// <summary>
@@ -138,7 +148,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A NAMED manager this backend does not know is refused, never defaulted: falling through
         // to the local bridge would deliver a remote chat's prompt or permission answer to the
         // wrong daemon (a stale id after a backend restart looks exactly like this).
-        if (!string.IsNullOrEmpty(sessionManagerId) && !_registry.TryGet(sessionManagerId, out _))
+        var route = _routes.RouteFor(sessionManagerId);
+        if (!route.IsKnown)
         {
             DiagnosticLog.Log($"[ProcessHandler] refused input/resize for {processId}: unknown session manager {sessionManagerId}");
             _sender.Send("process:error", new
@@ -150,21 +161,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return null;
         }
 
-        ISessionBridgeManager manager = _localBridgeManager;
-        TransportConfig config = new LocalTransportConfig();
-        if (sessionManagerId != null &&
-            _registry.TryGet(sessionManagerId, out var registered) &&
-            registered is not LocalTransportConfig &&
-            _transportResolver?.GetBridgeManager(registered) is { } remote)
-        {
-            manager = remote;
-            config = registered;
-        }
-
-        if (!manager.CanReportConnectedBridge)
+        if (!route.Manager.CanReportConnectedBridge)
             return await GetBridgeForSessionAsync(sessionManagerId);
 
-        var bridge = manager.TryGetConnectedBridge(config);
+        var bridge = route.Manager.TryGetConnectedBridge(route.Config);
         if (bridge is null)
         {
             // Deliberately NOT stamped with processId: ClaudeChat treats a process:error naming its
@@ -181,7 +181,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return null;
         }
 
-        if (ReferenceEquals(manager, _localBridgeManager)) WireIfNeeded(bridge);
+        if (route.IsLocal) WireIfNeeded(bridge);
         else WireIfNeeded(bridge, sessionManagerId);
         return bridge;
     }
@@ -388,7 +388,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        // Read before acquiring the bridge, as spawn does: every failure below is answered on
+        // process:error, and one that does not echo the request's id cannot be told from any
+        // other process's failure — a caller awaiting this kill waits out its silence deadline.
+        var correlationId = RequestCorrelation.From(payload);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
         if (bridge is null) return;
 
         var processId = payload.TryGetProperty("processId", out var pidEl)
@@ -396,7 +400,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
         if (string.IsNullOrEmpty(processId))
         {
-            _sender.Send("process:error", new { error = "Missing required 'processId' parameter" });
+            SendProcessError("Missing required 'processId' parameter", correlationId);
             return;
         }
 
@@ -410,12 +414,13 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             });
         }
 
-        var response = await TryBridgeCallAsync(bridge, "process.kill", new { processId }, sessionManagerId);
+        var response = await TryBridgeCallAsync(bridge, "process.kill", new { processId }, sessionManagerId,
+            correlationId);
         if (response is null) return;
 
         if (response.IsError)
         {
-            _sender.Send("process:error", new { error = response.Error?.Message ?? "process.kill failed", processId });
+            SendProcessError(response.Error?.Message ?? "process.kill failed", correlationId, processId: processId);
             return;
         }
 
@@ -426,7 +431,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        // See HandleProcessKillAsync: the id is read first so every failure can echo it.
+        var correlationId = RequestCorrelation.From(payload);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
         if (bridge is null) return;
 
         var processId = payload.TryGetProperty("processId", out var pidEl)
@@ -434,16 +441,17 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
         if (string.IsNullOrEmpty(processId))
         {
-            _sender.Send("process:error", new { error = "Missing required 'processId' parameter" });
+            SendProcessError("Missing required 'processId' parameter", correlationId);
             return;
         }
 
-        var response = await TryBridgeCallAsync(bridge, "process.background", new { processId }, sessionManagerId);
+        var response = await TryBridgeCallAsync(bridge, "process.background", new { processId }, sessionManagerId,
+            correlationId);
         if (response is null) return;
 
         if (response.IsError)
         {
-            _sender.Send("process:error", new { error = response.Error?.Message ?? "process.background failed", processId });
+            SendProcessError(response.Error?.Message ?? "process.background failed", correlationId, processId: processId);
             return;
         }
 
@@ -457,7 +465,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
+        // See HandleProcessKillAsync: the id is read first so every failure can echo it.
+        var correlationId = RequestCorrelation.From(payload);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
         if (bridge is null) return;
 
         var processId = payload.TryGetProperty("processId", out var pidEl)
@@ -465,16 +475,17 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
         if (string.IsNullOrEmpty(processId))
         {
-            _sender.Send("process:error", new { error = "Missing required 'processId' parameter" });
+            SendProcessError("Missing required 'processId' parameter", correlationId);
             return;
         }
 
-        var response = await TryBridgeCallAsync(bridge, "process.foreground", new { processId }, sessionManagerId);
+        var response = await TryBridgeCallAsync(bridge, "process.foreground", new { processId }, sessionManagerId,
+            correlationId);
         if (response is null) return;
 
         if (response.IsError)
         {
-            _sender.Send("process:error", new { error = response.Error?.Message ?? "process.foreground failed", processId });
+            SendProcessError(response.Error?.Message ?? "process.foreground failed", correlationId, processId: processId);
             return;
         }
 
@@ -488,21 +499,33 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
             ? smEl.GetString() : _registry.DefaultSessionManagerId;
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId);
-        if (bridge is null) return;
-
+        // GetBridgeForSessionAsync answers a manager id this backend never registered from the
+        // LOCAL bridge. That keeps a local process reachable across a backend restart, but it also
+        // means a stale REMOTE id is asked of the wrong daemon — whose "not found" is true of
+        // itself and says nothing about the host the process lives on. Only an answer from the
+        // host the request named may be passed on as proof (see the not-found branch below).
+        var answeredByNamedHost = _routes.RouteFor(sessionManagerId).IsKnown;
+        // Both ids are read BEFORE the bridge is acquired. A host that will not connect is the
+        // most likely way a reattach fails, and that failure used to name neither: the chat
+        // matches its attach failure on processId and budgets silence on correlationId, so it
+        // learned nothing and waited out the whole deadline.
+        var correlationId = RequestCorrelation.From(payload);
         var processId = payload.TryGetProperty("processId", out var pidEl)
             ? pidEl.GetString() : null;
+
+        if (string.IsNullOrEmpty(processId))
+        {
+            SendProcessError("Missing required 'processId' parameter", correlationId);
+            return;
+        }
+
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId, attachProcessId: processId);
+        if (bridge is null) return;
+
         var cols = payload.TryGetProperty("cols", out var colsEl) && colsEl.ValueKind == JsonValueKind.Number
             ? colsEl.GetInt32() : (int?)null;
         var rows = payload.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Number
             ? rowsEl.GetInt32() : (int?)null;
-
-        if (string.IsNullOrEmpty(processId))
-        {
-            _sender.Send("process:error", new { error = "Missing required 'processId' parameter" });
-            return;
-        }
 
         var rpcParams = new Dictionary<string, object?> { ["processId"] = processId };
         if (cols is not null) rpcParams["cols"] = cols;
@@ -516,7 +539,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             rpcParams["takeover"] = takeoverHolder;
 
         var response = await TryBridgeCallAsync(bridge, "process.attach", rpcParams, sessionManagerId,
-            RequestCorrelation.From(payload), attachProcessId: processId);
+            correlationId, attachProcessId: processId);
         if (response is null) return;
 
         if (response.IsError)
@@ -528,25 +551,27 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
                 && data.TryGetProperty("holderClientId", out var holderEl)
                 && holderEl.ValueKind == JsonValueKind.String
                 ? holderEl.GetString() : null;
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["error"] = response.Error?.Message ?? "process.attach failed",
+                ["processId"] = processId,
+            };
             if (holder is not null)
-                _sender.Send("process:error", new
-                {
-                    error = response.Error!.Message,
-                    code = "held-elsewhere",
-                    holderClientId = holder,
-                    processId
-                });
-            else if (response.Error?.Message == $"Process '{processId}' not found")
+            {
+                fields["code"] = "held-elsewhere";
+                fields["holderClientId"] = holder;
+            }
+            else if (response.Error?.Message == $"Process '{processId}' not found" && answeredByNamedHost)
+            {
                 // The only answer that proves the process is gone. Anything else (busy, a
                 // transient bridge fault) must not make the frontend forget the linkage.
-                _sender.Send("process:error", new
-                {
-                    error = response.Error.Message,
-                    code = "not-found",
-                    processId
-                });
-            else
-                _sender.Send("process:error", new { error = response.Error?.Message ?? "process.attach failed", processId });
+                fields["code"] = "not-found";
+            }
+            // The daemon's refusal is the answer to THIS attach: echo its id so a caller that
+            // minted one can tell its own refusal from another window's. Absent when the request
+            // carried none.
+            if (correlationId is not null) fields["correlationId"] = correlationId;
+            _sender.Send("process:error", fields);
             return;
         }
 

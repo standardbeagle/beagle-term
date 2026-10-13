@@ -360,26 +360,43 @@ public sealed class SessionServer : IAsyncDisposable
                 continue;
             }
 
-            if (_sessionManagers.TryRemove(id, out var dead))
+            // Everything above was read without a lock, and sm.connect reattaches a detached
+            // manager at any moment: a reconnect landing between those reads and the removal got
+            // back the id of a manager this sweep then disposed under it. The reattach runs under
+            // its index key's connect gate, so the verdict is re-read and acted on under that same
+            // gate. A gate that is busy means a connect (or a stop) for this key is in flight
+            // right now — the manager is left for the next sweep rather than waited for.
+            var reaped = false;
+            _smHandler.TryUnderConnectGate(sm.IndexKey, () =>
             {
+                if (sm.DisconnectedAt is not { } stillAt || stillAt >= cutoff || sm.HasLiveWork)
+                    return;
+                // By value: only the manager that was judged, never a replacement under its id.
+                if (!_sessionManagers.TryRemove(new KeyValuePair<string, SessionManagerInstance>(id, sm)))
+                    return;
+
                 // Remove by the namespaced IndexKey the session was registered under (set at
                 // connect). The old raw-ConnectionUri removal missed sessionKey-keyed sessions
                 // entirely, and would never match the now-namespaced keys.
                 //
                 // Value-conditional remove: only drop the index entry if it STILL points at this
-                // swept SM. A concurrent sm.connect can rebind indexKey to a fresh live SM (SM-B)
-                // between our TryRemove(id) above and here; an unconditional remove would orphan
-                // SM-B from the reattach index — the next reconnect would then lose cwd/env/history
-                // and spawn a third runspace. Mirrors the close path in SmRpcHandler (T-…:567).
-                if (dead.IndexKey is { } reattachKey)
+                // swept SM. An unconditional remove of an entry rebound to a fresh live SM (SM-B)
+                // would orphan SM-B from the reattach index — the next reconnect would then lose
+                // cwd/env/history and spawn a third runspace. Mirrors the close path in
+                // SmRpcHandler (T-…:567).
+                if (sm.IndexKey is { } reattachKey)
                     _reattachIndex.TryRemove(new KeyValuePair<string, string>(reattachKey, id));
-                try { dead.Dispose(); } catch { /* best effort */ }
-                // SmRpcHandler keeps per-session-manager state (exec gate, failed-stop mark, and
-                // the connect gate of the swept manager's index key) that only its own close path
-                // used to drop; a sweep left it behind for the daemon's lifetime.
-                RunCleanupStep("sm.forget", () => _smHandler.ForgetSessionState(id));
-                ServerLog.Log($"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
-            }
+                try { sm.Dispose(); } catch { /* best effort */ }
+                reaped = true;
+            });
+            if (!reaped) continue;
+
+            // SmRpcHandler keeps per-session-manager state (exec gate, failed-stop mark, and
+            // the connect gate of the swept manager's index key) that only its own close path
+            // used to drop; a sweep left it behind for the daemon's lifetime. After the gate is
+            // released: forgetting retires that gate, which needs it free.
+            RunCleanupStep("sm.forget", () => _smHandler.ForgetSessionState(id));
+            ServerLog.Log($"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
         }
     }
 
@@ -890,6 +907,13 @@ public sealed class SessionServer : IAsyncDisposable
     /// </summary>
     internal async Task CleanupDisconnectedClientAsync(ServerClient client)
     {
+        // Said BEFORE any step runs. A handler can outlive the bounded drain that precedes this
+        // (an sm.connect building a cold runspace takes longer than the drain waits), and what it
+        // registers after the steps below have walked this client's holdings is seen by none of
+        // them. Such a handler reads this and releases what it just took — see
+        // SmRpcHandler.ReleaseIfClientIsGone.
+        client.MarkDisconnectCleanupStarted();
+
         // Detach from any sessions this client was attached to
         RunCleanupStep("session.detach", () => _sessionHandler.DetachClient(client.Id));
 
@@ -2080,6 +2104,23 @@ internal sealed class ServerClient : IAsyncDisposable
     /// </summary>
     public bool IsFaulted => Volatile.Read(ref _faulted) == 1 || Volatile.Read(ref _disposed) == 1;
 
+    private int _disconnectCleanupStarted; // 1 = the server has begun releasing what this client held
+
+    /// <summary>
+    /// Whether the server has begun its disconnect cleanup for this client. Distinct from
+    /// <see cref="IsFaulted"/>: a client whose socket simply reached EOF is not faulted until it
+    /// is disposed at the END of cleanup, and a faulted client whose cleanup has not started will
+    /// still have everything it holds released by it. This answers the one question a handler
+    /// that outlived its connection has — "will cleanup still see what I register now?" — and
+    /// the answer is no from the moment it is set.
+    /// </summary>
+    public bool DisconnectCleanupStarted => Volatile.Read(ref _disconnectCleanupStarted) == 1;
+
+    // Interlocked, not Volatile.Write: the handler side writes its registration and then reads
+    // this, cleanup writes this and then reads the registrations. That only excludes "each missed
+    // the other" if the write is visible before the read that follows it — a full fence.
+    internal void MarkDisconnectCleanupStarted() => Interlocked.Exchange(ref _disconnectCleanupStarted, 1);
+
     /// <summary>
     /// Marks the client as authenticated.
     /// </summary>
@@ -2300,6 +2341,12 @@ internal sealed class ServerClient : IAsyncDisposable
             try { _socket.Shutdown(SocketShutdown.Both); } catch { }
             try { _socket.Dispose(); } catch { }
         }
-        _writeLock.Dispose();
+        // _writeLock is dropped, NOT disposed. Disposing a SemaphoreSlim discards its queued
+        // async waiters without completing them, so every write parked behind the one that was
+        // in flight never returned: a PTY output pump stuck there kept its deliver gate forever,
+        // and that terminal's output stayed frozen across every later reattach. Left alone, the
+        // waiters drain in turn — each takes the lock, fails on the disposed writer, faults the
+        // client and releases. A semaphore whose wait handle was never touched owns nothing
+        // unmanaged (same reasoning as SmRpcHandler's gates).
     }
 }

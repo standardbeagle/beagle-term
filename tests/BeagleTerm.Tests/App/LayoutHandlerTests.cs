@@ -179,6 +179,44 @@ public class LayoutHandlerTests : IDisposable
         Assert.Equal(LayoutHandler.RestoreFailed, payload.GetProperty("error").GetString());
     }
 
+    // -- Mutations that throw -------------------------------------------------
+
+    /// <summary>
+    /// The layout mutations are fire-and-forget commands with no reply of their own, so a throw
+    /// (SQLITE_BUSY from a second process on the same sessions.db) is answered by the dispatcher's
+    /// catch-all. That answer must carry every id the request carried — it is the only thing that
+    /// lets a caller tie the failure to the desktop or process it was changing — and never the
+    /// exception's own text. Dispatched through the real <see cref="MessageDispatcher"/> because
+    /// that is where the reply is composed.
+    /// </summary>
+    [Theory]
+    [InlineData("desktop:rename", """{ "id": "d1", "name": "Renamed", "correlationId": "corr-m1", "desktopId": "d1" }""")]
+    [InlineData("desktop:removeProcess", """{ "processId": "p1", "correlationId": "corr-m1", "desktopId": "d1" }""")]
+    [InlineData("desktop:forgetAttachment", """{ "id": "a1", "correlationId": "corr-m1", "desktopId": "d1" }""")]
+    public void Mutation_WhenTheLayoutThrows_IsAnsweredWithTheRequestsIds(string type, string payloadJson)
+    {
+        var brokenDir = Path.Combine(_tempDir, $"broken-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(brokenDir);
+        var brokenStore = new SessionStore(Path.Combine(brokenDir, "sessions.db"));
+        var brokenLayout = new LayoutService(brokenStore);
+        brokenStore.Dispose();
+
+        var transport = new RecordingTransport();
+        using var dispatcher = new MessageDispatcher(transport);
+        new LayoutHandler(dispatcher.Sender, brokenLayout)
+            .Register((t, h) => dispatcher.RegisterHandler(t, h));
+
+        transport.Receive($$"""{ "type": "{{type}}", "payload": {{payloadJson}} }""");
+
+        var raw = Assert.Single(transport.Messages, m => Parse(m).Type == "error");
+        var payload = Parse(raw).Payload;
+        Assert.Equal("corr-m1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("d1", payload.GetProperty("desktopId").GetString());
+        Assert.Equal("handler_error", payload.GetProperty("code").GetString());
+        // Whatever the store said stays in the log; the database file is never named on the wire.
+        Assert.DoesNotContain("sessions.db", raw);
+    }
+
     // -- Restore round trip ---------------------------------------------------
 
     [Fact]
@@ -600,5 +638,7 @@ public class LayoutHandlerTests : IDisposable
         public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task StopAsync() => Task.CompletedTask;
         internal void Suppress() => MessageReceived?.Invoke("");
+        /// <summary>Delivers an inbound frame, as the socket would, to whatever dispatcher is attached.</summary>
+        internal void Receive(string message) => MessageReceived?.Invoke(message);
     }
 }

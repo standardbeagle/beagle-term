@@ -137,7 +137,7 @@ public class WorkspacePtyTransportDisposeTests
     private static async Task<(WorkspacePtyTransport transport, FakeBridge bridge)> StartAsync(DetachBehaviour detach)
     {
         var bridge = new FakeBridge(detach);
-        var transport = new WorkspacePtyTransport(new FakeManager(bridge), AnyConfig, "workspace");
+        var transport = new WorkspacePtyTransport(new FakeManager(bridge), AnyConfig);
         await transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 });
         return (transport, bridge);
     }
@@ -147,7 +147,7 @@ public class WorkspacePtyTransportDisposeTests
     {
         var bridge = new FakeBridge(DetachBehaviour.Succeeds);
         var manager = new FakeManager(bridge);
-        var transport = new WorkspacePtyTransport(manager, AnyConfig, "workspace");
+        var transport = new WorkspacePtyTransport(manager, AnyConfig);
         await transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 });
         return (transport, bridge, manager);
     }
@@ -332,6 +332,74 @@ public class WorkspacePtyTransportDisposeTests
     }
 
     [Fact]
+    public async Task ReattachBridgeThatDropsMidAttach_IsASecondLoss_AndTheNextReconnectStillAttaches()
+    {
+        // A link that flaps on its way back up: the manager hands over a bridge, session.attach
+        // goes out on it, and the bridge dies before the daemon answers. That used to finalize —
+        // unsubscribing from the very BridgeReconnected the manager raises seconds later.
+        var (transport, bridge, manager) = await StartWithManagerAsync();
+        bridge.RaiseDisconnected();
+
+        var unverified = 0;
+        transport.SessionUnverified += (_, _) => Interlocked.Increment(ref unverified);
+
+        var flapping = new FakeBridge(DetachBehaviour.Succeeds)
+        {
+            AttachGate = new TaskCompletionSource<JsonRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        manager.RaiseReconnected(ConnectionKey, flapping);
+        flapping.RaiseDisconnected();
+        flapping.AttachGate.SetException(new IOException("channel closed"));
+
+        // The failed attach has run its course once it has let go of the bridge it rode on.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (flapping.SubscriberCount != 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        await Task.Delay(100);
+
+        Assert.Equal(0, Volatile.Read(ref unverified));
+        Assert.Equal(1, manager.ReconnectedSubscribers);
+        Assert.Equal(1, manager.ReconnectFailedSubscribers);
+
+        var good = new FakeBridge(DetachBehaviour.Succeeds);
+        manager.RaiseReconnected(ConnectionKey, good);
+
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (good.SubscriberCount == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+
+        lock (good.Requests) Assert.Contains("session.attach", good.Requests);
+        Assert.Equal(2, good.SubscriberCount);
+        Assert.Equal(0, Volatile.Read(ref unverified));
+        Assert.Equal(0, manager.ReconnectFailedSubscribers);
+    }
+
+    [Fact]
+    public async Task ReattachThatThrowsOnALiveBridge_IsStillReportedAsUnverified()
+    {
+        // No Disconnected from the bridge means nothing is reconnecting, so waiting for a next
+        // reconnect would wait forever: this one keeps its verdict and its Retry.
+        var (transport, bridge, manager) = await StartWithManagerAsync();
+        bridge.RaiseDisconnected();
+
+        TransportDisconnectedEventArgs? unverified = null;
+        transport.SessionUnverified += (_, e) => unverified = e;
+
+        var next = new FakeBridge(DetachBehaviour.Succeeds)
+        {
+            AttachGate = new TaskCompletionSource<JsonRpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        manager.RaiseReconnected(ConnectionKey, next);
+        next.AttachGate.SetException(new TimeoutException("no reply"));
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (unverified is null && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+
+        Assert.NotNull(unverified);
+    }
+
+    [Fact]
     public async Task ExhaustedReconnect_IsReportedAsUnverified_NotAsAnExitedProcess()
     {
         var (transport, bridge, manager) = await StartWithManagerAsync();
@@ -382,7 +450,7 @@ public class WorkspacePtyTransportDisposeTests
         // one IS an exit. Without this pairing, "never report an exit" would be the new bug.
         var bridge = new FakeBridge(DetachBehaviour.Succeeds);
         var manager = new FakeManager(bridge);
-        var transport = new WorkspacePtyTransport(manager, AnyConfig, "workspace");
+        var transport = new WorkspacePtyTransport(manager, AnyConfig);
         await transport.StartAsync(new TransportStartOptions { Command = "sh", Cols = 80, Rows = 24 });
         bridge.RaiseDisconnected();
 

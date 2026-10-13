@@ -26,27 +26,28 @@ internal sealed class DesktopShutdown(
         // host). A failure is remembered for the rest of this shutdown, keyed like a success, so
         // the second row on a host that could not be reached does not pay that deadline again.
         var unreachable = new Dictionary<string, Exception>();
-        async Task<ISessionBridge> Bridge(string? kind, string? uri)
+        var routes = new SessionManagerBridgeResolver(
+            localBridgeManager, transportResolver, registry ?? new SessionTransportRegistry());
+
+        // A RECORDED host (a persisted kind + uri) becomes a config; from there it is the same
+        // config → manager → bridge path a live one takes.
+        Task<ISessionBridge> Bridge(string? kind, string? uri)
         {
-            var key = uri ?? kind ?? "local";
+            if ((kind is null or "local") && string.IsNullOrEmpty(uri))
+                return BridgeFor(new LocalTransportConfig());
+            if (string.IsNullOrEmpty(uri) || !transportResolver.TryParse(uri, out var parsed) || parsed is null)
+                throw new InvalidOperationException("Cannot resolve the recorded host");
+            return BridgeFor(parsed);
+        }
+
+        async Task<ISessionBridge> BridgeFor(TransportConfig config)
+        {
+            var key = config.Uri ?? config.Kind;
             if (bridges.TryGetValue(key, out var existing)) return existing;
             if (unreachable.TryGetValue(key, out var failure))
                 ExceptionDispatchInfo.Capture(failure).Throw();
-            TransportConfig config;
-            ISessionBridgeManager manager;
-            if ((kind is null or "local") && string.IsNullOrEmpty(uri))
-            {
-                config = new LocalTransportConfig();
-                manager = localBridgeManager;
-            }
-            else
-            {
-                if (string.IsNullOrEmpty(uri) || !transportResolver.TryParse(uri, out var parsed) || parsed is null)
-                    throw new InvalidOperationException("Cannot resolve the recorded host");
-                config = parsed;
-                manager = transportResolver.GetBridgeManager(config)
-                    ?? throw new InvalidOperationException("No session bridge for the recorded host");
-            }
+            var manager = routes.ManagerFor(config)
+                ?? throw new InvalidOperationException("No session bridge for the recorded host");
             try
             {
                 return bridges[key] = await manager.GetOrCreateBridgeAsync(config);
@@ -67,8 +68,7 @@ internal sealed class DesktopShutdown(
             {
                 if (registry is null || !registry.TryGet(smId, out var config))
                     throw new InvalidOperationException("Cannot resolve the live session host");
-                var (kind, uri) = SessionTransportRegistry.GetKindAndUri(config);
-                return await Bridge(kind, uri);
+                return await BridgeFor(config);
             }
             return await Bridge(process.SourceKind, process.SourceUri);
         }

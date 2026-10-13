@@ -10,8 +10,8 @@ namespace BeagleTerm.Pty.Transport;
 /// </summary>
 public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposable
 {
-    /// <summary>The one connection key this manager owns; matches the transports' "local".</summary>
-    internal const string LocalKey = "local";
+    /// <summary>The one connection key this manager owns: a local config's own key.</summary>
+    internal const string LocalKey = TransportConfig.LocalConnectionKey;
 
     /// <summary>
     /// Bounded, deliberately short. The local daemon is either on this machine or it is not:
@@ -78,6 +78,21 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
     /// reconnect tracker never sees the key lost and never rebinds it after the daemon respawns.
     /// </summary>
     public event EventHandler<SessionBridgeDroppedEventArgs>? BridgeDropped;
+
+    /// <summary>
+    /// The local daemon's connection state, in the vocabulary the remote managers use: a dropped
+    /// bridge is <c>Reconnecting</c>, a replacement is <c>Connected</c>, an exhausted reconnect is
+    /// <c>Failed</c>. Raised here so the local daemon is one more manager to a subscriber — this
+    /// translation used to live in <c>EventBridge</c> as a third, hand-written copy of the
+    /// forwarder it already had for SSH and for WSL.
+    /// </summary>
+    public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged;
+
+    // Allowlisted text only: the raw exception (socket paths, spawn command lines) stays in the
+    // log, exactly as the remote managers do it.
+    private void RaiseState(ConnectionStateKind state, Exception? cause = null)
+        => ConnectionStateChanged?.Invoke(this, new ConnectionStateChangedEventArgs(
+            LocalKey, state, error: cause is null ? null : ErrorSanitizer.ForClient(cause)));
 
     /// <summary>
     /// True when a local bridge has been successfully created and is available.
@@ -148,6 +163,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
                 ? " — the daemon RESTARTED; its previous sessions are gone)"
                 : ")"));
 
+        RaiseState(ConnectionStateKind.Connected);
         BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(LocalKey, bridge));
     }
 
@@ -232,6 +248,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
 
         // A live bridge is gone and recovery is starting: mark the key lost BEFORE any successful
         // reconnect, so a listener can tell that reconnect from a first connect.
+        RaiseState(ConnectionStateKind.Reconnecting, e.Exception);
         BridgeDropped?.Invoke(this, new SessionBridgeDroppedEventArgs(LocalKey, e.Exception));
 
         StartReconnect(LocalKey, e.Exception ?? new IOException("Local bridge disconnected"));
@@ -388,6 +405,7 @@ public sealed class LocalSessionBridgeManager : ISessionBridgeManager, IDisposab
             $"[LocalSessionBridgeManager] Reconnect exhausted for {key} " +
             $"(cancelled={ct.IsCancellationRequested}) — giving up");
 
+        RaiseState(ConnectionStateKind.Failed, lastException);
         BridgeReconnectFailed?.Invoke(this,
             new SessionBridgeReconnectFailedEventArgs(key, lastException));
     }

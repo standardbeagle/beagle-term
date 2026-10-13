@@ -127,7 +127,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
         int cols = 120, int rows = 40)
     {
         var transport = new WorkspacePtyTransport(
-            _manager!, new WslTransportConfig(), "wsl");
+            _manager!, new WslTransportConfig());
 
         await transport.StartAsync(new TransportStartOptions
         {
@@ -362,7 +362,7 @@ public class WslHtopIntegrationTests : IAsyncLifetime
 
         // Run `pwd` in WSL with NO cwd specified — the daemon should resolve $HOME.
         var transport = new WorkspacePtyTransport(
-            _manager!, new WslTransportConfig(), "wsl");
+            _manager!, new WslTransportConfig());
 
         await transport.StartAsync(new TransportStartOptions
         {

@@ -73,4 +73,77 @@ public sealed class SessionStoreForwardVersionTests : IDisposable
 
         Assert.Equal(SessionStore.LatestSchemaVersion, reopened.GetSchemaVersion());
     }
+
+    private static void Exec(SqliteConnection connection, string sql)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Two processes starting together after an upgrade. Both read the old schema version; one
+    /// migrates while the other waits for the write lock. The waiter must then see the committed
+    /// version and skip — it used to run the same migration again and fail to start.
+    ///
+    /// <para>The "other process" is a second connection that holds the write lock with the newest
+    /// migration's version row deleted-then-reinserted but not yet committed: a store opened now
+    /// reads the older version, and blocks where a real loser would. If the open has not got that
+    /// far when the commit lands it simply reads the current version, so the pause below can make
+    /// this test vacuous but never make it fail.</para>
+    /// </summary>
+    [Fact]
+    public async Task AMigrationCommittedByAnotherProcessWhileThisOneWaits_IsSkippedNotRepeated()
+    {
+        using (new SessionStore(_dbPath)) { }
+        var latest = SessionStore.LatestSchemaVersion;
+
+        using var other = new SqliteConnection($"Data Source={_dbPath}");
+        other.Open();
+        Exec(other, $"DELETE FROM schema_version WHERE version = {latest}");
+        Exec(other, "BEGIN IMMEDIATE");
+        Exec(other, $"INSERT INTO schema_version (version, applied_at) VALUES ({latest}, '{DateTime.UtcNow:o}')");
+
+        var opening = Task.Run(() =>
+        {
+            using var store = new SessionStore(_dbPath);
+            return store.GetSchemaVersion();
+        });
+        await Task.Delay(TimeSpan.FromMilliseconds(750));
+        Exec(other, "COMMIT");
+
+        Assert.Equal(latest, await opening.WaitAsync(TimeSpan.FromSeconds(60)));
+    }
+
+    /// <summary>
+    /// <see cref="SessionStore.InTransaction"/> is what makes the layout persist — a statement per
+    /// desktop, per process and per removal — land whole or not at all.
+    /// </summary>
+    [Fact]
+    public void InTransaction_AThrowPartway_LeavesNothingWritten_AndACleanRunCommitsAll()
+    {
+        using var store = new SessionStore(_dbPath);
+        static Desktop NewDesktop(string id) => new()
+        {
+            Id = id,
+            Name = id,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+        };
+
+        Assert.Throws<InvalidOperationException>(() => store.InTransaction(() =>
+        {
+            store.UpsertDesktop(NewDesktop("half"));
+            throw new InvalidOperationException("partway");
+        }));
+        Assert.Null(store.GetDesktop("half"));
+
+        store.InTransaction(() =>
+        {
+            store.UpsertDesktop(NewDesktop("a"));
+            store.UpsertDesktop(NewDesktop("b"));
+        });
+        Assert.NotNull(store.GetDesktop("a"));
+        Assert.NotNull(store.GetDesktop("b"));
+    }
 }

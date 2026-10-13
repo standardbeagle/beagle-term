@@ -195,16 +195,9 @@ public sealed class PtySession : IDisposable
 
         // Terminal socket only for local transports (remote processes can't reach local sockets).
         // WSL now runs through workspace server (not local Porta.Pty), so no socket.
-        var transportKind = options.Transport switch
-        {
-            null => "local",
-            WslTransportConfig => "wsl",
-            SshTransportConfig => "ssh",
-            DockerTransportConfig => "docker",
-            _ => "unknown"
-        };
+        var transportKind = options.Transport?.Kind ?? LocalTransportConfig.LocalKind;
 
-        if (transportKind is "local")
+        if (transportKind == LocalTransportConfig.LocalKind)
         {
             _terminalSocket = new TerminalSocket(Id);
             await _terminalSocket.StartAsync(cancellationToken);

@@ -185,6 +185,59 @@ public class WorkspaceMessageHandlerTests
         AssertWorkspaceError("must use workspace:// or wsl://");
     }
 
+    // ---- Errors echo the request's ids ----
+
+    /// <summary>
+    /// <c>workspace:error</c> and <c>workspace:doctor:error</c> are broadcasts matched on host,
+    /// and several tabs can be connecting to one host at once. The request's own ids are what
+    /// make a failure attributable to the tab that asked; every path used to drop them.
+    /// </summary>
+    [Theory]
+    [InlineData("workspace:connect", "workspace:error")]
+    [InlineData("workspace:attach", "workspace:error")]
+    [InlineData("workspace:openTab", "workspace:error")]
+    [InlineData("workspace:doctor", "workspace:doctor:error")]
+    [InlineData("workspace:doctor:fix", "workspace:doctor:error")]
+    public async Task MissingHost_ErrorEchoesTheRequestsIds(string method, string errorType)
+    {
+        await Dispatch(method, new { correlationId = "corr-w1", processId = "proc-1" });
+
+        var (type, payload) = GetSingleMessage();
+        Assert.Equal(errorType, type);
+        Assert.Equal("corr-w1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("proc-1", payload.GetProperty("processId").GetString());
+    }
+
+    [Fact]
+    public async Task OpenTab_UnsupportedScheme_ErrorEchoesTheRequestsIds()
+    {
+        await Dispatch("workspace:openTab", new
+        {
+            host = "ssh://user@somehost", processId = "proc-2", sessionManagerId = "sm-2", correlationId = "corr-w2",
+        });
+
+        var (type, payload) = GetSingleMessage();
+        Assert.Equal("workspace:error", type);
+        Assert.Equal("ssh://user@somehost", payload.GetProperty("host").GetString());
+        Assert.Equal("corr-w2", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("proc-2", payload.GetProperty("processId").GetString());
+        Assert.Equal("sm-2", payload.GetProperty("sessionManagerId").GetString());
+    }
+
+    /// <summary>
+    /// Absent, not null: this transport's serializer writes nulls, so a null id would show up
+    /// here — and on the wire it would match every caller that minted none.
+    /// </summary>
+    [Fact]
+    public async Task Connect_NoIdsInTheRequest_NoneInTheError()
+    {
+        await Dispatch("workspace:connect", new { host = "ftp://badhost" });
+
+        var (_, payload) = GetSingleMessage();
+        Assert.False(payload.TryGetProperty("correlationId", out _));
+        Assert.False(payload.TryGetProperty("processId", out _));
+    }
+
     // ---- connections:list ----
 
     [Fact]

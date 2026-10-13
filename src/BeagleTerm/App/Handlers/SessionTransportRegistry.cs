@@ -111,34 +111,20 @@ internal sealed class SessionTransportRegistry
     /// Derives the connectionKind string and connectionUri for a transport config,
     /// using the same URI format the frontend uses when calling sm:connect.
     /// </summary>
-    internal static (string Kind, string? Uri) GetKindAndUri(TransportConfig config) => config switch
-    {
-        WslTransportConfig wsl =>
-            ("wsl", wsl.Distro is not null ? $"wsl://{wsl.Distro}" : "wsl://"),
-        WorkspaceTransportConfig ws =>
-            ("workspace", BuildConnectionUri("workspace", ws.Username, ws.Hostname, ws.Port)),
-        SshTransportConfig ssh =>
-            ("ssh", BuildConnectionUri("ssh", ssh.Username, ssh.Hostname, ssh.Port)),
-        _ => ("local", null)
-    };
-
-    private static string BuildConnectionUri(string scheme, string? username, string hostname, int port)
-    {
-        var userPart = username is not null ? $"{username}@" : "";
-        return $"{scheme}://{userPart}{hostname}:{port}";
-    }
+    internal static (string Kind, string? Uri) GetKindAndUri(TransportConfig config) => (config.Kind, config.Uri);
 
     /// <summary>
-    /// Derives the connection key for a transport config, matching the key used
-    /// by <see cref="WorkspaceConnectionManager"/> and <see cref="WslConnectionManager"/>
-    /// when firing <see cref="ConnectionStateChangedEventArgs.ConnectionKey"/>.
-    /// Returns null for local transports (which have no connection key).
+    /// The key a REMOTE session manager's connection reports its state under
+    /// (<see cref="TransportConfig.ConnectionKey"/>), and null for a local one.
+    ///
+    /// <para>
+    /// Local is deliberately left out of this registry's reverse index, and that is the only thing
+    /// this method adds to the config's own answer: its callers are the reconnect controls and the
+    /// port-forward watchers, neither of which applies to the local daemon. The local bridge does
+    /// report state under <see cref="TransportConfig.LocalConnectionKey"/>
+    /// (<c>connection:stateChanged</c>), which the frontend acts on by key.
+    /// </para>
     /// </summary>
-    internal static string? GetConnectionKey(TransportConfig config) => config switch
-    {
-        WslTransportConfig wsl => wsl.Distro ?? "default",
-        WorkspaceTransportConfig ws =>
-            $"{ws.Username ?? Environment.UserName}@{ws.Hostname}:{ws.Port}",
-        _ => null
-    };
+    internal static string? GetConnectionKey(TransportConfig config)
+        => config is LocalTransportConfig ? null : config.ConnectionKey;
 }

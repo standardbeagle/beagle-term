@@ -558,6 +558,58 @@ public class SmReattachTests
         }
     }
 
+    /// <summary>
+    /// The sweep judges a manager abandoned from unlocked reads, and <c>sm.connect</c> reattaches
+    /// one at any moment — so the removal is re-judged under the key's connect gate, and a gate
+    /// that is HELD (a connect for the key is in flight) defers the manager to the next sweep.
+    /// Fails before the fix: the sweep disposes the manager while the gate is held, which is the
+    /// reconnect receiving the id of a manager that no longer exists.
+    /// </summary>
+    [Fact]
+    public async Task Sweep_LeavesAnAgedSm_WhileAConnectForItsKeyIsInFlight()
+    {
+        var server = new BeagleTerm.SessionServer.SessionServer();
+        try
+        {
+            var (bridge, cts, handler) = await ConnectAsync(server);
+            var resp = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local" });
+            Assert.False(resp.IsError, resp.Error?.Message);
+            var smId = resp.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+            var sessionManagers = GetField<ConcurrentDictionary<string, SessionManagerInstance>>(server, "_sessionManagers");
+            var sm = sessionManagers[smId];
+            var gates = GetField<ConcurrentDictionary<string, SemaphoreSlim>>(
+                GetField<object>(server, "_smHandler"), "_connectGates");
+            var gate = gates[sm.IndexKey!];
+
+            SetDisconnectedAt(sm, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+
+            Assert.True(gate.Wait(0), "nothing else should hold the connect gate here");
+            try
+            {
+                server.SweepAbandonedSessionManagers();
+                Assert.True(sessionManagers.ContainsKey(smId),
+                    "the sweep reaped a manager whose key had a connect in flight");
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            // With the key quiet again the same aged manager is reaped as before.
+            server.SweepAbandonedSessionManagers();
+            Assert.False(sessionManagers.ContainsKey(smId));
+
+            bridge.Dispose();
+            await cts.CancelAsync();
+            try { await handler.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     private sealed class IdlePty : IPtyConnection
     {
         public bool Disposed { get; private set; }

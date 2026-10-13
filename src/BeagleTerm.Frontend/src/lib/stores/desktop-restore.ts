@@ -21,7 +21,8 @@
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
-import { connectionKeyFromUri } from '$lib/stores/connection.svelte';
+import { connectionKeyFromUri, remoteConnectionKey } from '$lib/stores/connection.svelte';
+import { connectionKindFromString } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { interruptions, describeLostSession } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -93,28 +94,58 @@ const LOSS_STATES: ReadonlySet<string> = new Set(['reconnecting', 'disconnected'
  * way. `connecting` counts only once the key has been connected: it is then an attempt of the
  * reconnect loop, not the first connect.
  */
-export function createReconnectTracker() {
+export function createReconnectTracker(now: () => number = Date.now) {
   const everConnected = new Set<string>();
-  const droppedSinceConnected = new Set<string>();
+  /** Keys that have dropped since they were last connected, with when the drop was first seen. */
+  const droppedSinceConnected = new Map<string, number>();
+  const recoveredLossAt = new Map<string, number>();
   return {
     /** Records one state change; true when it is a `connected` that follows a loss. */
     observe(connectionKey: string | null | undefined, state: string): boolean {
       if (!connectionKey) return false;
       if (state === 'connected') {
-        const wasDropped = droppedSinceConnected.delete(connectionKey);
+        const lossAt = droppedSinceConnected.get(connectionKey);
+        droppedSinceConnected.delete(connectionKey);
         everConnected.add(connectionKey);
-        return wasDropped;
+        if (lossAt === undefined) return false;
+        recoveredLossAt.set(connectionKey, lossAt);
+        return true;
       }
-      if (LOSS_STATES.has(state) || everConnected.has(connectionKey)) {
-        droppedSinceConnected.add(connectionKey);
+      if ((LOSS_STATES.has(state) || everConnected.has(connectionKey))
+          && !droppedSinceConnected.has(connectionKey)) {
+        droppedSinceConnected.set(connectionKey, now());
       }
       return false;
+    },
+    /** When the loss behind the key's most recent recovery was first seen. */
+    lossBehindRecovery(connectionKey: string): number | undefined {
+      return recoveredLossAt.get(connectionKey);
     },
     reset() {
       everConnected.clear();
       droppedSinceConnected.clear();
+      recoveredLossAt.clear();
     }
   };
+}
+
+/**
+ * Does a link coming back leave this process with anything to re-establish?
+ *
+ * Not when its session was connected AFTER the link was lost: that connect already ran on the
+ * recovered link, and re-running it races whatever the session is doing — the command typed
+ * right after a connect completes into a session the rebind has just replaced, and shows no
+ * output. And not when it has no session and no failed connect on record: its own connect is in
+ * flight and owns it. Both were unreachable while the page keyed processes by a URI that did not
+ * match the backend's connection key, which is why a rebind "never" collided with a connect.
+ */
+export function needsRebindAfterRecovery(
+  proc: { hasSession: boolean; hasFailedConnect: boolean; sessionConnectedAt?: number },
+  lossAt: number | undefined
+): boolean {
+  if (!proc.hasSession) return proc.hasFailedConnect;
+  if (lossAt === undefined || proc.sessionConnectedAt === undefined) return true;
+  return proc.sessionConnectedAt < lossAt;
 }
 
 /** Silence budget for one `desktop:restore` attempt. Restarted by `rpc:progress`. */
@@ -166,6 +197,7 @@ export interface RestoreDeps {
       message: string,
       lostSessionId?: string
     ): string | null;
+    completePtyExecution(executionId: string, exitCode: number | null | undefined): void;
   };
   /** Tracks a one-shot subscription so cleanup() can drop it if its reply never comes. */
   trackUntilFired(unsub: () => void): () => void;
@@ -550,7 +582,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     const src = p.source;
     const isRemote = !!(src && src.kind !== 'local' && src.uri);
-    const smKind = (isRemote ? src!.kind : 'local') as ConnectionKind;
+    const smKind = isRemote ? connectionKindFromString(src!.kind) : 'local';
     const smUri = isRemote ? src!.uri! : null;
 
     const recorded = recordedByDesktop.get(desktopId);
@@ -560,11 +592,22 @@ export function createDesktopRestore(deps: RestoreDeps) {
     restoreStatus.clearConnectFailure(processId);
 
     return sessionManagerStore.createSessionManager(smKind, smUri, undefined, p.id).then((result) => {
+      // Killed while the connect was out — a cold remote connect is many seconds of that. The
+      // kill saw no session manager on the process and so stopped nothing; opening a tab for it
+      // now would leave a runspace keyed on an id no record holds.
+      if (wasKilled(desktopId, p.id)) {
+        if (isLastUserOf(result.sessionManagerId, p.id)) sessionManagerStore.disconnect(result.sessionManagerId);
+        return null;
+      }
       flushSync(() => {
         ctx.updateProcess(desktopId, p.id, (pr) => ({
           ...pr,
           sessionManagerId: result.sessionManagerId,
-          connectionStatus: undefined
+          connectionStatus: undefined,
+          // `session:reconciled` marks a session the new daemon does not know as exited, and
+          // nothing on the reconnect path took that back: the tab rebound and worked while the
+          // dock, picker and taskbar went on styling it as exited and kill-all skipped it.
+          ...(pr.type === 'powershell' && pr.state === 'exited' ? { state: 'running' as const } : {})
         }));
       });
       // A widget panel restored against this process was created frozen if its session was
@@ -598,6 +641,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       return result.sessionManagerId;
     }).catch((err: Error) => {
       console.error('[desktop] createSessionManager failed on restore:', err.message);
+      // Nothing to report against, and no tab to offer a retry on.
+      if (wasKilled(desktopId, p.id)) return null;
       flushSync(() => {
         ctx.updateProcess(desktopId, p.id, (pr) => ({
           ...pr,
@@ -749,7 +794,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
     };
 
     const activeListUnsub = on<{
-      sessionManagers: Array<{ sessionManagerId: string; connectionKind: string; connectionUri: string | null }>;
+      sessionManagers: Array<{
+        sessionManagerId: string; connectionKind: string; connectionUri: string | null;
+        connectionKey?: string; hostLabel?: string;
+      }>;
     }>('sm:active-list', (payload) => {
       if (activeListTimeoutId !== null) {
         clearTimeout(activeListTimeoutId);
@@ -760,8 +808,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (!sm.connectionUri) continue;
         sessionManagerStore.adoptSessionManager({
           id: sm.sessionManagerId,
-          connectionKind: sm.connectionKind as ConnectionKind,
+          // The backend's kind vocabulary has `workspace` where this one has `ssh`.
+          connectionKind: connectionKindFromString(sm.connectionKind),
           connectionUri: sm.connectionUri,
+          connectionKey: sm.connectionKey,
+          hostLabel: sm.hostLabel,
           cwd: '', env: {}, shellPath: '', state: 'connected'
         });
       }
@@ -787,7 +838,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
   // --- Reconnect (contract C4) ---
 
   /** The connection key a process's sessions live on. `local` is a key like any other. */
-  function processConnectionKey(source?: { kind?: string; uri?: string }): string {
+  function processConnectionKey(p: { sessionManagerId?: string; source?: { kind?: string; uri?: string } }): string {
+    // The session manager's own key when the process has one; the recorded source only for a
+    // process that never connected.
+    const live = remoteConnectionKey(p.sessionManagerId);
+    if (live) return live;
+    const source = p.source;
     if (!source || source.kind === 'local' || !source.uri) return 'local';
     return connectionKeyFromUri(source.uri) ?? 'local';
   }
@@ -805,9 +861,19 @@ export function createDesktopRestore(deps: RestoreDeps) {
    */
   function rebindAfterReconnect(connectionKey: string | null) {
     const transcriptClaimed = new Set<string>();
+    const lossAt = connectionKey !== null ? reconnectTracker.lossBehindRecovery(connectionKey) : undefined;
     for (const desktop of ctx.getDesktops()) {
       for (const p of desktop.processes) {
-        if (connectionKey !== null && processConnectionKey(p.source) !== connectionKey) continue;
+        if (connectionKey !== null && processConnectionKey(p) !== connectionKey) continue;
+        // One host's link came back (not the whole socket): a session connected since the loss,
+        // or one whose first connect is still in flight, has nothing to re-establish.
+        if (connectionKey !== null && !needsRebindAfterRecovery({
+          hasSession: !!p.sessionManagerId,
+          hasFailedConnect: !!restoreStatus.connectFailure(p.id),
+          sessionConnectedAt: p.sessionManagerId
+            ? sessionManagerStore.getSessionManager(p.sessionManagerId)?.connectedAt
+            : undefined
+        }, lossAt)) continue;
         // A desktop-level PTY is re-verified against its daemon process (idempotent: a live one
         // is rebound, not doubled), an unspawned one keeps the spawn block it already has, and
         // one restored from a legacy record has nothing behind it.
@@ -1405,12 +1471,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
   function reattachPtySessions(
     ownerProcessId: string,
     sessionManagerId: string,
-    recorded: Array<{
-      sessionId: string;
-      command: string;
-      ownerProcessId?: string | null;
-      daemonInstanceId?: string | null;
-    }>,
+    recorded: RecordedPtySession[],
     isDesktopFallbackOwner: boolean,
     desktopId?: string
   ) {
@@ -1470,8 +1531,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // under vitest's server build, so the wrapped form hid these writes from every unit test).
     for (const rec of mine) {
       if (!alive.has(rec.sessionId)) {
+        const restarted = daemonRestartedSince(rec.daemonInstanceId, currentDaemon);
+        // A terminal started in this page that the SAME daemon does not list is left to its own
+        // `process:exited`: the block on screen is the live view, and only a proven restart is
+        // evidence enough to end it from here.
+        if (rec.inPage && !restarted) continue;
         settled.add(rec.sessionId);
-        if (daemonRestartedSince(rec.daemonInstanceId, currentDaemon)) {
+        if (restarted) {
+          // A terminal this page was showing for it (a reconnect's re-verify, not a cold boot)
+          // would otherwise go on looking live above its own tombstone.
+          endLiveTerminalBlock(ownerProcessId, rec.sessionId);
           lost.push(rec.sessionId);
           // Render the loss where the terminal was. Keeping the record without showing
           // anything would leave the pane silently missing, which is the behaviour this
@@ -1553,6 +1622,44 @@ export function createDesktopRestore(deps: RestoreDeps) {
     });
   }
 
+  /** Closes the still-open terminal block bound to `sessionId`, if this page holds one. */
+  function endLiveTerminalBlock(ownerProcessId: string, sessionId: string) {
+    const block = ctx.getProcessState(ownerProcessId)?.executions.find((e) =>
+      !e.endTime && !e.lostSessionId
+      && (ctx.getLiveInlinePtySession(e.id) === sessionId
+        || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)));
+    if (block) exec.completePtyExecution(block.id, null);
+  }
+
+  /**
+   * An inline terminal started in THIS page joins the set a reconnect re-verifies. The set was
+   * filled from the wire at boot only, so `/x htop` followed by a daemon restart left the block
+   * looking live — no tombstone, no interruption, no Restart — until the next reload reported it.
+   */
+  function noteInlinePty(desktopId: string, rec: RecordedPtySession) {
+    const entry = recordedByDesktop.get(desktopId) ?? { ptys: [], agents: [] };
+    if (entry.ptys.some((r) => r.sessionId === rec.sessionId)) return;
+    recordedByDesktop.set(desktopId, { ...entry, ptys: [...entry.ptys, { ...rec, inPage: true }] });
+  }
+
+  /** The session exited, was killed, or its record was retired: nothing left to re-verify. */
+  function dropInlinePty(sessionId: string) {
+    for (const [desktopId, entry] of recordedByDesktop) {
+      if (!entry.ptys.some((r) => r.sessionId === sessionId)) continue;
+      recordedByDesktop.set(desktopId, { ...entry, ptys: entry.ptys.filter((r) => r.sessionId !== sessionId) });
+    }
+  }
+
+  /**
+   * True when the desktop is still a tab and the process is no longer on it. A desktop that is
+   * gone is a different thing: detaching keeps its processes and their sessions, and a shutdown
+   * stops them from the backend's own record.
+   */
+  function wasKilled(desktopId: string, processId: string): boolean {
+    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
+    return !!desktop && !desktop.processes.some((x) => x.id === processId);
+  }
+
   /** True when no process other than `excludeProcessId` is bound to `sessionManagerId`. */
   function isLastUserOf(sessionManagerId: string, excludeProcessId: string): boolean {
     return !ctx.getDesktops().some((d) =>
@@ -1564,7 +1671,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const src = p.source;
     const isRemote = !!(src && src.kind !== 'local' && src.uri);
     return {
-      kind: (isRemote ? src!.kind : 'local') as ConnectionKind,
+      kind: isRemote ? connectionKindFromString(src!.kind) : 'local',
       uri: isRemote ? src!.uri! : null,
       // The key the tile was created under (createPtyProcess keys it on the tile's own id).
       key: p.sessionKey ?? p.id
@@ -1803,6 +1910,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     forgetDetached,
     shutdownBindings,
     rebindProcess,
+    noteInlinePty,
+    dropInlinePty,
     /** The boot sequence — see startBootstrap. Returns its subscriptions for cleanup(). */
     startBootstrap,
     /** Test seam / cleanup: drops everything this module remembers across a re-initialize. */

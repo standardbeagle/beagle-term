@@ -303,6 +303,82 @@ public sealed class AgentSessionResolutionTests : IDisposable
             payload.GetProperty("error").GetString());
     }
 
+    // -- The model catalogue and login belong to the host the chat runs on -----
+    //
+    // The chat is created in the session server on the session's host, but copilot:listModels and
+    // copilot:authStatus used to ask the in-GUI SDK regardless: a WSL/SSH chat offered the Windows
+    // machine's models under the Windows machine's login.
+
+    [Fact]
+    public async Task CopilotListModels_NamedSession_AsksThatHostAndEchoesTheIds()
+    {
+        AnswerNextRpc("""{ "models": [ { "id": "host-model", "name": "Host Model" } ] }""");
+
+        var (type, payload) = await SingleReplyFor("copilot:listModels",
+            """{ "sessionManagerId": "wsl-1", "correlationId": "corr-m1" }""");
+
+        Assert.Equal("copilot.listModels", Assert.Single(_bridgeManager.Bridge.SentRequests).Method);
+        Assert.Equal("copilot:models", type);
+        var model = Assert.Single(payload.GetProperty("models").EnumerateArray());
+        Assert.Equal("host-model", model.GetProperty("id").GetString());
+        Assert.Equal("Host Model", model.GetProperty("name").GetString());
+        Assert.Equal("wsl-1", payload.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("corr-m1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task CopilotAuthStatus_NamedSession_AsksThatHostAndEchoesTheIds()
+    {
+        AnswerNextRpc("""{ "status": "Signed in as host-user", "isAuthenticated": true }""");
+
+        var (type, payload) = await SingleReplyFor("copilot:authStatus",
+            """{ "sessionManagerId": "wsl-1", "correlationId": "corr-s1" }""");
+
+        Assert.Equal("copilot.authStatus", Assert.Single(_bridgeManager.Bridge.SentRequests).Method);
+        Assert.Equal("copilot:authStatus", type);
+        Assert.Equal("Signed in as host-user", payload.GetProperty("status").GetString());
+        Assert.True(payload.GetProperty("isAuthenticated").GetBoolean());
+        Assert.Equal("wsl-1", payload.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("corr-s1", payload.GetProperty("correlationId").GetString());
+    }
+
+    /// <summary>
+    /// A named session the GUI does not hold is an error, never the GUI machine's own catalogue —
+    /// the substitution this whole file exists to forbid.
+    /// </summary>
+    [Theory]
+    [InlineData("copilot:listModels")]
+    [InlineData("copilot:authStatus")]
+    public async Task CopilotHostQuery_UnknownSessionManager_FailsRatherThanAnsweringLocally(string method)
+    {
+        _aiChatHandler.ContextWait = TimeSpan.Zero;
+
+        var (type, payload) = await SingleReplyFor(method,
+            """{ "sessionManagerId": "sm-gone", "correlationId": "corr-h1" }""");
+
+        Assert.Equal("copilot:error", type);
+        Assert.Equal("corr-h1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(AiChatMessageHandler.UnknownSessionManagerError, payload.GetProperty("error").GetString());
+        Assert.Empty(_bridgeManager.Bridge.SentRequests);
+    }
+
+    /// <summary>A host that fails to answer is an error with the request's ids — not a fallback.</summary>
+    [Theory]
+    [InlineData("copilot:listModels")]
+    [InlineData("copilot:authStatus")]
+    public async Task CopilotHostQuery_RpcFailure_RepliesCopilotErrorWithTheIds(string method)
+    {
+        FailNextRpc();
+
+        var (type, payload) = await SingleReplyFor(method,
+            """{ "sessionManagerId": "wsl-1", "correlationId": "corr-h2" }""");
+
+        Assert.Equal("copilot:error", type);
+        Assert.Equal("corr-h2", payload.GetProperty("correlationId").GetString());
+        // The daemon's own message must not reach the client.
+        Assert.DoesNotContain("channel closed", payload.GetProperty("error").GetString());
+    }
+
     /// <summary>
     /// The two handlers answer the same question, so they must answer it with the same words —
     /// the frontend shows this string, and two spellings of one condition is how a shared shell
@@ -312,6 +388,57 @@ public sealed class AgentSessionResolutionTests : IDisposable
     public void BothHandlers_UseTheSameAllowlistedText()
         => Assert.Equal(AcpMessageHandler.UnknownSessionManagerError,
             AiChatMessageHandler.UnknownSessionManagerError);
+
+    // -- A close that did not happen is not a close ----------------------------
+    //
+    // The host keeps an agent whose close failed, for retry. The GUI used to drop its route to the
+    // session BEFORE asking and swallow the failure, and the frontend forgot the desktop record
+    // alongside: a running agent nothing listed and nothing could reach.
+
+    private async Task<(string Type, JsonElement Payload)> ReplyAfterClearing(string method, string payloadJson)
+    {
+        _transport.Messages.Clear();
+        return await SingleReplyFor(method, payloadJson);
+    }
+
+    [Theory]
+    [InlineData("acp")]
+    [InlineData("copilot")]
+    public async Task Close_HostRefuses_AnswersTheCloserAndKeepsTheSessionReachable(string surface)
+    {
+        await _routes[$"{surface}:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-1", "sessionId": "agent-1", "correlationId": "corr-attach" }""").RootElement);
+
+        FailNextRpc();
+        var (failedType, failed) = await ReplyAfterClearing($"{surface}:close",
+            """{ "sessionId": "agent-1", "correlationId": "corr-close-1" }""");
+
+        Assert.Equal($"{surface}:close:error", failedType);
+        Assert.Equal("corr-close-1", failed.GetProperty("correlationId").GetString());
+        // Allowlisted text: the daemon's own message must not reach the client.
+        Assert.Equal(AcpMessageHandler.CloseFailedError, failed.GetProperty("error").GetString());
+
+        // The retry reaches the HOST again — the route survived the failure.
+        var requestsBefore = _bridgeManager.Bridge.SentRequests.Count;
+        var (closedType, closed) = await ReplyAfterClearing($"{surface}:close",
+            """{ "sessionId": "agent-1", "correlationId": "corr-close-2" }""");
+
+        Assert.Equal($"{surface}:close:result", closedType);
+        Assert.Equal("corr-close-2", closed.GetProperty("correlationId").GetString());
+        Assert.Equal(requestsBefore + 1, _bridgeManager.Bridge.SentRequests.Count);
+    }
+
+    /// <summary>A close for a session this window never bound is refused aloud, not ignored.</summary>
+    [Fact]
+    public async Task AcpClose_UnboundSession_IsAnsweredAsAnError()
+    {
+        var (type, payload) = await SingleReplyFor("acp:close",
+            """{ "sessionId": "never-bound", "correlationId": "corr-x" }""");
+
+        Assert.Equal("acp:close:error", type);
+        Assert.Equal("corr-x", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+    }
 
     private sealed class RecordingTransport : IMessageTransport
     {

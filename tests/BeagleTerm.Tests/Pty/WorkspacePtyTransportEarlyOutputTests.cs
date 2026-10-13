@@ -81,7 +81,7 @@ public class WorkspacePtyTransportEarlyOutputTests
     private static async Task<(WorkspacePtyTransport transport, EarlyOutputBridge bridge)> StartAsync()
     {
         var bridge = new EarlyOutputBridge();
-        var transport = new WorkspacePtyTransport(new FakeManager(bridge), AnyConfig, "workspace");
+        var transport = new WorkspacePtyTransport(new FakeManager(bridge), AnyConfig);
         await transport.StartAsync(new TransportStartOptions { Command = "pwd", Cols = 80, Rows = 24 });
         return (transport, bridge);
     }

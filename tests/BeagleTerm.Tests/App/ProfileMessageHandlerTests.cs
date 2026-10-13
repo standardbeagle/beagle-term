@@ -547,6 +547,22 @@ public class ProfileMessageHandlerTests : IDisposable
     }
 
     [Fact]
+    public void BuildSourceUri_SshWithoutAUser_LeavesTheUserOutRatherThanEmpty()
+    {
+        // "workspace://@host:22" parses to an EMPTY username, which nothing downstream fills in.
+        var profile = MakeSshProfile("Test") with { Username = "" };
+        var uri = ProfileMessageHandler.BuildSourceUri(profile);
+        Assert.Equal("workspace://example.com:22", uri);
+    }
+
+    [Fact]
+    public void BuildSourceUri_WslDefaultDistro_NamesNoDistro()
+    {
+        var profile = new ConnectionProfile { Id = "id1", Name = "WSL", TransportKind = "wsl", Distro = "" };
+        Assert.Equal("wsl://", ProfileMessageHandler.BuildSourceUri(profile));
+    }
+
+    [Fact]
     public void BuildSourceUri_Wsl_ReturnsWslUri()
     {
         var profile = new ConnectionProfile

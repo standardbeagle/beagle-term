@@ -23,6 +23,41 @@ public sealed record SshHostConfig
 /// </summary>
 public abstract record TransportConfig
 {
+    /// <summary>The connection key every local session server shares.</summary>
+    public const string LocalConnectionKey = "local";
+
+    // -- Identity ------------------------------------------------------------------------------
+    //
+    // What a config IS — its kind, the key its connection is shared under, the URI that names it,
+    // the label a person sees — is answered here and nowhere else. Each of these used to be a
+    // `config switch` copied into whichever service needed it (the two connection managers, the
+    // PTY transport, the session context, the transport registry), and the copies drifted: one
+    // keyed a local config as "local" and another as null, and the WSL default distro was
+    // "default", "wsl" or "WSL" depending on the file. A new transport kind now has one place to
+    // answer, and a caller has nothing to switch on.
+
+    /// <summary>The kind name the frontend and persisted records use: local, wsl, workspace, ssh, docker.</summary>
+    public abstract string Kind { get; }
+
+    /// <summary>
+    /// The key the connection to this config's SESSION SERVER is shared under, and the
+    /// <c>connectionKey</c> its state changes are reported with. Null for a transport that has no
+    /// session server behind it (raw <c>ssh://</c>, <c>docker://</c>).
+    /// </summary>
+    public virtual string? ConnectionKey => null;
+
+    /// <summary>
+    /// The URI that parses back to this config (<see cref="Parse(string?)"/>), in the form the
+    /// frontend sends on <c>sm:connect</c>. Null for local, which is named by its kind alone.
+    /// </summary>
+    public virtual string? Uri => null;
+
+    /// <summary>The host as a person names it: a hostname, a distro, a container.</summary>
+    public abstract string HostLabel { get; }
+
+    private protected static string SshStyleUri(string scheme, string? username, string hostname, int port)
+        => $"{scheme}://{(username is not null ? $"{username}@" : "")}{hostname}:{port}";
+
     /// <summary>
     /// Parse a host URI string into the appropriate TransportConfig.
     /// Returns null for local transport. Resolves bare aliases and enriches
@@ -279,6 +314,10 @@ public sealed record SshTransportConfig : TransportConfig
     public string? Username { get; init; }
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
     public IReadOnlyList<string>? IdentityFiles { get; init; }
+
+    public override string Kind => "ssh";
+    public override string? Uri => SshStyleUri("ssh", Username, Hostname, Port);
+    public override string HostLabel => Hostname;
 }
 
 /// <summary>Remote workspace transport configuration (SSH-based dev server).</summary>
@@ -290,6 +329,15 @@ public sealed record WorkspaceTransportConfig : TransportConfig
     public SshAuthMethod AuthMethod { get; init; } = SshAuthMethod.Agent;
     public IReadOnlyList<string>? IdentityFiles { get; init; }
     public string? ServerVersion { get; init; }
+
+    public override string Kind => "workspace";
+    /// <summary>
+    /// Always carries the port and a user: two configs for one host that differ only in whether
+    /// the user was spelled out must share a connection, not open two.
+    /// </summary>
+    public override string? ConnectionKey => $"{Username ?? Environment.UserName}@{Hostname}:{Port}";
+    public override string? Uri => SshStyleUri("workspace", Username, Hostname, Port);
+    public override string HostLabel => Hostname;
 }
 
 public enum SshAuthMethod
@@ -304,6 +352,10 @@ public sealed record DockerTransportConfig : TransportConfig
 {
     public required string Container { get; init; }
     public string? DockerHost { get; init; }
+
+    public override string Kind => "docker";
+    public override string? Uri => $"docker://{Container}";
+    public override string HostLabel => Container;
 }
 
 /// <summary>WSL transport configuration.</summary>
@@ -311,10 +363,30 @@ public sealed record WslTransportConfig : TransportConfig
 {
     /// <summary>WSL distribution name. Null means default distribution.</summary>
     public string? Distro { get; init; }
+
+    /// <summary>What the default distribution is called wherever a name is needed.</summary>
+    public const string DefaultDistroKey = "default";
+
+    public override string Kind => "wsl";
+    public override string? ConnectionKey => Distro ?? DefaultDistroKey;
+    /// <summary>
+    /// <c>wsl://</c> with no name, not <c>wsl://default</c>: null means "whichever distro is the
+    /// default", and a distro literally named "default" is a different thing.
+    /// </summary>
+    public override string? Uri => Distro is not null ? $"wsl://{Distro}" : "wsl://";
+    public override string HostLabel => Distro ?? "WSL";
 }
 
 /// <summary>Local SessionServer transport configuration (TCP on 127.0.0.1).</summary>
-public sealed record LocalTransportConfig : TransportConfig;
+public sealed record LocalTransportConfig : TransportConfig
+{
+    /// <summary>The <see cref="TransportConfig.Kind"/> of a local config, and of no config at all.</summary>
+    public const string LocalKind = "local";
+
+    public override string Kind => LocalKind;
+    public override string? ConnectionKey => LocalConnectionKey;
+    public override string HostLabel => "local";
+}
 
 /// <summary>
 /// Reads ~/.ssh/config to resolve Host aliases to connection parameters.

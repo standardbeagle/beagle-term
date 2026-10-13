@@ -16,6 +16,16 @@ export interface SessionManagerModel {
   id: string;
   connectionKind: ConnectionKind;
   connectionUri: string | null;
+  /**
+   * The key this manager's connection reports its state under (`connection:stateChanged`), as
+   * the backend computed it. Never derive it from `connectionUri`: the backend fills in what the
+   * URI leaves out (the default distro, port 22, the current user).
+   */
+  connectionKey?: string;
+  /** The host as a person names it (a hostname, a distro), from the backend. */
+  hostLabel?: string;
+  /** When this page's connect for the manager was answered (`Date.now()`); unset when adopted. */
+  connectedAt?: number;
   cwd: string;
   env: Record<string, string>;
   shellPath: string;

@@ -13,6 +13,14 @@ internal sealed class ConnectionHandler : IMessageHandler
     private readonly PtySessionManager _ptySessionManager;
 
     /// <summary>
+    /// The by-key connection controls (reconnect, cancel, disconnect). They are addressed to the
+    /// managers as a set, so this handler does not know which transport a key is on — it used to
+    /// call <c>WorkspaceConnectionManager.Default</c> directly for three of the four, which made
+    /// each of them an SSH-only control that silently ignored every other key.
+    /// </summary>
+    private readonly ITransportResolver? _transportResolver;
+
+    /// <summary>
     /// Shared with <see cref="PtyEventCoordinator"/> and <see cref="WorkspaceMessageHandler"/>:
     /// every producer of <c>pty:created</c> must register the id here, or the coordinator defers
     /// the session's exit for 10 s and then reports a bogus "exited before session was fully
@@ -24,8 +32,10 @@ internal sealed class ConnectionHandler : IMessageHandler
         MessageSender sender,
         SessionContextManager sessionContextManager,
         PtySessionManager ptySessionManager,
-        ConcurrentDictionary<string, byte>? ptyCreatedSent = null)
+        ConcurrentDictionary<string, byte>? ptyCreatedSent = null,
+        ITransportResolver? transportResolver = null)
     {
+        _transportResolver = transportResolver;
         _sender = sender;
         _sessionContextManager = sessionContextManager;
         _ptySessionManager = ptySessionManager;
@@ -135,10 +145,10 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
-        var triggered = WorkspaceConnectionManager.Default.TriggerReconnect(connectionKey);
+        var triggered = _transportResolver?.TriggerReconnect(connectionKey) ?? false;
         if (!triggered)
         {
-            DiagnosticLog.Log($"[ConnectionHandler] connection:reconnect: no known config for key '{connectionKey}'");
+            DiagnosticLog.Log($"[ConnectionHandler] connection:reconnect: no manager restarted key '{connectionKey}'");
         }
     }
 
@@ -151,7 +161,7 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
-        WorkspaceConnectionManager.Default.CancelReconnect(connectionKey);
+        _transportResolver?.CancelReconnect(connectionKey);
     }
 
     private void HandleWorkspaceCancel(JsonElement payload)
@@ -163,12 +173,9 @@ internal sealed class ConnectionHandler : IMessageHandler
             return;
         }
 
-        var wsCancelled = WorkspaceConnectionManager.Default.CancelConnect(connectionKey);
-        var wslCancelled = WslConnectionManager.Default.CancelConnect(connectionKey);
+        var cancelled = _transportResolver?.CancelConnect(connectionKey) ?? false;
 
-        DiagnosticLog.Log(
-            $"[ConnectionHandler] workspace:cancel key={connectionKey} " +
-            $"workspaceCancelled={wsCancelled} wslCancelled={wslCancelled}");
+        DiagnosticLog.Log($"[ConnectionHandler] workspace:cancel key={connectionKey} cancelled={cancelled}");
     }
 
     private void HandleConnectionDetach(JsonElement payload)
@@ -182,9 +189,9 @@ internal sealed class ConnectionHandler : IMessageHandler
 
         DiagnosticLog.Log($"[ConnectionHandler] connection:detach: gracefully disconnecting '{connectionKey}'");
 
-        // Graceful disconnect: closes SSH, removes from cache, cancels reconnect, fires Disconnected state.
-        // Does NOT trigger auto-reconnect.
-        WorkspaceConnectionManager.Default.Disconnect(connectionKey);
+        // Graceful disconnect: closes the connection, removes it from the cache, cancels reconnect,
+        // fires the Disconnected state. Does NOT trigger auto-reconnect.
+        _transportResolver?.Disconnect(connectionKey);
     }
 
     private async Task HandleConnectionListSessions(JsonElement payload)

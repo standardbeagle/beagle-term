@@ -17,7 +17,12 @@ namespace BeagleTerm.Tests.Pty;
 [Collection(PtyTransportOverrideCollection.Name)]
 public class RemoteConnectionManagerLifetimeTests
 {
-    private sealed record FakeConfig(string Key) : TransportConfig;
+    private sealed record FakeConfig(string Key) : TransportConfig
+    {
+        public override string Kind => "fake";
+        public override string? ConnectionKey => Key;
+        public override string HostLabel => Key;
+    }
 
     private sealed class FakeConnection : RemoteConnectionBase
     {
@@ -91,10 +96,9 @@ public class RemoteConnectionManagerLifetimeTests
         /// <summary>Every connection state the shared loop raised, in order.</summary>
         public readonly List<ConnectionStateKind> States = new();
 
-        protected override void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e)
-        {
-            lock (States) States.Add(e.State);
-        }
+        // Recorded through the public event, the way every real subscriber hears it.
+        public FakeManager()
+            => ConnectionStateChanged += (_, e) => { lock (States) States.Add(e.State); };
 
         public bool Raised(ConnectionStateKind state)
         {

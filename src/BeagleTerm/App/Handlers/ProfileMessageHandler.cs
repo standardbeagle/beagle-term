@@ -282,13 +282,14 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 return;
             }
 
-            var transport = TransportConfigProfileFactory.FromProfile(profile);
+            // Validates the profile (throws on one that cannot connect) and names its URI.
+            var sourceUri = BuildSourceUri(profile);
 
             _store.AddHistoryEntry(new ConnectionHistoryEntry
             {
                 ConnectionProfileId = profile.Id,
                 SourceKind = profile.TransportKind,
-                SourceUri = BuildSourceUri(profile),
+                SourceUri = sourceUri,
                 UsedAt = DateTime.UtcNow,
             });
 
@@ -297,7 +298,7 @@ internal sealed class ProfileMessageHandler : IMessageHandler
                 ["profileId"] = profile.Id,
                 ["name"] = profile.Name,
                 ["transportKind"] = profile.TransportKind,
-                ["host"] = BuildSourceUri(profile),
+                ["host"] = sourceUri,
                 ["desktopId"] = desktopId,
             });
         }
@@ -380,23 +381,13 @@ internal sealed class ProfileMessageHandler : IMessageHandler
     }
 
     /// <summary>
-    /// Builds a source URI string from a connection profile for history tracking.
+    /// The URI a profile connects through: its transport config's own
+    /// (<see cref="TransportConfig.Uri"/>), null for local. This was a second, hand-written
+    /// mapping beside <see cref="TransportConfigProfileFactory.FromProfile"/>, whose result the
+    /// connect computed and threw away; the two disagreed on the scheme, and this one spelled a
+    /// profile with no username as <c>workspace://@host:22</c>, an EMPTY user that neither the
+    /// SSH config nor the current account then filled in.
     /// </summary>
     internal static string? BuildSourceUri(ConnectionProfile profile)
-    {
-        return profile.TransportKind.ToLowerInvariant() switch
-        {
-            "ssh" => $"workspace://{profile.Username ?? ""}@{profile.Hostname}:{profile.Port}",
-            // "wsl://" with no name, NOT "wsl://default": null means "whichever distro is the
-            // default", and wsl.exe expresses that by omitting -d entirely. The literal string
-            // "default" is not a distribution name, so it reached wsl.exe as `-d default` and came
-            // back "There is no distribution with the supplied name" — about a distro the user had
-            // never named. TransportConfig.Parse maps an empty name to Distro = null, which is the
-            // representation the transport already understands.
-            "wsl" => profile.Distro is { Length: > 0 } distro ? $"wsl://{distro}" : "wsl://",
-            "docker" => $"docker://{profile.Container}",
-            "local" => null,
-            _ => null,
-        };
-    }
+        => TransportConfigProfileFactory.FromProfile(profile)?.Uri;
 }

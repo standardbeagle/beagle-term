@@ -70,6 +70,38 @@ public interface ISessionBridgeManager
     /// </summary>
     bool IsAwaitingUser(TransportConfig config) => false;
 
+    // -- Connection state and controls, by connection key ------------------------------------
+    //
+    // Everything below is addressed by TransportConfig.ConnectionKey and answered by whichever
+    // manager owns the key; one that does not own it does nothing and says so. That is what lets
+    // a caller treat the managers as a set instead of naming each transport: the same
+    // `connection:stateChanged` forwarder, the same reconnect and cancel, for all of them. A
+    // manager with nothing to add keeps the defaults.
+
+    /// <summary>Fired on every connection state transition of a connection this manager owns.</summary>
+    event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged { add { } remove { } }
+
+    /// <summary>
+    /// Who is asked before a connect replaces a session server that is serving. A manager whose
+    /// connects never replace one (the local daemon is this app's own) ignores it.
+    /// </summary>
+    Utilities.IServerReplacementConfirmer? ReplacementConfirmer { get => null; set { } }
+
+    /// <summary>Cancels an in-progress connect for the key. True when one was in flight.</summary>
+    bool CancelConnect(string connectionKey) => false;
+
+    /// <summary>
+    /// A user-requested reconnect. True when this manager owns the key and restarted the
+    /// connection itself; false leaves acquiring the bridge to the caller.
+    /// </summary>
+    bool TriggerReconnect(string connectionKey) => false;
+
+    /// <summary>Gives up on a reconnect loop for the key, if this manager runs one.</summary>
+    void CancelReconnect(string connectionKey) { }
+
+    /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
+    void Disconnect(string connectionKey) { }
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 

@@ -45,8 +45,7 @@ public sealed class SessionContextManager : IDisposable
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _sessionManagerAliases = new();
     private readonly SessionManager _sessionManager;
-    private readonly ISessionBridgeManager _workspaceBridgeManager;
-    private readonly ISessionBridgeManager _wslBridgeManager;
+    private readonly BridgeManagerSet _bridges;
     private readonly LocalSessionBridgeManager? _localBridgeManager;
     private bool _disposed;
 
@@ -55,10 +54,17 @@ public sealed class SessionContextManager : IDisposable
         ISessionBridgeManager workspaceBridgeManager,
         ISessionBridgeManager wslBridgeManager,
         LocalSessionBridgeManager? localBridgeManager = null)
+        : this(sessionManager,
+            new BridgeManagerSet(workspaceBridgeManager, wslBridgeManager, localBridgeManager),
+            localBridgeManager)
+    {
+    }
+
+    public SessionContextManager(
+        SessionManager sessionManager, BridgeManagerSet bridges, LocalSessionBridgeManager? localBridgeManager)
     {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
-        _workspaceBridgeManager = workspaceBridgeManager ?? throw new ArgumentNullException(nameof(workspaceBridgeManager));
-        _wslBridgeManager = wslBridgeManager ?? throw new ArgumentNullException(nameof(wslBridgeManager));
+        _bridges = bridges ?? throw new ArgumentNullException(nameof(bridges));
         _localBridgeManager = localBridgeManager;
     }
 
@@ -311,14 +317,8 @@ public sealed class SessionContextManager : IDisposable
     }
 
     private ISessionBridgeManager ResolveBridgeManager(TransportConfig config)
-    {
-        return config switch
-        {
-            LocalTransportConfig => _localBridgeManager
-                ?? throw new InvalidOperationException("Local bridge manager not configured"),
-            WslTransportConfig => _wslBridgeManager,
-            WorkspaceTransportConfig => _workspaceBridgeManager,
-            _ => _workspaceBridgeManager
-        };
-    }
+        => _bridges.ManagerFor(config)
+           ?? throw new InvalidOperationException(config is LocalTransportConfig
+               ? "Local bridge manager not configured"
+               : $"A {config.Kind} connection has no session server");
 }

@@ -174,17 +174,149 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>The config a connection was built from (used to drive its reconnect loop).</summary>
     protected abstract TConfig GetConfig(TConn connection);
 
-    /// <summary>Raises the transport's own <c>ConnectionStateChanged</c> event.</summary>
-    protected abstract void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e);
+    /// <summary>
+    /// Fired on every connection state transition: connecting, connected, reconnecting,
+    /// disconnected, failed. One event for every transport: it used to be declared once per
+    /// subclass, so a subscriber had to know each concrete manager to hear all of them.
+    /// </summary>
+    public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged;
+
+    protected void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e)
+        => ConnectionStateChanged?.Invoke(this, e);
+
+    // --- Reconnect controls (defaults = the lean/WSL behaviour) -------------
+    //
+    // On the manager interface so a caller holding a connection key never has to know which
+    // transport owns it. The defaults are what a manager with no user-driven reconnect loop
+    // does; SSH overrides all three.
+
+    /// <summary>
+    /// A user-requested reconnect of <paramref name="connectionKey"/>. True means this manager
+    /// owns the key and has restarted the connection itself, so the caller must not acquire a
+    /// bridge. The default restarts nothing: it cancels an in-progress bootstrap — which holds the
+    /// per-key connect lock a retry would otherwise wait behind — and returns false, leaving the
+    /// caller to acquire the bridge afresh.
+    /// </summary>
+    public virtual bool TriggerReconnect(string connectionKey)
+    {
+        CancelConnect(connectionKey);
+        return false;
+    }
+
+    /// <summary>Gives up on a reconnect loop for the key. Default: there is no such loop to give up on.</summary>
+    public virtual void CancelReconnect(string connectionKey) { }
+
+    /// <summary>A deliberate disconnect of the key, with no reconnect to follow. Default: no-op.</summary>
+    public virtual void Disconnect(string connectionKey) { }
 
     /// <summary>
     /// One reconnect attempt. Returns the now-live connection (which may be one another caller
     /// published concurrently) or null to keep retrying; throws to record an attempt failure.
     /// The surrounding loop — backoff, attempt ceiling, cancellation, and the success/failure
     /// event ordering — belongs to <see cref="ReconnectAsync"/> and is not the subclass's to vary.
+    ///
+    /// <para>
+    /// The attempt itself is one method for every transport. Each manager used to write its own,
+    /// and the copies drifted on things neither meant to differ on: WSL reported stage progress
+    /// through a posting <see cref="Progress{T}"/>, so a late "reconnecting" could land after
+    /// "connected"; it dropped the stage message; it published a connection whose bootstrap
+    /// finished in the instant the loop was cancelled; and SSH built its connection by hand, so a
+    /// reconnect skipped what <see cref="CreateConnection"/> does. What a transport may vary is
+    /// the two hooks below, not the sequence.
+    /// </para>
+    ///
+    /// <para>
+    /// The per-key connect lock is held across the WHOLE attempt, not just the publish. The
+    /// bootstrap it wraps is not a passive dial: it probes, asks the user whether a serving daemon
+    /// may be replaced, kills that daemon by PID and deploys over it. Outside the lock a
+    /// user-initiated connect could bootstrap the same host concurrently: two confirmation
+    /// dialogs, two kills racing one deploy.
+    /// </para>
     /// </summary>
-    protected abstract Task<TConn?> TryReconnectAttemptAsync(string key, TConfig config,
-        int attempt, CancellationToken ct);
+    protected virtual async Task<TConn?> TryReconnectAttemptAsync(string key, TConfig config,
+        int attempt, CancellationToken ct)
+    {
+        var connectLock = GetConnectLock(key);
+        await connectLock.WaitAsync(ct).ConfigureAwait(false);
+
+        try
+        {
+            // Someone called GetOrCreateAsync during the reconnect: adopt what they established.
+            if (Connections.TryGetValue(key, out var current) && IsUsable(current))
+            {
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Connection for {key} already re-established externally, skipping reconnect");
+                return current;
+            }
+
+            // RunReconnectAttemptAsync owns the budget (handed to the connection so a step that
+            // waits on a person can suspend it, and registered so IsAwaitingUser can see it) and
+            // the release of a connection that never reaches the registry.
+            return await RunReconnectAttemptAsync(key, config, async (connection, deadline, token) =>
+            {
+                // Which phase is in progress, for the reconnect overlay. Synchronous on purpose:
+                // a posted report can be delivered after the Connected that ends the attempt.
+                var progress = new SyncProgress<ConnectionProgress>(report =>
+                {
+                    // A cancelled loop has stopped speaking for this key (see onState below).
+                    if (token.IsCancellationRequested) return;
+                    RaiseConnectionStateChanged(
+                        new ConnectionStateChangedEventArgs(
+                            key, ConnectionStateKind.Reconnecting,
+                            attempt: attempt, maxAttempts: MaxReconnectAttempts,
+                            stage: report.Stage,
+                            stageMessage: report.Message));
+                });
+
+                await ConnectionTimeout.RunWithDeadlineAsync(
+                    connectionKey: key,
+                    deadline: deadline,
+                    bootstrap: c => BootstrapAsync(connection, c, progress),
+                    onState: e =>
+                    {
+                        // Once the loop is cancelled its attempt no longer reports state: the
+                        // wrapper turns the cancel into Failed(Cancelled), and raised AFTER a
+                        // deliberate disconnect's Disconnected that left the host showing
+                        // "reconnecting" with nothing reconnecting it. Whoever cancelled owns the
+                        // key's state now.
+                        if (token.IsCancellationRequested) return;
+                        var forwarded = MapReconnectAttemptState(e, key, attempt);
+                        if (forwarded is not null) RaiseConnectionStateChanged(forwarded);
+                    },
+                    ct: token).ConfigureAwait(false);
+
+                // A bootstrap that completed in the same instant the loop was cancelled must not
+                // be published: a deliberate disconnect has already evicted this key (it cancels
+                // first, then removes), and a connection published after that would come back
+                // connected on a host the user just left. Throwing releases it.
+                token.ThrowIfCancellationRequested();
+
+                // Held since before the bootstrap, the lock means nothing can have established a
+                // connection for this key meanwhile. A cheap assertion of that, not a race guard.
+                if (Connections.TryGetValue(key, out var concurrent) && IsUsable(concurrent))
+                    return concurrent;
+
+                Connections[key] = connection;
+                OnReconnectAttemptPublished(key, config, connection);
+                return connection;
+            }, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            connectLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// What the frontend is told about one attempt's own Connected/Failed transitions. The loop
+    /// already owns this key's Reconnecting/Connected/Failed events, so the lean default
+    /// swallows them all; SSH reshapes a failed attempt into "attempt N of 30 failed".
+    /// </summary>
+    protected virtual ConnectionStateChangedEventArgs? MapReconnectAttemptState(
+        ConnectionStateChangedEventArgs e, string key, int attempt) => null;
+
+    /// <summary>A reconnect attempt just put <paramref name="connection"/> in the registry.</summary>
+    protected virtual void OnReconnectAttemptPublished(string key, TConfig config, TConn connection) { }
 
     // --- Optional hooks (defaults = the lean/WSL behaviour) -----------------
 
@@ -277,20 +409,6 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// </summary>
     protected virtual bool IsReconnectAbandoned(string key, CancellationTokenSource cts) => false;
 
-    /// <summary>
-    /// Registers the connect deadline of a bootstrap a subclass runs itself (SSH's reconnect
-    /// attempt does not go through <see cref="RunReconnectAttemptAsync"/>), so
-    /// <see cref="IsAwaitingUser"/> sees a prompt raised from it. Pair with
-    /// <see cref="UnregisterActiveDeadline"/>.
-    /// </summary>
-    protected void RegisterActiveDeadline(string key, ConnectDeadline deadline)
-        => _activeDeadlines[key] = deadline;
-
-    /// <summary>Removes <paramref name="deadline"/> for the key — by VALUE, never a successor's.</summary>
-    protected void UnregisterActiveDeadline(string key, ConnectDeadline deadline)
-        => ((ICollection<KeyValuePair<string, ConnectDeadline>>)_activeDeadlines)
-            .Remove(new KeyValuePair<string, ConnectDeadline>(key, deadline));
-
     /// <summary>Tears down this loop's bookkeeping. Runs in the loop's <c>finally</c>.</summary>
     protected virtual void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {
@@ -332,7 +450,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// the closed connection and its very next request throws "Session bridge disconnected"
     /// instead of the manager rebuilding.
     /// </summary>
-    private bool IsUsable(TConn connection) => IsConnected(connection) && !connection.IsBridgeClosed;
+    protected bool IsUsable(TConn connection) => IsConnected(connection) && !connection.IsBridgeClosed;
 
     /// <summary>
     /// Gets or creates the connection for <paramref name="config"/>. Connections are shared per

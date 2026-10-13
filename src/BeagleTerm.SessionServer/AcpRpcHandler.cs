@@ -747,7 +747,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             {
                 sessionId,
                 correlationId,
-                exited = summary.Exited,
+                // Read after the replay, not from the pre-replay summary: an agent that exited
+                // while its backlog drained was reported here as running, and the replayed exit
+                // is history the chat ignores.
+                exited = entry.Summarize().Exited,
                 // Recovered: the transcript came from a previous daemon. The agent is not merely
                 // exited, it never ran on this one; the chat renders read-only and says so.
                 recovered = summary.Recovered,

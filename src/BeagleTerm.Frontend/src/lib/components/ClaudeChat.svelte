@@ -2,6 +2,7 @@
   import { flushSync } from 'svelte';
   import { on, send, onConnectionChange } from '$lib/stores/messages';
   import { silenceDeadline, tryRequest } from '$lib/stores/rpc';
+  import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import { processStore } from '$lib/stores/process.svelte';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import {
@@ -233,8 +234,10 @@
     settleAttach();
     const correlationId = crypto.randomUUID();
     send('process:attach', { processId: targetProcessId, sessionManagerId, correlationId });
-    clearAttachDeadline = silenceDeadline(correlationId, ATTACH_SILENCE_MS, () => {
-      clearAttachDeadline = null;
+    // Settles on silence and on the link dropping (agent-attempt.ts) — a bare deadline sat out
+    // its whole budget against a socket that had already gone.
+    clearAttachDeadline = startPendingAttempt({ correlationId, timeoutMs: ATTACH_SILENCE_MS, onSilence: () => {
+      settleAttach();
       flushSync(() => {
         sess.isConnected = false;
         sess.updateStatus('Could not reattach', sess.lastResponse);
@@ -245,7 +248,7 @@
           onRetry: () => sendAttach(sess, targetProcessId)
         };
       });
-    });
+    } });
   }
 
   function sendResponse(content: string): boolean {

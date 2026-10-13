@@ -329,12 +329,7 @@ public sealed class PtySessionManager : IDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
 
         var session = new PtySession(sessionId);
-        var hostLabel = config switch
-        {
-            Transport.WorkspaceTransportConfig ws => ws.Hostname,
-            Transport.WslTransportConfig wsl => wsl.Distro ?? "wsl",
-            _ => "remote"
-        };
+        var hostLabel = config.HostLabel;
         session.Name = GenerateSessionName($"remote-{hostLabel}");
 
         if (!_sessions.TryAdd(session.Id, session))

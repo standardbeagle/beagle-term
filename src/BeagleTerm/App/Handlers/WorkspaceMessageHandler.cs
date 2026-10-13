@@ -77,14 +77,37 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
+    /// Sends a failure on the type the caller listens for (<c>workspace:error</c> /
+    /// <c>workspace:doctor:error</c>), naming the host and echoing every id the request carried.
+    ///
+    /// <para>
+    /// These are broadcasts matched on <c>host</c>, and several tabs can be connecting to one
+    /// host at once — the frontend then cannot tell whose connect failed and, rightly, acts on
+    /// none of them. The request's own ids are what make the failure attributable; they used to
+    /// be dropped on every path but openTab's <c>processId</c>. Absent when the request carried
+    /// none, never null (.claude/rules/correlation-ids.md).
+    /// </para>
+    /// </summary>
+    private void SendError(string type, RequestIds ids, string? host, string error)
+    {
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["host"] = host,
+            ["error"] = error,
+        };
+        ids.MergeInto(fields);
+        _sender.Send(type, fields);
+    }
+
+    /// <summary>
     /// Parse a host URI via the transport resolver, sending workspace:error on failure.
     /// </summary>
-    private bool TryParseTransport(string? host, out TransportConfig? config)
+    private bool TryParseTransport(string? host, RequestIds ids, out TransportConfig? config)
     {
         if (_transportResolver.TryParse(host, out config))
             return true;
 
-        _sender.Send("workspace:error", new { host, error = $"Invalid host URI: {host}" });
+        SendError("workspace:error", ids, host, $"Invalid host URI: {host}");
         return false;
     }
 
@@ -152,7 +175,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     {
         DiagnosticLog.Log($"[WorkspaceMessageHandler] Running background diagnostics for {connectionKey}");
 
-        var doctor = new ConnectionDoctor();
+        var doctor = new ConnectionDoctor(_transportResolver.GetBridgeManager);
         var results = new List<object>();
 
         var progress = new SyncProgress<DiagnosticResult>(r =>
@@ -168,7 +191,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            await doctor.DiagnoseWorkspaceAsync(config, progress, cts.Token);
+            await doctor.DiagnoseAsync(config, progress, cts.Token);
         }
         catch (Exception ex)
         {
@@ -240,23 +263,24 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     private async Task HandleWorkspaceConnectAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var host = payload.TryGetProperty("host", out var hostElement)
             ? hostElement.GetString()
             : null;
 
         if (string.IsNullOrEmpty(host))
         {
-            _sender.Send("workspace:error", new { host = "", error = "workspace:connect requires a host URI" });
+            SendError("workspace:error", ids, "", "workspace:connect requires a host URI");
             return;
         }
 
-        if (!TryParseTransport(host, out var transport))
+        if (!TryParseTransport(host, ids, out var transport))
             return;
 
         var manager = _transportResolver.GetBridgeManager(transport);
         if (manager is null)
         {
-            _sender.Send("workspace:error", new { host, error = $"Host URI must use workspace:// or wsl:// scheme, got: {host}" });
+            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// scheme, got: {host}");
             return;
         }
 
@@ -297,17 +321,18 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             var what = cts.IsCancellationRequested
                 ? $"timed out after {ConnectionSilenceTimeout.TotalSeconds}s of silence"
                 : "was cancelled or timed out while connecting";
-            _sender.Send("workspace:error", new { host, error = $"Connection to {host} {what}" });
+            SendError("workspace:error", ids, host, $"Connection to {host} {what}");
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceConnectAsync failed: {ex}");
-            _sender.Send("workspace:error", new { host, error = ErrorSanitizer.ForClient(ex) });
+            SendError("workspace:error", ids, host, ErrorSanitizer.ForClient(ex));
         }
     }
 
     private async Task HandleWorkspaceAttachAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var host = payload.TryGetProperty("host", out var hostElement)
             ? hostElement.GetString()
             : null;
@@ -331,22 +356,22 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         if (string.IsNullOrEmpty(host))
         {
-            _sender.Send("workspace:error", new { host = "", error = "workspace:attach requires a host URI" });
+            SendError("workspace:error", ids, "", "workspace:attach requires a host URI");
             return;
         }
 
         if (string.IsNullOrWhiteSpace(remoteSessionId))
         {
-            _sender.Send("workspace:error", new { host, error = "workspace:attach requires a remoteSessionId (or sessionId)" });
+            SendError("workspace:error", ids, host, "workspace:attach requires a remoteSessionId (or sessionId)");
             return;
         }
 
-        if (!TryParseTransport(host, out var transport))
+        if (!TryParseTransport(host, ids, out var transport))
             return;
 
         if (_transportResolver.GetBridgeManager(transport) is null)
         {
-            _sender.Send("workspace:error", new { host, error = $"Host URI must use workspace:// or wsl:// scheme, got: {host}" });
+            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// scheme, got: {host}");
             return;
         }
 
@@ -391,13 +416,17 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceAttachAsync failed: {ex}");
-            _sender.Send("workspace:error", new { host, error = ErrorSanitizer.ForClient(ex) });
+            SendError("workspace:error", ids, host, ErrorSanitizer.ForClient(ex));
         }
     }
 
     private async Task HandleWorkspaceOpenTabAsync(JsonElement payload)
     {
         DiagnosticLog.Log($"workspace:openTab received, payload: {payload}");
+
+        // Every failure below names the tab that asked: `processId` is what the frontend matches
+        // a failed connect on, and it comes back through these ids with the rest of them.
+        var ids = RequestIds.From(payload);
 
         var host = payload.TryGetProperty("host", out var hostElement)
             ? hostElement.GetString()
@@ -420,17 +449,17 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         if (string.IsNullOrEmpty(host))
         {
             DiagnosticLog.Log("workspace:openTab: host is empty");
-            _sender.Send("workspace:error", new { host = "", processId, error = "workspace:openTab requires a host URI" });
+            SendError("workspace:error", ids, "", "workspace:openTab requires a host URI");
             return;
         }
 
-        if (!TryParseTransport(host, out var transport))
+        if (!TryParseTransport(host, ids, out var transport))
             return;
 
         var manager = _transportResolver.GetBridgeManager(transport);
         if (manager is null)
         {
-            _sender.Send("workspace:error", new { host, processId, error = $"Host URI must use workspace:// or wsl:// scheme, got: {host}" });
+            SendError("workspace:error", ids, host, $"Host URI must use workspace:// or wsl:// scheme, got: {host}");
             return;
         }
 
@@ -474,13 +503,13 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
                 ? $"timed out after {ConnectionSilenceTimeout.TotalSeconds}s of silence"
                 : "was cancelled or timed out while connecting";
             DiagnosticLog.Log($"Bridge creation {(timedOut ? "TIMED OUT" : "ENDED EARLY")} for {host}");
-            _sender.Send("workspace:error", new { host, processId, error = $"Connection to {host} {what}" });
+            SendError("workspace:error", ids, host, $"Connection to {host} {what}");
             return;
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"Bridge creation FAILED: {ex}");
-            _sender.Send("workspace:error", new { host, processId, error = $"Connection failed: {ErrorSanitizer.ForClient(ex)}" });
+            SendError("workspace:error", ids, host, $"Connection failed: {ErrorSanitizer.ForClient(ex)}");
             return;
         }
 
@@ -502,20 +531,21 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     private async Task HandleWorkspaceDoctorAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var host = payload.TryGetProperty("host", out var hostElement)
             ? hostElement.GetString()
             : null;
 
         if (string.IsNullOrEmpty(host))
         {
-            _sender.Send("workspace:doctor:error", new { host = "", error = "workspace:doctor requires a host URI" });
+            SendError("workspace:doctor:error", ids, "", "workspace:doctor requires a host URI");
             return;
         }
 
-        if (!TryParseTransport(host, out var transport))
+        if (!TryParseTransport(host, ids, out var transport))
             return;
 
-        var doctor = new ConnectionDoctor();
+        var doctor = new ConnectionDoctor(_transportResolver.GetBridgeManager);
         var progress = new SyncProgress<DiagnosticResult>(r =>
             _sender.Send("workspace:doctor:check", new
             {
@@ -530,12 +560,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            List<DiagnosticResult> results = transport switch
-            {
-                WorkspaceTransportConfig ws => await doctor.DiagnoseWorkspaceAsync(ws, progress, cts.Token),
-                WslTransportConfig wsl => await doctor.DiagnoseWslAsync(wsl, progress, cts.Token),
-                _ => []
-            };
+            var results = await doctor.DiagnoseAsync(transport!, progress, cts.Token);
 
             _sender.Send("workspace:doctor:done", new
             {
@@ -552,17 +577,18 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         }
         catch (OperationCanceledException)
         {
-            _sender.Send("workspace:doctor:error", new { host, error = "Diagnostics timed out" });
+            SendError("workspace:doctor:error", ids, host, "Diagnostics timed out");
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceDoctorAsync failed: {ex}");
-            _sender.Send("workspace:doctor:error", new { host, error = ErrorSanitizer.ForClient(ex) });
+            SendError("workspace:doctor:error", ids, host, ErrorSanitizer.ForClient(ex));
         }
     }
 
     private async Task HandleWorkspaceDoctorFixAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var host = payload.TryGetProperty("host", out var hostElement)
             ? hostElement.GetString()
             : null;
@@ -573,30 +599,25 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         if (string.IsNullOrEmpty(host))
         {
-            _sender.Send("workspace:doctor:error", new { host = "", error = "workspace:doctor:fix requires a host URI" });
+            SendError("workspace:doctor:error", ids, "", "workspace:doctor:fix requires a host URI");
             return;
         }
 
         if (string.IsNullOrEmpty(fixAction))
         {
-            _sender.Send("workspace:doctor:error", new { host, error = "workspace:doctor:fix requires a fixAction" });
+            SendError("workspace:doctor:error", ids, host, "workspace:doctor:fix requires a fixAction");
             return;
         }
 
-        if (!TryParseTransport(host, out var transport))
+        if (!TryParseTransport(host, ids, out var transport))
             return;
 
-        var doctor = new ConnectionDoctor();
+        var doctor = new ConnectionDoctor(_transportResolver.GetBridgeManager);
 
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            var result = transport switch
-            {
-                WorkspaceTransportConfig ws => await doctor.FixWorkspaceAsync(ws, fixAction, cts.Token),
-                WslTransportConfig wsl => await doctor.FixWslAsync(wsl, fixAction, cts.Token),
-                _ => new DiagnosticResult("fix", DiagnosticStatus.Error, $"Unsupported transport for fix: {host}")
-            };
+            var result = await doctor.FixAsync(transport!, fixAction, cts.Token);
 
             _sender.Send("workspace:doctor:fix:result", new
             {
@@ -609,7 +630,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[WorkspaceMessageHandler] HandleWorkspaceDoctorFixAsync failed: {ex}");
-            _sender.Send("workspace:doctor:error", new { host, error = $"Fix failed: {ErrorSanitizer.ForClient(ex)}" });
+            SendError("workspace:doctor:error", ids, host, $"Fix failed: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 

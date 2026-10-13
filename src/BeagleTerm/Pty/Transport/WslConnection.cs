@@ -487,7 +487,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // rm -rf ~/.beagle-term while the other was extracting into it, and each one's watchdog
         // then replaced the other's daemon. The lock is distro-side because the two processes
         // share nothing else.
-        if (!await AcquireDeployLockAsync(ct).ConfigureAwait(false))
+        var deployLock = await AcquireDeployLockAsync(ct).ConfigureAwait(false);
+        if (deployLock is null)
         {
             try
             {
@@ -508,7 +509,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         }
         finally
         {
-            await ReleaseDeployLockAsync().ConfigureAwait(false);
+            await ReleaseDeployLockAsync(deployLock, RunDeployLockCleanupAsync,
+                    message => DiagnosticLog.Log($"{Host}: {message}"))
+                .ConfigureAwait(false);
             DeleteRuntimeTar(tarPath, targetRid, useFd);
         }
     }
@@ -521,39 +524,16 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         try { File.Delete(tarPath); } catch { /* best effort */ }
     }
 
-    /// <summary>
-    /// Takes the distro-side deploy lock. False means another deployer holds it and the bounded
-    /// wait ran out; a transport failure is also false, because proceeding as though a lock were
-    /// held when it might not be is exactly the corruption the lock exists to prevent.
-    /// </summary>
-    private async Task<bool> AcquireDeployLockAsync(CancellationToken ct)
-    {
-        try
-        {
-            var output = await RunWslAsync(AcquireDeployLockScript, ct,
-                (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
-            return ParseDeployLockAcquired(output);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            DiagnosticLog.Log($"Could not take the deploy lock in {Host}: {ex.Message}");
-            return false;
-        }
-    }
+    /// <summary>Takes the distro-side deploy lock — see <see cref="RemoteConnectionBase.TakeDeployLockAsync"/>.</summary>
+    private Task<DeployLockOwner?> AcquireDeployLockAsync(CancellationToken ct) =>
+        TakeDeployLockAsync(
+            async script => await RunWslAsync(script, ct,
+                (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false),
+            RunDeployLockCleanupAsync,
+            message => DiagnosticLog.Log($"{Host}: {message}"));
 
-    /// <summary>Best effort: a lock left behind ages out after <see cref="DeployLockStaleSeconds"/>.</summary>
-    private async Task ReleaseDeployLockAsync()
-    {
-        try
-        {
-            await RunWslAsync(ReleaseDeployLockScript, CancellationToken.None, 10_000, "deploy-lock")
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Log($"Failed to release the deploy lock in {Host} (it ages out): {ex.Message}");
-        }
-    }
+    private async Task RunDeployLockCleanupAsync(string script) =>
+        await RunWslAsync(script, CancellationToken.None, 10_000, "deploy-lock").ConfigureAwait(false);
 
     /// <summary>
     /// Another process is deploying to this distro. Re-probe rather than deploy: on the far side
@@ -607,8 +587,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // VERSION_FD=... (or MISSING)
         // SOCKET=RUNNING | SOCKET=ORPHANED (live daemon, no socket) | SOCKET=STOPPED
         RemoteProbePrologue +
-        "echo \"DOTNET_VERSION=$(dotnet --version 2>/dev/null || echo MISSING)\"; " +
-        "echo \"DOTNET_PATH=$(command -v dotnet 2>/dev/null || echo MISSING)\"; " +
+        RemoteDotnetProbeScript +
         "echo \"SETSID_PATH=$(command -v setsid 2>/dev/null || echo MISSING)\"; " +
         "echo \"SHELL=$SHELL\"; " +
         $"echo \"VERSION_SC=$(cat ~/{ServerDirName}/.version 2>/dev/null || echo MISSING)\"; " +
@@ -801,10 +780,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             // script that also contains the daemon binary name in the invokeDaemon string
             // would match the deploying shell itself and kill it mid-script).
             parts.Add(
-                "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-                "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
-                "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
-                "sleep 0.3");
+                KillDaemonByPidFileScript);
 
             parts.Add(BuildExtractScript(tarPath, localHash, versionFile));
 
@@ -940,10 +916,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         daemonCts.CancelAfter(DaemonStartTimeoutMs);
         await RunWslAsync(
             RemoteSocketPathPrologue + "; " +
-            "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-            "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
-            "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
-            "sleep 0.3; " +
+            KillDaemonByPidFileScript + "; " +
             $"{invokeDaemon}",
             daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
         await PollForSocketAsync(daemonCts.Token, ct);

@@ -399,7 +399,15 @@ public sealed class LayoutService
             {
                 DesktopId = desktopId,
                 DaemonProcessId = process.DaemonProcessId ?? prior?.DaemonProcessId,
-                DaemonInstanceId = process.DaemonInstanceId ?? prior?.DaemonInstanceId,
+                // ...except when the re-add names a DIFFERENT daemon process without saying which
+                // daemon spawned it. The remembered instance id belongs to the old process, and
+                // kept beside the new one it would let restore "prove" a restart or an exit
+                // against the wrong daemon. Cleared, it reads as "cannot prove a restart" — the
+                // same rule UpdateProcess applies.
+                DaemonInstanceId = process.DaemonInstanceId
+                    ?? (process.DaemonProcessId is not null && process.DaemonProcessId != prior?.DaemonProcessId
+                        ? null
+                        : prior?.DaemonInstanceId),
                 SessionKey = process.SessionKey ?? prior?.SessionKey,
                 Args = process.Args ?? prior?.Args,
             };
@@ -817,42 +825,57 @@ public sealed class LayoutService
             && _removedDesktopIds.Count == 0
             && _removedProcessIds.Count == 0;
 
-        for (var i = 0; i < _desktops.Count; i++)
+        // One transaction for the whole write. A set-wide persist is a statement per desktop, per
+        // process and per removal; without it a throw partway (a locked database, a constraint)
+        // left the rows already reached committed — sort order renumbered for the first few
+        // desktops only, or is_active set on the new tab and not yet cleared on the old one.
+        //
+        // What this instance remembers about the store (StoredIsActive, the pending removals,
+        // the persisted active id) is updated only after the commit, for the same reason: a
+        // rolled-back write must leave the removals still pending and the flags as last read.
+        var writtenActive = new List<(DesktopEntry Entry, bool IsActive)>();
+        _store.InTransaction(() =>
         {
-            var d = _desktops[i];
-            if (scoped && d.Id != mutatedDesktopId) continue;
-            var isActive = activeChanged ? d.Id == _activeDesktopId : d.StoredIsActive;
-            _store.UpsertDesktop(new Desktop
+            for (var i = 0; i < _desktops.Count; i++)
             {
-                Id = d.Id,
-                Name = d.Name,
-                SortOrder = i,
-                IsActive = isActive,
-                CreatedAt = d.CreatedAt,
-                UpdatedAt = DateTime.UtcNow,
-                DetachedAt = d.DetachedAt,
-            });
-            d.StoredIsActive = isActive;
-            _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));
-
-            for (var j = 0; j < d.Processes.Count; j++)
-            {
-                var p = d.Processes[j];
-                _store.UpsertDesktopProcess(p with
+                var d = _desktops[i];
+                if (scoped && d.Id != mutatedDesktopId) continue;
+                var isActive = activeChanged ? d.Id == _activeDesktopId : d.StoredIsActive;
+                _store.UpsertDesktop(new Desktop
                 {
-                    DesktopId = d.Id,
-                    IsForeground = p.Id == d.ForegroundProcessId,
-                    SortOrder = j,
+                    Id = d.Id,
+                    Name = d.Name,
+                    SortOrder = i,
+                    IsActive = isActive,
+                    CreatedAt = d.CreatedAt,
+                    UpdatedAt = DateTime.UtcNow,
+                    DetachedAt = d.DetachedAt,
                 });
+                writtenActive.Add((d, isActive));
+                _store.SetDesktopLayoutJson(d.Id, LayoutJson.Serialize(EnsureLayout(d)));
+
+                for (var j = 0; j < d.Processes.Count; j++)
+                {
+                    var p = d.Processes[j];
+                    _store.UpsertDesktopProcess(p with
+                    {
+                        DesktopId = d.Id,
+                        IsForeground = p.Id == d.ForegroundProcessId,
+                        SortOrder = j,
+                    });
+                }
             }
-        }
 
-        foreach (var processId in _removedProcessIds)
-            _store.DeleteDesktopProcess(processId);
+            foreach (var processId in _removedProcessIds)
+                _store.DeleteDesktopProcess(processId);
+
+            foreach (var desktopId in _removedDesktopIds)
+                _store.DeleteDesktop(desktopId);
+        });
+
+        foreach (var (entry, isActive) in writtenActive)
+            entry.StoredIsActive = isActive;
         _removedProcessIds.Clear();
-
-        foreach (var desktopId in _removedDesktopIds)
-            _store.DeleteDesktop(desktopId);
         _removedDesktopIds.Clear();
 
         if (activeChanged) _persistedActiveDesktopId = _activeDesktopId;

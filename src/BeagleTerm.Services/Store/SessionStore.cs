@@ -813,9 +813,26 @@ public sealed class SessionStore : IDisposable
 
             lock (_connectionLock)
             {
+                // BeginTransaction is BEGIN IMMEDIATE: it takes the database's write lock, waiting
+                // out another process that holds it.
                 using var transaction = _connection.BeginTransaction();
                 try
                 {
+                    // The version above was read before the write lock was held. Two processes
+                    // starting together after an upgrade (the dev backend and an installed app
+                    // share one sessions.db) both read the old version; the second then waited
+                    // for the first's migration to commit and ran the same ALTER TABLE over it —
+                    // "duplicate column name" — and that process failed to start. Read again now
+                    // that nobody else can write: the loser sees the winner's version and skips.
+                    currentVersion = ReadSchemaVersion(transaction);
+                    if (currentVersion > LatestSchemaVersion)
+                        throw new SessionStoreSchemaTooNewException(currentVersion, LatestSchemaVersion);
+                    if (version <= currentVersion)
+                    {
+                        transaction.Rollback();
+                        continue;
+                    }
+
                     ExecuteInTransaction(sql, transaction);
                     ExecuteInTransaction(
                         $"INSERT INTO schema_version (version, applied_at) VALUES ({version}, '{DateTime.UtcNow:o}')",
@@ -827,6 +844,47 @@ public sealed class SessionStore : IDisposable
                     transaction.Rollback();
                     throw;
                 }
+            }
+        }
+    }
+
+    /// <summary>The newest applied migration, read inside <paramref name="transaction"/>.</summary>
+    private int ReadSchemaVersion(SqliteTransaction transaction)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1";
+        return cmd.ExecuteScalar() is long v ? (int)v : 0;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> — any number of this store's own calls — as one transaction:
+    /// all of it lands or none does. For a caller whose single logical write is many statements
+    /// (the layout persist rewrites sort order and active flags across every desktop row), where
+    /// a throw partway would otherwise leave the rows it had reached committed and the rest stale.
+    ///
+    /// <para>
+    /// The calls inside need no change: the connection lock is re-entrant, and
+    /// <c>SqliteConnection.CreateCommand</c> enlists each command in the connection's pending
+    /// transaction. The methods that open their OWN transaction
+    /// (<see cref="DeleteConnectionProfile"/>, <see cref="AddOrUpdateHistoryEntry"/>) must not be
+    /// called from <paramref name="body"/> — SQLite has no nested transactions.
+    /// </para>
+    /// </summary>
+    public void InTransaction(Action body)
+    {
+        lock (_connectionLock)
+        {
+            using var transaction = _connection.BeginTransaction();
+            try
+            {
+                body();
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
     }

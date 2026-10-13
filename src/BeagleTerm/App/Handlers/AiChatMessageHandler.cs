@@ -513,18 +513,29 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     private async Task HandleCopilotCloseAsync(JsonElement payload)
     {
         var sessionId = payload.GetProperty("sessionId").GetString()!;
+        var ids = RequestIds.From(payload);
 
         try
         {
-            if (_remoteSessions.TryRemove(sessionId, out var ctx))
+            // The route is dropped only after the host confirmed the kill — see
+            // AcpMessageHandler.HandleCloseAsync. A failed kill keeps the session reachable here.
+            if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+            {
                 await ctx.KillCopilotSessionAsync(sessionId);
+                _remoteSessions.TryRemove(new KeyValuePair<string, BridgeSessionContext>(sessionId, ctx));
+            }
             else
+            {
                 await _copilotService.CloseSessionAsync(sessionId);
+            }
+            _sender.Reply("copilot:close", ids, new Dictionary<string, object?> { ["sessionId"] = sessionId });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotCloseAsync failed: {ex}");
-            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to close Copilot session {sessionId}: {ErrorSanitizer.ForClient(ex)}");
+            // On the method channel: the closer awaits it. `copilot:error` is the chat panel's
+            // channel, and the panel that sent this close is gone by the time it fails.
+            _sender.ReplyError("copilot:close", ids, AcpMessageHandler.CloseFailedError);
         }
     }
 
@@ -546,38 +557,109 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// The model catalogue of the host the chat RUNS on.
+    ///
+    /// <para>
+    /// The chat is created in the session server on the session's host (see
+    /// <see cref="HandleCopilotCreateAsync"/>), but this used to ask the in-GUI SDK no matter what:
+    /// a WSL or SSH chat offered the Windows machine's models, under the Windows machine's login,
+    /// and picking one the host's account does not have failed at the next create. The request
+    /// names its session manager and is resolved exactly as <c>copilot:create</c> resolves it —
+    /// the bridge whenever the session has a context, the in-GUI service only when the request
+    /// names no session at all.
+    /// </para>
+    /// <para>
+    /// A NAMED session manager the GUI does not hold is an error, never the local catalogue: that
+    /// is the same substitution, reached by a different road. So is a host that fails to answer.
+    /// </para>
+    /// </summary>
     private async Task HandleCopilotListModelsAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
-            var models = await _copilotService.ListModelsAsync();
-            _sender.Send("copilot:models", new
+            var remote = await ResolveRemoteContextAsync(ids.SessionManagerId);
+            if (remote is null && ids.SessionManagerId is not null)
             {
-                models = models.Select(m => new { id = m.Id, name = m.Name ?? m.Id }).ToArray()
+                _sender.ReplyErrorAs("copilot:error", ids, UnknownSessionManagerError);
+                return;
+            }
+
+            object models;
+            if (remote is not null)
+            {
+                // Verbatim: the daemon already answers in the wire shape ({ id, name }).
+                models = await remote.ListCopilotModelsAsync() is { ValueKind: JsonValueKind.Object } result
+                    && result.TryGetProperty("models", out var modelsEl) && modelsEl.ValueKind == JsonValueKind.Array
+                    ? JsonSerializer.Deserialize<object>(modelsEl.GetRawText())!
+                    : Array.Empty<object>();
+            }
+            else
+            {
+                models = (await _copilotService.ListModelsAsync())
+                    .Select(m => new { id = m.Id, name = m.Name ?? m.Id }).ToArray();
+            }
+
+            // The ids are echoed so a window with chats on two hosts can tell the catalogues apart.
+            _sender.ReplyAs("copilot:models", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["models"] = models,
             });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotListModelsAsync failed: {ex}");
-            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to list Copilot models: {ErrorSanitizer.ForClient(ex)}");
+            _sender.ReplyErrorAs("copilot:error", ids, $"Failed to list Copilot models: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 
+    /// <summary>
+    /// The Copilot login of the host the chat runs on — resolved like
+    /// <see cref="HandleCopilotListModelsAsync"/>, for the same reason: "signed in" on the GUI's
+    /// machine says nothing about the account the remote agent will actually use.
+    /// </summary>
     private async Task HandleCopilotAuthStatusAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         try
         {
-            var authStatus = await _copilotService.GetAuthStatusAsync();
-            _sender.Send("copilot:authStatus", new
+            var remote = await ResolveRemoteContextAsync(ids.SessionManagerId);
+            if (remote is null && ids.SessionManagerId is not null)
             {
-                status = authStatus.StatusMessage ?? "unknown",
-                isAuthenticated = authStatus.IsAuthenticated
+                _sender.ReplyErrorAs("copilot:error", ids, UnknownSessionManagerError);
+                return;
+            }
+
+            string status;
+            bool? isAuthenticated;
+            if (remote is not null)
+            {
+                var result = await remote.GetCopilotAuthStatusAsync();
+                if (result is not { ValueKind: JsonValueKind.Object } auth)
+                    throw new InvalidOperationException("copilot.authStatus returned no result");
+                status = auth.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.String
+                    ? statusEl.GetString() ?? "unknown" : "unknown";
+                isAuthenticated = auth.TryGetProperty("isAuthenticated", out var authEl)
+                    && authEl.ValueKind == JsonValueKind.True;
+            }
+            else
+            {
+                var authStatus = await _copilotService.GetAuthStatusAsync();
+                status = authStatus.StatusMessage ?? "unknown";
+                isAuthenticated = authStatus.IsAuthenticated;
+            }
+
+            _sender.ReplyAs("copilot:authStatus", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["status"] = status,
+                ["isAuthenticated"] = isAuthenticated,
             });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[AiChatMessageHandler] HandleCopilotAuthStatusAsync failed: {ex}");
-            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), $"Failed to get Copilot auth status: {ErrorSanitizer.ForClient(ex)}");
+            _sender.ReplyErrorAs("copilot:error", ids, $"Failed to get Copilot auth status: {ErrorSanitizer.ForClient(ex)}");
         }
     }
 

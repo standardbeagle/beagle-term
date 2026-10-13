@@ -27,47 +27,68 @@ public sealed record DiagnosticResult(
 /// Each check produces a <see cref="DiagnosticResult"/> streamed to the caller via
 /// <see cref="IProgress{DiagnosticResult}"/>. The service is stateless; create one
 /// per doctor invocation.
+///
+/// <para>
+/// The doctor must predict what a connect will do, so it asks the connect path's own questions
+/// rather than keeping its own: the socket layout, the stale-socket rule and the dotnet probe are
+/// <see cref="RemoteConnectionBase"/>'s, and SSH commands go through the same login-shell wrap.
+/// It carried a private copy of each and all four had drifted — most seriously, it called a
+/// socket with no pid file STALE and offered to delete it, the exact removal the connect path
+/// stopped doing because it orphaned live daemons.
+/// </para>
+/// <para>
+/// A transport differs in two things only: how the host is reached before a bridge exists
+/// (<see cref="OpenShellAsync"/>) and which preflight stages that needs. Every stage after that
+/// — deploy, daemon, bridge, and every fix — is written once over a <see cref="HostShell"/> and
+/// the config's own <see cref="ISessionBridgeManager"/>.
+/// </para>
 /// </summary>
 internal sealed class ConnectionDoctor
 {
     private const string RemoteServerDir = ".beagle-term";
     private const string RemoteServerBinary = "workspace-server";
-    private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";
 
     private static readonly TimeSpan SshConnectTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(15);
 
-    /// <summary>
-    /// Resolves the per-user daemon runtime dir ($_BD). Same resolution the connect path uses in
-    /// <see cref="WorkspaceConnection"/>/<see cref="WslConnection"/>; those additionally clean up
-    /// what they find, whereas the doctor only reports, so the scripts diverge after this prefix.
-    /// </summary>
-    private const string RuntimeDirPrefix =
-        "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-        "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; ";
+    /// <summary>Runs a POSIX <c>sh</c> script on the host and returns its stdout; throws on a nonzero exit.</summary>
+    private delegate Task<string> HostShell(string script, CancellationToken ct);
 
-    /// <summary>Runtime dir plus the daemon socket path ($SOCK).</summary>
-    private const string SocketPathPrefix =
-        RuntimeDirPrefix + "SOCK=\"$_BD/session-server.sock\"; ";
+    private readonly Func<TransportConfig, ISessionBridgeManager?> _managerFor;
+
+    /// <param name="managerFor">
+    /// The bridge manager that serves a config (<c>ITransportResolver.GetBridgeManager</c>). The
+    /// doctor's bridge check and its reconnect fixes go through it, so they exercise the same
+    /// connection a session would use.
+    /// </param>
+    public ConnectionDoctor(Func<TransportConfig, ISessionBridgeManager?> managerFor)
+    {
+        _managerFor = managerFor;
+    }
 
     /// <summary>
-    /// Single socket/PID staleness probe. Emits <c>RUNNING:&lt;pid&gt;</c>, <c>STALE</c>
-    /// (socket present but no live owning PID) or <c>STOPPED</c>. Shared by the SSH and WSL
-    /// daemon stages so there is exactly one copy of the check.
+    /// Single socket/PID probe. Emits <c>RUNNING:&lt;pid&gt;</c>, <c>STALE</c> (socket present, pid
+    /// known and provably dead), <c>UNVERIFIED</c> (socket present, no pid file — the absence of
+    /// evidence, not evidence of a crash) or <c>STOPPED</c>.
     /// </summary>
     internal const string DaemonStatusScript =
-        SocketPathPrefix +
+        RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-        "if [ -S \"$SOCK\" ]; then " +
-        "  if [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then " +
-        "    echo \"RUNNING:$_PID\"; " +
-        "  else echo STALE; fi; " +
-        "else echo STOPPED; fi";
+        "if [ ! -S \"$SOCK\" ]; then echo STOPPED; " +
+        "elif [ -z \"$_PID\" ]; then echo UNVERIFIED; " +
+        "elif kill -0 \"$_PID\" 2>/dev/null; then echo \"RUNNING:$_PID\"; " +
+        "else echo STALE; fi";
 
-    /// <summary>Removes the daemon socket + PID file. Shared by the SSH and WSL clean-socket fixes.</summary>
+    /// <summary>
+    /// The clean-socket fix: the connect path's own corpse cleanup, then the leftovers of a socket
+    /// that is gone. It cannot remove a live daemon's socket whatever the caller believed when it
+    /// asked — it prints <c>KEPT</c> instead.
+    /// </summary>
     internal const string CleanSocketScript =
-        RuntimeDirPrefix +
-        "rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\"";
+        RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
+        RemoteConnectionBase.RemoteStaleSocketCleanupScript + "; " +
+        "if [ -S \"$SOCK\" ]; then echo KEPT; " +
+        "else rm -f \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; echo CLEANED; fi";
 
     /// <summary>
     /// Maps <see cref="DaemonStatusScript"/> output to the "daemon" diagnostic.
@@ -90,6 +111,16 @@ internal sealed class ConnectionDoctor
                 "clean-socket");
         }
 
+        if (daemonCheck == "UNVERIFIED")
+        {
+            // No clean-socket offer: a live daemon whose pid file was lost looks exactly like
+            // this, and removing its socket leaves it running with no way to reach it.
+            return new DiagnosticResult("daemon", DiagnosticStatus.Warning,
+                "Daemon socket present but its pid file is missing; cannot tell whether a daemon owns it",
+                "Reconnect (a live daemon will answer; nothing is removed)",
+                "restart-daemon");
+        }
+
         return new DiagnosticResult("daemon", DiagnosticStatus.Warning,
             "Daemon not running",
             "Start daemon (will happen automatically on next connect)",
@@ -97,246 +128,116 @@ internal sealed class ConnectionDoctor
     }
 
     /// <summary>
-    /// Run all diagnostic checks for a workspace (SSH) connection.
-    /// Results are reported incrementally via <paramref name="progress"/>.
-    /// Returns the complete list when done.
+    /// Run all diagnostic checks for a connection. Results are reported incrementally via
+    /// <paramref name="progress"/>; the complete list is returned when done. A transport with no
+    /// session server has nothing to diagnose and yields an empty list.
     /// </summary>
-    public async Task<List<DiagnosticResult>> DiagnoseWorkspaceAsync(
-        WorkspaceTransportConfig config,
+    public Task<List<DiagnosticResult>> DiagnoseAsync(
+        TransportConfig config,
         IProgress<DiagnosticResult> progress,
         CancellationToken ct = default)
+        => config switch
+        {
+            WorkspaceTransportConfig workspace => DiagnoseWorkspaceAsync(workspace, progress, ct),
+            WslTransportConfig wsl => DiagnoseWslAsync(wsl, progress, ct),
+            _ => Task.FromResult(new List<DiagnosticResult>()),
+        };
+
+    private async Task<List<DiagnosticResult>> DiagnoseWorkspaceAsync(
+        WorkspaceTransportConfig config,
+        IProgress<DiagnosticResult> progress,
+        CancellationToken ct)
     {
         var results = new List<DiagnosticResult>();
 
         void Report(DiagnosticResult r) { results.Add(r); progress.Report(r); }
 
         // 1. SSH connectivity
-        SshClient? client = null;
+        SshClient client;
         try
         {
-            var username = config.Username ?? Environment.UserName;
-            var credentials = await SshAuthBuilder.BuildAsync(
-                config.AuthMethod, config.IdentityFiles, null,
-                $"{username}@{config.Hostname}");
-
-            var settings = new SshClientSettings($"{username}@{config.Hostname}:{config.Port}")
-            {
-                ConnectTimeout = SshConnectTimeout,
-                AutoConnect = false,
-                // OpenSSH accept-new (TOFU): trust first-seen host keys, refuse changed ones.
-                HostAuthentication = SshHostKeyPolicy.AcceptNew,
-                UpdateKnownHostsFileAfterAuthentication = true
-            };
-            SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
-
-            if (credentials.Count > 0)
-                settings.Credentials = credentials;
-
-            client = new SshClient(settings);
-            await client.ConnectAsync(ct);
-
+            client = await ConnectSshAsync(config, ct);
             Report(new DiagnosticResult("ssh", DiagnosticStatus.Ok,
-                $"Connected as {username}@{config.Hostname}:{config.Port}"));
+                $"Connected as {config.Username ?? Environment.UserName}@{config.Hostname}:{config.Port}"));
         }
         catch (Exception ex)
         {
             Report(new DiagnosticResult("ssh", DiagnosticStatus.Error,
                 $"SSH connection failed: {ex.Message}"));
-            // Dispose the half-open client: ConnectAsync can throw after `new SshClient`, and the
-            // early return here bypasses the try/finally below that normally disposes it.
-            client?.Dispose();
             return results;
         }
 
-        // Wrap remaining checks in try-finally to ensure SSH client cleanup.
-        string? remoteRid = null;
-        try
+        using (client)
         {
-        // 2. Architecture
-        try
-        {
-            var arch = (await RunSshAsync(client, "uname -m", ct)).Trim();
-            remoteRid = WorkspaceConnection.MapArchToRid(arch);
-            Report(new DiagnosticResult("arch", DiagnosticStatus.Ok,
-                $"Architecture: {arch} ({remoteRid})"));
-        }
-        catch (PlatformNotSupportedException ex)
-        {
-            Report(new DiagnosticResult("arch", DiagnosticStatus.Error, ex.Message));
-            return results;
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("arch", DiagnosticStatus.Error,
-                $"Failed to detect architecture: {ex.Message}"));
-            return results;
-        }
+            HostShell shell = (script, token) => RunSshAsync(client, script, token);
 
-        // 3. .NET runtime
-        // "MISSING" is what the probe itself echoes when dotnet is absent, so a failed check
-        // falls through to the same (self-contained) selection as a host without dotnet.
-        var dotnetVersion = "MISSING";
-        try
-        {
-            dotnetVersion = (await RunSshAsync(client,
-                "dotnet --version 2>/dev/null || echo MISSING", ct)).Trim();
-            var hasDotnet = Utilities.ServerDeployment.IsDotNetCompatible(dotnetVersion);
-            if (hasDotnet)
+            // 2. Architecture
+            string remoteRid;
+            try
             {
-                Report(new DiagnosticResult("dotnet", DiagnosticStatus.Ok,
-                    $".NET runtime: {dotnetVersion} (framework-dependent deploy possible)"));
+                var arch = (await shell("uname -m", ct)).Trim();
+                remoteRid = WorkspaceConnection.MapArchToRid(arch);
+                Report(new DiagnosticResult("arch", DiagnosticStatus.Ok,
+                    $"Architecture: {arch} ({remoteRid})"));
             }
-            else if (dotnetVersion == "MISSING")
+            catch (PlatformNotSupportedException ex)
             {
-                Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
-                    ".NET runtime not found; will use self-contained build",
-                    "Install .NET 10+ for smaller deploys: https://dot.net/install",
-                    "install-dotnet"));
+                Report(new DiagnosticResult("arch", DiagnosticStatus.Error, ex.Message));
+                return results;
             }
-            else
+            catch (Exception ex)
             {
-                Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
-                    $".NET {dotnetVersion} found but < 10.0; will use self-contained build",
-                    "Upgrade to .NET 10+ for smaller deploys",
-                    "install-dotnet"));
+                Report(new DiagnosticResult("arch", DiagnosticStatus.Error,
+                    $"Failed to detect architecture: {ex.Message}"));
+                return results;
             }
-        }
-        catch (Exception ex)
-        {
-            dotnetVersion = "MISSING";
-            Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
-                $"Could not check .NET runtime: {ex.Message}"));
-        }
 
-        // 4. Server deployed
-        try
-        {
-            var (embeddedDir, useFd) =
-                Utilities.ServerDeployment.SelectEmbeddedServer(remoteRid!, dotnetVersion);
-
-            var home = (await RunSshAsync(client, "echo $HOME", ct)).Trim();
-            var remoteDir = $"{home}/{RemoteServerDir}";
-            var versionFile = $"{remoteDir}/" + (useFd ? ".version-fd" : ".version");
-
-            var remoteHash = (await RunSshAsync(client,
-                $"cat {versionFile} 2>/dev/null || echo MISSING", ct)).Trim();
-
-            if (embeddedDir is not null)
+            // 3. .NET runtime
+            // "MISSING" is what the probe itself echoes when dotnet is absent, so a failed check
+            // falls through to the same (self-contained) selection as a host without dotnet.
+            var dotnetVersion = "MISSING";
+            try
             {
-                var embeddedDll = Path.Combine(embeddedDir, "BeagleTerm.SessionServer.dll");
-                if (File.Exists(embeddedDll))
+                dotnetVersion = await ProbeDotnetVersionAsync(shell, ct);
+                if (ServerDeployment.IsDotNetCompatible(dotnetVersion))
                 {
-                    // Same resolver the connect path uses (.hash sidecar, then recompute) — the
-                    // doctor must predict what the connection will do, not second-guess it.
-                    var localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(remoteRid!, useFd);
-                    if (remoteHash == localHash)
-                    {
-                        Report(new DiagnosticResult("deploy", DiagnosticStatus.Ok,
-                            $"Server deployed and up to date ({(useFd ? "framework-dependent" : "self-contained")})"));
-                    }
-                    else
-                    {
-                        Report(new DiagnosticResult("deploy", DiagnosticStatus.Warning,
-                            remoteHash == "MISSING"
-                                ? "Server not deployed on remote host"
-                                : "Server version mismatch (local differs from remote)",
-                            "Redeploy server binaries",
-                            "redeploy"));
-                    }
+                    Report(new DiagnosticResult("dotnet", DiagnosticStatus.Ok,
+                        $".NET runtime: {dotnetVersion} (framework-dependent deploy possible)"));
+                }
+                else if (dotnetVersion == "MISSING")
+                {
+                    Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
+                        ".NET runtime not found; will use self-contained build",
+                        "Install .NET 10+ for smaller deploys: https://dot.net/install",
+                        "install-dotnet"));
                 }
                 else
                 {
-                    Report(new DiagnosticResult("deploy", DiagnosticStatus.Error,
-                        "Local embedded server DLL not found; cannot verify remote deployment"));
+                    Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
+                        $".NET {dotnetVersion} found but < 10.0; will use self-contained build",
+                        "Upgrade to .NET 10+ for smaller deploys",
+                        "install-dotnet"));
                 }
             }
-            else
+            catch (Exception ex)
             {
-                var exists = (await RunSshAsync(client,
-                    $"test -f ~/{RemoteServerDir}/{RemoteServerBinary} && echo EXISTS || echo MISSING", ct)).Trim();
-                if (exists == "EXISTS")
-                {
-                    Report(new DiagnosticResult("deploy", DiagnosticStatus.Warning,
-                        "Server binary present but no embedded build to verify version against",
-                        "Rebuild and redeploy: scripts/build.sh && scripts/deploy.sh",
-                        "redeploy"));
-                }
-                else
-                {
-                    Report(new DiagnosticResult("deploy", DiagnosticStatus.Error,
-                        $"No server binary on remote host and no embedded build for {remoteRid}",
-                        "Run scripts/build.sh first, then reconnect to auto-deploy",
-                        "redeploy"));
-                }
+                Report(new DiagnosticResult("dotnet", DiagnosticStatus.Warning,
+                    $"Could not check .NET runtime: {ex.Message}"));
             }
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("deploy", DiagnosticStatus.Error,
-                $"Deploy check failed: {ex.Message}",
-                "Redeploy server binaries",
-                "redeploy"));
-        }
 
-        // 5. Daemon status
-        try
-        {
-            var daemonCheck = (await RunSshAsync(client, DaemonStatusScript, ct)).Trim();
-            Report(InterpretDaemonStatus(daemonCheck));
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("daemon", DiagnosticStatus.Error,
-                $"Daemon check failed: {ex.Message}",
-                "Restart daemon",
-                "restart-daemon"));
-        }
-
-        // 6. Bridge health
-        try
-        {
-            var manager = WorkspaceConnectionManager.Default;
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(15));
-            var bridge = await manager.GetOrCreateAsync(config, cts.Token);
-            var ping = await bridge.SendRequestAsync("session.list", ct: cts.Token);
-            if (ping.IsError)
-            {
-                Report(new DiagnosticResult("bridge", DiagnosticStatus.Error,
-                    $"Bridge responded with error: {ping.Error?.Message ?? "unknown"}"));
-            }
-            else
-            {
-                Report(new DiagnosticResult("bridge", DiagnosticStatus.Ok,
-                    "Bridge connected and responding"));
-            }
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("bridge", DiagnosticStatus.Error,
-                $"Bridge health check failed: {ex.Message}",
-                "Restart daemon and reconnect",
-                "restart-daemon"));
-        }
-
-        } // end outer try
-        finally
-        {
-            client.Dispose();
+            // 4-6. Deploy, daemon, bridge
+            Report(await CheckDeployAsync(shell, remoteRid, dotnetVersion, "on remote host", ct));
+            Report(await CheckDaemonAsync(shell, ct));
+            Report(await CheckBridgeAsync(config, ct));
         }
 
         return results;
     }
 
-    /// <summary>
-    /// Run all diagnostic checks for a WSL connection.
-    /// Results are reported incrementally via <paramref name="progress"/>.
-    /// Returns the complete list when done.
-    /// </summary>
-    public async Task<List<DiagnosticResult>> DiagnoseWslAsync(
+    private async Task<List<DiagnosticResult>> DiagnoseWslAsync(
         WslTransportConfig config,
         IProgress<DiagnosticResult> progress,
-        CancellationToken ct = default)
+        CancellationToken ct)
     {
         var results = new List<DiagnosticResult>();
 
@@ -345,7 +246,7 @@ internal sealed class ConnectionDoctor
         // 1. WSL installed
         try
         {
-            var (exitCode, stdout, _) = await RunProcessAsync("wsl.exe", ["--status"], ct);
+            var (exitCode, _, _) = await RunProcessAsync("wsl.exe", ["--status"], ct);
             if (exitCode == 0)
             {
                 Report(new DiagnosticResult("wsl-installed", DiagnosticStatus.Ok,
@@ -373,7 +274,7 @@ internal sealed class ConnectionDoctor
                 // Through WslCli, which reads raw bytes and detects UTF-16LE vs UTF-8. The generic
                 // process runner decodes with the default encoding, which corrupts every non-ASCII
                 // distro name before this code ever sees it.
-                var distros = await BeagleTerm.Utilities.WslCli.ListDistrosAsync(ct);
+                var distros = await WslCli.ListDistrosAsync(ct);
 
                 if (distros.Any(d => d.Equals(config.Distro, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -400,300 +301,277 @@ internal sealed class ConnectionDoctor
                 "Using default WSL distro"));
         }
 
-        // 3. Server deployed
-        try
-        {
-            var targetRid = RuntimeInformation.ProcessArchitecture switch
-            {
-                Architecture.Arm64 => "linux-arm64",
-                _ => "linux-x64"
-            };
+        HostShell shell = (script, token) => RunWslCmdAsync(config.Distro, script, token);
 
-            var dotnetVersion = (await RunWslCmdAsync(config.Distro,
-                "dotnet --version 2>/dev/null || echo MISSING", ct)).Trim();
-            var (embeddedDir, useFd) =
-                Utilities.ServerDeployment.SelectEmbeddedServer(targetRid, dotnetVersion);
+        // A WSL distro runs on this machine's architecture.
+        var targetRid = RuntimeInformation.ProcessArchitecture switch
+        {
+            Architecture.Arm64 => "linux-arm64",
+            _ => "linux-x64"
+        };
 
-            var versionFile = $"~/{RemoteServerDir}/" + (useFd ? ".version-fd" : ".version");
-            var remoteHash = (await RunWslCmdAsync(config.Distro,
-                $"cat {versionFile} 2>/dev/null || echo MISSING", ct)).Trim();
+        // Not a reported stage here, but it selects which payload the deploy check judges, so a
+        // failed probe falls through to self-contained exactly as the connect does.
+        var dotnetVersion = "MISSING";
+        try { dotnetVersion = await ProbeDotnetVersionAsync(shell, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { }
 
-            if (embeddedDir is not null)
-            {
-                var embeddedDll = Path.Combine(embeddedDir, "BeagleTerm.SessionServer.dll");
-                if (File.Exists(embeddedDll))
-                {
-                    // Same resolver the connect path uses (.hash sidecar, then recompute).
-                    var localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(targetRid, useFd);
-                    if (remoteHash == localHash)
-                    {
-                        Report(new DiagnosticResult("deploy", DiagnosticStatus.Ok,
-                            $"Server deployed and up to date ({(useFd ? "framework-dependent" : "self-contained")})"));
-                    }
-                    else
-                    {
-                        Report(new DiagnosticResult("deploy", DiagnosticStatus.Warning,
-                            remoteHash == "MISSING"
-                                ? "Server not deployed in WSL"
-                                : "Server version mismatch",
-                            "Redeploy server binaries",
-                            "redeploy"));
-                    }
-                }
-                else
-                {
-                    Report(new DiagnosticResult("deploy", DiagnosticStatus.Error,
-                        "Local embedded server DLL not found"));
-                }
-            }
-            else
-            {
-                var exists = (await RunWslCmdAsync(config.Distro,
-                    $"test -f ~/{RemoteServerDir}/{RemoteServerBinary} && echo EXISTS || echo MISSING", ct)).Trim();
-                if (exists == "EXISTS")
-                {
-                    Report(new DiagnosticResult("deploy", DiagnosticStatus.Ok,
-                        "Server binary present (no local build to verify version)"));
-                }
-                else
-                {
-                    Report(new DiagnosticResult("deploy", DiagnosticStatus.Error,
-                        $"No server binary in WSL and no embedded build for {targetRid}",
-                        "Run scripts/build.sh first",
-                        "redeploy"));
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("deploy", DiagnosticStatus.Error,
-                $"Deploy check failed: {ex.Message}",
-                "Redeploy server binaries",
-                "redeploy"));
-        }
-
-        // 4. Daemon status
-        try
-        {
-            var daemonCheck = (await RunWslCmdAsync(config.Distro, DaemonStatusScript, ct)).Trim();
-            Report(InterpretDaemonStatus(daemonCheck));
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("daemon", DiagnosticStatus.Error,
-                $"Daemon check failed: {ex.Message}",
-                "Restart daemon",
-                "restart-daemon"));
-        }
-
-        // 5. Bridge health
-        try
-        {
-            var manager = WslConnectionManager.Default;
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(15));
-            var bridge = await manager.GetOrCreateBridgeAsync(config, cts.Token);
-            var ping = await bridge.SendRequestAsync("session.list", ct: cts.Token);
-            if (ping.IsError)
-            {
-                Report(new DiagnosticResult("bridge", DiagnosticStatus.Error,
-                    $"Bridge responded with error: {ping.Error?.Message ?? "unknown"}"));
-            }
-            else
-            {
-                Report(new DiagnosticResult("bridge", DiagnosticStatus.Ok,
-                    "Bridge connected and responding"));
-            }
-        }
-        catch (Exception ex)
-        {
-            Report(new DiagnosticResult("bridge", DiagnosticStatus.Error,
-                $"Bridge health check failed: {ex.Message}",
-                "Restart daemon and reconnect",
-                "restart-daemon"));
-        }
+        // 3-5. Deploy, daemon, bridge
+        Report(await CheckDeployAsync(shell, targetRid, dotnetVersion, "in WSL", ct));
+        Report(await CheckDaemonAsync(shell, ct));
+        Report(await CheckBridgeAsync(config, ct));
 
         return results;
     }
 
     /// <summary>
-    /// Execute a fix action on a workspace connection. Returns a result describing
-    /// whether the fix succeeded.
+    /// The host's dotnet version by the connect path's own probe
+    /// (<see cref="RemoteConnectionBase.RemoteDotnetProbeScript"/>), or <c>MISSING</c>.
     /// </summary>
-    public async Task<DiagnosticResult> FixWorkspaceAsync(
-        WorkspaceTransportConfig config, string fixAction, CancellationToken ct = default)
+    private static async Task<string> ProbeDotnetVersionAsync(HostShell shell, CancellationToken ct)
     {
-        return fixAction switch
+        var output = await shell(RemoteConnectionBase.RemoteDotnetProbeScript + "true", ct);
+        const string key = "DOTNET_VERSION=";
+        foreach (var line in output.Split('\n'))
         {
-            "redeploy" => await RedeployWorkspaceAsync(config, ct),
-            "restart-daemon" => await RestartDaemonSshAsync(config, ct),
-            "clean-socket" => await CleanSocketSshAsync(config, ct),
-            _ => new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Unknown fix action: {fixAction}")
-        };
+            var trimmed = line.Trim();
+            if (trimmed.StartsWith(key, StringComparison.Ordinal))
+                return trimmed[key.Length..] is { Length: > 0 } version ? version : "MISSING";
+        }
+        return "MISSING";
     }
 
     /// <summary>
-    /// Execute a fix action on a WSL connection.
+    /// Is the payload a connect would deploy already on the host? Selection and hash come from
+    /// <see cref="ServerDeployment"/>, the same resolver the connect path uses (.hash sidecar,
+    /// then recompute) — the doctor must predict what the connection will do, not second-guess it.
     /// </summary>
-    public async Task<DiagnosticResult> FixWslAsync(
-        WslTransportConfig config, string fixAction, CancellationToken ct = default)
+    private static async Task<DiagnosticResult> CheckDeployAsync(
+        HostShell shell, string rid, string dotnetVersion, string where, CancellationToken ct)
+    {
+        try
+        {
+            var (embeddedDir, useFd) = ServerDeployment.SelectEmbeddedServer(rid, dotnetVersion);
+
+            if (embeddedDir is null)
+            {
+                var exists = (await shell(
+                    $"test -f ~/{RemoteServerDir}/{RemoteServerBinary} && echo EXISTS || echo MISSING", ct)).Trim();
+                // Present-but-unverifiable is a warning on every transport. The WSL copy of this
+                // check called it Ok, so a stale binary there was reported as healthy.
+                return exists == "EXISTS"
+                    ? new DiagnosticResult("deploy", DiagnosticStatus.Warning,
+                        "Server binary present but no embedded build to verify version against",
+                        "Rebuild and redeploy: scripts/build.sh && scripts/deploy.sh",
+                        "redeploy")
+                    : new DiagnosticResult("deploy", DiagnosticStatus.Error,
+                        $"No server binary {where} and no embedded build for {rid}",
+                        "Run scripts/build.sh first, then reconnect to auto-deploy",
+                        "redeploy");
+            }
+
+            if (!File.Exists(Path.Combine(embeddedDir, "BeagleTerm.SessionServer.dll")))
+            {
+                return new DiagnosticResult("deploy", DiagnosticStatus.Error,
+                    "Local embedded server DLL not found; cannot verify remote deployment");
+            }
+
+            var versionFile = $"~/{RemoteServerDir}/" + (useFd ? ".version-fd" : ".version");
+            var remoteHash = (await shell($"cat {versionFile} 2>/dev/null || echo MISSING", ct)).Trim();
+            var localHash = ServerDeployment.ResolveLocalVersionHash(rid, useFd);
+
+            if (remoteHash == localHash)
+            {
+                return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
+                    $"Server deployed and up to date ({(useFd ? "framework-dependent" : "self-contained")})");
+            }
+
+            return new DiagnosticResult("deploy", DiagnosticStatus.Warning,
+                remoteHash == "MISSING"
+                    ? $"Server not deployed {where}"
+                    : "Server version mismatch (local differs from remote)",
+                "Redeploy server binaries",
+                "redeploy");
+        }
+        catch (Exception ex)
+        {
+            return new DiagnosticResult("deploy", DiagnosticStatus.Error,
+                $"Deploy check failed: {ex.Message}",
+                "Redeploy server binaries",
+                "redeploy");
+        }
+    }
+
+    private static async Task<DiagnosticResult> CheckDaemonAsync(HostShell shell, CancellationToken ct)
+    {
+        try
+        {
+            return InterpretDaemonStatus((await shell(DaemonStatusScript, ct)).Trim());
+        }
+        catch (Exception ex)
+        {
+            return new DiagnosticResult("daemon", DiagnosticStatus.Error,
+                $"Daemon check failed: {ex.Message}",
+                "Restart daemon",
+                "restart-daemon");
+        }
+    }
+
+    private async Task<DiagnosticResult> CheckBridgeAsync(TransportConfig config, CancellationToken ct)
+    {
+        try
+        {
+            var manager = RequireManager(config);
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            var bridge = await manager.GetOrCreateBridgeAsync(config, cts.Token);
+            var ping = await bridge.SendRequestAsync("session.list", ct: cts.Token);
+            return ping.IsError
+                ? new DiagnosticResult("bridge", DiagnosticStatus.Error,
+                    $"Bridge responded with error: {ping.Error?.Message ?? "unknown"}")
+                : new DiagnosticResult("bridge", DiagnosticStatus.Ok,
+                    "Bridge connected and responding");
+        }
+        catch (Exception ex)
+        {
+            return new DiagnosticResult("bridge", DiagnosticStatus.Error,
+                $"Bridge health check failed: {ex.Message}",
+                "Restart daemon and reconnect",
+                "restart-daemon");
+        }
+    }
+
+    /// <summary>
+    /// Execute a fix action on a connection. Returns a result describing whether the fix
+    /// succeeded.
+    /// </summary>
+    public async Task<DiagnosticResult> FixAsync(
+        TransportConfig config, string fixAction, CancellationToken ct = default)
     {
         return fixAction switch
         {
-            "redeploy" => await RedeployWslAsync(config, ct),
-            "restart-daemon" => await RestartDaemonWslAsync(config, ct),
-            "clean-socket" => await CleanSocketWslAsync(config, ct),
+            // Both are a fresh connect: bootstrap deploys on a hash mismatch and starts a daemon
+            // that is not running. They differ in how long that may take and in what they report.
+            "redeploy" => await ReconnectAsync(config, TimeSpan.FromSeconds(60),
+                "Server redeployed and connection re-established", "Redeploy failed", ct),
+            "restart-daemon" => await ReconnectAsync(config, TimeSpan.FromSeconds(30),
+                "Daemon restarted and connection re-established", "Daemon restart failed", ct),
+            "clean-socket" => await CleanSocketAsync(config, ct),
             _ => new DiagnosticResult("fix", DiagnosticStatus.Error,
                 $"Unknown fix action: {fixAction}")
         };
     }
 
-    private async Task<DiagnosticResult> RedeployWorkspaceAsync(
-        WorkspaceTransportConfig config, CancellationToken ct)
+    private async Task<DiagnosticResult> ReconnectAsync(
+        TransportConfig config, TimeSpan budget, string succeeded, string failed, CancellationToken ct)
     {
         try
         {
-            // Remove the bridge so the next connect triggers a full bootstrap + deploy
-            WorkspaceConnectionManager.Default.Remove(config);
-            // Force reconnect which will auto-deploy
+            var manager = RequireManager(config);
+            // Drop the bridge so the connect below runs a full bootstrap.
+            manager.RemoveBridge(config);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(60));
-            await WorkspaceConnectionManager.Default.GetOrCreateAsync(config, cts.Token);
-            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
-                "Server redeployed and connection re-established");
+            cts.CancelAfter(budget);
+            await manager.GetOrCreateBridgeAsync(config, cts.Token);
+            return new DiagnosticResult("fix", DiagnosticStatus.Ok, succeeded);
         }
         catch (Exception ex)
         {
-            return new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Redeploy failed: {ex.Message}");
+            return new DiagnosticResult("fix", DiagnosticStatus.Error, $"{failed}: {ex.Message}");
         }
     }
 
-    private async Task<DiagnosticResult> RestartDaemonSshAsync(
-        WorkspaceTransportConfig config, CancellationToken ct)
+    private async Task<DiagnosticResult> CleanSocketAsync(TransportConfig config, CancellationToken ct)
     {
         try
         {
-            WorkspaceConnectionManager.Default.Remove(config);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(30));
-            await WorkspaceConnectionManager.Default.GetOrCreateAsync(config, cts.Token);
-            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
-                "Daemon restarted and connection re-established");
-        }
-        catch (Exception ex)
-        {
-            return new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Daemon restart failed: {ex.Message}");
-        }
-    }
-
-    private async Task<DiagnosticResult> CleanSocketSshAsync(
-        WorkspaceTransportConfig config, CancellationToken ct)
-    {
-        SshClient? client = null;
-        try
-        {
-            var username = config.Username ?? Environment.UserName;
-            var credentials = await SshAuthBuilder.BuildAsync(
-                config.AuthMethod, config.IdentityFiles, null,
-                $"{username}@{config.Hostname}");
-
-            var settings = new SshClientSettings($"{username}@{config.Hostname}:{config.Port}")
+            var (shell, owner) = await OpenShellAsync(config, ct);
+            using (owner)
             {
-                ConnectTimeout = SshConnectTimeout,
-                AutoConnect = false,
-                // OpenSSH accept-new (TOFU): trust first-seen host keys, refuse changed ones.
-                HostAuthentication = SshHostKeyPolicy.AcceptNew,
-                UpdateKnownHostsFileAfterAuthentication = true
-            };
-            SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
+                var outcome = (await shell(CleanSocketScript, ct)).Trim();
+                return outcome == "KEPT"
+                    ? new DiagnosticResult("fix", DiagnosticStatus.Warning,
+                        "Socket left in place: it is not provably stale, and a live daemon may own it.")
+                    : new DiagnosticResult("fix", DiagnosticStatus.Ok,
+                        "Stale socket cleaned. Reconnect to start a fresh daemon.");
+            }
+        }
+        catch (Exception ex)
+        {
+            return new DiagnosticResult("fix", DiagnosticStatus.Error,
+                $"Socket cleanup failed: {ex.Message}");
+        }
+    }
 
-            if (credentials.Count > 0)
-                settings.Credentials = credentials;
+    private ISessionBridgeManager RequireManager(TransportConfig config)
+        => _managerFor(config)
+           ?? throw new InvalidOperationException($"No connection manager serves a {config.Kind} connection");
 
-            client = new SshClient(settings);
+    /// <summary>
+    /// How the doctor reaches a host before (or without) a bridge. The one place it differs by
+    /// transport. The returned owner, when any, holds the connection the shell runs over.
+    /// </summary>
+    private static async Task<(HostShell Shell, IDisposable? Owner)> OpenShellAsync(
+        TransportConfig config, CancellationToken ct)
+    {
+        switch (config)
+        {
+            case WorkspaceTransportConfig workspace:
+                var client = await ConnectSshAsync(workspace, ct);
+                return ((script, token) => RunSshAsync(client, script, token), client);
+            case WslTransportConfig wsl:
+                return ((script, token) => RunWslCmdAsync(wsl.Distro, script, token), null);
+            default:
+                throw new InvalidOperationException($"A {config.Kind} connection has no host shell to diagnose");
+        }
+    }
+
+    private static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct)
+    {
+        var username = config.Username ?? Environment.UserName;
+        var credentials = await SshAuthBuilder.BuildAsync(
+            config.AuthMethod, config.IdentityFiles, null,
+            $"{username}@{config.Hostname}");
+
+        var settings = new SshClientSettings($"{username}@{config.Hostname}:{config.Port}")
+        {
+            ConnectTimeout = SshConnectTimeout,
+            AutoConnect = false,
+            // OpenSSH accept-new (TOFU): trust first-seen host keys, refuse changed ones.
+            HostAuthentication = SshHostKeyPolicy.AcceptNew,
+            UpdateKnownHostsFileAfterAuthentication = true
+        };
+        SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
+
+        if (credentials.Count > 0)
+            settings.Credentials = credentials;
+
+        var client = new SshClient(settings);
+        try
+        {
             await client.ConnectAsync(ct);
-
-            await RunSshAsync(client, CleanSocketScript, ct);
-
-            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
-                "Stale socket cleaned. Reconnect to start a fresh daemon.");
+            return client;
         }
-        catch (Exception ex)
+        catch
         {
-            return new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Socket cleanup failed: {ex.Message}");
-        }
-        finally
-        {
-            client?.Dispose();
+            // ConnectAsync can throw after `new SshClient`; nobody else holds it to dispose.
+            client.Dispose();
+            throw;
         }
     }
 
-    private async Task<DiagnosticResult> RedeployWslAsync(
-        WslTransportConfig config, CancellationToken ct)
-    {
-        try
-        {
-            WslConnectionManager.Default.RemoveBridge(config);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(60));
-            await WslConnectionManager.Default.GetOrCreateBridgeAsync(config, cts.Token);
-            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
-                "Server redeployed and connection re-established");
-        }
-        catch (Exception ex)
-        {
-            return new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Redeploy failed: {ex.Message}");
-        }
-    }
-
-    private async Task<DiagnosticResult> RestartDaemonWslAsync(
-        WslTransportConfig config, CancellationToken ct)
-    {
-        try
-        {
-            WslConnectionManager.Default.RemoveBridge(config);
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(TimeSpan.FromSeconds(30));
-            await WslConnectionManager.Default.GetOrCreateBridgeAsync(config, cts.Token);
-            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
-                "Daemon restarted and connection re-established");
-        }
-        catch (Exception ex)
-        {
-            return new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Daemon restart failed: {ex.Message}");
-        }
-    }
-
-    private async Task<DiagnosticResult> CleanSocketWslAsync(
-        WslTransportConfig config, CancellationToken ct)
-    {
-        try
-        {
-            await RunWslCmdAsync(config.Distro, CleanSocketScript, ct);
-
-            return new DiagnosticResult("fix", DiagnosticStatus.Ok,
-                "Stale socket cleaned. Reconnect to start a fresh daemon.");
-        }
-        catch (Exception ex)
-        {
-            return new DiagnosticResult("fix", DiagnosticStatus.Error,
-                $"Socket cleanup failed: {ex.Message}");
-        }
-    }
-
-    /// <summary>Run a command over an existing SSH client.</summary>
+    /// <summary>
+    /// Run a script over an existing SSH client. Wrapped for <c>sh</c> like every other command
+    /// the SSH transport sends: an exec channel runs in the account's LOGIN shell, and these
+    /// scripts are POSIX — <c>${VAR:+…}</c> does not parse under fish or tcsh.
+    /// </summary>
     private static async Task<string> RunSshAsync(SshClient client, string commandText, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(CommandTimeout);
 
-        using var process = await client.ExecuteAsync(commandText, cts.Token);
+        using var process = await client.ExecuteAsync(
+            WorkspaceConnection.WrapForLoginShell(commandText), cts.Token);
         var (stdout, _) = await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, cts.Token);
 
         var exitCode = await process.GetExitCodeAsync(cts.Token);

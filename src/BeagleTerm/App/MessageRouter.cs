@@ -133,9 +133,7 @@ public sealed class MessageRouter : IDisposable
 
     private void RegisterDomainHandlers()
     {
-        var transportResolver = new TransportResolver(
-            WorkspaceConnectionManager.Default,
-            WslConnectionManager.Default);
+        var transportResolver = new TransportResolver(_services.Bridges);
 
         _environmentHandler = new EnvironmentHandler(_dispatcher.Sender, _services.SessionContextManager, _dispatcher.JsonOptions);
         _pluginsHandler = new PluginsHandler(_dispatcher.Sender, _services.PluginService, _sessionManager);
@@ -222,7 +220,7 @@ public sealed class MessageRouter : IDisposable
             _pluginsHandler,
 
             new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager,
-                _ptyCoordinator.PtyCreatedSent),
+                _ptyCoordinator.PtyCreatedSent, transportResolver),
 
             new ConfigHandler(_dispatcher.Sender),
 
@@ -290,8 +288,8 @@ public sealed class MessageRouter : IDisposable
             DiagnosticLog.Log($"[MessageRouter] {AutoReplaceServerEnvVar} set: a running session server on a different build is replaced without asking");
             replacementConfirmer = AllowServerReplacement.Instance;
         }
-        WorkspaceConnectionManager.Default.ReplacementConfirmer = replacementConfirmer;
-        WslConnectionManager.Default.ReplacementConfirmer = replacementConfirmer;
+        foreach (var manager in _services.BridgeManagers)
+            manager.ReplacementConfirmer = replacementConfirmer;
 
         _dispatcher.RegisterHandler("auth:response", p =>
         {
@@ -311,9 +309,13 @@ public sealed class MessageRouter : IDisposable
         });
 
         // Put any question that is still open back on screen. The page that was asked is gone; the
-        // connect waiting on the answer is not. Surviving state alone is not enough — the new
-        // webview has no dialog for a message it never received.
-        credentialPrompt.ResendPendingConfirmations();
+        // connect waiting on the answer is not. The PAGE asks for this as it mounts: this router
+        // is built once per process, so nothing here can observe a reload.
+        _dispatcher.RegisterHandler("auth:resync", _ =>
+        {
+            credentialPrompt.ResendPending();
+            return Task.CompletedTask;
+        });
     }
 
     public void HandleMessage(string message) => _dispatcher.HandleMessage(message);

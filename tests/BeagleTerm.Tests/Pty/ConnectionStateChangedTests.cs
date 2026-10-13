@@ -284,6 +284,34 @@ public class WorkspaceConnectionManagerSupersededReconnectTests
 
         connectLock.Release();
     }
+
+    [Fact]
+    public void LoopExit_WithItsOwnCtsStillRegistered_DoesNotEvictASuccessorsTask()
+    {
+        // The window: a loop that has succeeded is replaceable while it raises its events, and
+        // the successor publishes its TASK before it creates its CTS. The finishing loop's exit
+        // therefore finds its own CTS still registered — and used to take that as licence to
+        // remove the task entry by key, which by then was the successor's.
+        using var manager = new WorkspaceConnectionManager();
+        const BindingFlags NonPublic = BindingFlags.Instance | BindingFlags.NonPublic;
+
+        var finishingCts = (CancellationTokenSource)typeof(WorkspaceConnectionManager)
+            .GetMethod("CreateReconnectCts", NonPublic)!
+            .Invoke(manager, new object[] { Key })!;
+
+        var tasks = (System.Collections.Concurrent.ConcurrentDictionary<string, Task>)
+            typeof(WorkspaceConnectionManager).BaseType!
+                .GetProperty("ReconnectTasks", NonPublic)!.GetValue(manager)!;
+        var successor = new TaskCompletionSource().Task;
+        tasks[Key] = successor;
+
+        typeof(WorkspaceConnectionManager)
+            .GetMethod("OnReconnectLoopEnded", NonPublic)!
+            .Invoke(manager, new object[] { Key, finishingCts });
+
+        Assert.True(tasks.TryGetValue(Key, out var registered), "the successor's loop was evicted");
+        Assert.Same(successor, registered);
+    }
 }
 
 /// <summary>
@@ -433,7 +461,7 @@ public class RemoteConnectionManagerAsymmetryTests
     [Fact]
     public void Ssh_ReconnectAttempt_SuppressesConnected()
     {
-        var mapped = WorkspaceConnectionManager.MapReconnectAttemptState(
+        var mapped = WorkspaceConnectionManager.RemapReconnectAttemptState(
             new ConnectionStateChangedEventArgs("u@h:22", ConnectionStateKind.Connected),
             "u@h:22", attempt: 3);
 
@@ -444,7 +472,7 @@ public class RemoteConnectionManagerAsymmetryTests
     [Fact]
     public void Ssh_ReconnectAttempt_RemapsFailedToReconnectingWithAttemptInfo()
     {
-        var mapped = WorkspaceConnectionManager.MapReconnectAttemptState(
+        var mapped = WorkspaceConnectionManager.RemapReconnectAttemptState(
             new ConnectionStateChangedEventArgs(
                 "u@h:22", ConnectionStateKind.Failed,
                 error: "boom", failureReason: ConnectionFailureReason.HostUnreachable),
@@ -464,7 +492,7 @@ public class RemoteConnectionManagerAsymmetryTests
         var original = new ConnectionStateChangedEventArgs(
             "u@h:22", ConnectionStateKind.Connecting, stage: "bootstrap:probe");
 
-        var mapped = WorkspaceConnectionManager.MapReconnectAttemptState(original, "u@h:22", 1);
+        var mapped = WorkspaceConnectionManager.RemapReconnectAttemptState(original, "u@h:22", 1);
 
         Assert.Same(original, mapped);
     }

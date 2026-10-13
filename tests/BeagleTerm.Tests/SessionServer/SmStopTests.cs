@@ -120,6 +120,50 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.True(_managers.ContainsKey(id));
     }
 
+    /// <summary>
+    /// An <c>sm.connect</c> that finishes after its client's disconnect cleanup has begun. The
+    /// cleanup has already walked that client's managers, so the late one used to be registered
+    /// as ATTACHED to a client that no longer exists: never detached, so never swept. It must end
+    /// up as an on-time cleanup would have left it — detached and reattachable, not disposed.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "Integration")]
+    public async Task ConnectFinishingAfterItsClientIsGone_LeavesTheManagerDetachedAndReattachable(bool reattachPath)
+    {
+        const string key = "late-connect";
+        if (reattachPath)
+        {
+            // The reattach branch hands an EXISTING manager to the dead client; same hole.
+            var built = await Call("sm.connect", new { connectionKind = "local", sessionKey = key });
+            _managers[built.GetProperty("result").GetProperty("sessionManagerId").GetString()!].MarkDisconnected();
+        }
+
+        _client.MarkDisconnectCleanupStarted();
+        var late = await Call("sm.connect", new { connectionKind = "local", sessionKey = key });
+        var id = late.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+
+        var manager = _managers[id];
+        Assert.NotNull(manager.DisconnectedAt);
+        Assert.Equal(SessionManagerState.Disconnected, manager.State);
+        Assert.Equal(id, _index["key:" + key]);
+        Assert.DoesNotContain(_clients.Values, ids => ids.Contains(id));
+
+        // The reconnecting GUI's next connect under the key gets the same manager back.
+        using var output = new MemoryStream();
+        await using var next = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+        await _handler.HandleAsync("sm.connect", next, new JsonRpcRequest(2L, "sm.connect",
+            JsonSerializer.SerializeToElement(new { connectionKind = "local", sessionKey = key })),
+            CancellationToken.None);
+        var reply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement
+            .GetProperty("result");
+        Assert.True(reply.GetProperty("reattached").GetBoolean());
+        Assert.Equal(id, reply.GetProperty("sessionManagerId").GetString());
+        Assert.Null(manager.DisconnectedAt);
+    }
+
     [Theory]
     [InlineData("stop-key")]
     [InlineData("stop-id")]

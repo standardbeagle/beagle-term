@@ -893,7 +893,8 @@ public class RemoteConnectionGuardTests
         // it. mkdir is the POSIX atomic test-and-set — `[ -e ]` then `touch` has a window between
         // the two — and the lock lives in $HOME because the WSL deploy rm -rf's the server
         // directory, which would delete a lock kept inside it mid-hold.
-        var script = RemoteConnectionBase.AcquireDeployLockScript;
+        var script = RemoteConnectionBase.AcquireDeployLockScript(
+            new DeployLockOwner("tok", "box", 1, 1), RemoteConnectionBase.DeployLockWaitSeconds);
 
         Assert.Contains("mkdir \"$_LOCK\"", script);
         Assert.Contains("$HOME/.beagle-term.deploy.lock", RemoteConnectionBase.DeployLockPathScript);
@@ -911,7 +912,8 @@ public class RemoteConnectionGuardTests
         // `_ts` stayed empty on every BSD host, the stale branch never fired, and a crashed
         // deployer's lock was never reclaimed — every later contender waited out the full bound
         // and reported BUSY forever.
-        var script = RemoteConnectionBase.AcquireDeployLockScript;
+        var script = RemoteConnectionBase.AcquireDeployLockScript(
+            new DeployLockOwner("tok", "box", 1, 1), RemoteConnectionBase.DeployLockWaitSeconds);
 
         Assert.Contains("stat -c %Y", script);
         Assert.Contains("stat -f %m", script);

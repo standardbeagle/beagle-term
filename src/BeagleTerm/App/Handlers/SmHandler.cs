@@ -25,6 +25,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private readonly ISessionBridgeManager _localBridgeManager;
     private readonly ITransportResolver _transportResolver;
     private readonly SessionTransportRegistry _registry;
+    private readonly SessionManagerBridgeResolver _routes;
     private readonly SessionStore? _store;
 
     /// <summary>
@@ -54,6 +55,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _localBridgeManager = localBridgeManager;
         _transportResolver = transportResolver;
         _registry = registry ?? new SessionTransportRegistry();
+        _routes = new SessionManagerBridgeResolver(localBridgeManager, transportResolver, _registry);
         _store = store;
         _notificationRouter = new BridgeNotificationRouter(sender, new Dictionary<string, string>
         {
@@ -82,7 +84,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // payload names the method that was dropped, so the toast can say what was lost
             // instead of the loss passing in silence.
             ["server.busy"] = "sm:server-busy",
-        });
+        },
+        // About the host, so every tab on it is told — not whichever connected first.
+        hostWideMethods: new HashSet<string> { "server.shuttingDown" },
+        isLive: id => _registry.TryGet(id, out _));
     }
 
     /// <summary>
@@ -224,10 +229,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     }
 
     /// <summary>
-    /// Resolves the bridge for a session manager: a non-local registered transport routes
-    /// through its own bridge manager, anything else (unregistered, or local) through the local
-    /// bridge. Mirrors <see cref="ProcessHandler"/>'s lookup exactly — the two had drifted, and
-    /// this copy routed a LocalTransportConfig through the resolver instead of the local manager.
+    /// Resolves the bridge for a session manager, along the route
+    /// <see cref="SessionManagerBridgeResolver.RouteFor"/> gives it. An unregistered id takes the
+    /// local route on purpose: the local daemon is the judge of whether it holds that manager, and
+    /// its "Session manager not found" is what starts the frontend's rebind.
     /// </summary>
     /// <param name="ids">
     /// The request being served, echoed on any error emitted here. A bridge that will not
@@ -244,33 +249,25 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private async Task<ISessionBridge?> GetBridgeForSessionAsync(string? sessionManagerId, RequestIds ids,
         bool forExec = false, string? method = null)
     {
-        if (sessionManagerId != null &&
-            _registry.TryGet(sessionManagerId, out var config) &&
-            config is not LocalTransportConfig)
-        {
-            var manager = _transportResolver.GetBridgeManager(config);
-            if (manager != null)
-            {
-                try
-                {
-                    var bridge = await manager.GetOrCreateBridgeAsync(config);
-                    // DESIGN-1a: pass sessionManagerId so correlation tuple injection fires
-                    // if this bridge hasn't been wired yet (e.g., exec before connect completes).
-                    WireIfNeeded(bridge, sessionManagerId);
-                    return bridge;
-                }
-                catch (Exception ex)
-                {
-                    Console.Error.WriteLine($"[SmHandler] Remote bridge unavailable: {ex}");
-                    DiagnosticLog.Log($"[SmHandler] Remote bridge unavailable: {ex}");
-                    SendRequestError(ids, sessionManagerId,
-                        $"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}", forExec, method);
-                    return null;
-                }
-            }
-        }
+        var route = _routes.RouteFor(sessionManagerId);
+        if (route.IsLocal) return await GetLocalBridgeAsync(ids, forExec, method);
 
-        return await GetLocalBridgeAsync(ids, forExec, method);
+        try
+        {
+            var bridge = await route.Manager.GetOrCreateBridgeAsync(route.Config);
+            // DESIGN-1a: pass sessionManagerId so correlation tuple injection fires
+            // if this bridge hasn't been wired yet (e.g., exec before connect completes).
+            WireIfNeeded(bridge, sessionManagerId);
+            return bridge;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[SmHandler] Remote bridge unavailable: {ex}");
+            DiagnosticLog.Log($"[SmHandler] Remote bridge unavailable: {ex}");
+            SendRequestError(ids, sessionManagerId,
+                $"Remote session bridge not available: {ErrorSanitizer.ForClient(ex)}", forExec, method);
+            return null;
+        }
     }
 
     /// <summary>
@@ -344,7 +341,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // locally, tool calls touch the local filesystem.
         if (!string.IsNullOrEmpty(connectionUri)
             && !connectionUri.StartsWith("local", StringComparison.OrdinalIgnoreCase)
-            && transportConfig is LocalTransportConfig or null)
+            && (transportConfig is LocalTransportConfig or null
+                || _routes.ManagerFor(transportConfig) is null))
         {
             var reason = _transportResolver.TryParse(connectionUri, out _)
                 ? $"'{connectionUri}' names a transport with no session server. " +
@@ -372,23 +370,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         ISessionBridgeManager? managerUsed = null;
         async Task<ISessionBridge?> AcquireBridgeAsync()
         {
-            if (transportConfig is LocalTransportConfig)
-            {
-                try
-                {
-                    managerUsed = _localBridgeManager;
-                    return await _localBridgeManager.GetOrCreateBridgeAsync(new LocalTransportConfig());
-                }
-                catch (Exception ex)
-                {
-                    Console.Error.WriteLine($"[SmHandler] sm:connect local bridge failed: {ex}");
-                    DiagnosticLog.Log($"[SmHandler] sm:connect local bridge failed: {ex}");
-                    SendSmError(ids, null, $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
-                    return null;
-                }
-            }
-
-            var manager = _transportResolver.GetBridgeManager(transportConfig);
+            // One path for every transport: the config names its manager, and the manager reports
+            // whatever progress its connect has (the local one has none to report).
+            var manager = transportConfig is null ? null : _routes.ManagerFor(transportConfig);
             if (manager == null)
             {
                 SendSmError(ids, null, $"No bridge manager available for {connectionKind} connections");
@@ -406,9 +390,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[SmHandler] sm:connect remote bridge failed: {ex}");
-                DiagnosticLog.Log($"[SmHandler] sm:connect remote bridge failed: {ex}");
-                SendSmError(ids, null, $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                Console.Error.WriteLine($"[SmHandler] sm:connect bridge failed ({transportConfig!.Kind}): {ex}");
+                DiagnosticLog.Log($"[SmHandler] sm:connect bridge failed ({transportConfig.Kind}): {ex}");
+                // A cancellation is a connect that did not finish — an inner stage deadline (SSH
+                // connect), this request's budget, or the user's cancel — and this handler cannot
+                // tell which (see the same reasoning in WorkspaceMessageHandler). Say that, with
+                // the host: the generic text read "Session bridge not available: The request was
+                // cancelled or timed out", which named neither the host nor what was being done,
+                // while connection:stateChanged carried the precise cause for the same failure.
+                SendSmError(ids, null, ex is OperationCanceledException
+                    ? $"Connection to {transportConfig.HostLabel} was cancelled or timed out while connecting"
+                    : $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
                 return null;
             }
         }
@@ -503,6 +495,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
         if (correlationId is not null)
             merged["correlationId"] = correlationId;
+        // The config's own answers. The page used to re-derive both from the URI it had sent,
+        // which cannot know what the backend filled in: a default-distro wsl:// keyed as local,
+        // and a workspace URI without a port or user never matched its connection's state.
+        var connectedConfig = transportConfig ?? new LocalTransportConfig();
+        merged["connectionKey"] = connectedConfig.ConnectionKey;
+        merged["hostLabel"] = connectedConfig.HostLabel;
 
         _sender.Send("sm:connected", merged);
 
@@ -1062,7 +1060,14 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             .Select(entry =>
             {
                 var (kind, uri) = SessionTransportRegistry.GetKindAndUri(entry.Config);
-                return new { sessionManagerId = entry.SessionManagerId, connectionKind = kind, connectionUri = uri };
+                return new
+                {
+                    sessionManagerId = entry.SessionManagerId,
+                    connectionKind = kind,
+                    connectionUri = uri,
+                    connectionKey = entry.Config.ConnectionKey,
+                    hostLabel = entry.Config.HostLabel,
+                };
             })
             .ToArray();
 

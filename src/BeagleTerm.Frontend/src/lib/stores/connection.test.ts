@@ -85,6 +85,11 @@ describe('connectionKeyFromUri', () => {
     expect(connectionKeyFromUri('ssh://bob@server:2222')).toBe('bob@server:2222');
   });
 
+  it('keys a default-distro wsl URI as the backend does', () => {
+    // It read as "no key", so the tab followed the local daemon's state instead of its own.
+    expect(connectionKeyFromUri('wsl://')).toBe('default');
+  });
+
   it('returns undefined for local/missing URIs', () => {
     expect(connectionKeyFromUri(undefined)).toBeUndefined();
     expect(connectionKeyFromUri('')).toBeUndefined();

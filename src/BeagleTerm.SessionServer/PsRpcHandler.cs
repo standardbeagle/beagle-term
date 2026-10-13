@@ -146,9 +146,13 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             }
         }
 
-        // Nothing exists yet (resolution before the first connect). Creating one here is the
-        // only option, and it is correct for that case: there are no user aliases to miss.
-        return GetOrCreateSessionManager(sessionId, clientId);
+        // Nothing exists yet (resolution before the first connect, or a name from a previous
+        // daemon). A fresh runspace is the only thing left to ask, and it is correct for that
+        // case: there are no user aliases to miss. It is the client's DEFAULT one, never one
+        // registered under the requested name — a manager under a stale name makes the next
+        // sm.exec / ps.* that names it find "existing" and run in an empty session, which is the
+        // silent success ResolveSessionManagerAsync refuses.
+        return GetOrCreateSessionManager(clientId, clientId);
     }
 
     private async Task HandlePsExecute(ServerClient client, JsonRpcRequest request,

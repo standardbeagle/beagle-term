@@ -44,6 +44,40 @@ public class BashTranspileTests : IDisposable
         Assert.Contains("Invoke-BashHead", result);
     }
 
+    [Theory]
+    [InlineData("ls /tmp | Select-Object -First 3", "Invoke-BashLs /tmp | Select-Object -First 3")]
+    [InlineData("ls | Sort-Object Name", "Invoke-BashLs | Sort-Object Name")]
+    [InlineData("ls | Format-Table", "Invoke-BashLs | Format-Table")]
+    [InlineData("ls | ConvertTo-Json", "Invoke-BashLs | ConvertTo-Json")]
+    public void AnObjectCmdletAfterABashCommand_IsHandedTheObjects_NotTheirText(
+        string command, string expected)
+    {
+        // The transpiler flattens to text in front of anything it does not implement
+        // (`| ForEach-Object { Get-BashText $_ } |`). In front of a cmdlet that shapes objects
+        // that turned `ls /tmp | Select-Object -First 3` into three plain lines while
+        // `ls /tmp | Where-Object { $true }` (not valid bash, never transpiled) kept the table.
+        Assert.Equal(expected, PowerShellHost.TranspileBashStatic(command));
+    }
+
+    [Theory]
+    [InlineData("ls | Select-String foo")]
+    [InlineData("ls | Out-File listing.txt")]
+    public void ATextCmdletAfterABashCommand_StillGetsTheBashText(string command)
+    {
+        // For a cmdlet that reads text the bash rendering IS the right input.
+        var result = PowerShellHost.TranspileBashStatic(command);
+        Assert.NotNull(result);
+        Assert.Contains("Get-BashText", result);
+    }
+
+    [Fact]
+    public void ObjectCmdletMatch_IsAWholeName_NotAPrefix()
+    {
+        // `Select-ObjectFoo` is somebody's own command; nothing is known about what it reads.
+        const string transpiled = "Invoke-BashLs | ForEach-Object { Get-BashText $_ } | Select-ObjectFoo";
+        Assert.Equal(transpiled, PowerShellHost.KeepObjectsForObjectCmdlets(transpiled));
+    }
+
     [SkippableFact]
     public async Task TranspiledCat_OfTmpPath_ReadsThatFile_OnUnix()
     {

@@ -423,7 +423,7 @@ public sealed class PowerShellHost : IDisposable
             var result = BashTranspiler.Transpile(command);
 
             if (result != null && result.Contains("Invoke-Bash", StringComparison.Ordinal))
-                return result;
+                return KeepObjectsForObjectCmdlets(result);
 
             return null;
         }
@@ -432,6 +432,35 @@ public sealed class PowerShellHost : IDisposable
             return null;
         }
     }
+
+    /// <summary>
+    /// Removes the text flattening the transpiler puts in front of a PowerShell cmdlet that
+    /// consumes OBJECTS.
+    ///
+    /// <para>
+    /// To the transpiler anything it does not implement is a native program, and a native
+    /// program reads text, so <c>ls /tmp | Select-Object -First 3</c> comes back as
+    /// <c>Invoke-BashLs /tmp | ForEach-Object { Get-BashText $_ } | Select-Object -First 3</c>:
+    /// three file names as plain lines where the same command with a script block in it
+    /// (<c>ls /tmp | Where-Object { $true }</c>, which is not valid bash and so is never
+    /// transpiled) renders the rich table. The row a user gets must not depend on whether their
+    /// pipeline happened to parse as bash.
+    /// </para>
+    /// <para>
+    /// Deliberately narrow: only cmdlets whose whole job is to shape objects. A cmdlet that
+    /// reads text (<c>Select-String</c>, <c>Out-File</c>, <c>Set-Content</c>) keeps the
+    /// flattening, because for those the bash text IS the right input.
+    /// </para>
+    /// </summary>
+    internal static string KeepObjectsForObjectCmdlets(string transpiled) =>
+        BashTextBeforeObjectCmdlet.Replace(transpiled, "| ");
+
+    private static readonly System.Text.RegularExpressions.Regex BashTextBeforeObjectCmdlet = new(
+        @"\|\s*ForEach-Object\s*\{\s*Get-BashText\s+\$_\s*\}\s*\|\s*" +
+        @"(?=(?:[A-Za-z]+-Object|Format-[A-Za-z]+|ConvertTo-[A-Za-z]+|Export-[A-Za-z]+|Get-Member|Out-GridView)(?![\w-]))",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     /// <summary>
     /// Get default PowerShell module paths for the current platform

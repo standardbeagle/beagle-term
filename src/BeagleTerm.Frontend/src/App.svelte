@@ -95,9 +95,14 @@
     (overlayManager.activeOverlay?.hiddenChats().length ?? 0) > 0
   );
 
-  // Auto-show sidebar when background processes appear
+  // Auto-show sidebar when background processes APPEAR — the edge, not the state. Reading
+  // `showSidebar` here made the effect re-run on every toggle and reopen the sidebar the moment
+  // the user hid it, for as long as anything was backgrounded.
+  let hadBackgroundProcesses = false;
   $effect(() => {
-    if (hasBackgroundProcesses && !showSidebar) showSidebar = true;
+    const has = hasBackgroundProcesses;
+    if (has && !hadBackgroundProcesses) showSidebar = true;
+    hadBackgroundProcesses = has;
   });
 
   // The attention store decides visibility from which desktop is the open tab, so it has to be
@@ -342,6 +347,12 @@
           // Connecting without a key joined whatever session already existed on that host.
           const pid = crypto.randomUUID();
           sessionManagerStore.createSessionManager(kind, autoSessionUri, undefined, pid).then((result) => {
+            // The desktop was closed while the connect was out: createPowerShellProcess would
+            // return without adding anything, leaving the new session running for nobody.
+            if (!desktopStore.desktops.some((d) => d.id === did)) {
+              sessionManagerStore.disconnect(result.sessionManagerId);
+              return;
+            }
             desktopStore.createPowerShellProcess(did, result.sessionManagerId, pid);
           }).catch((err: unknown) => {
             // Never silent. The backend answers a bad target immediately and precisely —
@@ -514,6 +525,9 @@
     ];
 
     send('listJobs', {});
+    // A credential or replace-the-server question asked of the previous page is still open on
+    // the backend, and this page has no dialog for it until the backend asks again.
+    send('auth:resync', {});
 
     return () => {
       window.removeEventListener('keydown', globalKeyDown, { capture: true });

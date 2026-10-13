@@ -20,6 +20,8 @@ interface SmConnectedPayload {
   cwd: string;
   env: Record<string, string>;
   shell: string;
+  connectionKey?: string;
+  hostLabel?: string;
   warning?: string;
   /** The daemon process serving this session manager; changes on every daemon restart. */
   daemonInstanceId?: string;
@@ -155,6 +157,9 @@ function createSessionManagerStore() {
         id: payload.sessionManagerId,
         connectionKind: kind,
         connectionUri: uri,
+        connectionKey: payload.connectionKey,
+        hostLabel: payload.hostLabel,
+        connectedAt: Date.now(),
         cwd: payload.cwd,
         env: payload.env,
         shellPath: payload.shell,

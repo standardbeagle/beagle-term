@@ -46,11 +46,10 @@ internal sealed class ServiceContainer : IDisposable
         // silenced this one.
         Handlers.WatchRuleHandler.ApplyPersistedRuleStates(
             NotificationService.WatchRuleEngine, SessionStore);
-        SessionContextManager = new SessionContextManager(
-            sessionManager,
-            WorkspaceConnectionManager.Default,
-            WslConnectionManager.Default,
-            _localBridgeManager);
+        // The composition root's one list of transports. Everything else is handed the set.
+        Bridges = new BridgeManagerSet(
+            WorkspaceConnectionManager.Default, WslConnectionManager.Default, _localBridgeManager);
+        SessionContextManager = new SessionContextManager(sessionManager, Bridges, _localBridgeManager);
         ConnectionProfileService = new ConnectionProfileService(SessionStore);
         ViewFileServer = new();
         LayoutService = new LayoutService(SessionStore);
@@ -69,6 +68,15 @@ internal sealed class ServiceContainer : IDisposable
     public ViewFileServer ViewFileServer { get; }
     public LayoutService LayoutService { get; }
     public LocalSessionBridgeManager LocalBridgeManager => _localBridgeManager;
+
+    /// <summary>The bridge managers this process connects through, and which serves a config.</summary>
+    public BridgeManagerSet Bridges { get; }
+
+    /// <summary>
+    /// Every bridge manager this process connects through: code that treats them alike (state
+    /// forwarding, the replacement confirmer) iterates it instead of naming each manager.
+    /// </summary>
+    public IReadOnlyList<ISessionBridgeManager> BridgeManagers => Bridges.All;
     public SessionManager SessionManager => _sessionManager;
 
     public void Dispose()

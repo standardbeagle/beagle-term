@@ -15,11 +15,11 @@ public static class TransportFactory
             null => new LocalPtyTransport(),
             LocalTransportConfig => new LocalPtyTransport(),
             WslTransportConfig wsl => new WorkspacePtyTransport(
-                WslConnectionManager.Default, wsl, transportKind: "wsl"),
+                WslConnectionManager.Default, wsl),
             SshTransportConfig ssh => new SshPtyTransport(ssh),
             DockerTransportConfig docker => new DockerPtyTransport(docker),
             WorkspaceTransportConfig workspace => new WorkspacePtyTransport(
-                WorkspaceConnectionManager.Default, workspace, transportKind: "workspace"),
+                WorkspaceConnectionManager.Default, workspace),
             _ => throw new NotSupportedException($"Unknown transport config type: {config.GetType().Name}")
         };
     }

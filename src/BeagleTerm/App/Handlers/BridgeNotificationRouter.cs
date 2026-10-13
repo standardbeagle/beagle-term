@@ -40,10 +40,42 @@ internal sealed class BridgeNotificationRouter : IDisposable
     /// notification handler so a null-first wiring (startup local bridge) can be UPGRADED to
     /// a real id when one arrives — previously the first (null) TryAdd won permanently
     /// disabled DESIGN-1a correlation injection with no upgrade path.
+    ///
+    /// <para>
+    /// A bridge is per HOST, not per session manager: two tabs on one SSH host share it. The
+    /// first id wired used to be injected into every notification that named no session, so the
+    /// second tab's <c>process.output</c> went to the frontend labelled as the first tab's. With
+    /// a second, different id wired the bridge is ambiguous and nothing is injected — a
+    /// notification with no session id is the honest answer, one with another session's is not.
+    /// A notice about the HOST (the daemon announcing its stop) is the opposite case: it concerns
+    /// every manager on the bridge, so it is sent once for each.
+    /// </para>
     /// </summary>
     private sealed class WiredEntry
     {
-        public volatile string? SessionManagerId;
+        private readonly object _gate = new();
+        private readonly List<string> _ids = new();
+
+        /// <summary>The one manager this bridge is known to serve, or null (none yet, or several).</summary>
+        public string? SessionManagerId
+        {
+            get { lock (_gate) return _ids.Count == 1 ? _ids[0] : null; }
+        }
+
+        /// <summary>Every manager wired on this bridge, in the order they arrived.</summary>
+        public string[] All()
+        {
+            lock (_gate) return _ids.ToArray();
+        }
+
+        public void Add(string? sessionManagerId)
+        {
+            if (sessionManagerId is null) return;
+            lock (_gate)
+            {
+                if (!_ids.Contains(sessionManagerId, StringComparer.Ordinal)) _ids.Add(sessionManagerId);
+            }
+        }
     }
     // Tracks every NotificationReceived subscription so Dispose() detaches them. The bridge
     // outlives this router (it survives GUI reconnects, which build a fresh MessageRouter and
@@ -51,12 +83,26 @@ internal sealed class BridgeNotificationRouter : IDisposable
     // N-fold-broadcast into dead senders. See .claude/rules/event-subscriptions.md.
     private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
 
+    private readonly IReadOnlySet<string> _hostWideMethods;
+    private readonly Func<string, bool> _isLive;
+
+    /// <param name="hostWideMethods">
+    /// Notifications that describe the host, not one session: sent once per manager on the bridge.
+    /// </param>
+    /// <param name="isLive">
+    /// Whether a wired manager still exists. Ids are minted per connect and never unwired here,
+    /// so a host-wide notice would otherwise also go to every manager the bridge used to serve.
+    /// </param>
     public BridgeNotificationRouter(
         MessageSender sender,
-        IReadOnlyDictionary<string, string> methodToFrontendType)
+        IReadOnlyDictionary<string, string> methodToFrontendType,
+        IReadOnlySet<string>? hostWideMethods = null,
+        Func<string, bool>? isLive = null)
     {
         _sender = sender;
         _methodToFrontendType = methodToFrontendType;
+        _hostWideMethods = hostWideMethods ?? new HashSet<string>();
+        _isLive = isLive ?? (_ => true);
     }
 
     /// <summary>
@@ -68,24 +114,24 @@ internal sealed class BridgeNotificationRouter : IDisposable
     /// <summary>
     /// Wires notification forwarding on the bridge if not already wired, associating a
     /// <paramref name="sessionManagerId"/> for <see cref="CorrelationTuple"/> injection.
-    /// When <paramref name="sessionManagerId"/> is non-null every forwarded notification
+    /// While the bridge serves exactly one known manager every forwarded notification
     /// will include <c>sessionId</c> (and, if present, <c>executionId</c>) so the frontend
     /// can route by session rather than by GUI focus state (DESIGN-1a).
     /// Subsequent calls for the same bridge — including concurrent ones — are no-ops.
     /// </summary>
     public void WireIfNeeded(ISessionBridge bridge, string? sessionManagerId)
     {
-        var entry = new WiredEntry { SessionManagerId = sessionManagerId };
+        var entry = new WiredEntry();
+        entry.Add(sessionManagerId);
         if (_wiredBridges.TryAdd(bridge, entry))
         {
             WireNotificationForwarding(bridge, entry);
         }
-        else if (sessionManagerId is not null
-                 && _wiredBridges.TryGetValue(bridge, out var existing)
-                 && existing.SessionManagerId is null)
+        else if (_wiredBridges.TryGetValue(bridge, out var existing))
         {
-            // Upgrade a null-first wiring once the real session id is known.
-            existing.SessionManagerId = sessionManagerId;
+            // Upgrades a null-first wiring once the real session id is known, and marks the
+            // bridge ambiguous when this is a second manager on it.
+            existing.Add(sessionManagerId);
         }
     }
 
@@ -129,6 +175,19 @@ internal sealed class BridgeNotificationRouter : IDisposable
                 // forwarded notification. Read the id dynamically from the entry so a
                 // null-first wiring that was later upgraded starts injecting correctly.
                 // Fields already present in the raw notification are preserved (server wins).
+                if (p.ValueKind == JsonValueKind.Object && _hostWideMethods.Contains(e.Method)
+                    && !p.TryGetProperty("sessionId", out JsonElement _))
+                {
+                    var managers = entry.All().Where(_isLive).ToArray();
+                    foreach (var managerId in managers)
+                    {
+                        var copy = JsonSerializer.Deserialize<Dictionary<string, object?>>(p.GetRawText())!;
+                        new CorrelationTuple(managerId, null).MergeInto(copy);
+                        _sender.Send(frontendType, copy);
+                    }
+                    if (managers.Length > 0) return;
+                }
+
                 var sessionManagerId = entry.SessionManagerId;
                 if (sessionManagerId is not null && p.ValueKind == JsonValueKind.Object)
                 {

@@ -20,13 +20,6 @@ internal sealed class WslConnectionManager
     public static WslConnectionManager Default => Instance.Value;
 
     /// <summary>
-    /// Fired on every connection state transition for WSL connections
-    /// (Connecting, Connected, Failed, Disconnected). Parallels
-    /// <see cref="WorkspaceConnectionManager.ConnectionStateChanged"/>.
-    /// </summary>
-    public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged;
-
-    /// <summary>
     /// Hard deadline for the initial bootstrap. Sized so every per-stage timeout
     /// (cold-boot warm-up 60s, probe 10s, deploy 30s, daemon-start 60s) can each
     /// produce a meaningful stage-specific error before this outer deadline fires —
@@ -47,7 +40,7 @@ internal sealed class WslConnectionManager
     protected override string ReconnectFailedMessage => "WSL reconnect failed";
 
     protected override string BuildKey(WslTransportConfig config)
-        => config.Distro ?? "default";
+        => config.ConnectionKey!;
 
     protected override WslConnection CreateConnection(string key, WslTransportConfig config)
     {
@@ -66,62 +59,4 @@ internal sealed class WslConnectionManager
 
     protected override WslTransportConfig GetConfig(WslConnection connection)
         => connection.Config;
-
-    protected override void RaiseConnectionStateChanged(ConnectionStateChangedEventArgs e)
-        => ConnectionStateChanged?.Invoke(this, e);
-
-    protected override async Task<WslConnection?> TryReconnectAttemptAsync(
-        string key, WslTransportConfig config, int attempt, CancellationToken ct)
-    {
-        // Use the same connectLock as GetOrCreateAsync to prevent two connections being
-        // established simultaneously (reconnect task + explicit get-or-create racing after a
-        // disconnect). SSH instead takes this lock only to publish, because its attempt runs
-        // through the deadline wrapper and must not hold the lock for the whole bootstrap.
-        var connectLock = GetConnectLock(key);
-        await connectLock.WaitAsync(ct);
-
-        try
-        {
-            if (Connections.TryGetValue(key, out var current) && IsConnected(current))
-                return current;
-
-            // The shared guard owns the two things this path used to lack: the attempt runs under
-            // the manager's connect budget (it was bounded only by the SUM of its stage timeouts
-            // — cold-boot 60s + probe 15s + deploy 30s + daemon-start 60s + verify retries, ~3.5
-            // min — while holding the per-key connect lock, so every GetOrCreateAsync for the
-            // distro queued behind it with no ceiling), and a connection that never reaches the
-            // registry is unsubscribed and disposed instead of being leaked once per attempt.
-            return await RunReconnectAttemptAsync(key, config, async (connection, deadline, token) =>
-            {
-                // Forward per-stage progress reports to the frontend so the
-                // reconnect overlay shows which phase (probe/deploy/bridge) is slow.
-                var reconnectAttempt = attempt;
-                var reconnectProgress = new Progress<ConnectionProgress>(report =>
-                {
-                    ConnectionStateChanged?.Invoke(this,
-                        new ConnectionStateChangedEventArgs(
-                            key, ConnectionStateKind.Reconnecting,
-                            attempt: reconnectAttempt, maxAttempts: MaxReconnectAttempts,
-                            stage: report.Stage));
-                });
-
-                await ConnectionTimeout.RunWithDeadlineAsync(
-                    connectionKey: key,
-                    deadline: deadline,
-                    bootstrap: c => connection.ConnectAsync(c, reconnectProgress),
-                    // The loop owns this key's Reconnecting/Connected/Failed events; the wrapper's
-                    // own transitions would duplicate them. WSL stays lean here — SSH remaps them
-                    // (MapReconnectAttemptState) because it reports per-attempt detail.
-                    onState: _ => { },
-                    ct: token).ConfigureAwait(false);
-
-                Connections[key] = connection;
-                return connection;
-            }, ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            connectLock.Release();
-        }
-    }
 }

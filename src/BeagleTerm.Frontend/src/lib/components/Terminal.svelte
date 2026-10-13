@@ -325,12 +325,11 @@
         if (!desktopId) return true;
         const distro = rest || undefined;
         const uri = distro ? `wsl://${distro}` : 'wsl://';
-        // The process id doubles as the session key (see createSessionManager): this tab gets
-        // its own runspace instead of joining whatever already runs on that distro.
-        const wslPid = crypto.randomUUID();
-        sessionManagerStore.createSessionManager('wsl', uri, undefined, wslPid).then((result) => {
-          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, wslPid);
-        });
+        // The same path the connection picker takes: a visible stub while the connect is out, a
+        // toast and a retry when it fails, and a disconnect if the tab is gone by the time it
+        // lands. The hand-rolled connect this replaced had none of the three — `/wsl NoSuchDistro`
+        // cleared the input and did nothing.
+        desktopStore.createAndConnectProcess(desktopId, 'wsl', uri, distro ?? 'WSL');
         return true;
       }
 
@@ -353,11 +352,10 @@
         // /workspace user@host: create PowerShell session via workspace server
         const desktopId = desktopStore.activeDesktopId;
         if (!desktopId) return true;
-        // Own runspace per tab, keyed by the process id — see the /wsl case above.
-        const sshPid = crypto.randomUUID();
-        sessionManagerStore.createSessionManager('ssh', `ssh://${rest}`, undefined, sshPid).then((result) => {
-          desktopStore.createPowerShellProcess(desktopId, result.sessionManagerId, sshPid);
-        });
+        // `workspace://`, not `ssh://`: only the workspace scheme has a session server behind it
+        // (ssh:// is raw-PTY-only), so the ssh:// this used to send was refused by sm:connect
+        // every time — and with no failure handler, silently. See the /wsl case above.
+        desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest);
         return true;
       }
 

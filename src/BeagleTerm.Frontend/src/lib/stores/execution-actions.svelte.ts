@@ -19,6 +19,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
+import { createEarlyExecutionEvents } from './early-execution-events';
 import { appendExecution } from './desktop-shared';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
@@ -241,6 +242,8 @@ export function createExecutionActions(ctx: DesktopContext) {
    * execution starts or fails for good.
    */
   const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean }>();
+  /** sm:* frames that beat the `sm:exec:started` naming their execution. */
+  const earlyEvents = createEarlyExecutionEvents();
 
   /**
    * The daemon answered "Session manager not found": it restarted while this page stayed up, so
@@ -975,15 +978,18 @@ export function createExecutionActions(ctx: DesktopContext) {
             state.activeExecutionIds.push(executionId);
           });
         });
+
+        // Whatever this execution produced before it was named — see early-execution-events.
+        earlyEvents.release(executionId);
       })
     );
 
     // sm:* handlers — route session-manager execution output to the same pipeline
     unsubs.push(
-      on<SmOutputPayload>('sm:output', (payload) => {
+      on<SmOutputPayload>('sm:output', function onSmOutput(payload) {
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmOutput(payload));
         bufferOutput(processId, payload.executionId, [
           { type: 'text', block: payload.output }
         ]);
@@ -991,10 +997,10 @@ export function createExecutionActions(ctx: DesktopContext) {
     );
 
     unsubs.push(
-      on<SmObjectPayload>('sm:object', (payload) => {
+      on<SmObjectPayload>('sm:object', function onSmObject(payload) {
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObject(payload));
         bufferOutput(processId, payload.executionId, [
           { type: 'object', data: payload.data }
         ]);
@@ -1003,28 +1009,49 @@ export function createExecutionActions(ctx: DesktopContext) {
     );
 
     unsubs.push(
-      on<SmExecErrorPayload>('sm:exec:error', (payload) => {
+      on<SmExecErrorPayload>('sm:exec:error', function onSmExecError(payload) {
         const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmExecError(payload));
         if (payload.code === 'session-manager-gone'
             && retryAfterSessionManagerGone(processId, payload.executionId, () =>
-              bufferOutput(processId, payload.executionId, [{ type: 'error', message: payload.error }]))) return;
+              reportExecError(processId, payload.executionId, payload.error))) return;
         pendingExecRequests.delete(payload.executionId);
-        bufferOutput(processId, payload.executionId, [
-          { type: 'error', message: payload.error }
-        ]);
+        reportExecError(processId, payload.executionId, payload.error);
       })
     );
 
+    /**
+     * An error on a RUNNING command is one more line of its output, and `sm:complete` closes the
+     * block. An error on a command that never started — the GUI could not reach the bridge, or
+     * the rebind failed — is the whole outcome: nothing else will arrive. Left open, the block
+     * showed the error with no result for good, and its id stayed at the head of the pending
+     * queue, where the next id-less `started` would have renamed it into another command.
+     */
+    function reportExecError(processId: string, executionId: string, message: string) {
+      bufferOutput(processId, executionId, [{ type: 'error', message }]);
+      if (!ctx.getProcessState(processId)?.pendingCommandQueue.includes(executionId)) return;
+      flushExecution(executionId);
+      ctx.updateProcessState(processId, (state) => {
+        state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
+        const exec = state.executions.find((e) => e.id === executionId);
+        if (exec && !exec.endTime) {
+          exec.endTime = new Date();
+          exec.exitCode = 1;
+        }
+      });
+      ctx.deleteExecutionProcess(executionId);
+      flushSync();
+    }
+
     unsubs.push(
-      on<SmCompletePayload>('sm:complete', (payload) => {
+      on<SmCompletePayload>('sm:complete', function onSmComplete(payload) {
         perfCommandComplete(payload.executionId);
         // A dropped exec:started (or a backend that answered nothing at all) would
         // otherwise leak the retry entry for good; completion settles the request
         // whatever id it was filed under.
         pendingExecRequests.delete(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
-        if (!processId) return;
+        if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmComplete(payload));
 
         // Drain any buffered streamed output before applying completion so the
         // finished block renders all of its output.

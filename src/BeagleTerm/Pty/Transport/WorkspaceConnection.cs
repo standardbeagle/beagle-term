@@ -618,7 +618,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         // mutating at the same moment. Nothing arbitrated that: one could rm -rf the server
         // directory while the other was extracting into it, and each one's watchdog then replaced
         // the other's daemon. The lock is host-side because the two processes share nothing else.
-        if (!await AcquireDeployLockAsync(ct).ConfigureAwait(false))
+        var deployLock = await AcquireDeployLockAsync(ct).ConfigureAwait(false);
+        if (deployLock is null)
         {
             await HandleDeployLockContentionAsync(embeddedDir, localHash, useFd, progress, ct)
                 .ConfigureAwait(false);
@@ -647,44 +648,24 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         }
         finally
         {
-            await ReleaseDeployLockAsync().ConfigureAwait(false);
+            await ReleaseDeployLockAsync(deployLock, RunDeployLockCleanupAsync, Log).ConfigureAwait(false);
         }
     }
 
-    /// <summary>
-    /// Takes the host-side deploy lock. False means another deployer holds it and the bounded wait
-    /// ran out; a transport failure is also false, because proceeding as though a lock were held
-    /// when it might not be is exactly the corruption the lock exists to prevent.
-    /// </summary>
-    private async Task<bool> AcquireDeployLockAsync(CancellationToken ct)
-    {
-        try
-        {
+    /// <summary>Takes the host-side deploy lock — see <see cref="RemoteConnectionBase.TakeDeployLockAsync"/>.</summary>
+    private Task<DeployLockOwner?> AcquireDeployLockAsync(CancellationToken ct) =>
+        TakeDeployLockAsync(
             // Budget: the script's own bounded wait plus room for the round trip.
-            var output = await RunWithStageTimeoutAsync(ct,
+            async script => await RunWithStageTimeoutAsync(ct,
                 (DeployLockWaitSeconds + 15) * 1000, "bootstrap:deploy",
-                c => RunCommandAsync(AcquireDeployLockScript, c));
-            return ParseDeployLockAcquired(output);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            Log($"Could not take the deploy lock on {Host}: {ex.Message}");
-            return false;
-        }
-    }
+                c => RunCommandAsync(script, c)).ConfigureAwait(false),
+            RunDeployLockCleanupAsync,
+            message => Log($"{Host}: {message}"));
 
-    /// <summary>Best effort: a lock left behind ages out after <see cref="DeployLockStaleSeconds"/>.</summary>
-    private async Task ReleaseDeployLockAsync()
+    private async Task RunDeployLockCleanupAsync(string script)
     {
-        try
-        {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await RunCommandAsync(ReleaseDeployLockScript, cts.Token).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            Log($"Failed to release the deploy lock on {Host} (it ages out): {ex.Message}");
-        }
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await RunCommandAsync(script, cts.Token).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -733,10 +714,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     internal static string ProbeScript =>
         RemoteProbePrologue +
         "echo \"ARCH=$(uname -m)\"; " +
-        // Check common dotnet install locations when PATH is sparse in SSH exec sessions.
-        "_DOTNET=$(command -v dotnet 2>/dev/null || ls /usr/local/bin/dotnet /usr/bin/dotnet /usr/share/dotnet/dotnet 2>/dev/null | head -1 || true); " +
-        "[ -n \"$_DOTNET\" ] && echo \"DOTNET_PATH=$_DOTNET\" || echo \"DOTNET_PATH=MISSING\"; " +
-        "echo \"DOTNET_VERSION=$($_DOTNET --version 2>/dev/null || echo MISSING)\"; " +
+        RemoteDotnetProbeScript +
         "echo \"HOME=$HOME\"; " +
         $"echo \"VERSION_SC=$(cat ~/{RemoteServerDir}/.version 2>/dev/null || echo MISSING)\"; " +
         $"echo \"VERSION_FD=$(cat ~/{RemoteServerDir}/.version-fd 2>/dev/null || echo MISSING)\"; " +
@@ -1003,10 +981,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 
             // Kill existing daemon via PID file
             parts.Add(
-                "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-                "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
-                "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
-                "sleep 0.3");
+                KillDaemonByPidFileScript);
 
             // Extract tar, rename binary, set permissions, write version file, clean up
             parts.Add(BuildExtractScript(remoteDir, tarName, localHash, versionFile));
@@ -1108,10 +1083,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     {
         var result = (await RunCommandAsync(
             RemoteSocketPathPrologue + "; " +
-            "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
-            "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
-            "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
-            "sleep 0.3; " +
+            KillDaemonByPidFileScript + "; " +
             BuildDaemonStartSnippet(RemoteServerCommand), ct)).Trim();
 
         if (!result.EndsWith("RUNNING"))
@@ -1333,12 +1305,21 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         public void Report(ConnectionProgress value) => _report(value);
     }
 
+    /// <summary>
+    /// The exec request for a bootstrap script. sshd hands an exec to the account's LOGIN shell,
+    /// which need not be POSIX: the scripts here use <c>trap ''</c>, <c>VAR=…;</c> and
+    /// <c>${VAR:+…}</c>, none of which fish or tcsh parse, so on such a host every connect failed
+    /// as "host could not be inspected". Same wrap as <see cref="TreeUpload"/> and as WSL's
+    /// <c>-e sh -c</c>.
+    /// </summary>
+    internal static string WrapForLoginShell(string script) => "sh -c " + PosixShell.Quote(script);
+
     private async Task<string> RunCommandAsync(string commandText, CancellationToken ct)
     {
         RemoteProcess process;
         try
         {
-            process = await _client!.ExecuteAsync(commandText, ct);
+            process = await _client!.ExecuteAsync(WrapForLoginShell(commandText), ct);
         }
         catch (Exception ex)
         {

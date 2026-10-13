@@ -45,21 +45,25 @@ public class EventBridgeLocalConnectionTests
         }
     }
 
-    /// <summary>Raises an event the owner alone can normally fire.</summary>
-    private static void RaiseEvent(object owner, string eventName, params object?[] args)
+    /// <summary>
+    /// The local key's <c>connection:stateChanged</c> states so far, once <paramref name="until"/>
+    /// has been seen (or the bound has passed — the caller's assertion then reports what did arrive).
+    /// </summary>
+    private static async Task<List<string?>> LocalStatesAsync(RecordingTransport transport, string until)
     {
-        FieldInfo? field = null;
-        for (var cur = owner.GetType(); cur is not null && field is null; cur = cur.BaseType)
-            field = cur.GetField(eventName, BindingFlags.Instance | BindingFlags.NonPublic);
+        List<string?> Read() => transport.PayloadsOfType("connection:stateChanged")
+            .Where(p => p.GetProperty("connectionKey").GetString() == "local")
+            .Select(p => p.GetProperty("state").GetString())
+            .ToList();
 
-        Assert.NotNull(field);
-        var handler = field!.GetValue(owner) as MulticastDelegate;
-        Assert.NotNull(handler);
-        handler!.DynamicInvoke(args);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (DateTime.UtcNow < deadline && !Read().Contains(until))
+            await Task.Delay(20);
+        return Read();
     }
 
     [Fact]
-    public void LocalBridgeDeath_EmitsConnectionStateChanged_ForTheLocalKey()
+    public async Task LocalBridgeDeath_EmitsConnectionStateChanged_ForTheLocalKey()
     {
         using var sm = new SessionManager();
         using var container = new ServiceContainer(sm, TempStore.Create());
@@ -68,15 +72,27 @@ public class EventBridgeLocalConnectionTests
             new MessageSender(transport, new JsonSerializerOptions()), container);
         bridge.WireAll();
 
+        // The real manager, driven to the real verdict: the daemon is gone and every attempt to
+        // get it back fails. The translation to a connection state is the manager's own now, so
+        // it is exercised through the manager rather than by raising its events from outside.
+        var manager = container.LocalBridgeManager;
+        var first = new NullBridge();
+        var built = 0;
+        manager.BackoffMs = [1, 1, 1];
+        manager.BridgeFactory = _ => Interlocked.Increment(ref built) == 1
+            ? Task.FromResult<ISessionBridge?>(first)
+            : throw new IOException("daemon died");
+
         try
         {
-            RaiseEvent(container.LocalBridgeManager, "BridgeReconnectFailed",
-                container.LocalBridgeManager,
-                new SessionBridgeReconnectFailedEventArgs("local", new IOException("daemon died")));
+            Assert.True(await manager.TryInitializeAsync());
+            first.RaiseDisconnected();
 
-            var payload = Assert.Single(transport.PayloadsOfType("connection:stateChanged"));
+            Assert.Contains("failed", await LocalStatesAsync(transport, until: "failed"));
+
+            var payload = transport.PayloadsOfType("connection:stateChanged")
+                .Last(p => p.GetProperty("state").GetString() == "failed");
             Assert.Equal("local", payload.GetProperty("connectionKey").GetString());
-            Assert.Equal("failed", payload.GetProperty("state").GetString());
 
             // Allowlisted text only — the raw exception stays in the log, as for SSH/WSL.
             var error = payload.GetProperty("error").GetString();
@@ -135,7 +151,7 @@ public class EventBridgeLocalConnectionTests
     }
 
     [Fact]
-    public void LocalBridgeReconnect_EmitsConnected_ForTheLocalKey()
+    public async Task LocalBridgeReconnect_EmitsConnected_ForTheLocalKey()
     {
         using var sm = new SessionManager();
         using var container = new ServiceContainer(sm, TempStore.Create());
@@ -144,15 +160,22 @@ public class EventBridgeLocalConnectionTests
             new MessageSender(transport, new JsonSerializerOptions()), container);
         bridge.WireAll();
 
+        var manager = container.LocalBridgeManager;
+        var first = new NullBridge();
+        var built = 0;
+        manager.BackoffMs = [1, 1, 1];
+        manager.BridgeFactory = _ => Task.FromResult<ISessionBridge?>(
+            Interlocked.Increment(ref built) == 1 ? first : new NullBridge());
+
         try
         {
-            RaiseEvent(container.LocalBridgeManager, "BridgeReconnected",
-                container.LocalBridgeManager,
-                new SessionBridgeReconnectedEventArgs("local", new NullBridge()));
+            Assert.True(await manager.TryInitializeAsync());
+            first.RaiseDisconnected();
 
-            var payload = Assert.Single(transport.PayloadsOfType("connection:stateChanged"));
-            Assert.Equal("local", payload.GetProperty("connectionKey").GetString());
-            Assert.Equal("connected", payload.GetProperty("state").GetString());
+            // Lost, THEN connected: the order the frontend's reconnect tracker needs to tell a
+            // reconnect from a first connect.
+            var states = await LocalStatesAsync(transport, until: "connected");
+            Assert.Equal(new[] { "reconnecting", "connected" }, states);
         }
         finally
         {
@@ -173,7 +196,7 @@ public class EventBridgeLocalConnectionTests
 
         // No subscribers left: raising the event must find nothing to invoke.
         var field = typeof(LocalSessionBridgeManager).GetField(
-            "BridgeReconnectFailed", BindingFlags.Instance | BindingFlags.NonPublic);
+            "ConnectionStateChanged", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(field);
         Assert.Null(field!.GetValue(container.LocalBridgeManager));
     }

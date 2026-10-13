@@ -39,4 +39,10 @@ internal interface ITransportResolver
     /// Returns true if a bootstrap or reconnect loop was in flight and was cancelled.
     /// </summary>
     bool CancelConnect(string connectionKey);
+
+    /// <summary>Gives up on a reconnect loop for the key, on whichever manager runs one.</summary>
+    void CancelReconnect(string connectionKey) { }
+
+    /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
+    void Disconnect(string connectionKey) { }
 }

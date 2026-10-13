@@ -466,17 +466,46 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>Allowlisted <c>acp:close:error</c> text for a close the host did not confirm.</summary>
+    internal const string CloseFailedError = "Could not close the agent session on its host.";
+
     private async Task HandleCloseAsync(JsonElement payload)
     {
         if (RequireSessionId(payload, "acp:close") is not { } sessionId) return;
         // Logged whether or not it is bound: "was the close ever sent" is the first question
         // when a closed chat comes back after a reload, and the trace had no answer.
         DiagnosticLog.Log($"[acp] acp:close {sessionId}");
-        if (!_sessionHosts.TryRemove(sessionId, out var host)) return;
-        if (ResolveChannel(host) is not { } channel) return;
+        var ids = RequestIds.From(payload);
 
-        try { await channel.CloseSessionAsync(sessionId); }
-        catch (Exception ex) { DiagnosticLog.Log($"acp:close failed for {sessionId}: {ex.Message}"); }
+        // The route goes only once the host has confirmed the close. Removing it first and
+        // swallowing the failure left an agent the host had (correctly) kept for retry with no
+        // route to it here and, since the frontend forgot the attachment alongside, no record of
+        // it anywhere: running, unreachable, and holding the daemon alive. Every outcome is
+        // answered so the caller can keep the record when the close did not happen.
+        if (!_sessionHosts.TryGetValue(sessionId, out var host))
+        {
+            _sender.ReplyError("acp:close", ids, UnboundSessionError);
+            return;
+        }
+        if (ResolveChannel(host) is not { } channel)
+        {
+            _sender.ReplyError("acp:close", ids, UnknownSessionManagerError);
+            return;
+        }
+
+        try
+        {
+            await channel.CloseSessionAsync(sessionId);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"acp:close failed for {sessionId}: {ex}");
+            _sender.ReplyError("acp:close", ids, CloseFailedError);
+            return;
+        }
+
+        _sessionHosts.TryRemove(sessionId, out _);
+        _sender.Reply("acp:close", ids, new Dictionary<string, object?> { ["sessionId"] = sessionId });
     }
 
     private async Task HandleAbortAsync(JsonElement payload)

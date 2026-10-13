@@ -55,7 +55,7 @@ public class WorkspacePtyTransportStartupTests : IClassFixture<InProcessServerCl
 
     private WorkspacePtyTransport CreateTransport()
     {
-        var transport = new WorkspacePtyTransport(_manager, _config, "wsl");
+        var transport = new WorkspacePtyTransport(_manager, _config);
         _transports.Add(transport);
         return transport;
     }

@@ -253,6 +253,31 @@ describe('sm:* execution pipeline handlers', () => {
     expect(mockSend).toHaveBeenCalledWith('getHistory', { sessionId: 'sess-1' });
   });
 
+  it('sm:exec:error on a command that never started closes its block and leaves the queue', () => {
+    const executionId = 'pending-9';
+    wireExecution(executionId);
+    const state = ctx.processStates.get(processId)!;
+    state.pendingCommandQueue.push(executionId, 'pending-10');
+
+    emit('sm:exec:error', { sessionId: 'sm-1', executionId, error: 'Session bridge not available' });
+
+    const exec = getExecution(executionId)!;
+    expect(exec.outputs.map((o) => o.type)).toEqual(['error']);
+    expect(exec.endTime).toBeDefined();
+    expect(exec.exitCode).toBe(1);
+    expect(ctx.processStates.get(processId)!.pendingCommandQueue).toEqual(['pending-10']);
+  });
+
+  it('sm:exec:error on a RUNNING command stays open for its sm:complete', () => {
+    const executionId = 'exec-running';
+    wireExecution(executionId);
+
+    emit('sm:exec:error', { sessionId: 'sm-1', executionId, error: 'stderr line' });
+    pumpAnimationFrame();
+
+    expect(getExecution(executionId)!.endTime).toBeUndefined();
+  });
+
   it('sm:exec:error appends error output to the matching execution', () => {
     const executionId = 'exec-5';
     wireExecution(executionId);

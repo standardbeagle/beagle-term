@@ -25,7 +25,7 @@
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { connectionKeyFromUri, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
@@ -102,9 +102,7 @@
   // Derive connectionKey for the active foreground process
   const activeConnectionKey = $derived.by(() => {
     const proc = desktopStore.activeForegroundProcess;
-    if (!proc?.sessionManagerId) return undefined;
-    const sm = sessionManagerStore.getSessionManager(proc.sessionManagerId);
-    return connectionKeyFromUri(sm?.connectionUri ?? undefined);
+    return remoteConnectionKey(proc?.sessionManagerId);
   });
 
   // Provide desktop lifecycle context so descendant components can register

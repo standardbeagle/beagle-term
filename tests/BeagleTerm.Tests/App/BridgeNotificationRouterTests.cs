@@ -155,6 +155,51 @@ public class BridgeNotificationRouterTests
     }
 
     [Fact]
+    public void ASecondManagerOnTheSameBridge_StopsInjection_RatherThanLabelItsOutputAsTheFirsts()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-first-tab");
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-first-tab");
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e1\"}").RootElement);
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-second-tab");
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e2\"}").RootElement);
+        bridge.FireNotification("sm.output",
+            JsonDocument.Parse("{\"sessionId\":\"mgr-second-tab\",\"executionId\":\"e3\"}").RootElement);
+
+        var payloads = transport.Snapshot()
+            .Select(raw => JsonDocument.Parse(raw).RootElement.GetProperty("payload")).ToList();
+        Assert.Equal("mgr-first-tab", payloads[0].GetProperty("sessionId").GetString());
+        Assert.False(payloads[1].TryGetProperty("sessionId", out _));
+        Assert.Equal("mgr-second-tab", payloads[2].GetProperty("sessionId").GetString());
+    }
+
+    [Fact]
+    public void AHostWideNotice_IsSentOncePerLiveManagerOnTheBridge()
+    {
+        var transport = new RecordingTransport();
+        var router = new BridgeNotificationRouter(
+            new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new Dictionary<string, string> { ["server.shuttingDown"] = "sm:daemon-stopped" },
+            hostWideMethods: new HashSet<string> { "server.shuttingDown" },
+            isLive: id => id != "mgr-closed");
+        var bridge = new FakeBridge();
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-closed");
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-tab-1");
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-tab-2");
+
+        bridge.FireNotification("server.shuttingDown", JsonDocument.Parse("{\"reason\":\"stop\"}").RootElement);
+
+        var told = transport.Snapshot()
+            .Select(raw => JsonDocument.Parse(raw).RootElement.GetProperty("payload"))
+            .Select(payload => (payload.GetProperty("sessionId").GetString(), payload.GetProperty("reason").GetString()))
+            .ToList();
+        Assert.Equal(new[] { ("mgr-tab-1", "stop"), ("mgr-tab-2", "stop") }, told);
+    }
+
+    [Fact]
     public void WireIfNeeded_WithNullSessionManagerId_ForwardsNotificationUnchanged()
     {
         var transport = new RecordingTransport();

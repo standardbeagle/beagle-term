@@ -81,6 +81,29 @@ public class LayoutServiceTests : IDisposable
         Assert.Equal("proc-1", snap.ForegroundProcessId);
     }
 
+    [Fact]
+    public void AddProcess_ReAddNamingANewDaemonProcess_DoesNotKeepTheOldProcessesDaemonInstance()
+    {
+        // The instance id is the evidence restore uses to tell a restart from an exit. Kept beside
+        // a daemon process id it was never recorded for, it names the wrong owner — UpdateProcess
+        // already clears it in this case, and a re-add used to disagree.
+        var svc = new LayoutService(_store);
+        var d = svc.GetLayout().Desktops[0].Id;
+        svc.AddProcess(d, Proc("proc-1", d) with { DaemonProcessId = "daemon-old", DaemonInstanceId = "instance-old" });
+
+        // A re-add that carries no linkage at all (a move, a rename) keeps both.
+        svc.AddProcess(d, Proc("proc-1", d));
+        var kept = svc.GetLayout().Desktops.Single(x => x.Id == d).Processes.Single();
+        Assert.Equal("daemon-old", kept.DaemonProcessId);
+        Assert.Equal("instance-old", kept.DaemonInstanceId);
+
+        // A re-add with a different daemon process and no instance cannot vouch for the old one.
+        svc.AddProcess(d, Proc("proc-1", d) with { DaemonProcessId = "daemon-new" });
+        var replaced = svc.GetLayout().Desktops.Single(x => x.Id == d).Processes.Single();
+        Assert.Equal("daemon-new", replaced.DaemonProcessId);
+        Assert.Null(replaced.DaemonInstanceId);
+    }
+
     // -- Bootstrapping --------------------------------------------------------
 
     [Fact]

@@ -10,25 +10,69 @@ namespace BeagleTerm.App.Handlers;
 /// a job could be shown yet not stopped.
 ///
 /// <para>
-/// Same lookup as <c>SmHandler</c>'s: a registered non-local transport routes through its own bridge
-/// manager, anything else through the local one. An id that was never registered is NOT silently
-/// replaced by another manager (the sessionId/sessionManagerId rule): it is an error.
+/// This is also the ONE place that decides which bridge manager serves a session manager or a
+/// transport config (<see cref="RouteFor"/>, <see cref="ManagerFor"/>). That decision — "a
+/// registered non-local transport goes through its own manager, anything else through the local
+/// one" — used to be written out in <c>SmHandler</c> (twice), <c>ProcessHandler</c> (twice),
+/// <c>DesktopShutdown</c> and here, each copy described in its comment as mirroring another, and
+/// they had drifted on what an unknown id means. A route now states what it found
+/// (<see cref="SessionRoute.IsKnown"/>, <see cref="SessionRoute.HasBridgeManager"/>); what to do
+/// about an unknown id is the caller's policy, written once per caller instead of implied by
+/// which copy of the lookup it happened to have.
 /// </para>
 /// </summary>
 internal sealed class SessionManagerBridgeResolver
 {
     private readonly ISessionBridgeManager _localBridgeManager;
-    private readonly ITransportResolver _transportResolver;
+    private readonly ITransportResolver? _transportResolver;
     private readonly SessionTransportRegistry _registry;
 
     public SessionManagerBridgeResolver(
         ISessionBridgeManager localBridgeManager,
-        ITransportResolver transportResolver,
+        ITransportResolver? transportResolver,
         SessionTransportRegistry registry)
     {
         _localBridgeManager = localBridgeManager;
         _transportResolver = transportResolver;
         _registry = registry;
+    }
+
+    /// <summary>
+    /// The bridge manager for a transport config: the local one for a local config, the
+    /// transport's own for one with a session server, and null for a transport that has none
+    /// (raw <c>ssh://</c>, <c>docker://</c>).
+    /// </summary>
+    public ISessionBridgeManager? ManagerFor(TransportConfig config)
+        => config is LocalTransportConfig ? _localBridgeManager : _transportResolver?.GetBridgeManager(config);
+
+    /// <summary>
+    /// Where a request naming <paramref name="sessionManagerId"/> is sent. Always yields a usable
+    /// manager and config: an id this backend never registered, and a registered transport with no
+    /// bridge manager, both come back as the LOCAL route with the corresponding flag cleared.
+    ///
+    /// <para>
+    /// The local fallback for an unknown id is load-bearing, not a convenience: the registry is in
+    /// memory, the local daemon is not, so after a backend restart a page's local session
+    /// managers are unregistered here and alive there — and the daemon is the judge of whether it
+    /// holds one. What the fallback cannot do is speak for a REMOTE host, which is why callers
+    /// whose answer would be read as proof (a "not found") must check <see cref="SessionRoute.IsKnown"/>.
+    /// </para>
+    /// </summary>
+    public SessionRoute RouteFor(string? sessionManagerId)
+    {
+        var named = !string.IsNullOrEmpty(sessionManagerId);
+        if (named && _registry.TryGet(sessionManagerId!, out var config))
+        {
+            if (config is LocalTransportConfig)
+                return new SessionRoute(_localBridgeManager, config, IsLocal: true, IsKnown: true, HasBridgeManager: true);
+            if (ManagerFor(config) is { } remote)
+                return new SessionRoute(remote, config, IsLocal: false, IsKnown: true, HasBridgeManager: true);
+            return new SessionRoute(_localBridgeManager, new LocalTransportConfig(),
+                IsLocal: true, IsKnown: true, HasBridgeManager: false);
+        }
+
+        return new SessionRoute(_localBridgeManager, new LocalTransportConfig(),
+            IsLocal: true, IsKnown: !named, HasBridgeManager: true);
     }
 
     /// <summary>The manager a request addresses: the one it names, else the default.</summary>
@@ -46,17 +90,18 @@ internal sealed class SessionManagerBridgeResolver
         if (string.IsNullOrEmpty(sessionManagerId))
             throw new SessionRuntimeUnavailableException("No session is connected");
 
-        if (!_registry.TryGet(sessionManagerId, out var config))
+        // This caller's policy: an id that was never registered is NOT silently replaced by
+        // another manager (the sessionId/sessionManagerId rule) — a job or module answer from the
+        // wrong host is worse than none.
+        var route = RouteFor(sessionManagerId);
+        if (!route.IsKnown)
             throw new SessionRuntimeUnavailableException("Unknown session");
-
-        var manager = config is LocalTransportConfig
-            ? _localBridgeManager
-            : _transportResolver.GetBridgeManager(config)
-              ?? throw new SessionRuntimeUnavailableException("Session bridge not available");
+        if (!route.HasBridgeManager)
+            throw new SessionRuntimeUnavailableException("Session bridge not available");
 
         try
         {
-            var bridge = await manager.GetOrCreateBridgeAsync(config, ct).ConfigureAwait(false);
+            var bridge = await route.Manager.GetOrCreateBridgeAsync(route.Config, ct).ConfigureAwait(false);
             return new SessionRuntimeProxy(bridge, sessionManagerId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -66,6 +111,23 @@ internal sealed class SessionManagerBridgeResolver
         }
     }
 }
+
+/// <summary>
+/// Which bridge manager and config serve a session manager, and what the lookup found.
+/// </summary>
+/// <param name="Manager">The manager to ask for the bridge. Never null.</param>
+/// <param name="Config">The config to ask it with.</param>
+/// <param name="IsLocal">True when <paramref name="Manager"/> is the local bridge manager.</param>
+/// <param name="IsKnown">
+/// False when the request NAMED a session manager this backend never registered, and the local
+/// route is a fallback rather than an answer.
+/// </param>
+/// <param name="HasBridgeManager">
+/// False when the id is registered against a transport that has no session server; the local
+/// route is then, again, a fallback.
+/// </param>
+internal readonly record struct SessionRoute(
+    ISessionBridgeManager Manager, TransportConfig Config, bool IsLocal, bool IsKnown, bool HasBridgeManager);
 
 /// <summary>
 /// The session manager a request names cannot be reached. Its message is one of a few fixed,

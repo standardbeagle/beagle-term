@@ -360,7 +360,7 @@ public class TransportConfigTests
     }
 
     [Fact]
-    public void FromProfile_SshProfile_ReturnsSshTransportConfig()
+    public void FromProfile_SshProfile_ReturnsTheSessionServerConfig()
     {
         var profile = MakeProfile("ssh") with
         {
@@ -371,7 +371,7 @@ public class TransportConfigTests
             IdentityFiles = "~/.ssh/id_ed25519;~/.ssh/id_rsa",
         };
 
-        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        var config = TransportConfigProfileFactory.FromProfile(profile) as WorkspaceTransportConfig;
         Assert.NotNull(config);
         Assert.Equal("server.example.com", config.Hostname);
         Assert.Equal(2222, config.Port);
@@ -387,7 +387,7 @@ public class TransportConfigTests
     public void FromProfile_SshProfile_DefaultAuthMethod()
     {
         var profile = MakeProfile("ssh") with { AuthMethod = null };
-        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        var config = TransportConfigProfileFactory.FromProfile(profile) as WorkspaceTransportConfig;
         Assert.NotNull(config);
         Assert.Equal(SshAuthMethod.Agent, config.AuthMethod);
     }
@@ -450,7 +450,7 @@ public class TransportConfigTests
     public void FromProfile_SshProfile_NullIdentityFiles()
     {
         var profile = MakeProfile("ssh") with { IdentityFiles = null };
-        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        var config = TransportConfigProfileFactory.FromProfile(profile) as WorkspaceTransportConfig;
         Assert.NotNull(config);
         Assert.Null(config.IdentityFiles);
     }
@@ -459,7 +459,7 @@ public class TransportConfigTests
     public void FromProfile_SshProfile_PasswordAuthMethod()
     {
         var profile = MakeProfile("ssh") with { AuthMethod = "password" };
-        var config = TransportConfigProfileFactory.FromProfile(profile) as SshTransportConfig;
+        var config = TransportConfigProfileFactory.FromProfile(profile) as WorkspaceTransportConfig;
         Assert.NotNull(config);
         Assert.Equal(SshAuthMethod.Password, config.AuthMethod);
     }

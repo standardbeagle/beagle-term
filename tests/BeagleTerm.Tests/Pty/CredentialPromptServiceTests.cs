@@ -244,7 +244,7 @@ public class CredentialPromptServiceTests
         var requestId = await WaitForRequestIdAsync(oldTransport, 0);
 
         var (newService, newTransport) = Create(state);
-        newService.ResendPendingConfirmations();
+        newService.ResendPending();
 
         var reasked = Assert.Single(newTransport.PayloadsOfType("auth:confirm-required"));
         Assert.Equal(requestId, reasked.GetProperty("requestId").GetString());
@@ -267,9 +267,35 @@ public class CredentialPromptServiceTests
         Assert.False(await pending);
 
         var (newService, newTransport) = Create(state);
-        newService.ResendPendingConfirmations();
+        newService.ResendPending();
 
         Assert.Empty(newTransport.PayloadsOfType("auth:confirm-required"));
+    }
+
+    [Fact]
+    public async Task APageThatAsks_IsShownACredentialPromptThatIsStillOpen()
+    {
+        // The password question was not kept at all, so a reload during it left the connect
+        // waiting three minutes on a dialog no page was showing.
+        var state = new CredentialPromptState();
+        var (service, transport) = Create(state);
+        var pending = service.PromptAsync("Password for u@host:");
+        var first = Assert.Single(transport.PayloadsOfType("auth:required"));
+        var requestId = first.GetProperty("requestId").GetString()!;
+
+        service.ResendPending();
+
+        var asked = transport.PayloadsOfType("auth:required");
+        Assert.Equal(2, asked.Count);
+        Assert.Equal(requestId, asked[1].GetProperty("requestId").GetString());
+        Assert.Equal("Password for u@host:", asked[1].GetProperty("prompt").GetString());
+
+        service.HandleResponse(requestId, "hunter2");
+        Assert.Equal("hunter2", await pending.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        // Answered: nothing left to put back.
+        service.ResendPending();
+        Assert.Equal(2, transport.PayloadsOfType("auth:required").Count);
     }
 
     // ---- D: a non-answer is not a decision ----

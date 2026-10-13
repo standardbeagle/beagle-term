@@ -257,12 +257,46 @@ public class ConnectionDoctorTests
     }
 
     [Fact]
-    public void CleanSocketScript_RemovesSocketAndPidFile()
+    public void DoctorScripts_AreBuiltFromTheConnectPathsOwnLayoutAndStaleRule()
     {
-        Assert.Contains("rm -f \"$_BD/session-server.sock\" \"$_BD/session-server.pid\"",
-            ConnectionDoctor.CleanSocketScript);
-        // The cleanup fix does not need $SOCK — it removes by explicit path.
-        Assert.DoesNotContain("SOCK=", ConnectionDoctor.CleanSocketScript);
+        // The doctor kept private copies of both and they drifted: its status called a socket
+        // with no pid file STALE, and its cleanup then removed that socket unconditionally —
+        // the removal the connect path stopped doing because it orphaned live daemons.
+        Assert.StartsWith(RemoteConnectionBase.RemoteSocketPathPrologue, ConnectionDoctor.DaemonStatusScript);
+        Assert.StartsWith(RemoteConnectionBase.RemoteSocketPathPrologue, ConnectionDoctor.CleanSocketScript);
+        Assert.Contains(RemoteConnectionBase.RemoteStaleSocketCleanupScript, ConnectionDoctor.CleanSocketScript);
+    }
+
+    [Fact]
+    public void CleanSocketScript_NeverRemovesASocketUnconditionally()
+    {
+        // Every `rm` of the socket itself is behind the stale rule's evidence; the only
+        // unconditional removal is of the leftovers once the socket is already gone.
+        var afterStaleRule = ConnectionDoctor.CleanSocketScript[
+            (ConnectionDoctor.CleanSocketScript.IndexOf(
+                RemoteConnectionBase.RemoteStaleSocketCleanupScript, StringComparison.Ordinal)
+             + RemoteConnectionBase.RemoteStaleSocketCleanupScript.Length)..];
+        Assert.DoesNotContain("rm -f \"$SOCK\"", afterStaleRule);
+        Assert.Contains("echo KEPT", afterStaleRule);
+    }
+
+    [Fact]
+    public void DaemonStatusScript_ASocketWithoutAPidFile_IsUnverifiedNotStale()
+    {
+        var script = ConnectionDoctor.DaemonStatusScript;
+        var unverified = script.IndexOf("[ -z \"$_PID\" ]; then echo UNVERIFIED", StringComparison.Ordinal);
+        var stale = script.IndexOf("echo STALE", StringComparison.Ordinal);
+        Assert.True(unverified >= 0, "a missing pid file must be reported as UNVERIFIED");
+        Assert.True(unverified < stale, "the missing-pid case must be decided before STALE can be");
+    }
+
+    [Fact]
+    public void InterpretDaemonStatus_Unverified_DoesNotOfferToRemoveTheSocket()
+    {
+        var r = ConnectionDoctor.InterpretDaemonStatus("UNVERIFIED");
+        Assert.Equal("daemon", r.Stage);
+        Assert.Equal(DiagnosticStatus.Warning, r.Status);
+        Assert.NotEqual("clean-socket", r.FixAction);
     }
 
     [Fact]

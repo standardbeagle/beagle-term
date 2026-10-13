@@ -110,16 +110,27 @@ export function connectionKeyFromProfile(profile: {
  */
 export function connectionKeyFromUri(uri?: string): string | undefined {
   if (!uri) return undefined;
-  const match = uri.match(/^(?:workspace|wsl|ssh):\/\/(.+)$/);
-  return match?.[1];
+  const match = uri.match(/^(workspace|wsl|ssh):\/\/(.*)$/);
+  if (!match) return undefined;
+  // `wsl://` names the default distro, which the backend keys as "default". Reading it as "no
+  // key" made a default-distro WSL tab follow the LOCAL daemon's connection state.
+  if (match[1] === 'wsl') return match[2] || 'default';
+  return match[2] || undefined;
 }
 
 /**
- * Derive the connection URI for a process via its sessionManagerId.
+ * The connection key of a REMOTE session manager, or undefined for a local one (or none).
+ *
+ * The backend's own key when it sent one (`sm:connected` / `sm:active-list`); the URI is only the
+ * fallback for a manager adopted from an older backend. The URI cannot be the source: it omits
+ * what the backend fills in, so `workspace://host` never equalled the `user@host:22` its state
+ * is reported under.
  */
-function getProcessConnectionUri(proc: { sessionManagerId?: string }): string | undefined {
-  if (!proc.sessionManagerId) return undefined;
-  return sessionManagerStore.getSessionManager(proc.sessionManagerId)?.connectionUri ?? undefined;
+export function remoteConnectionKey(sessionManagerId?: string | null): string | undefined {
+  if (!sessionManagerId) return undefined;
+  const sm = sessionManagerStore.getSessionManager(sessionManagerId);
+  if (!sm || sm.connectionKind === 'local') return undefined;
+  return sm.connectionKey ?? connectionKeyFromUri(sm.connectionUri ?? undefined);
 }
 
 /**
@@ -134,7 +145,7 @@ function getProcessConnectionUri(proc: { sessionManagerId?: string }): string | 
 export const LOCAL_CONNECTION_KEY = 'local';
 
 export function processConnectionKey(proc: { sessionManagerId?: string }): string {
-  return connectionKeyFromUri(getProcessConnectionUri(proc)) ?? LOCAL_CONNECTION_KEY;
+  return remoteConnectionKey(proc.sessionManagerId) ?? LOCAL_CONNECTION_KEY;
 }
 
 function createConnectionStore() {
@@ -357,7 +368,7 @@ function createConnectionStore() {
     const seenKeys = new Set<string>();
 
     for (const proc of desktop.processes) {
-      const key = connectionKeyFromUri(getProcessConnectionUri(proc));
+      const key = remoteConnectionKey(proc.sessionManagerId);
       if (!key || seenKeys.has(key)) continue;
       seenKeys.add(key);
 
@@ -377,7 +388,7 @@ function createConnectionStore() {
   function desktopHasRemoteProcesses(desktopId: string): boolean {
     const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
     if (!desktop) return false;
-    return desktop.processes.some((p) => !!connectionKeyFromUri(getProcessConnectionUri(p)));
+    return desktop.processes.some((p) => !!remoteConnectionKey(p.sessionManagerId));
   }
 
   return {

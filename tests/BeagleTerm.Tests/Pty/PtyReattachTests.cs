@@ -131,7 +131,7 @@ public sealed class PtyReattachTests : IDisposable
     {
         var bridge = new ReattachBridge();
         var manager = new ReattachManager(bridge);
-        var transport = new WorkspacePtyTransport(manager, AnyConfig, "workspace");
+        var transport = new WorkspacePtyTransport(manager, AnyConfig);
         var unverified = new List<string>();
         transport.SessionUnverified += (_, e) => unverified.Add(e.Reason);
 

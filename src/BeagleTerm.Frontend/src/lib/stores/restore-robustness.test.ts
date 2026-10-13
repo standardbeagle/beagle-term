@@ -44,6 +44,7 @@ const mockGetSessionManager = vi.fn(() => ({
 const mockCreateSessionManager = vi.fn((..._args: any[]) =>
   Promise.resolve({ sessionManagerId: 'sm-1' })
 );
+const mockDisconnect = vi.fn();
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
     connectingMessageFor: () => null,
@@ -51,7 +52,8 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     getSessionManager: (...args: any[]) => mockGetSessionManager(...(args as [])),
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     adoptSessionManager: vi.fn(),
-    reconnect: vi.fn()
+    reconnect: vi.fn(),
+    disconnect: (...args: unknown[]) => mockDisconnect(...args)
   }
 }));
 
@@ -67,7 +69,7 @@ import { desktopStore } from './desktop.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { interruptions } from './interruptions.svelte';
 import {
-  RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS, createReconnectTracker
+  RESTORE_MAX_ATTEMPTS, RESTORE_TIMEOUT_MS, RESTORE_RETRY_DELAYS_MS, createReconnectTracker, needsRebindAfterRecovery
 } from './desktop-restore';
 
 function emit(type: string, payload: unknown) {
@@ -109,6 +111,7 @@ beforeEach(() => {
   connectionListeners.clear();
   mockSend.mockClear();
   mockCreateSessionManager.mockClear();
+  mockDisconnect.mockClear();
   mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-1' });
   mockGetSessionManager.mockReturnValue({
     id: 'sm-1', connectionKind: 'local', connectionUri: null, daemonInstanceId: 'daemon-A'
@@ -576,6 +579,43 @@ describe('createReconnectTracker', () => {
   });
 });
 
+describe('needsRebindAfterRecovery', () => {
+  it('rebinds a session that was connected before the link was lost', () => {
+    expect(needsRebindAfterRecovery(
+      { hasSession: true, hasFailedConnect: false, sessionConnectedAt: 100 }, 200)).toBe(true);
+  });
+
+  it('leaves a session alone when it connected after the loss', () => {
+    // Its connect already ran on the recovered link; re-running it swallowed the next command.
+    expect(needsRebindAfterRecovery(
+      { hasSession: true, hasFailedConnect: false, sessionConnectedAt: 300 }, 200)).toBe(false);
+  });
+
+  it('leaves a process whose first connect is still in flight to that connect', () => {
+    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: false }, 200)).toBe(false);
+  });
+
+  it('re-runs a connect that failed', () => {
+    expect(needsRebindAfterRecovery({ hasSession: false, hasFailedConnect: true }, 200)).toBe(true);
+  });
+
+  it('rebinds when it cannot tell (an adopted session, or no recorded loss)', () => {
+    expect(needsRebindAfterRecovery({ hasSession: true, hasFailedConnect: false }, 200)).toBe(true);
+    expect(needsRebindAfterRecovery(
+      { hasSession: true, hasFailedConnect: false, sessionConnectedAt: 300 }, undefined)).toBe(true);
+  });
+
+  it('the tracker reports when the loss behind a recovery began', () => {
+    let clock = 10;
+    const t = createReconnectTracker(() => clock);
+    t.observe('host', 'connected');
+    clock = 20; t.observe('host', 'reconnecting');
+    clock = 30; t.observe('host', 'connecting');
+    clock = 40; expect(t.observe('host', 'connected')).toBe(true);
+    expect(t.lossBehindRecovery('host')).toBe(20);
+  });
+});
+
 // --- F9: a failed connect on restore is retryable ---
 
 describe('a failed sm:connect during restore', () => {
@@ -594,6 +634,95 @@ describe('a failed sm:connect during restore', () => {
 
     expect(mockCreateSessionManager.mock.calls.at(-1)![3]).toBe('proc-1');
     expect(restoreStatus.connectFailure('proc-1')).toBeUndefined();
+  });
+});
+
+// --- a process killed while its restore connect is out ---
+
+describe('a restored process killed while its connect is out', () => {
+  function twoProcessDesktop() {
+    return desktopWire({
+      processes: [
+        { id: 'proc-1', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' },
+        { id: 'proc-2', name: 'Ubuntu', type: 'powershell', state: 'running', isForeground: false,
+          sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu' }
+      ]
+    });
+  }
+
+  it('stops the session that lands for it instead of opening a tab nobody holds', async () => {
+    let land!: (r: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockImplementation((...args: any[]) => args[3] === 'proc-2'
+      ? new Promise((resolve) => { land = resolve; })
+      : Promise.resolve({ sessionManagerId: 'sm-1' }));
+    answerActiveList();
+    emit('desktop:restored', { desktops: [twoProcessDesktop()] });
+    await settle();
+
+    desktopStore.killProcess('d1', 'proc-2');
+    mockSend.mockClear();
+    land({ sessionManagerId: 'sm-wsl' });
+    await settle();
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-wsl');
+    expect(sent('workspace:openTab')).toEqual([]);
+  });
+
+  it('leaves the session alone when the DESKTOP is gone — a detach keeps its sessions', async () => {
+    let land!: (r: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockImplementation((...args: any[]) => args[3] === 'proc-2'
+      ? new Promise((resolve) => { land = resolve; })
+      : Promise.resolve({ sessionManagerId: 'sm-1' }));
+    answerActiveList();
+    emit('desktop:restored', { desktops: [
+      twoProcessDesktop(),
+      desktopWire({ id: 'd2', name: 'Desktop 2', sortOrder: 1, isActive: false, foregroundProcessId: 'proc-3',
+        processes: [{ id: 'proc-3', name: 'PowerShell', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }] })
+    ] });
+    await settle();
+
+    desktopStore.closeDesktop('d1');
+    land({ sessionManagerId: 'sm-wsl' });
+    await settle();
+
+    expect(mockDisconnect).not.toHaveBeenCalledWith('sm-wsl');
+  });
+});
+
+// --- a terminal started in this page, then the daemon restarts ---
+
+describe('an inline terminal started in this page', () => {
+  async function startHtopThenReconnect(listDaemon: string) {
+    answerActiveList();
+    emit('desktop:restored', { desktops: [desktopWire()] });
+    await settle();
+
+    const executionId = desktopStore.createPtyExecution('/x htop', { command: 'htop', args: [], sessionManagerId: 'sm-1' })!;
+    desktopStore.recordInlinePtySession(executionId, 'p-htop');
+
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'disconnected' });
+    emit('connection:stateChanged', { connectionKey: 'local', state: 'connected' });
+    await settle();
+    emit('sm:processes', { sessionManagerId: 'sm-1', processes: [], daemonInstanceId: listDaemon });
+    await settle();
+    return executionId;
+  }
+
+  it('is reported lost, with its block closed, when the daemon that answers is a different one', async () => {
+    const executionId = await startHtopThenReconnect('daemon-B');
+
+    expect(interruptions.reasonFor('p-htop')).toBe('daemon-restarted');
+    const executions = desktopStore.executionsForDesktop('d1');
+    expect(executions.find((e) => e.id === executionId)?.endTime).toBeDefined();
+    expect(executions.some((e) => e.lostSessionId === 'p-htop')).toBe(true);
+  });
+
+  it('is left to its own exit event when the SAME daemon simply does not list it', async () => {
+    const executionId = await startHtopThenReconnect('daemon-A');
+
+    expect(interruptions.reasonFor('p-htop')).toBeUndefined();
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)?.endTime).toBeUndefined();
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
   });
 });
 

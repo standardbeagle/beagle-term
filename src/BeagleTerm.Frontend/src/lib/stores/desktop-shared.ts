@@ -104,6 +104,8 @@ export interface RecordedPtySession {
   command: string;
   ownerProcessId?: string | null;
   daemonInstanceId?: string | null;
+  /** Started in this page, not read from the layout at boot (see desktop-restore `noteInlinePty`). */
+  inPage?: boolean;
 }
 
 /**

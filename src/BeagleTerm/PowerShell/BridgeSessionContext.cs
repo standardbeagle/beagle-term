@@ -82,13 +82,7 @@ public sealed class BridgeSessionContext : ISessionContext
     /// truth shared with <see cref="SessionContextManager"/> so a registration can
     /// tell whether an existing session targets the same connection.
     /// </summary>
-    public static string ComputeConnectionKey(TransportConfig config) => config switch
-    {
-        LocalTransportConfig => "local",
-        WorkspaceTransportConfig ws => $"{ws.Username ?? Environment.UserName}@{ws.Hostname}:{ws.Port}",
-        WslTransportConfig wsl => wsl.Distro ?? "default",
-        _ => "unknown"
-    };
+    public static string ComputeConnectionKey(TransportConfig config) => config.ConnectionKey ?? "unknown";
 
     public BridgeSessionContext(ISessionBridgeManager bridgeManager, TransportConfig config, string sessionId)
     {
@@ -187,12 +181,7 @@ public sealed class BridgeSessionContext : ISessionContext
     private string WireSessionId =>
         string.IsNullOrEmpty(SessionManagerId) ? _sessionId : SessionManagerId;
 
-    public string? Host => _config switch
-    {
-        WorkspaceTransportConfig ws => ws.Hostname,
-        WslTransportConfig wsl => wsl.Distro ?? "WSL",
-        _ => "remote"
-    };
+    public string? Host => FallbackHostname();
 
     public async Task<int> ExecuteAsync(
         string command,
@@ -587,12 +576,9 @@ public sealed class BridgeSessionContext : ISessionContext
         _ => Environment.UserName
     };
 
-    private string FallbackHostname() => _config switch
-    {
-        WslTransportConfig wsl => wsl.Distro ?? "WSL",
-        WorkspaceTransportConfig ws => ws.Hostname,
-        _ => "remote"
-    };
+    // "remote" for a local bridge is historical: this context predates local sessions riding a
+    // bridge, and consumers that show the label for a local session read it from elsewhere.
+    private string FallbackHostname() => _config is LocalTransportConfig ? "remote" : _config.HostLabel;
 
     // --- File operations (delegated to BridgeFileContext) ---
 
