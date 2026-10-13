@@ -100,6 +100,35 @@ again, never counted. `tman e2e detach` starts the run under its own tman name s
 is not its launcher's — from an agent, use that rather than a backgrounded shell.
 `BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
 
+**A backend killed mid-deploy leaves the host's deploy lock held for five minutes.** The lock
+(`~/.beagle-term.deploy.lock`, `RemoteConnectionBase.AcquireDeployLockScript`) is released by the
+deployer's own `finally`, and a kill runs none; it then ages out after `DeployLockStaleSeconds`
+(300). Until it does, a connect to that host fails with *"Another deploy is in progress ... no
+session server is running yet"* — or, when a daemon is up, attaches WITHOUT the deploy it needed,
+which is how `sc-deployment`'s "version file is written" read `stale-hash` for a reason that had
+nothing to do with deployment. The runner produced this itself: fixture setup restarts the SSH
+containers under the previous backend, whose reconnect loop starts a deploy, and the batch restart
+ends that backend seconds later. `run-e2e.ps1` therefore clears the lock on the hosts it owns (the
+fixture containers and the dedicated distro, never a default one) after every backend restart.
+Diagnose with `ls -la --time-style=+%s ~/.beagle-term.deploy.lock` on the host: a lock older than
+the backend that is running is an orphan.
+
+**The deploy lock answers to an owner** (`DeployLockOwner`, `RemoteConnectionBase.TakeDeployLockAsync`
+— one skeleton for both transports, which each had their own copy). The lock's `owner` file holds
+`token=… machine=… pid=… start=…`, and that buys two things the bare directory could not. Release
+is compare-and-remove (`RemoveDeployLockScript(token)`): it used to be an unconditional `rm -rf`,
+so a holder stolen from after the stale timeout deleted its successor's lock, and a connect
+cancelled after the host had made the directory — acquire ran outside the caller's `try/finally` —
+leaked it for the full five minutes. And a contended acquire now learns WHO holds the lock before
+waiting: the first attempt does not wait and prints the holder, and a holder that is a process of
+THIS machine (same machine id, pid gone or reused — start time compared) is released by its own
+token at once. That is the force-quit-and-relaunch case, which used to be five minutes of *"Another
+deploy is in progress"*. Everything uncertain still waits and ages out as before: another machine's
+deployer, an owner an older build wrote (no token), a host with no stable machine id. Never widen
+that — declaring a live deployer dead is the corruption the lock exists to prevent. The runner
+still clears the lock on the hosts it owns: it is cheap, and it covers a lock left by a build from
+before the owner file carried a token.
+
 **The WSL specs drive a dedicated distro, `beagle-e2e`.** They used to run against the machine's
 default distro — a developer's working one — and four of them reset the host by killing every
 session daemon in it (`wsl-bootstrap`, the WSL half of `stale-binary-upgrade`, one test each in
@@ -312,6 +341,64 @@ toward WSL rather than silently granting it SSH's events. Don't unify the asymme
 verify budgets (SSH 5s / WSL 15s) and connect timeouts (SSH 120s / WSL 180s) differ on
 purpose.
 
+**A transport decision has one owner.** Three things used to be re-decided in whichever service
+needed them, and each set of copies had drifted:
+
+- *What a config is* — `TransportConfig.Kind` / `ConnectionKey` / `Uri` / `HostLabel`. These were
+  `config switch` blocks in both connection managers, the PTY transport, `BridgeSessionContext`
+  and `SessionTransportRegistry`; one keyed local as `"local"` and another as null, and the WSL
+  default distro was `"default"`, `"wsl"` or `"WSL"` by file. `ConnectionKey` is null for a
+  transport with no session server (raw `ssh://`, `docker://`).
+- *Which bridge manager serves a session manager or a config* —
+  `SessionManagerBridgeResolver.RouteFor` / `ManagerFor`. This lookup was written out six times
+  (`SmHandler` ×2, `ProcessHandler` ×2, `DesktopShutdown`, the resolver), each commented as
+  mirroring another. A route always yields a usable manager and SAYS what it found (`IsKnown`,
+  `HasBridgeManager`); what to do about an unknown id is the caller's policy. The local fallback
+  for an unregistered id is load-bearing — the registry is in memory and the local daemon is not,
+  so after a backend restart a page's local managers are unregistered here and alive there — but
+  it cannot speak for a remote host, so an answer that would be read as proof (`process:attach`'s
+  `not-found`) is only given when the route `IsKnown`.
+- *Connection state and the by-key controls* — `ConnectionStateChanged`, `CancelConnect`,
+  `TriggerReconnect`, `CancelReconnect`, `Disconnect` are on `ISessionBridgeManager`, addressed by
+  connection key; a manager that does not own a key does nothing. So `EventBridge` has one
+  forwarder over `ServiceContainer.BridgeManagers` (it had one hand-written copy per transport,
+  and the local manager now reports its own state in the shared vocabulary), and
+  `TransportResolver` / `ConnectionHandler` address the managers as a set instead of downcasting
+  or calling `WorkspaceConnectionManager.Default`. The members are default interface members:
+  the base class implements them as virtuals because **a member declared on a derived class does
+  not implement an interface listed on its base** — it would silently get the no-op default
+  (`TransportIdentityTests` pins this).
+
+- *Which manager serves a config* — `BridgeManagerSet.ManagerFor` (`ServiceContainer.Bridges`).
+  `TransportResolver`, `SessionContextManager` and the route resolver each had the switch, and
+  they disagreed on a config with no session server: null in one, the SSH manager in another.
+- *One reconnect attempt* — `RemoteConnectionManagerBase.TryReconnectAttemptAsync`. Each manager
+  wrote its own and they drifted on things neither meant to differ on (WSL posted stage progress
+  asynchronously, dropped the stage message, and published a connection whose bootstrap finished
+  as the loop was cancelled; SSH built its connection by hand, skipping `CreateConnection`). What
+  a transport varies is two hooks — `MapReconnectAttemptState` (SSH reshapes a failed attempt,
+  the lean default swallows it) and `OnReconnectAttemptPublished` — never the sequence.
+- *Host scripts* — the socket layout, the stale-socket rule, the dotnet probe
+  (`RemoteDotnetProbeScript`) and kill-by-pid-file (`KillDaemonByPidFileScript`) are constants on
+  `RemoteConnectionBase`. `ConnectionDoctor` is written once over a host shell plus the config's
+  manager and uses those constants: its private copies had drifted until it reported a socket with
+  no pid file as STALE and offered to delete it — the removal the connect path had stopped doing
+  because it orphaned live daemons. A missing pid file is `UNVERIFIED`, and nothing removes on it.
+- *A profile's URI* — `TransportConfigProfileFactory.FromProfile(profile).Uri`. A hand-written
+  second mapping spelled a user-less SSH profile `workspace://@host:22`, an empty user that
+  nothing downstream filled in.
+- *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
+  `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
+  stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
+  `wsl://` keyed as local and followed the local daemon's state, and `workspace://host` never
+  matched the `user@host:22` its state is reported under. The backend's kind vocabulary says
+  `workspace` where the frontend's says `ssh`; normalise at ingestion (`connectionKindFromString`),
+  never with a cast.
+
+Naming a concrete transport in a composition root is fine. Branching on transport kind in a
+second place is the thing to refuse: add the question to the config, the route or the manager
+interface, and ask it there.
+
 **Deploy topology.** FD (`linux-x64-fd`, needs .NET 10+) vs SC (`linux-x64`, self-contained).
 `ServerDeployment.IsDotNetCompatible` is the **sole** judge — never re-decide it elsewhere.
 `ServerDeployment.SelectEmbeddedServer`/`ResolveLocalVersionHash` are the single decision
@@ -426,8 +513,10 @@ the tombstone. A recovered agent chat offers its restart through the shared shel
 it can. Where the provider kept the conversation the restart RESUMES rather than starts over, and
 the button says which: Claude re-spawns with `--resume <session_id>` (the id is on the CLI's init
 message, live or replayed); Copilot sessions are created under the GUI's own id (`SessionConfig.
-SessionId`) precisely so a recovered id is the SDK's, and `copilot.create {resumeSessionId}` calls
-`ResumeSessionAsync`; ACP records the agent's `session/new` id in the transcript header
+SessionId`), so a first recovery's id is the SDK's — but a RESUMED chat is a new journal entry over
+the original SDK conversation, so the journal records the SDK's id (`AgentSessionId`, reported on
+`copilot.attached`) and Resume names that, never the journal key; `copilot.create
+{resumeSessionId}` calls `ResumeSessionAsync`; ACP records the agent's `session/new` id in the transcript header
 (`AgentSessionId`, amended after the agent answers) and `acp.create {resumeAgentSessionId}` sends
 `session/load` when the agent advertised `loadSession` at initialize. Every resume falls through to
 a fresh session when the provider refuses — the replayed transcript is the fallback continuity, and
@@ -467,6 +556,19 @@ the two call sites that legitimately keep their own pending bookkeeping (the fil
 by path so it can cancel a collapsed directory's listing; PTY creation binds a stream, not a reply).
 Backend replies go through `RequestIds` + `MessageSender.Reply/ReplyError`, so every reply echoes
 every id the request carried. See `.claude/rules/correlation-ids`.
+
+**A command's output can arrive before the frame that says which pane it belongs to.** `sm:exec`
+is answered over two paths nothing orders: the daemon's reply, which the backend awaits and then
+announces as `sm:exec:started` (execution id → pane), and the daemon's `sm.output` / `sm.object` /
+`sm.complete` notifications, forwarded as they are read. A command that answers at once on a warm
+session has rows on the wire first — measured on SSH: the object 7ms after the request, about one
+`Get-Location` in ten — and the handlers dropped any frame whose execution id was unmapped, so the
+block showed a green tick and "(no output)". `early-execution-events.ts` holds such frames and
+`sm:exec:started` replays them in order; held ids are bounded and aged out, because the bus is a
+broadcast and another window's executions are never claimed here. This is what several
+"(no output)" E2E failures were (SSH password / passphrase, the SC stale-binary upgrade) — it reads
+as a connect or rebind problem and is neither. To see it, log the WebSocket frames from the test
+(`page.on('websocket')`) and compare the order of `sm:object` and `sm:exec:started`.
 
 **Closing a desktop detaches it; shutting one down ends its work.** They are separate acts, for the
 same reason Disconnect and Close are separate on a widget panel. Closing a tab used to DELETE the
@@ -652,6 +754,19 @@ silently drops messages (classically `ps.complete`).
 
 **PowerShell.** `PSHOME` must be set to `AppContext.BaseDirectory` before any SDK call. No
 `PublishSingleFile` (`PSSnapInReader` needs `Assembly.Location`).
+
+**A bash-mode command line is transpiled whenever it parses as bash, and the transpiler flattens
+to text in front of anything it does not implement.** `ls /tmp | Select-Object -First 3` came back
+from `BashTranspiler` as `Invoke-BashLs /tmp | ForEach-Object { Get-BashText $_ } | Select-Object
+-First 3` — three plain lines — while `ls /tmp | Where-Object { $true }` (a script block is not
+valid bash, so it is never transpiled) kept the rich table. `PowerShellHost.TranspileBashStatic`
+is the one place a transpilation is accepted, and `KeepObjectsForObjectCmdlets` removes that
+flattening in front of cmdlets that shape objects (`*-Object`, `Format-*`, `ConvertTo-*`,
+`Export-*`, `Get-Member`, `Out-GridView`); text readers (`Select-String`, `Out-File`) keep it.
+When an `ls`/`grep`/`ps` pipeline renders as text, print what the transpiler made of it before
+looking anywhere else:
+`[PsBash.Core.Transpiler.BashTranspiler]::Transpile('...')` after `Add-Type` on the two
+`PsBash.*.dll` beside the backend.
 
 ## Security requirements
 
