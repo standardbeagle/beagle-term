@@ -50,6 +50,19 @@ if [ "$(id -u "$E2E_USER")" != "$E2E_UID" ]; then
     echo "FAIL: user $E2E_USER exists with uid $(id -u "$E2E_USER"), expected $E2E_UID" >&2
     exit 1
 fi
+
+# A home directory with something IN it. A fresh useradd home holds only dot-files, so `ls` there
+# lists nothing — and a session starts in $HOME, where the WSL specs type `ls` and assert a
+# rich directory listing (connections.spec). On a developer's own distro the home was never
+# empty, which is why moving the suite here turned those assertions red for a reason that has
+# nothing to do with the app.
+E2E_HOME="$(getent passwd "$E2E_USER" | cut -d: -f6)"
+install -d -o "$E2E_USER" -g "$E2E_USER" "$E2E_HOME/projects" "$E2E_HOME/notes"
+[ -f "$E2E_HOME/README.txt" ] || {
+    echo "BeagleTerm E2E distro. Safe to delete: tman e2e-distro rebuilds it." > "$E2E_HOME/README.txt"
+    chown "$E2E_USER:$E2E_USER" "$E2E_HOME/README.txt"
+}
+
 echo "$E2E_USER ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/$E2E_USER"
 chmod 0440 "/etc/sudoers.d/$E2E_USER"
 

@@ -88,7 +88,14 @@ assert_fresh() {
         | xargs -r stat -c '%Y %n' 2>/dev/null | sort -rn | head -1)
     newest_src=${newest_src_file%% *}
     : "${newest_src:=0}"
-    artifact_mtime=$(stat -c %Y "$dir/$marker" 2>/dev/null || stat -f %m "$dir/$marker" 2>/dev/null || echo 0)
+    # The NEWEST file in the payload, not the marker alone. A publish leaves an unchanged
+    # assembly's timestamp alone, so after a change to BeagleTerm.Core only, a freshly republished
+    # payload has a new BeagleTerm.Core.dll beside a SessionServer.dll that is hours old — and
+    # judging by the marker called every such payload STALE, for the one kind of change (a shared
+    # library) most likely to matter on the remote side.
+    artifact_mtime=$(find "$dir" -maxdepth 1 -type f -print0 2>/dev/null \
+        | xargs -0 -r stat -c %Y 2>/dev/null | sort -rn | head -1)
+    : "${artifact_mtime:=$(stat -f %m "$dir/$marker" 2>/dev/null || echo 0)}"
     if [ "$newest_src" -gt 0 ] && [ "$artifact_mtime" -lt "$newest_src" ]; then
         echo "    ERROR: $label build is STALE." >&2
         echo "           $dir/$marker" >&2

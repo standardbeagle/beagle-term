@@ -112,6 +112,13 @@ foreach ($tool in @('pwsh', 'dotnet', 'htop', 'rsync', 'git', 'sqlite3', 'pkill'
     if ($LASTEXITCODE -ne 0) { $problems += "$tool is not on PATH in $Name" }
 }
 
+# A session starts in $HOME and the WSL specs assert that `ls` there lists something. A home
+# holding only dot-files makes them fail for a reason that is not the app's.
+$visible = ((& wsl.exe -d $Name '--' sh -c 'ls "$HOME" | wc -l') -join '').Trim()
+if ($visible -notmatch '^\d+$' -or [int]$visible -lt 1) {
+    $problems += "the home directory in $Name has nothing for ``ls`` to list; the WSL directory-listing specs need visible entries"
+}
+
 # What the app's deploy probe asks. No answer means every connect here deploys the
 # self-contained payload, and the framework-dependent path silently loses its WSL coverage.
 $dotnetVersion = ((& wsl.exe -d $Name '--' sh -c 'dotnet --version 2>/dev/null') -join '').Trim()

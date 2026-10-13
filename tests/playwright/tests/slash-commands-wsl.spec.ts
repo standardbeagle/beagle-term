@@ -3,6 +3,7 @@ import { test, expect } from '../fixtures/shared';
 import {
   waitForSession,
   resetAppState,
+  runCommand,
   textarea,
   executionOutput,
   fileEditor,
@@ -159,9 +160,10 @@ test.describe('slash commands from WSL session', () => {
   test('/edit reads remote file content via session bridge', async () => {
     // Create a file on the remote host, then open in editor — content should load
     const testContent = 'Remote WSL file content for E2E';
-    await textarea(wslPage).fill(`Set-Content -Path "/tmp/beagle-e2e-read.txt" -Value "${testContent}"`);
-    await textarea(wslPage).press('Enter');
-    await expect(textarea(wslPage)).toBeEnabled({ timeout: 15_000 });
+    // runCommand, not fill + toBeEnabled: the textarea stays enabled while a command runs, so
+    // that wait passed at once and /edit read the file before Set-Content had written it — the
+    // read is a daemon file op, not a pipeline queued behind the command.
+    await runCommand(wslPage, `Set-Content -Path "/tmp/beagle-e2e-read.txt" -Value "${testContent}"`);
 
     await textarea(wslPage).fill('/edit /tmp/beagle-e2e-read.txt');
     await textarea(wslPage).press('Enter');
@@ -181,9 +183,7 @@ test.describe('slash commands from WSL session', () => {
 
   test('/edit save writes to remote file via session bridge', async () => {
     // Create a file, open in editor, modify, save, verify via PowerShell
-    await textarea(wslPage).fill('Set-Content -Path "/tmp/beagle-e2e-write.txt" -Value "Original remote"');
-    await textarea(wslPage).press('Enter');
-    await expect(textarea(wslPage)).toBeEnabled({ timeout: 15_000 });
+    await runCommand(wslPage, 'Set-Content -Path "/tmp/beagle-e2e-write.txt" -Value "Original remote"');
 
     await textarea(wslPage).fill('/edit /tmp/beagle-e2e-write.txt');
     await textarea(wslPage).press('Enter');

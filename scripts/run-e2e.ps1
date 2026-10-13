@@ -147,6 +147,33 @@ function Restart-Backend {
     return $ok
 }
 
+# A backend killed mid-deploy leaves the host's deploy lock held: nothing but its own `finally`
+# releases it, and a kill runs no `finally`. The lock then ages out after 300s
+# (RemoteConnectionBase.DeployLockStaleSeconds), and for those five minutes every connect to that
+# host either fails ("Another deploy is in progress ... no session server is running yet") or,
+# when a daemon is up, attaches WITHOUT the deploy it needed. This runner is what does the
+# killing, at exactly the wrong moment: fixture setup restarts the SSH containers under the old
+# backend, its reconnect loop starts a deploy, and the restart below ends it seconds later.
+# Measured: lock taken 20s after the no-dotnet container came up, backend replaced 25s after
+# that, and `sc-deployment` failed two tests three minutes on. So once the new backend is up
+# (the old one is gone, and the new one connects to nothing until a page asks), the locks its
+# predecessor could have left are removed. Only on hosts this run owns: the fixture containers
+# and the dedicated distro, never a developer's default one.
+function Clear-OrphanedDeployLocks {
+    & wsl.exe docker info *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $names = @(& wsl.exe docker ps --filter 'name=beagleterm-ssh' --format '{{.Names}}' 2>$null) |
+            ForEach-Object { "$_".Trim() } | Where-Object { $_ }
+        foreach ($name in $names) {
+            & wsl.exe docker exec $name rm -rf /home/testuser/.beagle-term.deploy.lock *> $null
+        }
+    }
+    $distro = $env:BEAGLE_E2E_WSL_DISTRO
+    if ($distro -and $distro -ne 'default') {
+        & wsl.exe -d $distro -- sh -c 'rm -rf "$HOME/.beagle-term.deploy.lock"' *> $null
+    }
+}
+
 function Get-RestartReason {
     $cap = Get-BackendCapacity
     if ($null -eq $cap) { return 'health endpoint unreachable' }
@@ -471,6 +498,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
         }
     }
     $firstBatch = $false
+    Clear-OrphanedDeployLocks
 
     Write-Host "[e2e] batch $n/$totalBatches ($freeStart GB free): $($batch -join ' ')" -ForegroundColor Cyan
     $json = Join-Path $runDir "batch-$n.json"

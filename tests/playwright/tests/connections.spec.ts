@@ -403,30 +403,30 @@ test.describe('SSH connection timeout', () => {
     const page = await context.newPage();
 
     try {
-      // Collect dialog messages (workspace:error triggers alert())
-      const dialogMessages: string[] = [];
-      page.on('dialog', async (dialog) => {
-        dialogMessages.push(dialog.message());
-        await dialog.dismiss();
-      });
-
-      // Navigate with an unreachable workspace host. The frontend creates a
-      // pending process and sends workspace:openTab. The backend should time
-      // out and send workspace:error, which the frontend surfaces as an alert.
+      // Navigate with an unreachable workspace host. The frontend creates a pending process and
+      // asks for the connection; the backend times out and reports the failure.
       await page.goto(
         `/?auto-session=${encodeURIComponent('workspace://testuser@192.0.2.1')}`
       );
 
-      // Wait for the error dialog to appear. The SSH connect timeout is 15s
-      // and the overall handler timeout is 30s, so this should resolve in
-      // under 30s. A 45s wait gives margin for system load.
-      await expect(async () => {
-        expect(dialogMessages.length).toBeGreaterThan(0);
-      }).toPass({ timeout: 45_000 });
-
-      // Verify the error message mentions connection failure or timeout
-      const errorMsg = dialogMessages[0];
-      expect(errorMsg).toMatch(/connection failed|timed out|refused|unreachable/i);
+      // The failure is shown IN the page — a toast for a stub tab that is removed, a
+      // "Connection failed" status plus a retry marker for a tab that is kept — and never as a
+      // browser alert(): that ran inside a WebSocket handler and stalled every later frame until
+      // it was dismissed (desktop.svelte.ts, workspace:error). This test waited on a `dialog`
+      // event for as long as that has been true, and went unnoticed because an earlier failure
+      // in this serial file skipped it.
+      //
+      // The SSH connect timeout is 15s and the overall handler timeout is 30s, so this should
+      // resolve in under 30s. A 45s wait gives margin for system load.
+      // Scoped to the toast: the same text also lands in the (closed) notification list, which
+      // comes first in the DOM and is not visible. The toast reads "Could not open session —
+      // workspace://testuser@192.0.2.1: Connection to 192.0.2.1 was cancelled or timed out while
+      // connecting", at ~17s.
+      await expect(
+        page.locator('.toast')
+          .filter({ hasText: /could not open session|connection failed|timed out|refused|unreachable/i })
+          .first()
+      ).toBeVisible({ timeout: 45_000 });
     } finally {
       await context.close();
     }
