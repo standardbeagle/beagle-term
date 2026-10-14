@@ -206,8 +206,12 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>Gives up on a reconnect loop for the key. Default: there is no such loop to give up on.</summary>
     public virtual void CancelReconnect(string connectionKey) { }
 
-    /// <summary>A deliberate disconnect of the key, with no reconnect to follow. Default: no-op.</summary>
-    public virtual void Disconnect(string connectionKey) { }
+    /// <summary>
+    /// A deliberate disconnect of the key, with no reconnect to follow. The lean default only
+    /// cancels a connect still in flight for the key — a user who asked to leave a host must never
+    /// find a connect they had started land afterwards — and raises nothing.
+    /// </summary>
+    public virtual void Disconnect(string connectionKey) => CancelConnect(connectionKey);
 
     /// <summary>
     /// One reconnect attempt. Returns the now-live connection (which may be one another caller
@@ -296,9 +300,21 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 if (Connections.TryGetValue(key, out var concurrent) && IsUsable(concurrent))
                     return concurrent;
 
-                Connections[key] = connection;
-                OnReconnectAttemptPublished(key, config, connection);
-                return connection;
+                switch (PublishEstablished(key, connection, token))
+                {
+                    case PublishOutcome.Published:
+                        OnReconnectAttemptPublished(key, config, connection);
+                        return connection;
+                    case PublishOutcome.Cancelled:
+                        throw new OperationCanceledException(token);
+                    default:
+                        // Dropped as it was published. This loop is still the key's owner (a drop
+                        // that found the entry deferred to it), so it simply tries again; returning
+                        // the dead connection reported Connected for a host nothing then reconnected.
+                        Console.Error.WriteLine(
+                            $"[{LogPrefix}] Connection for {key} dropped as it was re-established; retrying");
+                        return null;
+                }
             }, ct).ConfigureAwait(false);
         }
         finally
@@ -516,12 +532,39 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     onState: OnBootstrapStateChanged,
                     ct: inProgressCts.Token).ConfigureAwait(false);
 
-                Connections[key] = connection;
-                published = true;
-                OnConnectionEstablished(key, config, connection);
-                return connection;
+                switch (PublishEstablished(key, connection, inProgressCts.Token))
+                {
+                    case PublishOutcome.Published:
+                        published = true;
+                        OnConnectionEstablished(key, config, connection);
+                        return connection;
+
+                    case PublishOutcome.Cancelled:
+                        // The bootstrap won its race with a cancel (CancelConnect, a Disconnect) by
+                        // an instant, so the wrapper above has already said Connected. Say what a
+                        // cancel one instant earlier would have said, and hand out nothing.
+                        OnBootstrapStateChanged(new ConnectionStateChangedEventArgs(
+                            key, ConnectionStateKind.Failed,
+                            error: "Connection cancelled",
+                            failureReason: ConnectionFailureReason.Cancelled));
+                        throw new OperationCanceledException(inProgressCts.Token);
+
+                    case PublishOutcome.Dropped:
+                        // The bridge dropped between the bootstrap and the publish. Its Disconnected
+                        // found no registry entry, so nothing reconnects it unless this does — the
+                        // same eviction → reconnect a drop one instant later would have run.
+                        if (!IsDisposed)
+                        {
+                            OnBeforeReconnect(key, connection);
+                            StartReconnect(key, config);
+                        }
+                        throw new IOException($"The connection to {key} dropped as it was established");
+
+                    default: // DroppedElsewhere: its own Disconnected evicted it and started the reconnect
+                        throw new IOException($"The connection to {key} dropped as it was established");
+                }
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested)
+            catch (Exception ex) when (!ct.IsCancellationRequested && !inProgressCts.IsCancellationRequested)
             {
                 // Skip when the caller cancelled — no point diagnosing an intentional abort.
                 OnBootstrapFailed(key, config, ex);
@@ -603,6 +646,47 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 connection.Dispose();
             }
         }
+    }
+
+    private enum PublishOutcome
+    {
+        /// <summary>In the registry, usable, and nobody cancelled: hand it out.</summary>
+        Published,
+        /// <summary>The connect was cancelled; nothing is left published.</summary>
+        Cancelled,
+        /// <summary>Dropped before it was published; this call evicted it, and nothing else has reacted.</summary>
+        Dropped,
+        /// <summary>Dropped after it was published; its own Disconnected evicted it and reacted.</summary>
+        DroppedElsewhere,
+    }
+
+    /// <summary>
+    /// The one publish step for a connection a bootstrap — initial or reconnect — just established.
+    ///
+    /// <para>
+    /// A bridge can drop in the window between the bootstrap completing and the registry write,
+    /// and its <c>Disconnected</c> runs <see cref="OnConnectionDisconnected"/> at once: that finds
+    /// no entry for the connection, disposes it, and starts no reconnect. The dead connection was
+    /// then published anyway — reported Connected, handed to the caller, and never reconnected.
+    /// Likewise a cancel (<see cref="CancelConnect"/>, a deliberate disconnect, which cancels and
+    /// then removes) that lands just before the write was outrun by it and the connection
+    /// reappeared on a host the user had just left. So the checks run AFTER the write as well as
+    /// before it: a drop or a cancel on either side of the write is seen by one of them, and the
+    /// entry is withdrawn by VALUE, which also says who reacted to the drop.
+    /// </para>
+    /// </summary>
+    private PublishOutcome PublishEstablished(string key, TConn connection, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return PublishOutcome.Cancelled;
+
+        Connections[key] = connection;
+
+        if (!ct.IsCancellationRequested && IsUsable(connection)) return PublishOutcome.Published;
+
+        var evicted = ((ICollection<KeyValuePair<string, TConn>>)Connections)
+            .Remove(new KeyValuePair<string, TConn>(key, connection));
+        if (ct.IsCancellationRequested) return PublishOutcome.Cancelled;
+        return evicted ? PublishOutcome.Dropped : PublishOutcome.DroppedElsewhere;
     }
 
     /// <summary>
@@ -740,9 +824,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 return;
             }
 
+            // TryRemove, not ContainsKey: taking the finishing mark is how a finishing loop learns
+            // it was replaced (see ReconnectAsync's re-check), so exactly one side carries on.
             if (ReconnectTasks.TryGetValue(key, out var existing)
                 && !existing.IsCompleted
-                && !_finishingReconnects.ContainsKey(key))
+                && !_finishingReconnects.TryRemove(key, out _))
             {
                 release.TrySetResult(false); // a live loop owns this key
                 return;
@@ -832,6 +918,16 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // From here this loop only raises events. A drop inside those handlers must be
                 // able to start a NEW loop rather than finding this one and deferring to it.
                 _finishingReconnects[key] = 0;
+
+                // A drop between the publish and the line above found this loop live and deferred
+                // to it — so it must not now report Connected and exit. Who carries on is settled
+                // by the finishing mark: still ours means nothing replaced this loop, and it tries
+                // again; gone means a drop after it was set started a successor, which owns the key.
+                if (!IsUsable(reconnected))
+                {
+                    if (_finishingReconnects.TryRemove(key, out _)) continue;
+                    return;
+                }
 
                 RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
                     key, ConnectionStateKind.Connected));

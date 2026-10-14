@@ -666,7 +666,7 @@ public sealed class WorkspaceConnectionManager
     }
 
     /// <summary>
-    /// Gracefully disconnects a connection by key. Cancels any in-progress reconnect,
+    /// Gracefully disconnects a connection by key. Cancels any in-progress connect or reconnect,
     /// removes the connection from cache, disposes it, and fires Disconnected state.
     /// Does NOT trigger auto-reconnect (intentional disconnect).
     ///
@@ -678,6 +678,13 @@ public sealed class WorkspaceConnectionManager
     public override void Disconnect(string connectionKey)
     {
         if (IsDisposed) return;
+
+        // An initial connect still running for the key is cancelled too. Only the reconnect loop
+        // used to be: a connect in flight finished, published itself with no cancellation check,
+        // and came back Connected on the host the user had just disconnected — with no way to
+        // stop it but waiting for it. Cancelled BEFORE the eviction below, so a publish that wins
+        // the race is still seen by the publish step's post-write check.
+        CancelConnect(connectionKey);
 
         // Cancel any in-progress reconnect first
         CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
