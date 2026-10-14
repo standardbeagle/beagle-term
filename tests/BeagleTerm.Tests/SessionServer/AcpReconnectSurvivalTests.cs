@@ -430,6 +430,26 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     private static bool IsProgress(JsonElement e)
         => e.TryGetProperty("method", out var m) && m.GetString() == "$/progress";
 
+    /// <summary>
+    /// Drops a client the way a dead GUI does and waits until the daemon has RELEASED
+    /// <paramref name="sessionId"/>. The daemon learns of the drop when its read loop sees EOF and
+    /// releases after a bounded drain, neither synchronous with the dispose; until then the dead
+    /// client is still the live holder and an immediate <c>acp.attach</c> is refused as held
+    /// elsewhere — correctly, but not what these tests are about. Under full-suite load that window
+    /// was wide enough to fail them.
+    /// </summary>
+    private async Task DropAndAwaitReleaseAsync(Conn conn, string sessionId)
+    {
+        await conn.DisposeAsync();
+        var journal = GetPrivate<AgentSessionJournal>(GetPrivate<AcpRpcHandler>(_server, "_acpHandler"), "_journal");
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (journal.OwnerOf(sessionId) is not null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"the daemon never released '{sessionId}' after its client dropped");
+            await Task.Delay(25);
+        }
+    }
+
     private static async Task<List<JsonElement>> ReadUntilAsync(
         Conn conn, string method, int timeoutSeconds = 30)
     {
@@ -543,7 +563,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             Interlocked.Increment(ref _requestId), "acp.input",
             new { sessionId = "replay-1", content = "while-away" }));
         await ReadUntilAsync(first, "acp.delta");
-        await first.DisposeAsync();
+        await DropAndAwaitReleaseAsync(first, "replay-1");
 
         var second = await ConnectAsync();
         var attached = await RequestAsync(second, "acp.attach", new
@@ -586,7 +606,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
             command,
             cwd = AppContext.BaseDirectory,
         });
-        await first.DisposeAsync();
+        await DropAndAwaitReleaseAsync(first, "usable-1");
 
         var second = await ConnectAsync();
         await RequestAsync(second, "acp.attach", new { sessionId = "usable-1", correlationId = "corr-2" });
@@ -786,7 +806,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         });
         await RequestAsync(first, "acp.input", new { sessionId = "live-1", content = "/permission" });
         var requestId = PermissionRequestId(await ReadUntilAsync(first, "acp.permissionRequest"));
-        await first.DisposeAsync();
+        await DropAndAwaitReleaseAsync(first, "live-1");
 
         var second = await ConnectAsync();
         await using var secondLifetime = second;
@@ -823,7 +843,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         var requestId = PermissionRequestId(await ReadUntilAsync(first, "acp.permissionRequest"));
         await RequestAsync(first, "acp.permissionResponse", new { sessionId = "idle-1", requestId, optionId = "allow" });
         await ReadUntilAsync(first, "acp.idle");
-        await first.DisposeAsync();
+        await DropAndAwaitReleaseAsync(first, "idle-1");
 
         var second = await ConnectAsync();
         await using var secondLifetime = second;
