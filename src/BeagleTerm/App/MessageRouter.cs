@@ -220,7 +220,7 @@ public sealed class MessageRouter : IDisposable
             _pluginsHandler,
 
             new ConnectionHandler(_dispatcher.Sender, _services.SessionContextManager, _services.PtySessionManager,
-                _ptyCoordinator.PtyCreatedSent, transportResolver),
+                _ptyCoordinator.PtyCreatedSent, transportResolver, _sessionTransportRegistry, runtimeResolver),
 
             new ConfigHandler(_dispatcher.Sender),
 

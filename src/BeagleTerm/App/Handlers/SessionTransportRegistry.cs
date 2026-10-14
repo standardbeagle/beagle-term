@@ -90,6 +90,21 @@ internal sealed class SessionTransportRegistry
     }
 
     /// <summary>
+    /// The transport config of a session manager registered on <paramref name="connectionKey"/> —
+    /// how a by-key request (the attach dialog's list/attach) finds its host without asking which
+    /// transport the key belongs to.
+    /// </summary>
+    public bool TryGetConfigForConnectionKey(string connectionKey, out TransportConfig config)
+    {
+        foreach (var id in GetSessionManagerIdsForConnectionKey(connectionKey))
+        {
+            if (_configs.TryGetValue(id, out config!)) return true;
+        }
+        config = null!;
+        return false;
+    }
+
+    /// <summary>
     /// Removes a session manager ID from the registry. If the removed ID was the default, the
     /// earliest remaining LOCAL manager takes over; with none left the default is null.
     /// </summary>

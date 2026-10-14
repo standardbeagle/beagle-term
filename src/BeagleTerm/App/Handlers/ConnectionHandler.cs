@@ -28,14 +28,26 @@ internal sealed class ConnectionHandler : IMessageHandler
     /// </summary>
     private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
 
+    /// <summary>
+    /// Key → host for the attach dialog: a session manager registered on the key names its config,
+    /// and the config names its manager. Both used to be <c>WorkspaceConnectionManager.Default</c>,
+    /// so every WSL entry answered "Not connected".
+    /// </summary>
+    private readonly SessionTransportRegistry? _registry;
+    private readonly SessionManagerBridgeResolver? _routes;
+
     public ConnectionHandler(
         MessageSender sender,
         SessionContextManager sessionContextManager,
         PtySessionManager ptySessionManager,
         ConcurrentDictionary<string, byte>? ptyCreatedSent = null,
-        ITransportResolver? transportResolver = null)
+        ITransportResolver? transportResolver = null,
+        SessionTransportRegistry? registry = null,
+        SessionManagerBridgeResolver? routes = null)
     {
         _transportResolver = transportResolver;
+        _registry = registry;
+        _routes = routes;
         _sender = sender;
         _sessionContextManager = sessionContextManager;
         _ptySessionManager = ptySessionManager;
@@ -204,24 +216,56 @@ internal sealed class ConnectionHandler : IMessageHandler
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey });
     }
 
+    /// <summary>
+    /// The live bridge and config for a connection key, without starting a connect: the attach
+    /// dialog lists and attaches on hosts that are already connected. Null means not connected.
+    /// </summary>
+    private async Task<(ISessionBridge Bridge, TransportConfig Config)?> ConnectedHostAsync(string connectionKey)
+    {
+        if (_registry is not null && _routes is not null
+            && _registry.TryGetConfigForConnectionKey(connectionKey, out var config)
+            && _routes.ManagerFor(config) is { } manager)
+        {
+            if (!manager.CanReportConnectedBridge)
+                return (await manager.GetOrCreateBridgeAsync(config), config);
+            return manager.TryGetConnectedBridge(config) is { } live ? (live, config) : null;
+        }
+
+        // A host this page holds no session manager on (an SSH tab opened through
+        // workspace:connect, which does not register one) is still found where it always was.
+        return WorkspaceConnectionManager.Default.TryGetConnection(connectionKey, out var connection)
+            ? (connection, connection.Config)
+            : null;
+    }
+
+    private Dictionary<string, object?> Fields(params (string Name, object? Value)[] fields)
+    {
+        var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (name, value) in fields)
+            if (value is not null) dict[name] = value;
+        return dict;
+    }
+
     private async Task HandleConnectionListSessions(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.ReplyError("connection:listSessions", RequestIds.From(payload), "connection:listSessions requires connectionKey");
-            return;
-        }
-
-        if (!WorkspaceConnectionManager.Default.TryGetConnection(connectionKey, out var connection))
-        {
-            _sender.Send("connection:sessions:error", new { connectionKey, error = "Not connected" });
+            _sender.ReplyError("connection:listSessions", ids, "connection:listSessions requires connectionKey");
             return;
         }
 
         try
         {
-            var sessions = await _ptySessionManager.ListRemoteSessionsAsync(connection);
+            if (await ConnectedHostAsync(connectionKey) is not { } host)
+            {
+                _sender.ReplyAs("connection:sessions:error", ids,
+                    Fields(("connectionKey", connectionKey), ("error", "Not connected")));
+                return;
+            }
+
+            var sessions = await _ptySessionManager.ListRemoteSessionsAsync(host.Bridge);
             var sessionList = sessions.Select(s => new
             {
                 sessionId = s.Id,
@@ -231,17 +275,20 @@ internal sealed class ConnectionHandler : IMessageHandler
                 createdAt = (string?)null // session.list doesn't always include this
             }).ToArray();
 
-            _sender.Send("connection:sessions", new { connectionKey, sessions = sessionList });
+            _sender.ReplyAs("connection:sessions", ids,
+                Fields(("connectionKey", connectionKey), ("sessions", sessionList)));
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ConnectionHandler] connection:listSessions failed for {connectionKey}: {ex.Message}");
-            _sender.Send("connection:sessions:error", new { connectionKey, error = ErrorSanitizer.ForClient(ex) });
+            _sender.ReplyAs("connection:sessions:error", ids,
+                Fields(("connectionKey", connectionKey), ("error", ErrorSanitizer.ForClient(ex))));
         }
     }
 
     private async Task HandleConnectionAttachAsync(JsonElement payload)
     {
+        var ids = RequestIds.From(payload);
         var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
         var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
         var desktopId = payload.TryGetProperty("desktopId", out var did) ? did.GetString() : null;
@@ -249,57 +296,50 @@ internal sealed class ConnectionHandler : IMessageHandler
 
         if (string.IsNullOrEmpty(connectionKey))
         {
-            _sender.ReplyError("connection:attach", RequestIds.From(payload), "connection:attach requires connectionKey");
+            _sender.ReplyError("connection:attach", ids, "connection:attach requires connectionKey");
             return;
         }
 
         if (string.IsNullOrEmpty(sessionId))
         {
-            _sender.ReplyError("connection:attach", RequestIds.From(payload), "connection:attach requires sessionId");
+            _sender.ReplyError("connection:attach", ids, "connection:attach requires sessionId");
             return;
         }
 
-        if (!WorkspaceConnectionManager.Default.TryGetConnection(connectionKey, out var connection))
-        {
-            _sender.Send("connection:attach:error", new { connectionKey, sessionId, error = "Not connected" });
-            return;
-        }
-
-        var config = connection.Config;
+        void Fail(string error) => _sender.ReplyAs("connection:attach:error", ids,
+            Fields(("connectionKey", connectionKey), ("sessionId", sessionId), ("error", error)));
 
         try
         {
+            if (await ConnectedHostAsync(connectionKey) is not { } host)
+            {
+                Fail("Not connected");
+                return;
+            }
+
+            var config = host.Config;
             if (sessionType == "ps")
             {
                 // For PS sessions: verify the session is alive on the remote, then register locally
-                var verifyResponse = await connection.SendRequestAsync("ps.execute",
+                var verifyResponse = await host.Bridge.SendRequestAsync("ps.execute",
                     new { sessionId, command = "Get-Location | Select-Object -ExpandProperty Path" });
 
-                string cwd = "~";
-                if (!verifyResponse.IsError && verifyResponse.Result is { } result
-                    && result.TryGetProperty("sessionId", out _))
+                // The ps.execute response only confirms the session is valid; the actual CWD
+                // arrives with the ps.complete notification, so start from ~.
+                const string cwd = "~";
+                if (verifyResponse.IsError)
                 {
-                    // Session exists on remote; try to get CWD from a quick round-trip
-                    // The ps.execute response just confirms the session is valid.
-                    // We'll get the actual CWD from the ps.complete notification, but for now use ~
-                }
-                else if (verifyResponse.IsError)
-                {
-                    _sender.Send("connection:attach:error", new
-                    {
-                        connectionKey,
-                        sessionId,
-                        error = $"Remote session not found or not alive: {verifyResponse.Error?.Message ?? "unknown error"}"
-                    });
+                    Fail($"Remote session not found or not alive: {verifyResponse.Error?.Message ?? "unknown error"}");
                     return;
                 }
 
                 _sessionContextManager.RegisterBridgeSession(sessionId, config);
 
-                var name = $"WS: {config.Username ?? ""}@{config.Hostname}";
+                var name = $"WS: {config.HostLabel}";
 
                 DiagnosticLog.Log($"[ConnectionHandler] connection:attach PS session={sessionId} connection={connectionKey}");
-                _sender.Send("session:created", new { sessionId, name, host = connectionKey, desktopId, type = "ps", cwd });
+                _sender.ReplyAs("session:created", ids, Fields(("sessionId", sessionId), ("name", name),
+                    ("host", connectionKey), ("desktopId", desktopId), ("type", "ps"), ("cwd", cwd)));
             }
             else
             {
@@ -314,25 +354,25 @@ internal sealed class ConnectionHandler : IMessageHandler
 
                 DiagnosticLog.Log($"[ConnectionHandler] connection:attach PTY session={session.Id} connection={connectionKey}");
                 _ptyCreatedSent.TryAdd(session.Id, 0);
-                _sender.Send("pty:created", new
-                {
-                    sessionId = session.Id,
-                    command = session.Command,
-                    name = session.Name,
-                    pid = session.Pid,
-                    host = session.Host,
-                    transport = session.TransportKind,
-                    cols,
-                    rows,
-                    cwd = session.Cwd,
-                    desktopId
-                });
+                // The new local PTY id is the reply's sessionId; the request's (the remote one)
+                // is not echoed over it — MergeInto never overwrites.
+                _sender.ReplyAs("pty:created", ids, Fields(
+                    ("sessionId", session.Id),
+                    ("command", session.Command),
+                    ("name", session.Name),
+                    ("pid", session.Pid),
+                    ("host", session.Host),
+                    ("transport", session.TransportKind),
+                    ("cols", cols),
+                    ("rows", rows),
+                    ("cwd", session.Cwd),
+                    ("desktopId", desktopId)));
             }
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[ConnectionHandler] connection:attach failed for {connectionKey}/{sessionId}: {ex.Message}");
-            _sender.Send("connection:attach:error", new { connectionKey, sessionId, error = ErrorSanitizer.ForClient(ex) });
+            Fail(ErrorSanitizer.ForClient(ex));
         }
     }
 }
