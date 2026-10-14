@@ -126,6 +126,74 @@ public class ExecQueueTests
         await tailDone.Task.WaitAsync(Bound);
     }
 
+    /// <summary>
+    /// A cancelled command behind one that will not stop used to stay queued as a no-op until its
+    /// turn, holding its slot and its bytes. TryRemove takes it out: it never runs, its charge is
+    /// released at once, and the order of the rest is kept.
+    /// </summary>
+    [Fact]
+    public async Task TryRemove_TakesAWaitingItemOut_ReleasesItsCharge_AndKeepsTheRestInOrder()
+    {
+        var shared = new ExecByteBudget(capacity: 10_000);
+        var queue = new ExecQueue(sharedBudget: shared);
+        var headStarted = NewGate();
+        var headRelease = NewGate();
+        var done = NewGate();
+        var ran = new List<string>();
+
+        queue.Enqueue(async () => { headStarted.SetResult(); await headRelease.Task.WaitAsync(Bound); }, 10);
+        await headStarted.Task.WaitAsync(Bound);
+        foreach (var tag in new[] { "a", "b", "c" })
+        {
+            var t = tag;
+            queue.Enqueue(() =>
+            {
+                lock (ran) ran.Add(t);
+                if (t == "c") done.SetResult();
+                return Task.CompletedTask;
+            }, 100, tag);
+        }
+
+        Assert.True(queue.TryRemove("b"));
+        Assert.False(queue.TryRemove("b"));
+        Assert.False(queue.TryRemove("never-queued"));
+        Assert.Equal(2, queue.Waiting);
+        Assert.Equal(210, queue.ChargedBytes);
+        Assert.Equal(210, shared.Charged);
+
+        headRelease.SetResult();
+        await done.Task.WaitAsync(Bound);
+        Assert.Equal(["a", "c"], ran);
+    }
+
+    /// <summary>
+    /// The manager's "is there command work left" answer (HasLiveWork). The exec gate is free in
+    /// the instant between two queued commands; the queue is not idle then, and must say so.
+    /// </summary>
+    [Fact]
+    public async Task IsIdle_IsFalseWhileAnythingRunsOrWaits()
+    {
+        var queue = new ExecQueue();
+        Assert.True(queue.IsIdle);
+        var headStarted = NewGate();
+        var headRelease = NewGate();
+        var tailDone = NewGate();
+
+        queue.Enqueue(async () => { headStarted.SetResult(); await headRelease.Task.WaitAsync(Bound); });
+        await headStarted.Task.WaitAsync(Bound);
+        queue.Enqueue(() => { tailDone.SetResult(); return Task.CompletedTask; });
+        Assert.False(queue.IsIdle);
+
+        headRelease.SetResult();
+        await tailDone.Task.WaitAsync(Bound);
+        var deadline = DateTime.UtcNow + Bound;
+        while (!queue.IsIdle)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the queue never went idle");
+            await Task.Delay(5);
+        }
+    }
+
     [Fact]
     public async Task TheSharedBudget_BoundsManagersTogether()
     {

@@ -42,7 +42,7 @@ internal sealed class ExecQueue
     public enum EnqueueResult { Accepted, Full, Retired, TooLarge }
 
     private readonly object _lock = new();
-    private readonly Queue<(Func<Task> Work, long Bytes)> _waiting = new();
+    private readonly Queue<(Func<Task> Work, long Bytes, string? Tag)> _waiting = new();
     private readonly int _capacity;
     private readonly long _byteCapacity;
     private readonly ExecByteBudget _shared;
@@ -68,6 +68,16 @@ internal sealed class ExecQueue
         get { lock (_lock) return _waiting.Count; }
     }
 
+    /// <summary>
+    /// Nothing running and nothing waiting. Between two queued commands the queue is NOT idle even
+    /// though the runspace momentarily is — the drain loop is about to start the next one — so this,
+    /// not the exec gate, is what says a manager has no command work left.
+    /// </summary>
+    public bool IsIdle
+    {
+        get { lock (_lock) return !_draining && _waiting.Count == 0; }
+    }
+
     /// <summary>Bytes charged to this queue: every waiting item plus the one running.</summary>
     public long ChargedBytes
     {
@@ -88,7 +98,8 @@ internal sealed class ExecQueue
     /// What <paramref name="work"/> keeps alive while it waits and runs (see <see cref="BytesOf"/>).
     /// Charged until the item finishes; a refused item is charged nothing.
     /// </param>
-    public EnqueueResult Enqueue(Func<Task> work, long retainedBytes = 0)
+    /// <param name="tag">Names the item for <see cref="TryRemove"/>; null if it is never removed.</param>
+    public EnqueueResult Enqueue(Func<Task> work, long retainedBytes = 0, string? tag = null)
     {
         if (retainedBytes < 0) retainedBytes = 0;
         var start = false;
@@ -103,7 +114,7 @@ internal sealed class ExecQueue
             if (!idle && _chargedBytes + retainedBytes > _byteCapacity) return EnqueueResult.TooLarge;
             if (!_shared.TryCharge(retainedBytes)) return EnqueueResult.TooLarge;
             _chargedBytes += retainedBytes;
-            _waiting.Enqueue((work, retainedBytes));
+            _waiting.Enqueue((work, retainedBytes, tag));
             if (!_draining) { _draining = true; start = true; }
         }
         if (start) _ = Task.Run(DrainAsync);
@@ -125,11 +136,45 @@ internal sealed class ExecQueue
         }
     }
 
+    /// <summary>
+    /// Takes a still-WAITING item out of the queue and releases its charge, so it neither runs nor
+    /// holds a slot. False if no waiting item has that tag — it is running, finished, or the drain
+    /// loop has just taken it (the caller must then let the item decline to run itself).
+    ///
+    /// <para>
+    /// A cancelled command used to stay queued as a no-op until its turn. Behind a command that
+    /// would not stop, that turn never came: it kept its slot and its bytes, so cancelling the
+    /// commands piled up behind a stuck one freed nothing and the queue stayed "full".
+    /// </para>
+    /// </summary>
+    public bool TryRemove(string tag)
+    {
+        long bytes = -1;
+        lock (_lock)
+        {
+            var count = _waiting.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var item = _waiting.Dequeue();
+                if (bytes < 0 && string.Equals(item.Tag, tag, StringComparison.Ordinal))
+                {
+                    bytes = item.Bytes;
+                    continue;
+                }
+                _waiting.Enqueue(item); // rotate: order of the rest is preserved
+            }
+            if (bytes < 0) return false;
+            _chargedBytes -= bytes;
+        }
+        _shared.Release(bytes);
+        return true;
+    }
+
     private async Task DrainAsync()
     {
         while (true)
         {
-            (Func<Task> Work, long Bytes) next;
+            (Func<Task> Work, long Bytes, string? Tag) next;
             lock (_lock)
             {
                 if (!_waiting.TryDequeue(out next))

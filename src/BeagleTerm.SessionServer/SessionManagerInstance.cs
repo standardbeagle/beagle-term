@@ -698,8 +698,13 @@ internal sealed class SessionManagerInstance : IDisposable
     /// ownership-is-not-lifetime violation, in the runspace instead of the PTY.
     /// A pending explicit stop also retains the manager: sweeping its id would lose the retry
     /// path for transcript deletion even when its processes have already stopped.
+    /// Commands still QUEUED count too: <see cref="IsExecuting"/> reads the exec gate, which is
+    /// free for the instant between one queued command finishing and the next starting, and a
+    /// sweep or disconnect cleanup landing there disposed the manager with work accepted and
+    /// acknowledged but never run — the client then waited for an sm.complete that could not come.
     /// </summary>
-    public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || HasRunningJobs;
+    public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || !ExecQueue.IsIdle
+        || HasRunningJobs;
 
     /// <summary>
     /// Transitions this session manager to a new state.
