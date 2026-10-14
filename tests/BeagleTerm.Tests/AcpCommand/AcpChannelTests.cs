@@ -286,6 +286,107 @@ public class AcpChannelTests
             () => service.CreateSessionAsync(null, "", "some-agent", "s1"));
     }
 
+    // --- nothing reaches the GUI before the session it belongs to -------------------------
+    // The agent talks during its handshake: a real one reports its commands and mode right after
+    // session/new, and session/load REPLAYS the whole conversation as session/update before it
+    // answers. Every one of those used to be forwarded ahead of acp:created, and the chat drops
+    // events for a session it has not bound — a resumed conversation came back empty.
+
+    /// <summary>Raises one of the service's events the way its own notification handler does.</summary>
+    private static void Raise(AcpService service, string eventName, params object?[] args)
+    {
+        var field = typeof(AcpService).GetField(eventName,
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        (field.GetValue(service) as Delegate)?.DynamicInvoke(args);
+    }
+
+    [Fact]
+    public async Task LocalAcpChannel_HoldsAgentEventsUntilTheSessionIsCreated()
+    {
+        await using var service = new AcpService();
+        var cwd = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var channel = new LocalAcpChannel(service, (_, _) => cwd.Task);
+        var seen = new List<AcpChannelEvent>();
+        channel.Event += seen.Add;
+
+        var create = channel.CreateSessionAsync(new AcpCreateRequest
+        {
+            SessionId = "s1", CorrelationId = "corr-1", Scope = SessionScope.For("sm-1"),
+        });
+
+        // Mid-handshake: a replayed turn and the agent describing itself.
+        Raise(service, "SessionUpdateReceived", "s1", "agent_message_chunk", JsonDocument.Parse("{}").RootElement);
+        Raise(service, "DeltaReceived", "s1", "hello");
+        Raise(service, "ConfigOptionsReceived", "s1", (IReadOnlyList<AcpConfigOption>)[new AcpConfigOption { Id = "model" }]);
+        // Another session's traffic is not held.
+        Raise(service, "DeltaReceived", "other", "x");
+
+        Assert.Equal(["acp:delta"], seen.Select(e => e.Type));
+        Assert.Equal("other", seen[0].SessionId);
+        seen.Clear();
+
+        Raise(service, "SessionCreated", "s1");
+
+        // Created first, carrying its correlation id, then everything that was held, in order.
+        Assert.Equal(["acp:created", "acp:update", "acp:delta", "acp:configOptions"], seen.Select(e => e.Type));
+        Assert.Contains("corr-1", JsonSerializer.Serialize(seen[0].Payload), StringComparison.Ordinal);
+
+        // After created, events flow straight through.
+        seen.Clear();
+        Raise(service, "DeltaReceived", "s1", "live");
+        Assert.Equal(["acp:delta"], seen.Select(e => e.Type));
+
+        cwd.SetResult(null);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => create);
+    }
+
+    [Fact]
+    public async Task LocalAcpChannel_FailedCreate_DropsWhatItHeldAndHoldsNothingAfter()
+    {
+        await using var service = new AcpService();
+        var cwd = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var channel = new LocalAcpChannel(service, (_, _) => cwd.Task);
+        var seen = new List<AcpChannelEvent>();
+        channel.Event += seen.Add;
+
+        var create = channel.CreateSessionAsync(new AcpCreateRequest
+        {
+            SessionId = "s1", CorrelationId = "corr-1", Scope = SessionScope.For("sm-1"),
+        });
+        Raise(service, "DeltaReceived", "s1", "never bound");
+
+        // An exit and an error during the handshake are what the chat matches by correlation id
+        // while it is still unbound — the one thing that must NOT wait for a created.
+        Raise(service, "ErrorOccurred", "s1", "boom");
+        Raise(service, "SessionExited", "s1");
+        Assert.Equal(["acp:error", "acp:exited"], seen.Select(e => e.Type));
+
+        cwd.SetResult(null);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => create);
+
+        // Nothing held is released late, and the id is not held for ever.
+        seen.Clear();
+        Raise(service, "DeltaReceived", "s1", "after");
+        Assert.Equal(["acp:delta"], seen.Select(e => e.Type));
+        Assert.DoesNotContain(seen, e => JsonSerializer.Serialize(e.Payload).Contains("never bound"));
+    }
+
+    /// <summary>
+    /// A permission answer that answered nothing — already answered, released by an abort, or for
+    /// a session that is gone — must fail, not report success. The chat dismissed its dialog on
+    /// the click; only an error tells it to put the question back.
+    /// </summary>
+    [Fact]
+    public async Task LocalAcpChannel_PermissionAnswerThatAnsweredNothing_Throws()
+    {
+        await using var service = new AcpService();
+        using var channel = new LocalAcpChannel(service);
+
+        var ex = await Assert.ThrowsAsync<AcpUserFacingException>(
+            () => channel.RespondPermissionAsync("no-such-session", "req-1", "allow", cancelled: false));
+        Assert.Contains("no longer waiting", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task LocalAcpChannel_StopsForwardingAfterDispose()
     {
