@@ -47,6 +47,54 @@ public class WebSocketTransportShutdownTests
         Assert.Equal(HttpStatusCode.OK, slowResponse.StatusCode);
     }
 
+    /// <summary>
+    /// A client disposed while its writer is wedged inside a send that ignores cancellation must
+    /// not have its token source disposed under that writer: the writer goes on to link a new
+    /// timeout source from it for the next queued message.
+    /// </summary>
+    [Fact]
+    public async Task ClientDispose_WhileTheWriterIsWedged_LeavesTheWriterToFinishCleanly()
+    {
+        var socket = new WedgedSendWebSocket();
+        var state = new WebSocketTransport.ClientState(socket, CancellationToken.None,
+            writerJoinTimeout: TimeSpan.FromMilliseconds(50));
+        Assert.True(state.TryEnqueue("first"));
+        Assert.True(state.TryEnqueue("second"));
+        await socket.SendEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        state.Dispose();
+        Assert.False(state.WriterTask.IsCompleted);
+        socket.Release.SetResult();
+
+        // Faulted would throw here.
+        await state.WriterTask.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>The first send blocks — ignoring its token — until released; later ones succeed.</summary>
+    private sealed class WedgedSendWebSocket : WebSocket
+    {
+        public TaskCompletionSource SendEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private WebSocketState _state = WebSocketState.Open;
+        public override WebSocketState State => _state;
+        public override WebSocketCloseStatus? CloseStatus => null;
+        public override string? CloseStatusDescription => null;
+        public override string? SubProtocol => null;
+        public override void Abort() => _state = WebSocketState.Aborted;
+        public override void Dispose() { }
+        public override Task CloseAsync(WebSocketCloseStatus status, string? description, CancellationToken ct)
+            => Task.CompletedTask;
+        public override Task CloseOutputAsync(WebSocketCloseStatus status, string? description, CancellationToken ct)
+            => Task.CompletedTask;
+        public override async Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType type, bool end, CancellationToken ct)
+        {
+            if (SendEntered.TrySetResult())
+                await Release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)
+            => throw new NotSupportedException();
+    }
+
     private static int FreePort()
     {
         var l = new TcpListener(IPAddress.Loopback, 0);
