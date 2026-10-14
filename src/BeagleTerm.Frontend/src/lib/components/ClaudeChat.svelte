@@ -310,16 +310,28 @@
     return true;
   }
 
+  /** Says, in the transcript, that an answer to a prompt could not be sent. */
+  function noteUndelivered(what: string) {
+    session.messages = [...session.messages, {
+      id: crypto.randomUUID(),
+      role: 'system',
+      content: `Your ${what} was not sent: Claude is not running in this chat.`,
+      timestamp: new Date()
+    }];
+  }
+
+  // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
+  // process to send to — a modal over the chat that neither button could dismiss.
   function sendPermissionResponse(allowed: boolean) {
-    if (sendResponse(buildPermissionResponse(allowed) + CLAUDE_INPUT_EOL)) {
-      session.pendingPermission = null;
-    }
+    const delivered = sendResponse(buildPermissionResponse(allowed) + CLAUDE_INPUT_EOL);
+    session.pendingPermission = null;
+    if (!delivered) noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
-    if (sendResponse(buildQuestionResponse(response) + CLAUDE_INPUT_EOL)) {
-      session.pendingQuestion = null;
-    }
+    const delivered = sendResponse(buildQuestionResponse(response) + CLAUDE_INPUT_EOL);
+    session.pendingQuestion = null;
+    if (!delivered) noteUndelivered('answer');
   }
 
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
@@ -352,6 +364,9 @@
         break;
 
       case 'assistant':
+        // The user stopped this turn (Stop only stops waiting — the CLI has no interrupt here) and
+        // was told so: its late output must not flip the chat back to working.
+        if (session.turnAbandoned) break;
         if (msg.message) {
           const blocks = msg.message.content;
           const toolUses = blocks.filter((c) => c.type === 'tool_use');
@@ -393,7 +408,7 @@
       case 'assistant:control_request': {
         const permReq = msg.request;
         // Replayed: answered long ago (see `replaying`). Neither raised nor auto-answered.
-        if (permReq && !replaying) {
+        if (permReq && !replaying && !session.turnAbandoned) {
           const auto = shouldAutoApprove(permReq, permissionMode);
           if (auto !== null) {
             sendPermissionResponse(auto);
@@ -405,13 +420,15 @@
       }
 
       case 'assistant:ask_user_question': {
-        if (msg.question && !replaying) {
+        if (msg.question && !replaying && !session.turnAbandoned) {
           session.pendingQuestion = msg.question;
         }
         break;
       }
 
       case 'result':
+        // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
+        session.endAbandonedTurn();
         session.isProcessing = false;
         // The turn is over, so nothing it asked can still be answered. Left up, a prompt kept the
         // ring on needs-input for a CLI that was merely idle, and an answer would go nowhere.

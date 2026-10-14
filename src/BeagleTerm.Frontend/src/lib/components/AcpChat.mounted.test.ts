@@ -150,6 +150,132 @@ describe('AcpChat permission prompt', () => {
   });
 });
 
+describe('AcpChat Stop', () => {
+  async function working() {
+    const chat = await liveChat('acp-1');
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'thinking hard' });
+    await settle();
+    expect(chat.session.isProcessing).toBe(true);
+    return chat;
+  }
+
+  const stopButton = (el: HTMLElement) => el.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement | null;
+  const lastMessage = (s: AiChatSession) => s.messages[s.messages.length - 1];
+
+  it('asks the agent to abort, and the agent\'s idle is the confirmation', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, el } = await working();
+      stopButton(el)!.click();
+      await settle();
+      expect(sent('acp:abort')[0]).toMatchObject({ sessionId: 'acp-1', correlationId: expect.any(String) });
+      expect(stopButton(el)!.textContent).toContain('Stopping');
+
+      deliver('acp:idle', { sessionId: 'acp-1' });
+      await settle();
+      vi.advanceTimersByTime(10_000);
+      await settle();
+
+      expect(session.isProcessing).toBe(false);
+      expect(session.messages.some((m) => m.content.includes('did not confirm'))).toBe(false);
+      expect(stopButton(el)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles the turn locally when the agent never confirms, and ignores what it sends late', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, el } = await working();
+      stopButton(el)!.click();
+      await settle();
+
+      vi.advanceTimersByTime(5_001);
+      await settle();
+
+      expect(session.isProcessing).toBe(false);
+      expect(lastMessage(session).role).toBe('system');
+      expect(lastMessage(session).content).toContain('did not confirm');
+      expect(stopButton(el)).toBeNull();
+
+      // The stopped turn's late output does not bring the chat back to "working".
+      const count = session.messages.length;
+      deliver('acp:delta', { sessionId: 'acp-1', content: ' and more' });
+      deliver('acp:toolStart', { sessionId: 'acp-1', toolName: 'bash', args: '{}' });
+      await settle();
+      expect(session.isProcessing).toBe(false);
+      expect(session.messages.length).toBe(count);
+
+      // A permission it asks for is released, not shown.
+      deliver('acp:permissionRequest', {
+        sessionId: 'acp-1', request: JSON.stringify({ requestId: 'late-1', options: [{ optionId: 'allow' }] })
+      });
+      await settle();
+      expect(el.querySelector('.acp-permission')).toBeNull();
+      expect(sent('acp:permissionResponse')).toContainEqual({ sessionId: 'acp-1', requestId: 'late-1', cancelled: true });
+
+      // The next prompt is a new turn: its output is live again.
+      session.inputValue = 'next';
+      el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await settle();
+      deliver('acp:delta', { sessionId: 'acp-1', content: 'fresh' });
+      await settle();
+      expect(session.isProcessing).toBe(true);
+      expect(lastMessage(session).content).toBe('fresh');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a second click stops waiting at once', async () => {
+    const { session, el } = await working();
+    stopButton(el)!.click();
+    await settle();
+    stopButton(el)!.click();
+    await settle();
+    expect(session.isProcessing).toBe(false);
+    expect(lastMessage(session).content).toContain('did not confirm');
+  });
+});
+
+describe('AcpChat closed while starting', () => {
+  it('says so when the create then goes silent, instead of leaking the agent quietly', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      mountChat(session);
+      await settle();
+      expect(sent('acp:create')).toHaveLength(1);
+
+      session.close();
+      await destroy();
+      vi.advanceTimersByTime(61_000);
+      await settle();
+
+      expect(toasts.map((t) => t[0])).toContain('Could not confirm the agent was stopped');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the agent its create turns into, and forgets nothing until that close is answered', async () => {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('acp:create')[0];
+
+    session.close();
+    await destroy();
+    deliver('acp:created', { sessionId: 'late-acp', correlationId });
+    await settle();
+
+    const close = sent('acp:close')[0];
+    expect(close).toMatchObject({ sessionId: 'late-acp', correlationId: expect.any(String) });
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+});
+
 describe('AcpChat working directory', () => {
   it('starts the agent where the host said it ran, when a restart carries that', async () => {
     mountChat(openSession(), { cwd: '/srv/app', command: 'opencode' });

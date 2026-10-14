@@ -169,6 +169,56 @@ describe('ClaudeChat close', () => {
   });
 });
 
+describe('ClaudeChat Stop and dialogs', () => {
+  function send(text: string, session: AiChatSession) {
+    session.inputValue = text;
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  it('Stop ends the wait at once — there is no interrupt to ask for — and kills nothing', async () => {
+    const session = await liveChat('proc-1');
+    send('long job', session);
+    await settle();
+    expect(session.isProcessing).toBe(true);
+    mockSend.mockClear();
+
+    (host!.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement).click();
+    await settle();
+
+    expect(session.isProcessing).toBe(false);
+    expect(session.messages.at(-1)!.content).toContain('no interrupt');
+    expect(sent('process:kill')).toEqual([]);
+
+    // The stopped turn's late output is ignored until the CLI ends it.
+    output('proc-1', { type: 'assistant', message: { content: [{ type: 'text', text: 'late' }], stop_reason: null } });
+    await settle();
+    expect(session.isProcessing).toBe(false);
+    expect(session.messages.some((m) => m.content === 'late')).toBe(false);
+    expect(session.turnAbandoned).toBe(true);
+
+    output('proc-1', { type: 'result', subtype: 'success' });
+    await settle();
+    expect(session.turnAbandoned).toBe(false);
+  });
+
+  it('a prompt whose answer cannot be sent is still dismissed', async () => {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    // Never spawned: no process to send to.
+    session.pendingQuestion = { question: 'Which?' };
+    await settle();
+
+    const cancel = [...host!.querySelectorAll('button')].find((b) => /cancel/i.test(b.textContent ?? ''));
+    expect(cancel).toBeTruthy();
+    cancel!.click();
+    await settle();
+
+    expect(session.pendingQuestion).toBeNull();
+    expect(session.messages.at(-1)!.content).toContain('was not sent');
+  });
+});
+
 describe('ClaudeChat reattach replay', () => {
   /** A chat reattaching to a running pipes process, as restore opens it. */
   async function reattach(props: Record<string, unknown> = {}) {

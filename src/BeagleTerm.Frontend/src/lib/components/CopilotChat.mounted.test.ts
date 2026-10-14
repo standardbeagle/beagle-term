@@ -91,6 +91,35 @@ afterEach(async () => {
   toasts.length = 0;
 });
 
+describe('CopilotChat Stop', () => {
+  it('stays available until the turn ends, and settles locally when the abort is not confirmed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, el } = await liveChat('cp-1');
+      deliver('copilot:delta', { sessionId: 'cp-1', content: 'working' });
+      await settle();
+
+      const stop = () => el.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement | null;
+      stop()!.click();
+      await settle();
+      expect(sent('copilot:abort')[0]).toMatchObject({ sessionId: 'cp-1', correlationId: expect.any(String) });
+      // Still there (as "Stopping…"): the old isAborting latch hid Stop until an idle that never came.
+      expect(stop()).not.toBeNull();
+
+      vi.advanceTimersByTime(5_001);
+      await settle();
+      expect(session.isProcessing).toBe(false);
+      expect(session.messages.at(-1)!.content).toContain('did not confirm');
+
+      deliver('copilot:delta', { sessionId: 'cp-1', content: 'late' });
+      await settle();
+      expect(session.isProcessing).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('CopilotChat input request', () => {
   it('puts the question back when the answer to it was not delivered', async () => {
     const { session, el } = await liveChat('cp-1');

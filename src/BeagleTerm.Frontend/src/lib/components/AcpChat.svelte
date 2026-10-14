@@ -14,7 +14,7 @@
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
-  import { closeAgentSession } from '$lib/stores/agent-close';
+  import { closeAgentSession, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
 
   interface Props {
     session: AiChatSession;
@@ -163,9 +163,23 @@
     session.providerNeedsInput = pendingPermission !== null;
   });
 
-  function abortResponse() {
-    if (!session.sessionId) return;
-    send('acp:abort', { sessionId: session.sessionId });
+  /**
+   * Asks the agent to cancel its turn. Returns the request's correlation id, on whose silence the
+   * shell waits for the turn to end (AiChat's Stop); the agent's `acp:idle` is the confirmation.
+   */
+  function abortResponse(): string | null {
+    if (!session.sessionId) return null;
+    const correlationId = crypto.randomUUID();
+    send('acp:abort', { sessionId: session.sessionId, correlationId });
+    return correlationId;
+  }
+
+  /** The shell settled the turn without the agent: drop this provider's own turn state. */
+  function onStopSettled() {
+    pendingPermission = null;
+    answeredPermission = null;
+    reasoningContent = '';
+    activity.noteUserResponded();
   }
 
   /**
@@ -289,7 +303,8 @@
     const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
       if (payload.correlationId !== correlationId) return;
       dispose();
-      send('acp:close', { sessionId: payload.sessionId });
+      // Confirmed or reported like any other close (agent-close).
+      void closeAgentSession('acp:close', payload.sessionId);
     });
     const failed = (payload: { correlationId?: string }) => {
       if (payload.correlationId === correlationId) dispose();
@@ -297,7 +312,11 @@
     const unsubError = on<{ correlationId?: string }>('acp:error', failed);
     const unsubExited = on<{ correlationId?: string }>('acp:exited', failed);
     const clearDeadline = startPendingAttempt({
-      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => dispose()
+      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
+        dispose();
+        // Neither created nor refused: an agent may be running that nothing will close. Say so.
+        reportUnconfirmedStartClose('the agent');
+      }
     });
     dispose = () => {
       unsubCreated();
@@ -452,6 +471,8 @@
 
     const unsubDelta = on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // The user stopped this turn and was told so: its late output must not revive it.
+      if (sess.turnAbandoned) return;
       activity.noteActivity();
       // flushSync: streamed ACP tokens mutate sess.messages from a WS handler — paint live.
       flushSync(() => {
@@ -476,7 +497,7 @@
     });
 
     const unsubReasoning = on<{ sessionId: string; content: string }>('acp:reasoning', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       activity.noteActivity();
       // flushSync: streamed reasoning text mutated from a WS handler — paint live.
       flushSync(() => {
@@ -486,6 +507,8 @@
 
     const unsubIdle = on<{ sessionId: string }>('acp:idle', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
+      sess.endAbandonedTurn();
       // The turn is over: an answer from it can no longer fail in a way worth re-asking.
       answeredPermission = null;
       // flushSync: finalizes streaming state + status from a WS handler — paint now.
@@ -615,6 +638,8 @@
       'acp:update',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
+        // A stopped turn's tool calls and text are dropped; the agent describing itself is not.
+        if (sess.turnAbandoned && TURN_UPDATE_KINDS.has(payload.kind)) return;
         // Streamed tool output is output: the session's own silence clock (what the state ring
         // reads) advances with it, or a minute-long command shows "No output for a while" beside
         // a panel visibly printing its output.
@@ -739,7 +764,7 @@
     });
 
     const unsubToolStart = on<{ sessionId: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
         helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
@@ -748,7 +773,7 @@
     });
 
     const unsubToolComplete = on<{ sessionId: string }>('acp:toolComplete', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.updateStatus('Responding...', sess.lastResponse);
@@ -790,6 +815,13 @@
       // the last one is still open — see acp:attached.
       if (replaying) {
         lastReplayedPermission = prompt;
+        return;
+      }
+      // Asked by a turn the user stopped. Not shown — the chat said that turn is over — but
+      // answered "cancelled", which is what ACP's cancel expects of the client: a request left
+      // unanswered would keep the agent blocked inside the turn it was asked to abandon.
+      if (sess.turnAbandoned) {
+        send('acp:permissionResponse', { sessionId: payload.sessionId, requestId: prompt.requestId, cancelled: true });
         return;
       }
       {
@@ -900,6 +932,7 @@
   onSetup={setup}
   onSendMessage={handleSendMessage}
   onAbortRequest={abortResponse}
+  {onStopSettled}
   {onClose}
   {onBackground}
   {onInsertCommand}
@@ -945,11 +978,7 @@
       {/if}
     {/each}
 
-    {#if session.isProcessing}
-      <button type="button" class="abort-btn" onclick={abortResponse} title="Stop response (Escape)">
-        Stop
-      </button>
-    {/if}
+    <!-- Stop is the shell's (AiChat), with its confirmation deadline — see onAbortRequest. -->
   {/snippet}
 
   {#snippet toolBatch(batchId: string)}
@@ -1011,19 +1040,6 @@
 </AiChat>
 
 <style>
-  .abort-btn {
-    padding: 4px 12px;
-    background-color: var(--intent-error);
-    border: none;
-    border-radius: 4px;
-    color: white;
-    font-size: 0.8em;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .abort-btn:hover { background-color: color-mix(in srgb, var(--intent-error) 85%, white); }
-
   .reasoning-toggle {
     padding: 4px 12px;
     margin: 0 var(--spacing-md);
