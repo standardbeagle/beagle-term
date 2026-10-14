@@ -370,8 +370,9 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task HandleAttachAsync(JsonElement payload)
     {
-        var sessionId = GetString(payload, "sessionId");
-        if (string.IsNullOrEmpty(sessionId)) return;
+        // Answered, not dropped: the chat restoring this session waited out its whole silence
+        // budget on an attach that had already been discarded here.
+        if (RequireSessionId(payload, "acp:attach") is not { } sessionId) return;
 
         var correlationId = GetString(payload, "correlationId");
         var sessionManagerId = GetString(payload, "sessionManagerId");
@@ -533,7 +534,19 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var optionId = GetString(payload, "optionId");
         var cancelled = payload.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True;
 
-        if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            // With the requestId, like every other failed answer: the chat dismissed the prompt on
+            // the click, and the requestId is how it knows which question to put back.
+            _sender.Send("acp:error", new
+            {
+                sessionId,
+                requestId,
+                correlationId = GetString(payload, "correlationId"),
+                error = UnboundSessionError
+            });
+            return;
+        }
 
         try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled); }
         catch (Exception ex)

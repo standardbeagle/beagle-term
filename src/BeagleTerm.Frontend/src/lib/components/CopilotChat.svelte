@@ -11,7 +11,7 @@
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
-  import { closeAgentSession } from '$lib/stores/agent-close';
+  import { closeAgentSession, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import type {
     CopilotDeltaPayload,
@@ -71,7 +71,6 @@
     emptyStateText: 'Ask Copilot about PowerShell commands.',
   };
 
-  let isAborting = $state(false);
   let reasoningContent = $state('');
   let showReasoning = $state(false);
   let isCompacting = $state(false);
@@ -97,10 +96,23 @@
     selectedModel = id;
   }
 
-  function abortResponse() {
-    if (!session.sessionId || isAborting) return;
-    isAborting = true;
-    send('copilot:abort', { sessionId: session.sessionId });
+  /**
+   * Asks Copilot to abort its turn. Returns the request's correlation id, on whose silence the
+   * shell waits for `copilot:idle` (AiChat's Stop). There used to be an `isAborting` latch here
+   * that hid Stop until an idle cleared it — a host that never sent one left no Stop at all.
+   */
+  function abortResponse(): string | null {
+    if (!session.sessionId) return null;
+    const correlationId = crypto.randomUUID();
+    send('copilot:abort', { sessionId: session.sessionId, correlationId });
+    return correlationId;
+  }
+
+  /** The shell settled the turn without the agent: drop this provider's own turn state. */
+  function onStopSettled() {
+    answeredInput = null;
+    reasoningContent = '';
+    isCompacting = false;
   }
 
   /** Silence budget for a reattach — see the same constant and reasoning in AcpChat. */
@@ -205,7 +217,8 @@
     const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
       if (payload.correlationId !== correlationId) return;
       dispose();
-      send('copilot:close', { sessionId: payload.sessionId });
+      // Confirmed or reported like any other close (agent-close).
+      void closeAgentSession('copilot:close', payload.sessionId);
     });
     const failed = (payload: { correlationId?: string }) => {
       if (payload.correlationId === correlationId) dispose();
@@ -213,7 +226,11 @@
     const unsubError = on<{ correlationId?: string }>('copilot:error', failed);
     const unsubBridgeFailed = on<{ correlationId?: string }>('copilot:bridgeFailed', failed);
     const disposeAttempt = startPendingAttempt({
-      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => dispose()
+      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
+        dispose();
+        // Neither created nor refused: a session may be running that nothing will close. Say so.
+        reportUnconfirmedStartClose('Copilot');
+      }
     });
     dispose = () => {
       unsubCreated();
@@ -316,6 +333,8 @@
 
     const unsubDelta = on<CopilotDeltaPayload>('copilot:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // The user stopped this turn and was told so: its late output must not revive it.
+      if (sess.turnAbandoned) return;
 
       // flushSync: streamed Copilot tokens mutate sess.messages from a WS handler — paint live.
       flushSync(() => {
@@ -341,16 +360,18 @@
 
     const unsubIdle = on<CopilotIdlePayload>('copilot:idle', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
+      sess.endAbandonedTurn();
 
       // flushSync: finalizes streaming state from a WS handler — paint now.
       flushSync(() => {
         sess.isProcessing = false;
-        isAborting = false;
         helpers.setActiveTool(null);
         // The turn is over, so a question it asked can no longer be answered. Left set, the
         // prompt stayed in the composer and the ring stayed on needs-input for a session that
         // was merely idle (`blockedOnUser` reads this).
         sess.pendingInputRequest = null;
+        answeredInput = null;
         reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m =>
@@ -370,7 +391,6 @@
       flushSync(() => {
         sess.isConnected = false;
         sess.isProcessing = false;
-        isAborting = false;
         helpers.setActiveTool(null);
         // Nothing can answer it now — see the idle handler.
         sess.pendingInputRequest = null;
@@ -400,7 +420,6 @@
           sess.isConnected = true;
           sess.isProcessing = busy;
           if (!busy) {
-            isAborting = false;
             helpers.setActiveTool(null);
             sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
           }
@@ -452,7 +471,6 @@
       flushSync(() => {
         sess.isConnected = false;
         sess.isProcessing = false;
-        isAborting = false;
         helpers.setActiveTool(null);
         sess.pendingInputRequest = null;
         sess.updateStatus('Open in another window', sess.lastResponse);
@@ -502,12 +520,24 @@
         }
       }
 
+      // The answer to an input request did not land: the agent is still waiting on the question,
+      // so put it back where the user can answer it again.
+      const failedAnswer = payload.correlationId && answeredInput?.correlationId === payload.correlationId
+        ? answeredInput.request : null;
+      if (failedAnswer) answeredInput = null;
+
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
-        sess.isProcessing = false;
-        isAborting = false;
         helpers.setActiveTool(null);
-        sess.updateStatus('Error', sess.lastResponse);
+        if (failedAnswer) {
+          sess.pendingInputRequest = failedAnswer;
+          // Still mid-turn, blocked on the user: Stop stays available as the other way out.
+          sess.isProcessing = true;
+          sess.updateStatus('Waiting for input...', sess.lastResponse);
+        } else {
+          sess.isProcessing = false;
+          sess.updateStatus('Error', sess.lastResponse);
+        }
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
           role: 'system' as const,
@@ -518,7 +548,7 @@
     });
 
     const unsubToolStart = on<CopilotToolStartPayload>('copilot:toolStart', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
         helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
@@ -527,7 +557,7 @@
     });
 
     const unsubToolComplete = on<CopilotToolCompletePayload>('copilot:toolComplete', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.updateStatus('Responding...', sess.lastResponse);
@@ -535,7 +565,7 @@
     });
 
     const unsubReasoning = on<CopilotReasoningPayload>('copilot:reasoning', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: streamed reasoning text mutated from a WS handler — paint live.
       flushSync(() => {
         reasoningContent += payload.content;
@@ -562,6 +592,10 @@
 
     const unsubInputRequest = on<CopilotInputRequestPayload>('copilot:inputRequest', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // Asked by a turn the user stopped: not raised. The abort was sent; the next prompt the
+      // user types is delivered as the answer if the agent is in fact still waiting (the service
+      // resolves a pending request with the next input).
+      if (sess.turnAbandoned) return;
       // flushSync: input-request prompt + message mutated from a WS handler — paint now.
       flushSync(() => {
         sess.pendingInputRequest = { question: payload.question };
@@ -673,16 +707,24 @@
     };
   }
 
-  function handleSendMessage(sess: AiChatSession, content: string) {
-    const hadPendingInput = sess.pendingInputRequest !== null;
-    if (hadPendingInput) {
-      sess.pendingInputRequest = null;
-    }
-    send('copilot:input', { sessionId: sess.sessionId, content });
-  }
+  /**
+   * The input request the user just answered, and the correlation id of the `copilot:input` that
+   * carried the answer. The question is cleared on send; if the backend reports that very input
+   * failed (a `copilot:error` echoing its correlation id), this puts the question back so the user
+   * can answer again — it used to vanish while the agent stayed blocked on it. Plain: handlers only.
+   */
+  let answeredInput: { request: { question: string }; correlationId: string } | null = null;
 
-  function handleAbort() {
-    abortResponse();
+  function handleSendMessage(sess: AiChatSession, content: string) {
+    const correlationId = crypto.randomUUID();
+    if (sess.pendingInputRequest !== null) {
+      answeredInput = { request: sess.pendingInputRequest, correlationId };
+      sess.pendingInputRequest = null;
+    } else {
+      answeredInput = null;
+    }
+    // The correlation id is echoed on a failure, which is how that failure is tied to THIS send.
+    send('copilot:input', { sessionId: sess.sessionId, content, correlationId });
   }
 
   const inputEnabled = $derived(session.pendingInputRequest !== null);
@@ -702,7 +744,8 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
-  onAbortRequest={handleAbort}
+  onAbortRequest={abortResponse}
+  {onStopSettled}
   inputEnabledDuringProcessing={inputEnabled}
   {processingPlaceholder}
   {onClose}
@@ -736,14 +779,6 @@
           {/each}
         {/if}
       </select>
-    {/if}
-  {/snippet}
-
-  {#snippet headerRightExtra()}
-    {#if session.isProcessing && !isAborting}
-      <button type="button" class="abort-btn" onclick={abortResponse} title="Stop response (Escape)">
-        Stop
-      </button>
     {/if}
   {/snippet}
 
@@ -799,26 +834,6 @@
 </AiChat>
 
 <style>
-  .abort-btn {
-    padding: 4px 12px;
-    background-color: var(--intent-error);
-    border: none;
-    border-radius: 4px;
-    color: white;
-    font-size: 0.8em;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .abort-btn:hover {
-    background-color: color-mix(in srgb, var(--intent-error) 85%, white);
-  }
-
-  .abort-btn:active {
-    transform: scale(0.98);
-  }
-
   .model-select {
     padding: 2px 6px;
     font-size: 0.75em;

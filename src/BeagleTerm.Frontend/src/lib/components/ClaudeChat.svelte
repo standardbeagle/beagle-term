@@ -26,6 +26,7 @@
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
+  import { closeClaudeProcess, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
 
   interface Props {
     session: AiChatSession;
@@ -104,8 +105,10 @@
 
   function forgetSuperseded() {
     if (!supersededProcessId) return;
-    send('process:transcript', { processId: supersededProcessId, sessionManagerId, forget: true });
-    send('desktop:forgetAttachment', { id: supersededProcessId });
+    // Through agent-close, like every other close: the record goes only once the transcript
+    // delete is confirmed. Sent back to back, a refused delete left a stored conversation with no
+    // record pointing at it.
+    void closeClaudeProcess(supersededProcessId, sessionManagerId, { recovered: true });
     supersededProcessId = null;
   }
 
@@ -152,6 +155,9 @@
       return;
     }
 
+    // A recovered transcript is all history — and there is no process behind it to answer, so an
+    // auto-approve here would write into a pipe that no longer exists.
+    replaying = true;
     flushSync(() => {
       // One parser for the whole transcript: chunk boundaries fall anywhere, mid-record and
       // mid-character, and the parser is what stitches them back together.
@@ -193,6 +199,46 @@
 
   let processId: string | null = null;
 
+  /**
+   * The process is PROVEN gone — it exited, or the daemon answered an attach with not-found — and
+   * its record has already been forgotten for that reason. Closing then has nothing to stop: a
+   * kill would be refused ("not found") and reported as a failed close. Plain: read from teardown.
+   */
+  let processGone = false;
+
+  /**
+   * True while what arrives on the pipe is HISTORY: a reattach's ring replay (a pipes process
+   * replays its retained transcript from the top) or a recovered transcript being read back.
+   *
+   * A permission request or a question in there was answered long ago — by the user, or by an
+   * auto-approve that wrote its answer to stdin, which the stdout ring never shows. Acting on it
+   * again wrote a stray response into the CLI and put a dead dialog in front of the user, so while
+   * this is set prompts are neither raised nor auto-answered.
+   *
+   * The daemon sends no end-of-replay marker (it answers the attach, THEN replays), so the end is
+   * taken from two signals this chat does have: the user's own input from this window — anything
+   * the CLI says after that answers it, so it is live — and the replay burst going quiet
+   * ({@link REPLAY_QUIET_MS} with no output after the attach is confirmed), which is what lets a
+   * prompt a mid-turn CLI raises live, after the burst, still reach the user.
+   * Plain, not `$state`: nothing renders it.
+   */
+  let replaying = false;
+  let replayQuietTimer: ReturnType<typeof setTimeout> | null = null;
+  const REPLAY_QUIET_MS = 1_500;
+
+  function endReplay() {
+    replaying = false;
+    if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+    replayQuietTimer = null;
+  }
+
+  /** (Re)starts the quiet window after which the replay burst is taken to be over. */
+  function noteReplayActivity() {
+    if (!replaying) return;
+    if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+    replayQuietTimer = setTimeout(endReplay, REPLAY_QUIET_MS);
+  }
+
   /** Silence budget for a reattach — see the same constant in AcpChat/CopilotChat. */
   const ATTACH_SILENCE_MS = 20_000;
 
@@ -210,6 +256,9 @@
 
   /** The attach is proven: a reply arrived, or the ring replayed its first byte. */
   function confirmAttached() {
+    // The replay follows the attach's answer; its quiet window starts here, so an empty ring
+    // (nothing to replay) still ends it.
+    noteReplayActivity();
     if (!clearAttachDeadline && session.isConnected) return;
     settleAttach();
     // flushSync: reached from a WS output callback and from a message handler alike — paint now.
@@ -232,6 +281,8 @@
   function sendAttach(sess: AiChatSession, targetProcessId: string) {
     reattachFailure = null;
     settleAttach();
+    // Everything the daemon sends back first is the ring, replayed from the top — history.
+    replaying = true;
     const correlationId = crypto.randomUUID();
     send('process:attach', { processId: targetProcessId, sessionManagerId, correlationId });
     // Settles on silence and on the link dropping (agent-attempt.ts) — a bare deadline sat out
@@ -259,16 +310,28 @@
     return true;
   }
 
+  /** Says, in the transcript, that an answer to a prompt could not be sent. */
+  function noteUndelivered(what: string) {
+    session.messages = [...session.messages, {
+      id: crypto.randomUUID(),
+      role: 'system',
+      content: `Your ${what} was not sent: Claude is not running in this chat.`,
+      timestamp: new Date()
+    }];
+  }
+
+  // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
+  // process to send to — a modal over the chat that neither button could dismiss.
   function sendPermissionResponse(allowed: boolean) {
-    if (sendResponse(buildPermissionResponse(allowed) + CLAUDE_INPUT_EOL)) {
-      session.pendingPermission = null;
-    }
+    const delivered = sendResponse(buildPermissionResponse(allowed) + CLAUDE_INPUT_EOL);
+    session.pendingPermission = null;
+    if (!delivered) noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
-    if (sendResponse(buildQuestionResponse(response) + CLAUDE_INPUT_EOL)) {
-      session.pendingQuestion = null;
-    }
+    const delivered = sendResponse(buildQuestionResponse(response) + CLAUDE_INPUT_EOL);
+    session.pendingQuestion = null;
+    if (!delivered) noteUndelivered('answer');
   }
 
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
@@ -301,6 +364,9 @@
         break;
 
       case 'assistant':
+        // The user stopped this turn (Stop only stops waiting — the CLI has no interrupt here) and
+        // was told so: its late output must not flip the chat back to working.
+        if (session.turnAbandoned) break;
         if (msg.message) {
           const blocks = msg.message.content;
           const toolUses = blocks.filter((c) => c.type === 'tool_use');
@@ -341,7 +407,8 @@
 
       case 'assistant:control_request': {
         const permReq = msg.request;
-        if (permReq) {
+        // Replayed: answered long ago (see `replaying`). Neither raised nor auto-answered.
+        if (permReq && !replaying && !session.turnAbandoned) {
           const auto = shouldAutoApprove(permReq, permissionMode);
           if (auto !== null) {
             sendPermissionResponse(auto);
@@ -353,14 +420,20 @@
       }
 
       case 'assistant:ask_user_question': {
-        if (msg.question) {
+        if (msg.question && !replaying && !session.turnAbandoned) {
           session.pendingQuestion = msg.question;
         }
         break;
       }
 
       case 'result':
+        // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
+        session.endAbandonedTurn();
         session.isProcessing = false;
+        // The turn is over, so nothing it asked can still be answered. Left up, a prompt kept the
+        // ring on needs-input for a CLI that was merely idle, and an answer would go nowhere.
+        session.pendingPermission = null;
+        session.pendingQuestion = null;
         helpers.setActiveTool(null);
         session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
         session.messages = session.messages.map(m =>
@@ -429,6 +502,7 @@
         // attach is answered by the ring replay itself. Whichever proof arrives first — this or
         // `process:attached` — is what flips the panel to connected.
         confirmAttached();
+        noteReplayActivity();
         // flushSync: streamed Claude tokens arrive off a WS-driven output callback, so every
         // session.messages/status mutation in parseOutputLines must paint live, not on next click.
         flushSync(() => {
@@ -539,6 +613,9 @@
       // The previous teardown unsubscribed the output stream, so re-bind it — and ONLY that:
       // spawning or attaching again here is how a second claude ended up racing the first.
       bindProcess(sess.sessionId);
+      // A replay this chat was still in when it re-ran: restart its quiet window (the teardown
+      // cleared the timer), or it would stay "history" until the user typed.
+      noteReplayActivity();
     } else if (attachProcessId) {
       // Reattach: the CLI is already running on its host. Adopt first — this page never spawned
       // the process, so without an entry input/kill would route to the default session manager —
@@ -616,10 +693,14 @@
         return;
       }
 
+      processGone = true;
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
         sess.isProcessing = false;
+        // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
+        sess.pendingPermission = null;
+        sess.pendingQuestion = null;
         sess.updateStatus(`Exited (${payload.exitCode})`, sess.lastResponse);
       });
     });
@@ -648,7 +729,10 @@
       }
       // Only a daemon that answered "not found" proves the process is gone. A busy daemon or a
       // transient bridge fault is "could not verify", and a failed reattach never deletes state.
-      if (payload.code === 'not-found') send('desktop:forgetAttachment', { id: attachProcessId });
+      if (payload.code === 'not-found') {
+        send('desktop:forgetAttachment', { id: attachProcessId });
+        processGone = true;
+      }
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -689,6 +773,10 @@
     return () => {
       settleAttach();
       settleSpawn();
+      // The replay window's timer only; whether the stream is history stays as it was, since a
+      // remount re-binds the same stream.
+      if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+      replayQuietTimer = null;
       unsubAttached();
       unsubSpawned();
       unsubExited();
@@ -707,18 +795,20 @@
       // `sess.closing`, not `!sess.active`: a teardown runs with every signal reverted to its
       // pre-batch value, so `active` is still true here — see AiChatSession.closing.
       if (processId && sess.closing) {
-        if (recovered && restartRequested) {
+        if (processGone) {
+          // Already gone and already forgotten (exit / not-found) — nothing left to close.
+        } else if (recovered && restartRequested) {
           // Closed to be restarted, not discarded. The stored stream and the record both stay:
           // the replacement forgets them once its own CLI is up (`forgetSuperseded`), and until
           // then they are the only copy of the conversation — a reload finds it again.
         } else {
-          if (recovered) {
-            // No process to kill; the persisted stream is what closing discards.
-            send('process:transcript', { processId, sessionManagerId, forget: true });
-          } else {
-            processStore.killProcess(processId);
-          }
-          send('desktop:forgetAttachment', { id: processId });
+          // A recovered chat has no process to kill — its persisted stream is what closing
+          // discards. Either way the record is forgotten by the close's ANSWER (agent-close),
+          // never alongside it: this used to fire the kill and forget the record in one breath,
+          // so a kill that never landed left a running CLI that nothing pointed at. Bounded, and
+          // the overlay is already gone, so an unanswered close cannot hang anything; it ends in
+          // a toast and the record stays for a reload to bring the chat back.
+          void closeClaudeProcess(processId, sessionManagerId, { recovered });
         }
       } else if (spawnPending && spawnCorrelationId && sess.closing) {
         // Closed before `process:spawned` came back: there is no process id to kill yet, and
@@ -750,14 +840,20 @@
       'process:spawned', (payload) => {
         if (payload.correlationId !== correlationId) return;
         dispose();
-        // The message `processStore.killProcess` sends, sent directly: it needs no entry in the
-        // store, whose own `process:spawned` handler may run after this one.
-        send('process:kill', { processId: payload.processId, sessionManagerId: payload.sessionManagerId ?? owner });
+        // The manager is named explicitly: the store's own `process:spawned` handler may run after
+        // this one, so the process may not be registered yet. A kill that is not confirmed says so.
+        void closeClaudeProcess(payload.processId, payload.sessionManagerId ?? owner);
       });
     const unsubRefused = on<{ correlationId?: string }>('process:error', (payload) => {
+      // Refused: nothing was spawned, so there is nothing to stop.
       if (payload.correlationId === correlationId) dispose();
     });
-    const clearDeadline = silenceDeadline(correlationId, SPAWN_SILENCE_MS, () => dispose());
+    const clearDeadline = silenceDeadline(correlationId, SPAWN_SILENCE_MS, () => {
+      dispose();
+      // Neither spawned nor refused: a CLI may have started that nothing will ever stop. Say so
+      // rather than leak it silently.
+      reportUnconfirmedStartClose('Claude');
+    });
     dispose = () => {
       unsubSpawned();
       unsubRefused();
@@ -766,6 +862,9 @@
   }
 
   function handleSendMessage(_sess: AiChatSession, content: string) {
+    // The user spoke in this window: whatever the CLI says next answers it, so it is live.
+    // (Not for a recovered transcript — there is no CLI to answer; the composer is disabled.)
+    if (!recovered) endReplay();
     // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
     sendResponse(buildClaudeUserMessage(content));
   }

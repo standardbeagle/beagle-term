@@ -85,22 +85,48 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _correlationIds = new();
 
+    /// <summary>
+    /// Events of sessions still in their handshake, held until <c>acp:created</c> has gone out.
+    ///
+    /// <para>
+    /// The agent talks before it is created: a real one reports its commands and mode right
+    /// after session/new, and session/load REPLAYS the whole conversation as session/update before
+    /// it answers. Forwarded as they came, all of it reached the GUI ahead of the created that
+    /// binds the chat, and the chat drops events for a session it has not bound — a resumed
+    /// conversation came back empty. Held here and released, in order, right behind the created.
+    /// </para>
+    /// <para>
+    /// Guarded by <see cref="_holdGate"/>, and the release runs under it, so an event raised on
+    /// another thread while the held ones go out queues behind them rather than overtaking them.
+    /// </para>
+    /// </summary>
+    private readonly Dictionary<string, List<AcpChannelEvent>> _held = new(StringComparer.Ordinal);
+    private readonly object _holdGate = new();
+
+    /// <summary>
+    /// Events a chat must hear while it is still unbound. Both carry the create's correlation id
+    /// (see <see cref="OnError"/> / <see cref="OnExited"/>), which is how an unbound chat matches
+    /// them; holding them would hide the failure of the very create they report.
+    /// </summary>
+    private static bool PassesWhileHeld(string type) => type is "acp:error" or "acp:exited";
+
     public async Task CreateSessionAsync(AcpCreateRequest request, CancellationToken ct = default)
     {
         if (request.CorrelationId is { } cid)
             _correlationIds[request.SessionId] = cid;
-
-        // One resolution, no fallback chain. An agent started in the wrong directory answers
-        // confidently about the wrong project, so "could not resolve" must surface as an error
-        // the user sees rather than as this process's own cwd.
-        var cwd = (_resolveCwd is null
-                ? null
-                : await _resolveCwd(request.Scope, ct).ConfigureAwait(false))
-            ?? throw new InvalidOperationException(
-                $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
+        lock (_holdGate) _held[request.SessionId] = new List<AcpChannelEvent>();
 
         try
         {
+            // One resolution, no fallback chain. An agent started in the wrong directory answers
+            // confidently about the wrong project, so "could not resolve" must surface as an error
+            // the user sees rather than as this process's own cwd.
+            var cwd = (_resolveCwd is null
+                    ? null
+                    : await _resolveCwd(request.Scope, ct).ConfigureAwait(false))
+                ?? throw new InvalidOperationException(
+                    $"Cannot start an ACP agent: session '{request.Scope.SessionId}' has no resolvable working directory.");
+
             await _service.CreateSessionAsync(
                 request.InitialPrompt, cwd, request.Command, request.SessionId, ct: ct,
                 resumeAgentSessionId: request.ResumeAgentSessionId)
@@ -109,6 +135,8 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         catch
         {
             _correlationIds.TryRemove(request.SessionId, out _);
+            // Nothing was created, so nothing held belongs to a chat: drop it, and stop holding.
+            lock (_holdGate) _held.Remove(request.SessionId);
             throw;
         }
     }
@@ -176,11 +204,20 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>Allowlisted text for a permission answer that answered nothing.</summary>
+    public const string PermissionNotWaitingError =
+        "That permission request is no longer waiting for an answer — it was already answered, released, or belongs to an agent that has exited";
+
     public Task RespondPermissionAsync(
         string sessionId, string requestId, string? optionId, bool cancelled,
         CancellationToken ct = default)
     {
-        _service.RespondPermission(sessionId, requestId, optionId, cancelled);
+        // The service says whether the click answered anything. Ignoring that reported success for
+        // an answer that changed nothing: the chat had dismissed its dialog, and the agent stayed
+        // blocked (or the question was long gone) with no sign of it. The daemon's acp.permission
+        // handler refuses the same way, so both channels fail alike.
+        if (!_service.RespondPermission(sessionId, requestId, optionId, cancelled))
+            throw new AcpUserFacingException(PermissionNotWaitingError);
         return Task.CompletedTask;
     }
 
@@ -192,13 +229,37 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
         => _correlationIds.TryGetValue(sessionId, out var c) ? c : null;
 
     private void Emit(string type, object payload, string? sessionId = null)
-        => Event?.Invoke(new AcpChannelEvent(type, payload, sessionId));
+    {
+        var e = new AcpChannelEvent(type, payload, sessionId);
+        if (sessionId is not null && !PassesWhileHeld(type))
+        {
+            lock (_holdGate)
+            {
+                if (_held.TryGetValue(sessionId, out var held))
+                {
+                    held.Add(e);
+                    return;
+                }
+            }
+        }
+        Event?.Invoke(e);
+    }
 
     private void OnSessionCreated(string sessionId)
     {
         // Consume the correlation id: it binds exactly one acp:created to one open chat.
         _correlationIds.TryRemove(sessionId, out var correlationId);
-        Emit("acp:created", new { sessionId, correlationId }, sessionId);
+        var created = new AcpChannelEvent("acp:created", new { sessionId, correlationId }, sessionId);
+
+        // Created, then what the handshake said, in order — under the gate, so nothing raised
+        // meanwhile on another thread can slip between them (see _held).
+        lock (_holdGate)
+        {
+            _held.Remove(sessionId, out var held);
+            Event?.Invoke(created);
+            foreach (var e in held ?? [])
+                Event?.Invoke(e);
+        }
     }
 
     private void OnDelta(string sessionId, string content)
@@ -245,5 +306,6 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
         _tracker.Dispose();
         _correlationIds.Clear();
+        lock (_holdGate) _held.Clear();
     }
 }

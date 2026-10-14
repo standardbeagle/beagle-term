@@ -453,14 +453,85 @@ describe('processStore', () => {
       emit('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
       mockSend.mockClear();
 
-      processStore.killProcess('proc-1');
+      void processStore.killProcess('proc-1');
 
-      expect(mockSend).toHaveBeenCalledWith('process:kill', { processId: 'proc-1', sessionManagerId: 'sm-1' });
+      expect(mockSend).toHaveBeenCalledWith('process:kill', expect.objectContaining({
+        processId: 'proc-1', sessionManagerId: 'sm-1', correlationId: expect.any(String)
+      }));
     });
 
-    it('ignores kill for unknown processes', () => {
-      processStore.killProcess('unknown');
+    // A kill used to be a void fire-and-forget that silently did nothing for an id this store did
+    // not know. A caller deciding whether to forget a chat's record could not tell "killed" from
+    // "never sent" from "refused" — every route below must end in a definite outcome.
+
+    function spawned(processId = 'proc-1') {
+      processStore.spawnProcess('sm-1', 'bash', 80, 24);
+      const correlationId = mockSend.mock.calls.at(-1)![1].correlationId;
+      emit('process:spawned', { correlationId, processId, pid: 1, sessionManagerId: 'sm-1' });
+      mockSend.mockClear();
+    }
+
+    function killRequest() {
+      const call = mockSend.mock.calls.find(([type]) => type === 'process:kill');
+      return call?.[1] as { processId: string; correlationId: string; sessionManagerId: string };
+    }
+
+    it('refuses an unknown process it has no manager for, without sending, and says why', async () => {
+      const outcome = await processStore.killProcess('unknown');
+      expect(outcome).toMatchObject({ ok: false, reason: 'unknown-process' });
       expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('kills an unknown process when the caller names its manager', async () => {
+      const pending = processStore.killProcess('not-yet-registered', { sessionManagerId: 'sm-9' });
+      expect(killRequest()).toMatchObject({ processId: 'not-yet-registered', sessionManagerId: 'sm-9' });
+      emit('process:killed', { processId: 'not-yet-registered' });
+      expect(await pending).toEqual({ ok: true });
+    });
+
+    it('resolves ok on process:killed for that process, and on its exit', async () => {
+      spawned('proc-1');
+      const killed = processStore.killProcess('proc-1');
+      emit('process:killed', { processId: 'someone-else' });
+      emit('process:killed', { processId: 'proc-1' });
+      expect(await killed).toEqual({ ok: true });
+
+      spawned('proc-2');
+      const exited = processStore.killProcess('proc-2');
+      emit('process:exited', { processId: 'proc-2', exitCode: 137 });
+      expect(await exited).toEqual({ ok: true });
+    });
+
+    it('is already done for a process it saw exit', async () => {
+      spawned('proc-1');
+      emit('process:exited', { processId: 'proc-1', exitCode: 0 });
+      mockSend.mockClear();
+      expect(await processStore.killProcess('proc-1')).toEqual({ ok: true });
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('reports a refusal matched on its own correlation id only', async () => {
+      spawned('proc-1');
+      const pending = processStore.killProcess('proc-1');
+      emit('process:error', { error: 'not mine', correlationId: 'other-request' });
+      emit('process:error', { error: 'denied', correlationId: killRequest().correlationId });
+      expect(await pending).toEqual({ ok: false, reason: 'backend', message: 'denied' });
+    });
+
+    it('settles on silence and on the link dropping', async () => {
+      vi.useFakeTimers();
+      try {
+        spawned('proc-1');
+        const silent = processStore.killProcess('proc-1', { timeoutMs: 500 });
+        vi.advanceTimersByTime(501);
+        expect(await silent).toMatchObject({ ok: false, reason: 'timeout' });
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const dropped = processStore.killProcess('proc-1');
+      emitConnectionChange({ status: 'disconnected', reconnected: false });
+      expect(await dropped).toMatchObject({ ok: false, reason: 'disconnected' });
     });
   });
 
@@ -634,9 +705,9 @@ describe('processStore', () => {
       const procId = spawnAndCreate('sm-1', 'bash');
       mockSend.mockClear();
 
-      processStore.killProcess(procId);
+      void processStore.killProcess(procId);
 
-      expect(mockSend).toHaveBeenCalledWith('process:kill', { processId: procId, sessionManagerId: 'sm-1' });
+      expect(mockSend).toHaveBeenCalledWith('process:kill', expect.objectContaining({ processId: procId, sessionManagerId: 'sm-1' }));
     });
 
     it('transitions to exited state on process:exited', () => {

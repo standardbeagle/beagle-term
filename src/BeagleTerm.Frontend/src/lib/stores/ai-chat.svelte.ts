@@ -122,6 +122,27 @@ export interface AiChatSession {
   /** Bridge failure info when remote session creation failed (user can choose local fallback). */
   bridgeFailure: { provider: string; reason: string } | null;
 
+  /**
+   * Ends the running turn HERE, without the agent's word: the user pressed Stop and the agent did
+   * not confirm in time (or has no interrupt at all). Not processing, no prompt pending, nothing
+   * streaming, and `message` in the transcript saying what happened.
+   *
+   * This is the way out of a chat stuck on "working" when the host never answers. It changes
+   * nothing on the host, which is why the turn is then {@link turnAbandoned}: whatever the agent
+   * still sends for it must not flip the chat back to working.
+   */
+  settleTurnLocally(message: string): void;
+  /**
+   * True from {@link settleTurnLocally} until a new turn begins ({@link beginTurn}) or the agent
+   * itself ends the abandoned one. Providers drop that turn's late output while it is set —
+   * the user was told it stopped, and a chat that came back to life on its own would be lying.
+   */
+  readonly turnAbandoned: boolean;
+  /** A new turn starts (the user sent a prompt): late output of an abandoned one is now live. */
+  beginTurn(): void;
+  /** The agent ended the abandoned turn on its own (an idle / result arrived for it). */
+  endAbandonedTurn(): void;
+
   /** Open a new session with the given init payload. */
   open(init: AiChatInit): void;
   /**
@@ -253,8 +274,11 @@ export function createAiChatSession(
   let _focusRequest = $state(0);
   let _lastActivityAt = $state(Date.now());
   let _bridgeFailure: { provider: string; reason: string } | null = $state(null);
+  // Plain: read by message handlers, never rendered.
+  let _turnAbandoned = false;
 
   function reset() {
+    _turnAbandoned = false;
     _init = null;
     _backgrounded = false;
     _status = defaultStatus;
@@ -324,11 +348,30 @@ export function createAiChatSession(
     get bridgeFailure() { return _bridgeFailure; },
     set bridgeFailure(v) { _bridgeFailure = v; },
 
+    settleTurnLocally(message: string) {
+      _isProcessing = false;
+      _pendingPermission = null;
+      _pendingQuestion = null;
+      _pendingInputRequest = null;
+      _providerNeedsInput = false;
+      _turnAbandoned = true;
+      _messages = [
+        ..._messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m)),
+        { id: crypto.randomUUID(), role: 'system', content: message, timestamp: new Date() }
+      ];
+      _status = 'Stopped';
+      _lastActivityAt = Date.now();
+    },
+    get turnAbandoned() { return _turnAbandoned; },
+    beginTurn() { _turnAbandoned = false; },
+    endAbandonedTurn() { _turnAbandoned = false; },
+
     open(init: AiChatInit) {
       // Fresh correlation id per session so a late event from a prior (closed) session can't
       // match this new one and bind it to a dead backend session.
       _correlationId = crypto.randomUUID();
       _closing = false;
+      _turnAbandoned = false;
       _init = init;
       _backgrounded = false;
       _status = defaultStatus;

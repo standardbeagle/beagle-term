@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, tick, untrack, flushSync } from 'svelte';
   import { renderMarkdown, handleMarkdownClick } from '$lib/utils/markdown';
   import { attentionStore } from '$lib/stores/attention.svelte';
   import StateRing from '$lib/components/StateRing.svelte';
@@ -7,6 +7,7 @@
   import { resolveChatEscapeAction } from '$lib/utils/chat-escape';
   import { chatActivityState, chatNeedsClock, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import type { Snippet } from 'svelte';
 
   /** Provider display configuration. */
@@ -30,8 +31,20 @@
     onSetup: (session: AiChatSession, helpers: AiChatHelpers) => () => void;
     /** Called when user presses Enter to send a message. */
     onSendMessage: (session: AiChatSession, content: string) => void;
-    /** Called when user presses Escape while processing (Copilot abort). */
-    onAbortRequest?: (session: AiChatSession) => void;
+    /**
+     * Asks the agent to stop its running turn — the shell's Stop button and Escape while
+     * processing. Returns the abort request's correlation id; the shell then waits on that
+     * request's SILENCE (the backend's heartbeat restarts it) for the turn to end, and settles it
+     * locally if it does not. Returns nothing when no request could be sent. Omitted by a provider
+     * with no interrupt (Claude over a pipe): its Stop only stops waiting.
+     */
+    onAbortRequest?: (session: AiChatSession) => string | null | void;
+    /**
+     * Called after the shell settled a turn locally (Stop not confirmed, or no interrupt), so the
+     * provider can drop its own turn state — a permission card, reasoning, an abort flag. The
+     * shared session has already been settled.
+     */
+    onStopSettled?: () => void;
     /** Whether the input should be enabled during processing (e.g. Copilot input requests). */
     inputEnabledDuringProcessing?: boolean;
     /** Placeholder override when processing. */
@@ -97,7 +110,7 @@
   }
 
   let {
-    session, provider, onSetup, onSendMessage, onAbortRequest,
+    session, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, processingPlaceholder,
     desktopId,
     onClose, onBackground, onInsertCommand,
@@ -243,10 +256,76 @@
     });
   });
 
+  // --- Stop ----------------------------------------------------------------------------------
+  // One Stop for all three chats, here in the shell, because the failure is the same in each: a
+  // turn the agent never ends leaves the panel on "working" for good. Stop asks the agent to
+  // abort; the agent's own end of the turn (idle / result) is the confirmation. If none comes
+  // within STOP_CONFIRM_MS of the abort request going SILENT (the backend heartbeats it while it
+  // is being handled, so a slow abort is not a failed one) or the link drops, the turn is settled
+  // locally and the transcript says the agent did not confirm. A second click settles at once.
+
+  /** How long a stop waits on the agent before settling the turn locally. */
+  const STOP_CONFIRM_MS = 5_000;
+
+  const STOP_UNCONFIRMED_MESSAGE =
+    'Stopped — the agent did not confirm. It may still be finishing that turn on its host; '
+    + 'anything more it sends for that turn is ignored.';
+  const STOP_NOT_SENT_MESSAGE =
+    'Stopped waiting — the stop could not be sent to the agent. It may still be working on that turn.';
+  const STOP_NO_INTERRUPT_MESSAGE =
+    'Stopped waiting. This agent has no interrupt over this connection, so it may still be working '
+    + 'on that turn; anything more it sends for it is ignored. Close the chat to end it.';
+
+  let stopping = $state(false);
+  let disposeStopWait: (() => void) | null = null;
+
+  function clearStopWait() {
+    disposeStopWait?.();
+    disposeStopWait = null;
+    stopping = false;
+  }
+
+  /** Settles the running turn here, with `message` in the transcript. */
+  function settleStopped(message: string) {
+    clearStopWait();
+    if (!session.isProcessing && !session.blockedOnUser) return;
+    session.settleTurnLocally(message);
+    activeTool = null;
+    onStopSettled?.();
+    // Reached from a deadline timer as well as a click: paint now (mutate first, then flush —
+    // see .claude/rules/flush-sync.md).
+    flushSync();
+  }
+
+  function stop() {
+    if (!session.isProcessing) return;
+    // No interrupt to ask for, or already asked and the user is not waiting any longer.
+    if (!onAbortRequest) { settleStopped(STOP_NO_INTERRUPT_MESSAGE); return; }
+    if (stopping) { settleStopped(STOP_UNCONFIRMED_MESSAGE); return; }
+
+    const correlationId = onAbortRequest(session);
+    if (!correlationId) { settleStopped(STOP_NOT_SENT_MESSAGE); return; }
+    stopping = true;
+    disposeStopWait = startPendingAttempt({
+      correlationId,
+      timeoutMs: STOP_CONFIRM_MS,
+      onSilence: () => settleStopped(STOP_UNCONFIRMED_MESSAGE)
+    });
+  }
+
+  // The agent ended the turn itself — that is the stop confirmed (or a turn that ended anyway).
+  $effect(() => {
+    if (session.isProcessing) return;
+    untrack(() => { if (stopping || disposeStopWait) clearStopWait(); });
+  });
+
   async function sendMessage() {
     const content = session.inputValue.trim();
     if (!content || !session.sessionId) return;
     if (session.isProcessing && !inputEnabledDuringProcessing) return;
+
+    // A new turn: from here the agent's output is about THIS prompt, not a stopped one.
+    session.beginTurn();
 
     session.messages = [...session.messages, {
       id: crypto.randomUUID(),
@@ -273,7 +352,8 @@
       // transcript, so one "get me out" keystroke would destroy running work.
       switch (resolveChatEscapeAction(session.isProcessing, onAbortRequest != null, onBackground != null)) {
         case 'abort':
-          onAbortRequest?.(session);
+          // Through the shell's stop, so Escape gets the same confirmation deadline as the button.
+          stop();
           break;
         case 'background':
           onBackground?.();
@@ -323,6 +403,9 @@
       if (messagesRef) {
         session.scrollTop = messagesRef.scrollTop;
       }
+      // This page's wait on a stop goes with it; the turn's state lives on the session.
+      disposeStopWait?.();
+      disposeStopWait = null;
       cleanup();
     };
   });
@@ -410,10 +493,21 @@
       {#if headerRightExtra}
         {@render headerRightExtra()}
       {/if}
-      <button type="button" class="background-btn" onclick={() => onBackground?.()} title="Background this session">
+      {#if session.isProcessing}
+        <button
+          type="button"
+          class="abort-btn"
+          data-testid="chat-stop"
+          onclick={stop}
+          title={stopping ? 'Waiting for the agent to stop — click again to stop waiting now' : 'Stop response (Escape)'}
+        >{stopping ? 'Stopping…' : 'Stop'}</button>
+      {/if}
+      <button type="button" class="background-btn" data-testid="chat-background" onclick={() => onBackground?.()} title="Background this session">
         Background
       </button>
-      <button type="button" class="close-btn" onclick={() => onClose?.()} title="Close (Escape)">
+      <!-- Always present and never waits on the host: the overlay goes at once, and the close
+           itself is confirmed in the background (agent-close), with a toast when it is not. -->
+      <button type="button" class="close-btn" data-testid="chat-close" onclick={() => onClose?.()} title="Close (Escape)">
         ✕
       </button>
     </div>
@@ -656,6 +750,22 @@
     font-size: 0.8em;
     color: var(--fg-muted);
     font-family: var(--font-mono);
+  }
+
+  .abort-btn {
+    padding: 4px 12px;
+    background-color: var(--intent-error);
+    border: none;
+    border-radius: 4px;
+    color: white;
+    font-size: 0.8em;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .abort-btn:hover {
+    background-color: color-mix(in srgb, var(--intent-error) 85%, white);
   }
 
   .background-btn {

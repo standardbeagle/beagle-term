@@ -14,7 +14,7 @@
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
-  import { closeAgentSession } from '$lib/stores/agent-close';
+  import { closeAgentSession, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
 
   interface Props {
     session: AiChatSession;
@@ -138,7 +138,22 @@
   }
 
   interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
-  let pendingPermission = $state<{ requestId: string; title: string; options: AcpPermissionOption[] } | null>(null);
+  interface AcpPermissionPrompt {
+    requestId: string;
+    title: string;
+    options: AcpPermissionOption[];
+    /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
+    failure?: string;
+  }
+  let pendingPermission = $state<AcpPermissionPrompt | null>(null);
+
+  /**
+   * The prompt the user last answered, until the turn moves on. The card is dismissed on the
+   * click, so when the host reports that answer was not delivered (an `acp:error` carrying its
+   * `requestId`) this is what puts the question back — it used to simply vanish, leaving the agent
+   * blocked behind a panel that said "Responding...". Plain: only handlers read it.
+   */
+  let answeredPermission: AcpPermissionPrompt | null = null;
 
   // The prompt's details are this component's; the FACT that the agent is blocked on the user
   // belongs on the shared session, where the chat's own ring and the overlay's switcher tab
@@ -148,16 +163,47 @@
     session.providerNeedsInput = pendingPermission !== null;
   });
 
-  function abortResponse() {
-    if (!session.sessionId) return;
-    send('acp:abort', { sessionId: session.sessionId });
+  /**
+   * Asks the agent to cancel its turn. Returns the request's correlation id, on whose silence the
+   * shell waits for the turn to end (AiChat's Stop); the agent's `acp:idle` is the confirmation.
+   */
+  function abortResponse(): string | null {
+    if (!session.sessionId) return null;
+    const correlationId = crypto.randomUUID();
+    send('acp:abort', { sessionId: session.sessionId, correlationId });
+    return correlationId;
+  }
+
+  /** The shell settled the turn without the agent: drop this provider's own turn state. */
+  function onStopSettled() {
+    pendingPermission = null;
+    answeredPermission = null;
+    reasoningContent = '';
+    activity.noteUserResponded();
+  }
+
+  /**
+   * Drops a prompt whose answer could not be delivered, locally and without sending anything —
+   * the way out when re-answering keeps failing (the request was already released, or the agent
+   * is gone). If the agent is in fact still blocked, Stop releases it.
+   */
+  function dismissPermission() {
+    pendingPermission = null;
+    answeredPermission = null;
   }
 
   function respondPermission(optionId: string | null) {
-    if (!pendingPermission || !session.sessionId) return;
+    if (!pendingPermission) return;
+    if (!session.sessionId) {
+      // Nothing to deliver it to. Say so on the card instead of leaving a dead button.
+      pendingPermission = { ...pendingPermission, failure: 'This chat is not connected to its agent.' };
+      return;
+    }
+    const { failure: _previous, ...prompt } = pendingPermission;
+    answeredPermission = prompt;
     send('acp:permissionResponse', optionId
-      ? { sessionId: session.sessionId, requestId: pendingPermission.requestId, optionId }
-      : { sessionId: session.sessionId, requestId: pendingPermission.requestId, cancelled: true });
+      ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
+      : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
     pendingPermission = null;
     // The agent is unblocked as of now, so its silence clock starts here — not back when it
     // asked. Without this the wait the user just spent deciding would be reported as the
@@ -257,7 +303,8 @@
     const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
       if (payload.correlationId !== correlationId) return;
       dispose();
-      send('acp:close', { sessionId: payload.sessionId });
+      // Confirmed or reported like any other close (agent-close).
+      void closeAgentSession('acp:close', payload.sessionId);
     });
     const failed = (payload: { correlationId?: string }) => {
       if (payload.correlationId === correlationId) dispose();
@@ -265,7 +312,11 @@
     const unsubError = on<{ correlationId?: string }>('acp:error', failed);
     const unsubExited = on<{ correlationId?: string }>('acp:exited', failed);
     const clearDeadline = startPendingAttempt({
-      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => dispose()
+      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
+        dispose();
+        // Neither created nor refused: an agent may be running that nothing will close. Say so.
+        reportUnconfirmedStartClose('the agent');
+      }
     });
     dispose = () => {
       unsubCreated();
@@ -420,6 +471,8 @@
 
     const unsubDelta = on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // The user stopped this turn and was told so: its late output must not revive it.
+      if (sess.turnAbandoned) return;
       activity.noteActivity();
       // flushSync: streamed ACP tokens mutate sess.messages from a WS handler — paint live.
       flushSync(() => {
@@ -444,7 +497,7 @@
     });
 
     const unsubReasoning = on<{ sessionId: string; content: string }>('acp:reasoning', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       activity.noteActivity();
       // flushSync: streamed reasoning text mutated from a WS handler — paint live.
       flushSync(() => {
@@ -454,10 +507,16 @@
 
     const unsubIdle = on<{ sessionId: string }>('acp:idle', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
+      // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
+      sess.endAbandonedTurn();
+      // The turn is over: an answer from it can no longer fail in a way worth re-asking.
+      answeredPermission = null;
       // flushSync: finalizes streaming state + status from a WS handler — paint now.
       flushSync(() => {
         sess.isProcessing = false;
         helpers.setActiveTool(null);
+        // Nothing the finished turn asked can be answered now (the same rule as Copilot's idle).
+        pendingPermission = null;
         // The turn is over, so any outstanding block is over with it. A stale flag would
         // otherwise suppress the silence warning for the whole of the NEXT turn.
         activity.noteUserResponded();
@@ -490,6 +549,7 @@
       helpers.setActiveTool(null);
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       pendingPermission = null;
+      answeredPermission = null;
       sess.updateStatus('Exited', sess.lastResponse);
       if (duringStart) {
         reattachFailure = null;
@@ -578,6 +638,8 @@
       'acp:update',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
+        // A stopped turn's tool calls and text are dropped; the agent describing itself is not.
+        if (sess.turnAbandoned && TURN_UPDATE_KINDS.has(payload.kind)) return;
         // Streamed tool output is output: the session's own silence clock (what the state ring
         // reads) advances with it, or a minute-long command shows "No output for a while" beside
         // a panel visibly printing its output.
@@ -607,6 +669,7 @@
         // The question now belongs to the window that took the agent: an answer from here is
         // refused, and the refusal's handler left this chat stuck on "processing".
         pendingPermission = null;
+        answeredPermission = null;
         sess.updateStatus('Open in another window', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
@@ -666,8 +729,19 @@
         replaying = false;
       }
 
+      // The answer to the prompt the user just dismissed did not land. Put the question back —
+      // re-answerable, or dismissable if the request is gone for good — instead of letting it
+      // vanish while the agent may still be blocked on it.
+      const failedAnswer = payload.requestId && answeredPermission?.requestId === payload.requestId
+        ? answeredPermission : null;
+      if (failedAnswer) answeredPermission = null;
+
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
+        if (failedAnswer) {
+          pendingPermission = { ...failedAnswer, failure: payload.error };
+          activity.noteAwaitingUser();
+        }
         // A failed permission answer leaves the agent blocked on the question the chat just
         // dismissed; the message says so, and the turn is still running.
         sess.isProcessing = !!payload.requestId;
@@ -677,7 +751,9 @@
           sess.isConnected = false;
           reattachFailure = heldOffer;
         }
-        sess.updateStatus(heldOffer?.actionLabel ? 'Open in another window' : 'Error', sess.lastResponse);
+        sess.updateStatus(
+          failedAnswer ? 'Permission requested...' : heldOffer?.actionLabel ? 'Open in another window' : 'Error',
+          sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
           role: 'system' as const,
@@ -688,7 +764,7 @@
     });
 
     const unsubToolStart = on<{ sessionId: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
         helpers.setActiveTool({ name: payload.toolName, args: summarizeToolArgs(payload.args) });
@@ -697,7 +773,7 @@
     });
 
     const unsubToolComplete = on<{ sessionId: string }>('acp:toolComplete', (payload) => {
-      if (payload.sessionId !== sess.sessionId) return;
+      if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.updateStatus('Responding...', sess.lastResponse);
@@ -739,6 +815,13 @@
       // the last one is still open — see acp:attached.
       if (replaying) {
         lastReplayedPermission = prompt;
+        return;
+      }
+      // Asked by a turn the user stopped. Not shown — the chat said that turn is over — but
+      // answered "cancelled", which is what ACP's cancel expects of the client: a request left
+      // unanswered would keep the agent blocked inside the turn it was asked to abandon.
+      if (sess.turnAbandoned) {
+        send('acp:permissionResponse', { sessionId: payload.sessionId, requestId: prompt.requestId, cancelled: true });
         return;
       }
       {
@@ -849,6 +932,7 @@
   onSetup={setup}
   onSendMessage={handleSendMessage}
   onAbortRequest={abortResponse}
+  {onStopSettled}
   {onClose}
   {onBackground}
   {onInsertCommand}
@@ -894,11 +978,7 @@
       {/if}
     {/each}
 
-    {#if session.isProcessing}
-      <button type="button" class="abort-btn" onclick={abortResponse} title="Stop response (Escape)">
-        Stop
-      </button>
-    {/if}
+    <!-- Stop is the shell's (AiChat), with its confirmation deadline — see onAbortRequest. -->
   {/snippet}
 
   {#snippet toolBatch(batchId: string)}
@@ -928,6 +1008,12 @@
       <div class="acp-permission">
         <div class="acp-permission-card">
           <div class="acp-permission-title">{pendingPermission.title}</div>
+          {#if pendingPermission.failure}
+            <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
+            <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
+              Your answer was not delivered: {pendingPermission.failure}
+            </div>
+          {/if}
           <div class="acp-permission-options">
             {#each pendingPermission.options as opt (opt.optionId)}
               <button type="button" class="acp-option-btn" onclick={() => respondPermission(opt.optionId)}>
@@ -937,6 +1023,15 @@
             <button type="button" class="acp-option-btn cancel" onclick={() => respondPermission(null)}>
               Cancel
             </button>
+            {#if pendingPermission.failure}
+              <button
+                type="button"
+                class="acp-option-btn dismiss"
+                data-testid="acp-permission-dismiss"
+                title="Close this prompt without answering"
+                onclick={dismissPermission}
+              >Dismiss</button>
+            {/if}
           </div>
         </div>
       </div>
@@ -945,19 +1040,6 @@
 </AiChat>
 
 <style>
-  .abort-btn {
-    padding: 4px 12px;
-    background-color: var(--intent-error);
-    border: none;
-    border-radius: 4px;
-    color: white;
-    font-size: 0.8em;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-  .abort-btn:hover { background-color: color-mix(in srgb, var(--intent-error) 85%, white); }
-
   .reasoning-toggle {
     padding: 4px 12px;
     margin: 0 var(--spacing-md);
@@ -1007,7 +1089,9 @@
     font-weight: 500;
     cursor: pointer;
   }
-  .acp-option-btn.cancel { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
+  .acp-option-btn.cancel,
+  .acp-option-btn.dismiss { background-color: var(--bg-tertiary); color: var(--fg-secondary); }
+  .acp-permission-failure { font-size: 0.8em; color: var(--intent-error); }
   .acp-option-btn:hover { filter: brightness(1.1); }
 
   .acp-config {

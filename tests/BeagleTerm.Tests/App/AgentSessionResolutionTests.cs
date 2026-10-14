@@ -440,6 +440,76 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
     }
 
+    // -- A Copilot operation on a session this window does not route is refused aloud ----------
+    //
+    // An id with no remote route fell through to the in-GUI CopilotService. Its close of an unknown
+    // id is a silent no-op, so `copilot:close` answered SUCCESS for a session that was never closed:
+    // a remote chat whose route this backend had lost (a GUI backend restart under an open page)
+    // was "closed", its desktop record forgotten, and its agent left running with nothing pointing
+    // at it. Same rule as ACP's UnboundSessionError.
+
+    [Fact]
+    public async Task CopilotClose_UnboundSession_IsAnsweredAsAnErrorNotASuccess()
+    {
+        var (type, payload) = await SingleReplyFor("copilot:close",
+            """{ "sessionId": "never-bound", "correlationId": "corr-c1" }""");
+
+        Assert.Equal("copilot:close:error", type);
+        Assert.Equal("corr-c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(AiChatMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+    }
+
+    [Theory]
+    [InlineData("copilot:input")]
+    [InlineData("copilot:abort")]
+    public async Task CopilotTurnOperation_UnboundSession_RepliesOnTheChatChannelWithItsIds(string method)
+    {
+        var (type, payload) = await SingleReplyFor(method,
+            """{ "sessionId": "never-bound", "content": "hi", "correlationId": "corr-u1" }""");
+
+        // copilot:error is the channel the chat listens on; sessionId is what binds it to the chat.
+        Assert.Equal("copilot:error", type);
+        Assert.Equal("never-bound", payload.GetProperty("sessionId").GetString());
+        Assert.Equal("corr-u1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal(AiChatMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+    }
+
+    [Theory]
+    [InlineData("copilot:input", "copilot:error")]
+    [InlineData("copilot:abort", "copilot:error")]
+    [InlineData("copilot:close", "copilot:close:error")]
+    [InlineData("copilot:attach", "copilot:error")]
+    [InlineData("acp:attach", "acp:error")]
+    public async Task Operation_WithoutASessionId_IsAnsweredWithTheRequestIds(string method, string errorType)
+    {
+        // A missing sessionId used to throw out of the handler (copilot) or return without a word
+        // (both attaches), and the caller waited out its whole silence budget for nothing.
+        var (type, payload) = await SingleReplyFor(method, """{ "correlationId": "corr-n1" }""");
+
+        Assert.Equal(errorType, type);
+        Assert.Equal("corr-n1", payload.GetProperty("correlationId").GetString());
+    }
+
+    /// <summary>
+    /// A permission answer the GUI cannot route is reported WITH its requestId: the chat dismissed
+    /// the prompt on the click, and the requestId is how it knows which question to put back.
+    /// </summary>
+    [Fact]
+    public async Task AcpPermissionResponse_UnboundSession_CarriesTheRequestId()
+    {
+        var (type, payload) = await SingleReplyFor("acp:permissionResponse",
+            """{ "sessionId": "never-bound", "requestId": "req-7", "optionId": "allow" }""");
+
+        Assert.Equal("acp:error", type);
+        Assert.Equal("req-7", payload.GetProperty("requestId").GetString());
+        Assert.Equal("never-bound", payload.GetProperty("sessionId").GetString());
+        Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public void BothHandlers_UseTheSameUnboundText()
+        => Assert.Equal(AcpMessageHandler.UnboundSessionError, AiChatMessageHandler.UnboundSessionError);
+
     private sealed class RecordingTransport : IMessageTransport
     {
         public List<string> Messages { get; } = new();

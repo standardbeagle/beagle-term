@@ -56,7 +56,8 @@ const nullAiChatSession: AiChatSession = {
   // session replaces it, and a stale-looking clock is the safer of the two lies.
   lastActivityAt: 0,
   updateStatus: () => {}, noteActivity: () => {}, sessionCreated: () => {}, isOurReply: () => false,
-  renewCorrelationId: () => '', closing: false
+  renewCorrelationId: () => '', closing: false,
+  settleTurnLocally: () => {}, turnAbandoned: false, beginTurn: () => {}, endAbandonedTurn: () => {}
 };
 
 export interface OverlayManager {
