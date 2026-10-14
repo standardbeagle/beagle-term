@@ -2016,11 +2016,9 @@ internal sealed class ManagedSession : IDisposable
 
         if (IsRunning)
         {
-            try
-            {
-                _connection.Kill();
-                _connection.WaitForExit(1000);
-            }
+            // session.close: escalates past an ignored SIGHUP (PtyTermination), so a closed
+            // terminal's program cannot outlive the close with nothing left to reach it.
+            try { PtyTermination.Terminate(_connection, TimeSpan.FromSeconds(1), TimeSpan.Zero); }
             catch { }
         }
 

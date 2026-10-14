@@ -1866,20 +1866,19 @@ internal sealed class ManagedProcess : IDisposable
             _screen.Resize(cols, rows);
     }
 
-    public void Kill()
+    /// <summary>
+    /// <c>process.kill</c>: ends the child for certain — the polite kill, then a hard one if it is
+    /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
+    /// </summary>
+    public Task<PtyTermination.Outcome> TerminateAsync()
     {
         if (Model.State == ProcessModelState.Exited)
-            return;
-
-        try
-        {
-            _connection.Kill();
-        }
-        catch
-        {
-            // Process may have already exited
-        }
+            return Task.FromResult(PtyTermination.Outcome.Exited);
+        return Task.Run(() => PtyTermination.Terminate(_connection, KillGrace, KillHardWait));
     }
+
+    internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
 
     /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -1900,13 +1899,14 @@ internal sealed class ManagedProcess : IDisposable
     /// The synchronous kill-and-confirm behind <see cref="StopConnectionAsync"/>, for a caller that
     /// is already synchronous (<c>SessionManagerInstance.Dispose</c>) — it used to block on
     /// <c>StopConnectionAsync(...).GetAwaiter().GetResult()</c>, which also needed a free thread-pool
-    /// thread to make progress. Bounded: the exit wait is 10s.
+    /// thread to make progress. Bounded: 10s in all — a polite kill, and after 3s of being ignored a
+    /// hard one (<see cref="PtyTermination"/>). A refused polite kill is still reported, not pressed
+    /// past: a strict stop says what failed.
     /// </summary>
     internal static void StopConnection(IPtyConnection connection)
     {
-        try { connection.Kill(); }
-        catch when (connection.WaitForExit(0)) { /* It exited before the kill arrived. */ }
-        if (!connection.WaitForExit(10_000))
+        if (PtyTermination.Terminate(connection, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(7),
+                rethrowRefusedKill: true) == PtyTermination.Outcome.Unconfirmed)
             throw new TimeoutException("The process did not confirm its exit");
     }
 
@@ -2437,11 +2437,9 @@ internal sealed class ManagedProcess : IDisposable
 
         if (Model.State != ProcessModelState.Exited)
         {
-            try
-            {
-                _connection.Kill();
-                _connection.WaitForExit(1000);
-            }
+            // Escalates past an ignored SIGHUP (PtyTermination); no wait after the hard kill —
+            // SIGKILL is not refusable, and the connection is closed next regardless.
+            try { PtyTermination.Terminate(_connection, TimeSpan.FromSeconds(1), TimeSpan.Zero); }
             catch { }
         }
 
