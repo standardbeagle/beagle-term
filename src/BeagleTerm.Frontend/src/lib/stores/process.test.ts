@@ -518,6 +518,16 @@ describe('processStore', () => {
       expect(await pending).toEqual({ ok: false, reason: 'backend', message: 'denied' });
     });
 
+    it('treats the owning host reporting the process gone as stopped', async () => {
+      spawned('proc-1');
+      const pending = processStore.killProcess('proc-1');
+      emit('process:error', {
+        error: "Process 'proc-1' not found", processId: 'proc-1', code: 'not-found',
+        correlationId: killRequest().correlationId
+      });
+      expect(await pending).toEqual({ ok: true });
+    });
+
     it('settles on silence and on the link dropping', async () => {
       vi.useFakeTimers();
       try {

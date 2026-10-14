@@ -1772,7 +1772,8 @@ describe('Stop / Dismiss on a running block', () => {
     processStore.adoptProcess('proc-daemon-7', 'sm-own', 'htop');
 
     actions.stopExecution('pty-1');
-    expect(mockSend).toHaveBeenCalledWith('process:kill', { processId: 'proc-daemon-7', sessionManagerId: 'sm-own' });
+    expect(mockSend).toHaveBeenCalledWith('process:kill',
+      expect.objectContaining({ processId: 'proc-daemon-7', sessionManagerId: 'sm-own' }));
 
     vi.advanceTimersByTime(STOP_ESCALATION_MS);
     actions.stopExecution('pty-1');

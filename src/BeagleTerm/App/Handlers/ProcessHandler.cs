@@ -414,6 +414,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // process:error, and one that does not echo the request's id cannot be told from any
         // other process's failure — a caller awaiting this kill waits out its silence deadline.
         var correlationId = RequestCorrelation.From(payload);
+        // As for attach: only the host the request named may say the process is gone.
+        var answeredByNamedHost = _routes.RouteFor(sessionManagerId).IsKnown;
         var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
         if (bridge is null) return;
 
@@ -442,11 +444,26 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
         if (response.IsError)
         {
+            if (response.Error?.Message == $"Process '{processId}' not found" && answeredByNamedHost)
+            {
+                // The owning daemon has no such process: it already ended (a CLI that exited while
+                // no window watched, or a kill that landed before a retry). The caller wanted it
+                // stopped, and it is — tagged so a Close can settle instead of failing for good.
+                var gone = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["error"] = response.Error.Message,
+                    ["processId"] = processId,
+                    ["code"] = "not-found",
+                };
+                if (correlationId is not null) gone["correlationId"] = correlationId;
+                _sender.Send("process:error", gone);
+                return;
+            }
             SendProcessError(response.Error?.Message ?? "process.kill failed", correlationId, processId: processId);
             return;
         }
 
-        var killed = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId };
+        var killed =new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId };
         if (correlationId is not null) killed["correlationId"] = correlationId;
         _sender.Send("process:killed", killed);
     }

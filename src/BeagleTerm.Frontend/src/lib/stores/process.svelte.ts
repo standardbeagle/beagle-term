@@ -362,6 +362,9 @@ function createProcessStore() {
       disposers.push(on<{ processId?: string }>('process:exited', gone));
       disposers.push(on<ProcessErrorPayload>('process:error', (payload) => {
         if (payload?.correlationId !== correlationId) return;
+        // The owning host has no such process: it already ended, which is what a kill wants.
+        // Treating it as a failure left a chat whose CLI had died uncloseable.
+        if (payload.code === 'not-found') { settle({ ok: true }); return; }
         settle({ ok: false, reason: 'backend', message: payload.error || 'The host refused to stop the process.' });
       }));
       disposers.push(silenceDeadline(correlationId, opts.timeoutMs ?? KILL_SILENCE_MS, () =>

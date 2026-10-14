@@ -68,6 +68,39 @@ public sealed class ProcessAttachNotFoundProofTests : IDisposable
         Assert.Equal("p1", payload.GetProperty("processId").GetString());
     }
 
+    // process:kill follows the same rule: a kill the owning daemon answers "not found" is already
+    // done (the chat's Close settles on it), and only the named host may say so.
+    private async Task<JsonElement> KillAsync(string payloadJson)
+    {
+        await _routes["process:kill"](JsonDocument.Parse(payloadJson).RootElement);
+
+        var raw = Assert.Single(_transport.Snapshot());
+        using var doc = JsonDocument.Parse(raw);
+        Assert.Equal("process:error", doc.RootElement.GetProperty("type").GetString());
+        return doc.RootElement.GetProperty("payload").Clone();
+    }
+
+    [Fact]
+    public async Task Kill_RegisteredManager_NotFoundIsTaggedAndEchoesTheRequest()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+
+        var payload = await KillAsync("""{ "sessionManagerId": "sm-1", "processId": "p1", "correlationId": "k-1" }""");
+
+        Assert.Equal("not-found", payload.GetProperty("code").GetString());
+        Assert.Equal("p1", payload.GetProperty("processId").GetString());
+        Assert.Equal("k-1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task Kill_UnregisteredNamedManager_NotFoundProvesNothing()
+    {
+        var payload = await KillAsync("""{ "sessionManagerId": "sm-stale-remote", "processId": "p1", "correlationId": "k-2" }""");
+
+        Assert.False(payload.TryGetProperty("code", out _));
+        Assert.Equal("k-2", payload.GetProperty("correlationId").GetString());
+    }
+
     private sealed class NotFoundBridge : ISessionBridge
     {
         public string Host => "stub";
