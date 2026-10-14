@@ -420,6 +420,31 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.True(payload.GetProperty("cancelled").GetBoolean());
     }
 
+    /// <summary>
+    /// The daemon's reply is forwarded whole: its <c>state</c> is what tells the frontend whether
+    /// an <c>sm.complete</c> is still coming (running) or already sent (queued), and a not-found
+    /// carries the daemon instance that said so.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "cancelled": true, "executionId": "e1", "state": "queued", "exitCode": -1 }""", "queued")]
+    [InlineData("""{ "cancelled": false, "executionId": "e1", "state": "completed", "exitCode": 0 }""", "completed")]
+    [InlineData("""{ "cancelled": false, "executionId": "e1", "state": "not-found", "daemonInstanceId": "d-9" }""", "not-found")]
+    public async Task Cancel_ForwardsTheDaemonsWholeReply(string reply, string state)
+    {
+        _bridge.NextResult = reply;
+
+        await Dispatch("sm:cancel", """{ "sessionManagerId": "sm-1", "executionId": "e1", "force": true, "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:cancel:result", type);
+        Assert.Equal(state, payload.GetProperty("state").GetString());
+        Assert.Equal("e1", payload.GetProperty("executionId").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        using var expected = JsonDocument.Parse(reply);
+        foreach (var property in expected.RootElement.EnumerateObject())
+            Assert.Equal(property.Value.GetRawText(), payload.GetProperty(property.Name).GetRawText());
+    }
+
     [Fact]
     public async Task Cancel_DaemonRefusal_AnswersOnItsErrorChannel()
     {

@@ -199,6 +199,30 @@ public class BridgeNotificationRouterTests
         Assert.Equal(new[] { ("mgr-tab-1", "stop"), ("mgr-tab-2", "stop") }, told);
     }
 
+    /// <summary>
+    /// A cancelled or abandoned execution is told apart from a finished one by the daemon's own
+    /// <c>cancelled</c> / <c>abandoned</c> flags on <c>sm.complete</c>; they must cross this hop.
+    /// </summary>
+    [Fact]
+    public void SmComplete_ForwardsCancelledAndAbandoned()
+    {
+        var transport = new RecordingTransport();
+        var router = new BridgeNotificationRouter(
+            new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new Dictionary<string, string> { ["sm.complete"] = "sm:complete" });
+        var bridge = new FakeBridge();
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+
+        bridge.FireNotification("sm.complete", JsonDocument.Parse(
+            "{\"executionId\":\"e1\",\"exitCode\":-1,\"cancelled\":true,\"abandoned\":true}").RootElement);
+
+        var payload = JsonDocument.Parse(Assert.Single(transport.Snapshot())).RootElement.GetProperty("payload");
+        Assert.True(payload.GetProperty("cancelled").GetBoolean());
+        Assert.True(payload.GetProperty("abandoned").GetBoolean());
+        Assert.Equal(-1, payload.GetProperty("exitCode").GetInt32());
+        Assert.Equal("mgr-a", payload.GetProperty("sessionId").GetString());
+    }
+
     // ── Forgetting: a manager that leaves must not keep the bridge ambiguous ───────
 
     /// <summary>

@@ -666,8 +666,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
     /// <summary>
     /// Cancel is how a user gets out of a stuck command, so it is a request with an answer on
-    /// every path: <c>sm:cancel:result</c> carrying the daemon's own answer (<c>cancelled</c>,
-    /// and whatever else the host reports) plus <c>sessionManagerId</c>/<c>executionId</c>, or
+    /// every path: <c>sm:cancel:result</c> carrying the daemon's whole answer — <c>cancelled</c>,
+    /// <c>executionId</c>, <c>state</c> (<c>queued</c> / <c>running</c> / <c>completed</c> /
+    /// <c>not-found</c> / <c>idle</c>), <c>exitCode</c>, and <c>daemonInstanceId</c> on not-found —
+    /// plus <c>sessionManagerId</c> and the request's ids, or
     /// <c>sm:cancel:error</c> — an unreachable host, a dead bridge, a refusal, or no result —
     /// both echoing every id the request carried. It used to answer success on
     /// <c>sm:cancelled</c>, which nothing subscribed to, and failure on the generic
@@ -697,6 +699,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?>();
         if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
         if (executionId is not null) rpcParams["executionId"] = executionId;
+        if (payload.TryGetProperty("force", out var forceEl) && forceEl.ValueKind is JsonValueKind.True)
+            rpcParams["force"] = true;
 
         var response = await TryBridgeCallAsync(bridge, "sm.cancel", rpcParams, ids, sessionManagerId,
             method: method);
@@ -714,9 +718,11 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // Forwarded whole: the state is what tells the frontend whether an sm.complete follows.
         var fields = MessageSenderReplyExtensions.Flatten(result);
         if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
-        if (executionId is not null) fields["executionId"] = executionId;
+        if (executionId is not null && fields.GetValueOrDefault("executionId") is null or JsonElement { ValueKind: JsonValueKind.Null })
+            fields["executionId"] = executionId;
         _sender.Reply(method, ids, fields);
     }
 
