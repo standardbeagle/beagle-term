@@ -41,6 +41,11 @@
   // runspace like any other command and the server re-reads the runspace's location afterwards,
   // so the server already holds the only correct answer; a GUI copy could only go stale, and on
   // a remote host would name a directory on the wrong machine.
+  //
+  // The one exception is a cwd the HOST reported: a restarted /acp chat carries the directory its
+  // agent actually ran in (`acp:attached`'s cwd, put on `init` by restartChat). It is a path on
+  // that host, and without it a Resume started the agent wherever the session had since `cd`ed
+  // to — `session/load` against the wrong project. Normal opens carry none, and pass none.
 
   interface ConnectionSelection {
     kind: string;
@@ -499,6 +504,7 @@
             ownerProcessId={slot.ownerProcessId ?? undefined}
             attachSessionId={slot.session.init?.attachSessionId as string | undefined}
             resumeAgentSessionId={slot.session.init?.resumeAgentSessionId as string | undefined}
+            cwd={slot.session.init?.cwd as string | undefined}
             onRestart={(init) => void overlay.restartChat('acp', slot.id, {
               command: init.command,
               cwd: init.cwd,
