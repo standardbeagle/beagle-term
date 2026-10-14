@@ -479,6 +479,7 @@ public sealed class AgentSessionResolutionTests : IDisposable
     [InlineData("copilot:abort", "copilot:error")]
     [InlineData("copilot:close", "copilot:close:error")]
     [InlineData("copilot:attach", "copilot:error")]
+    [InlineData("acp:attach", "acp:error")]
     public async Task Operation_WithoutASessionId_IsAnsweredWithTheRequestIds(string method, string errorType)
     {
         // A missing sessionId used to throw out of the handler (copilot) or return without a word

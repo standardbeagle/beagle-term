@@ -370,8 +370,9 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task HandleAttachAsync(JsonElement payload)
     {
-        var sessionId = GetString(payload, "sessionId");
-        if (string.IsNullOrEmpty(sessionId)) return;
+        // Answered, not dropped: the chat restoring this session waited out its whole silence
+        // budget on an attach that had already been discarded here.
+        if (RequireSessionId(payload, "acp:attach") is not { } sessionId) return;
 
         var correlationId = GetString(payload, "correlationId");
         var sessionManagerId = GetString(payload, "sessionManagerId");
