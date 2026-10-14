@@ -272,13 +272,47 @@ public sealed class LayoutService
                     throw new InvalidOperationException("Desktop work changed during shutdown");
             }
 
+            var before = CaptureLocked();
+            var wasPending = !_removedDesktopIds.Add(id);
             _desktops.RemoveAt(idx);
-            _removedDesktopIds.Add(id);
-            HandOverActiveLocked(id, idx);
-
-            EnsureAtLeastOneAttachedDesktop();
-            PersistLocked();
+            try
+            {
+                HandOverActiveLocked(id, idx);
+                EnsureAtLeastOneAttachedDesktop();
+                PersistLocked();
+            }
+            catch when (_removedDesktopIds.Contains(id))
+            {
+                // Still pending means the delete never committed. Undo the whole mutation: left
+                // as it was, the desktop was gone from memory AND queued, so the next unrelated
+                // persist deleted it — after desktop:shutdown had told the user it was kept.
+                RestoreLocked(before);
+                if (!wasPending) _removedDesktopIds.Remove(id);
+                throw;
+            }
             RaiseLocked();
+        }
+    }
+
+    /// <summary>What a removal changes in memory, so a failed persist can put it back.</summary>
+    private sealed record MemoryState(List<DesktopEntry> Desktops, string? ActiveDesktopId,
+        List<(DesktopEntry Entry, List<DesktopProcess> Processes, string? Foreground)> Processes);
+
+    private MemoryState CaptureLocked() => new(
+        [.. _desktops],
+        _activeDesktopId,
+        [.. _desktops.Select(d => (d, d.Processes.ToList(), d.ForegroundProcessId))]);
+
+    private void RestoreLocked(MemoryState state)
+    {
+        _desktops.Clear();
+        _desktops.AddRange(state.Desktops);
+        _activeDesktopId = state.ActiveDesktopId;
+        foreach (var (entry, processes, foreground) in state.Processes)
+        {
+            entry.Processes.Clear();
+            entry.Processes.AddRange(processes);
+            entry.ForegroundProcessId = foreground;
         }
     }
 
@@ -519,6 +553,8 @@ public sealed class LayoutService
         lock (_lock)
         {
             Load();
+            var before = CaptureLocked();
+            var wasPending = _removedProcessIds.Contains(processId);
             var changed = false;
             foreach (var d in _desktops)
             {
@@ -530,7 +566,18 @@ public sealed class LayoutService
                     d.ForegroundProcessId = d.Processes.Count > 0 ? d.Processes[0].Id : null;
             }
             if (!changed) return;
-            PersistLocked();
+            try
+            {
+                PersistLocked();
+            }
+            catch when (_removedProcessIds.Contains(processId))
+            {
+                // Not committed: put the process back and drop the pending delete, or the next
+                // unrelated persist removes it (see ShutdownDesktop).
+                RestoreLocked(before);
+                if (!wasPending) _removedProcessIds.Remove(processId);
+                throw;
+            }
             RaiseLocked();
         }
     }
