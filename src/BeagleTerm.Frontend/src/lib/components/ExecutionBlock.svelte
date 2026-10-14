@@ -4,6 +4,7 @@
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import type { Execution, TerminalOutput, ObjectData } from '$lib/types';
+  import { stopControlFor, stopControlLabel } from '$lib/utils/execution-stop';
 
   /**
    * `key` is the group's identity for the keyed {#each}: its type plus the index of the
@@ -37,15 +38,24 @@
      * switch) then re-attaches to that session instead of spawning a second process.
      */
     liveSessionId?: string;
+    /**
+     * The block's Stop / Dismiss control (desktopStore.stopExecution). Shown on every block that
+     * has not ended — running, queued, or waiting for a reply that may never come — so nothing can
+     * sit at "Running..." with nothing to click.
+     */
+    onStop?: () => void;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop
   }: Props = $props();
 
   let collapsed = $state(false);
+
+  // Read off the execution, so it survives a desktop switch (no-dom-state rule).
+  const stopControl = $derived(onStop ? stopControlFor(execution) : null);
 
   const hasPty = $derived(execution.outputs.some(o => o.type === 'pty'));
 
@@ -139,7 +149,14 @@
     </button>
     <span class="prompt">$</span>
     <span class="command">{execution.command}</span>
-    {#if execution.cancelled}
+    {#if execution.abandoned}
+      <!-- Ended here by the user's Dismiss: the server never confirmed it stopped. -->
+      <span
+        class="badge abandoned"
+        data-testid="execution-abandoned"
+        title="Dismissed here after the server did not confirm the stop. Anything it still sends is ignored."
+      >Stopped — the server did not confirm</span>
+    {:else if execution.cancelled}
       <span class="badge cancelled">(cancelled)</span>
     {:else if execution.backgrounded}
       <span class="badge backgrounded">(backgrounded)</span>
@@ -165,6 +182,24 @@
       >recovered</span>
     {/if}
     <div class="controls">
+      {#if stopControl}
+        <button
+          type="button"
+          class="ctrl-btn stop-btn"
+          class:dismiss={stopControl === 'dismiss'}
+          data-testid="execution-stop"
+          data-state={stopControl}
+          disabled={stopControl === 'stopping'}
+          onclick={onStop}
+          title={stopControl === 'stop'
+            ? (hasPty ? 'Stop: end this terminal\'s process' : 'Stop this command')
+            : stopControl === 'stopping'
+              ? 'Waiting for the server to stop it'
+              : 'The server did not confirm the stop — dismiss this block here'}
+        >
+          {stopControlLabel(stopControl)}
+        </button>
+      {/if}
       {#if hasPty}
         {#if isFullscreen}
           <button type="button" class="ctrl-btn" onclick={onToggleFullscreen} title="Standard size">
@@ -241,7 +276,7 @@
           sessionManagerId={execution.sessionManagerId}
         />
       {/if}
-      {#if execution.endTime && execution.outputs.length === 0 && !execution.backgrounded}
+      {#if execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.abandoned}
         <div class="no-output">(no output)</div>
       {/if}
     </div>
@@ -330,6 +365,11 @@
     color: var(--fg-muted);
   }
 
+  .badge.abandoned {
+    color: var(--accent-yellow);
+    font-style: italic;
+  }
+
   .badge.recovered {
     color: var(--fg-muted);
     font-size: 0.75em;
@@ -365,6 +405,20 @@
     background: var(--bg-hover);
     color: var(--fg-primary);
     border-color: var(--accent-blue);
+  }
+
+  .ctrl-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .stop-btn:hover:not(:disabled) {
+    border-color: var(--stderr);
+  }
+
+  .stop-btn.dismiss {
+    color: var(--accent-yellow);
+    border-color: var(--accent-yellow);
   }
 
   .content {

@@ -436,7 +436,9 @@ describe('inline PTY reattach on restore', () => {
     // Ctrl+C reaches it: the interrupt names the daemon's own execution id.
     mockSend.mockClear();
     desktopStore.cancel();
-    expect(sent('sm:cancel')).toEqual([{ sessionManagerId: 'sm-wsl', executionId: 'x-run' }]);
+    expect(sent('sm:cancel')).toEqual([
+      expect.objectContaining({ sessionManagerId: 'sm-wsl', executionId: 'x-run' })
+    ]);
 
     // Output after the reload lands on the same block, and so does the completion.
     // Output is frame-buffered and this suite runs without a DOM; the completion flushes it.

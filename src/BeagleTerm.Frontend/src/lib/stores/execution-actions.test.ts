@@ -42,7 +42,8 @@ function emit(type: string, payload: unknown) {
 }
 
 import { send } from '$lib/stores/messages';
-import { createExecutionActions } from './execution-actions.svelte';
+import { createExecutionActions, STOP_ESCALATION_MS } from './execution-actions.svelte';
+import { sessionManagerStore } from './session-manager.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
 import type { DesktopContext, TabState } from './desktop-shared';
 import { createDefaultTabState, MAX_EXECUTIONS } from './desktop-shared';
@@ -530,13 +531,20 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
     }));
   });
 
-  it('throws when process has no sessionManagerId', () => {
+  it('drops a command for a process with no sessionManagerId — reported, never a stuck pending block', () => {
     const { ctx } = setup({ sessionId: 'sess-1' });
     const actions = createExecutionActions(ctx);
+    const toast = vi.spyOn(notificationStore, 'showToast');
 
-    expect(() => actions.execute('Get-Process')).toThrow(
-      'Process proc-1 has no sessionManagerId'
-    );
+    expect(() => actions.execute('Get-Process')).not.toThrow();
+
+    // It used to throw AFTER queueing the pending block, which then sat at "Running..." for good.
+    const state = ctx.processStates.get(processId)!;
+    expect(state.executions).toEqual([]);
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+    expect(toast).toHaveBeenCalledWith('Command not run', expect.stringContaining('not connected'), 'warning');
+    toast.mockRestore();
   });
 
   it('executionId in sm:exec matches the pending execution in process state', () => {
@@ -683,19 +691,18 @@ describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () 
     const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
     actions.cancel();
 
-    expect(mockSend).toHaveBeenCalledWith('sm:cancel', {
+    expect(mockSend).toHaveBeenCalledWith('sm:cancel', expect.objectContaining({
       sessionManagerId: 'sm-1',
       executionId: 'exec-active'
-    });
+    }));
     expect(mockSend).not.toHaveBeenCalledWith('cancel', expect.anything());
   });
 
-  it('throws when process has no sessionManagerId', () => {
+  it('a process with no sessionManagerId sends nothing and does not throw', () => {
     const { actions } = setup({ sessionId: 'sess-1' });
 
-    expect(() => actions.cancel()).toThrow(
-      'Process proc-1 has no sessionManagerId'
-    );
+    expect(() => actions.cancel()).not.toThrow();
+    expect(mockSend).not.toHaveBeenCalledWith('sm:cancel', expect.anything());
   });
 });
 
@@ -1544,6 +1551,301 @@ describe('clearing a transcript clears the daemon history of that process', () =
     expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+    unsubs.forEach((u) => u());
+  });
+});
+
+/**
+ * Every running block can be ended by the user. Stop asks the block's OWN session manager to
+ * cancel THAT execution; when the server does not settle it in time — or cannot be asked — the
+ * control becomes Dismiss, which ends the block here. Nothing depends on a reply to `sm:cancel`.
+ */
+describe('Stop / Dismiss on a running block', () => {
+  const processId = 'proc-1';
+  const desktopId = 'desktop-1';
+
+  function setup(opts: { processManager?: string; adopt?: Record<string, 'connected' | 'disconnected'> } = {}) {
+    handlers.clear();
+    mockSend.mockClear();
+    vi.useFakeTimers();
+    const adopt: Record<string, 'connected' | 'disconnected'> = opts.adopt ?? { 'sm-own': 'connected', 'sm-front': 'connected' };
+    for (const [id, state] of Object.entries(adopt)) {
+      sessionManagerStore.adoptSessionManager({
+        id, connectionKind: 'local', connectionUri: null, cwd: '', env: {}, shellPath: '', state
+      });
+    }
+
+    const desktop: Desktop = {
+      id: desktopId,
+      name: 'Test',
+      processes: [{
+        id: processId,
+        sessionId: 'sess-1',
+        sessionManagerId: opts.processManager ?? 'sm-front',
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: processId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    };
+
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    ctx.processStates.set(processId, createDefaultTabState());
+    ctx.getForegroundProcessId = () => processId;
+    ctx.getActiveDesktop = () => desktop;
+    ctx.findProcessBySessionManagerId = (id) =>
+      desktop.processes.some((p) => p.sessionManagerId === id) ? { desktopId, processId } : undefined;
+
+    const actions = createExecutionActions(ctx);
+    const unsubs = actions.subscribeTerminalEvents();
+    return { ctx, actions, unsubs };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A block the daemon has already named, running on `sessionManagerId`. */
+  function running(ctx: ReturnType<typeof createMockContext>, id: string, sessionManagerId = 'sm-own'): void {
+    ctx.executionProcessMap.set(id, processId);
+    const state = ctx.processStates.get(processId)!;
+    state.executions.push({ id, command: 'sleep 999', sessionId: 'sess-1', sessionManagerId, startTime: new Date(), outputs: [] });
+    state.activeExecutionIds.push(id);
+  }
+
+  function exec(ctx: ReturnType<typeof createMockContext>, id: string): Execution | undefined {
+    return ctx.processStates.get(processId)!.executions.find((e) => e.id === id);
+  }
+
+  function cancels(): Array<Record<string, unknown>> {
+    return mockSend.mock.calls
+      .filter((c: unknown[]) => c[0] === 'sm:cancel')
+      .map((c: unknown[]) => c[1] as Record<string, unknown>);
+  }
+
+  it('Stop cancels THAT execution on its own session manager — never the active one', () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1', 'sm-own');
+
+    actions.stopExecution('x-1');
+
+    expect(cancels()).toEqual([expect.objectContaining({ sessionManagerId: 'sm-own', executionId: 'x-1' })]);
+    expect(exec(ctx, 'x-1')!.stopRequested).toBe(true);
+    expect(exec(ctx, 'x-1')!.stopEscalated).toBeFalsy();
+    // A second press while it is stopping asks nothing more.
+    actions.stopExecution('x-1');
+    expect(cancels()).toHaveLength(1);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a Stop the server settles in time is an ordinary completion — no Dismiss is ever offered', () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1');
+
+    actions.stopExecution('x-1');
+    emit('sm:complete', { sessionId: 'sm-own', executionId: 'x-1', exitCode: 130 });
+    vi.advanceTimersByTime(10_000);
+
+    expect(exec(ctx, 'x-1')!.endTime).toBeInstanceOf(Date);
+    expect(exec(ctx, 'x-1')!.stopEscalated).toBeFalsy();
+    expect(exec(ctx, 'x-1')!.abandoned).toBeFalsy();
+    unsubs.forEach((u) => u());
+  });
+
+  it('an unconfirmed Stop escalates to Dismiss, which ends the block locally; late frames are ignored', () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1');
+
+    actions.stopExecution('x-1');
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    expect(exec(ctx, 'x-1')!.stopEscalated).toBe(true);
+    expect(exec(ctx, 'x-1')!.endTime).toBeUndefined();
+
+    actions.stopExecution('x-1');
+    const dismissed = exec(ctx, 'x-1')!;
+    expect(dismissed.endTime).toBeInstanceOf(Date);
+    expect(dismissed.abandoned).toBe(true);
+    expect(ctx.processStates.get(processId)!.activeExecutionIds).toEqual([]);
+
+    // The server answers after all: nothing is revived, re-ended or thrown.
+    expect(() => {
+      emit('sm:output', { sessionId: 'sm-own', executionId: 'x-1', output: { content: 'late' } });
+      emit('sm:complete', { sessionId: 'sm-own', executionId: 'x-1', exitCode: 0 });
+      vi.advanceTimersByTime(1_000);
+    }).not.toThrow();
+    const after = exec(ctx, 'x-1')!;
+    expect(after.outputs).toEqual([]);
+    expect(after.exitCode).toBeUndefined();
+    expect(after.abandoned).toBe(true);
+    expect(ctx.processStates.get(processId)!.executions).toHaveLength(1);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a refused cancel escalates at once rather than waiting out the deadline', async () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1');
+
+    actions.stopExecution('x-1');
+    const { correlationId } = cancels()[0];
+    emit('sm:error', { correlationId, error: 'Local SessionServer bridge is not available' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(exec(ctx, 'x-1')!.stopEscalated).toBe(true);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a block whose session manager is gone or disconnected offers Dismiss immediately', () => {
+    const { ctx, actions, unsubs } = setup({ adopt: { 'sm-own': 'disconnected' } });
+    running(ctx, 'x-down', 'sm-own');
+    running(ctx, 'x-unknown', 'sm-nobody-knows');
+
+    actions.stopExecution('x-down');
+    actions.stopExecution('x-unknown');
+
+    expect(exec(ctx, 'x-down')!.stopEscalated).toBe(true);
+    expect(exec(ctx, 'x-unknown')!.stopEscalated).toBe(true);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a queued command is cancelled by its real id as soon as the daemon names it', () => {
+    const { ctx, actions, unsubs } = setup({ processManager: 'sm-own' });
+    actions.execute('sleep 999');
+    const pendingId = ctx.processStates.get(processId)!.pendingCommandQueue[0];
+
+    actions.stopExecution(pendingId);
+    // Nothing to address yet: sm.exec never takes our id, so the cancel waits for the daemon's.
+    expect(cancels()).toEqual([]);
+    expect(exec(ctx, pendingId)!.stopRequested).toBe(true);
+
+    emit('sm:exec:started', { sessionId: 'sm-own', executionId: 'x-real', clientExecutionId: pendingId });
+    expect(cancels()).toEqual([expect.objectContaining({ sessionManagerId: 'sm-own', executionId: 'x-real' })]);
+
+    // The escalation armed under the pending id follows the rename.
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    expect(exec(ctx, 'x-real')!.stopEscalated).toBe(true);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a pending block that never gets a reply can be stopped and dismissed, and its late start is not revived', () => {
+    const { ctx, actions, unsubs } = setup({ processManager: 'sm-own' });
+    actions.execute('Get-Thing');
+    const pendingId = ctx.processStates.get(processId)!.pendingCommandQueue[0];
+
+    actions.stopExecution(pendingId);
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    expect(exec(ctx, pendingId)!.stopEscalated).toBe(true);
+
+    actions.stopExecution(pendingId);
+    const state = ctx.processStates.get(processId)!;
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(exec(ctx, pendingId)!.abandoned).toBe(true);
+    expect(actions.pendingExecRequestCountForTest()).toBe(0);
+
+    // The command did start after all: no second block appears, and the daemon is told to stop it.
+    mockSend.mockClear();
+    emit('sm:exec:started', { sessionId: 'sm-own', executionId: 'x-late', clientExecutionId: pendingId });
+    emit('sm:output', { sessionId: 'sm-own', executionId: 'x-late', output: { content: 'late' } });
+    emit('sm:complete', { sessionId: 'sm-own', executionId: 'x-late', exitCode: 0 });
+    vi.advanceTimersByTime(20_000);
+
+    expect(state.executions).toHaveLength(1);
+    expect(state.activeExecutionIds).toEqual([]);
+    expect(cancels()).toEqual([expect.objectContaining({ sessionManagerId: 'sm-own', executionId: 'x-late' })]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('dismissing a terminal block kills its inline PTY and retires its restore record', () => {
+    const { ctx, actions, unsubs } = setup();
+    ctx.executionProcessMap.set('pty-1', processId);
+    ctx.processStates.get(processId)!.executions.push({
+      id: 'pty-1', command: 'htop', sessionId: 'sess-1', startTime: new Date(),
+      outputs: [{ type: 'pty', command: 'htop', args: [], sessionManagerId: 'sm-own' }]
+    });
+    ctx.liveInlinePtys.set('pty-1', 'proc-daemon-7');
+    processStore.adoptProcess('proc-daemon-7', 'sm-own', 'htop');
+
+    actions.stopExecution('pty-1');
+    expect(mockSend).toHaveBeenCalledWith('process:kill', { processId: 'proc-daemon-7', sessionManagerId: 'sm-own' });
+
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    actions.stopExecution('pty-1');
+    expect(exec(ctx, 'pty-1')!.abandoned).toBe(true);
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-daemon-7' });
+    expect(ctx.liveInlinePtys.has('pty-1')).toBe(false);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a terminal block whose spawn was never answered is dismissable at once', () => {
+    const { ctx, actions, unsubs } = setup();
+    ctx.processStates.get(processId)!.executions.push({
+      id: 'pty-2', command: 'vim', sessionId: 'sess-1', startTime: new Date(),
+      outputs: [{ type: 'pty', command: 'vim', args: [], sessionManagerId: 'sm-own' }]
+    });
+
+    actions.stopExecution('pty-2');
+    expect(exec(ctx, 'pty-2')!.stopEscalated).toBe(true);
+    actions.stopExecution('pty-2');
+    expect(exec(ctx, 'pty-2')!.abandoned).toBe(true);
+    expect(actions.isDismissed('pty-2')).toBe(true);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a page-run block is stopped by its registered local stopper', () => {
+    const { ctx, actions, unsubs } = setup();
+    ctx.processStates.get(processId)!.executions.push({
+      id: 'ai-1', command: '/explain x', sessionId: 'sess-1', startTime: new Date(),
+      outputs: [{ type: 'ai-response', content: '', done: false }]
+    });
+    const stop = vi.fn();
+    actions.registerLocalStop('ai-1', stop);
+
+    actions.stopExecution('ai-1');
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(cancels()).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('Stop all stops every running and queued command, then dismisses what the server did not settle', () => {
+    const { ctx, actions, unsubs } = setup({ processManager: 'sm-own' });
+    running(ctx, 'x-1');
+    actions.execute('second');
+    const pendingId = ctx.processStates.get(processId)!.pendingCommandQueue[0];
+    // An id still counted as running whose block was cleared while it ran.
+    ctx.processStates.get(processId)!.activeExecutionIds.push('x-orphan');
+
+    actions.stopAllExecutions(processId);
+    expect(cancels().map((c) => c.executionId).sort()).toEqual(['x-1', 'x-orphan']);
+    expect(exec(ctx, 'x-1')!.stopRequested).toBe(true);
+    expect(exec(ctx, pendingId)!.stopRequested).toBe(true);
+    expect(ctx.processStates.get(processId)!.activeExecutionIds).not.toContain('x-orphan');
+
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    actions.stopAllExecutions(processId);
+
+    const state = ctx.processStates.get(processId)!;
+    expect(state.activeExecutionIds).toEqual([]);
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(state.executions.every((e) => e.abandoned && e.endTime)).toBe(true);
+    unsubs.forEach((u) => u());
+  });
+
+  it('Ctrl+C stops the newest running block with the same escalation, but never dismisses', () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1');
+
+    actions.cancel();
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    expect(exec(ctx, 'x-1')!.stopEscalated).toBe(true);
+
+    actions.cancel();
+    expect(exec(ctx, 'x-1')!.endTime).toBeUndefined();
     unsubs.forEach((u) => u());
   });
 });

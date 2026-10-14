@@ -77,4 +77,17 @@ describe('early execution events', () => {
     early.release('exec');
     expect(count).toBe(2);
   });
+
+  it('drops what was held for a disowned execution, and what arrives for it afterwards', () => {
+    const early = createEarlyExecutionEvents();
+    let count = 0;
+    early.hold('dismissed', () => { count++; });
+    early.disown('dismissed');
+    expect(early.pending).toBe(0);
+
+    early.hold('dismissed', () => { count++; });
+    early.release('dismissed');
+    expect(count).toBe(0);
+    expect(early.pending).toBe(0);
+  });
 });

@@ -586,6 +586,20 @@ function createDesktopStore() {
     // Idempotent: the spawn-adoption path below and the component's own process:spawned handler
     // both report the same binding, and the backend needs to hear about it once.
     if (liveInlinePtySessions.get(executionId) === sessionId) return;
+    // The user dismissed this block before its spawn was answered: the process that just came up
+    // belongs to nothing on screen, so it is ended rather than recorded and left running unseen.
+    if (exec.isDismissed(executionId)) {
+      // Addressed to the session manager the block spawned on (its pty output names it): the
+      // process store may not know the process yet, and a kill without a manager id is routed to
+      // the default session — possibly another host.
+      let smId: string | undefined;
+      for (const [, state] of processStates) {
+        const pty = state.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
+        if (pty && pty.type === 'pty') { smId = pty.sessionManagerId; break; }
+      }
+      send('process:kill', smId ? { processId: sessionId, sessionManagerId: smId } : { processId: sessionId });
+      return;
+    }
     // Registered before the ownership checks below: even an execution the layout cannot
     // attribute has a process that must be re-attached on remount and ended on clear.
     liveInlinePtySessions.set(executionId, sessionId);
@@ -1376,6 +1390,15 @@ function createDesktopStore() {
     createPtyExecutionOn: exec.createPtyExecutionOn,
     reportDroppedCommand: exec.reportDroppedCommand,
     cancel: exec.cancel,
+    /** A block's own Stop control: Stop, then (unconfirmed after a while) Dismiss. */
+    stopExecution: exec.stopExecution,
+    /** Ends a block locally, without the server — see execution-actions `dismissExecution`. */
+    dismissExecution: exec.dismissExecution,
+    /** The queue line's control: Stop every running/queued command of a process, then Dismiss. */
+    stopAllExecutions: exec.stopAllExecutions,
+    queuedExecutions: exec.queuedExecutions,
+    /** How a page-run block (an `/ai` command) is stopped. Returns the unregister. */
+    registerLocalStop: exec.registerLocalStop,
     navigateHistory: hist.navigateHistory,
     clear: exec.clear,
     setInput: exec.setInput,

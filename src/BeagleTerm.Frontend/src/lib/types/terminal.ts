@@ -217,6 +217,24 @@ export interface Execution {
    * command from before the restart is never mistaken for one this daemon ran.
    */
   recovered?: boolean;
+  /**
+   * The user pressed Stop on this block and it has not settled yet. The cancel went to the
+   * block's OWN session manager; nothing about it depends on a reply (see execution-actions
+   * `stopExecution`).
+   */
+  stopRequested?: boolean;
+  /**
+   * A Stop that the server has not confirmed in time — or could not even be sent (no session
+   * manager, a disconnected one, a cancel that errored). The block's control turns into Dismiss,
+   * which ends it locally.
+   */
+  stopEscalated?: boolean;
+  /**
+   * Ended HERE, by the user's Dismiss, without the server confirming: it was stuck running and
+   * the user gave up on it. Rendered as "Stopped — the server did not confirm"; anything that
+   * still arrives for it is ignored.
+   */
+  abandoned?: boolean;
 }
 
 export type TerminalOutput =

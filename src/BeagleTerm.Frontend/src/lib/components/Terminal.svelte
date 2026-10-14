@@ -22,6 +22,7 @@
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
 
   // Connection doctor state
   let doctorHost = $state<string | null>(null);
@@ -900,6 +901,23 @@
   let outputContainer: HTMLDivElement;
   let commandInputRef: { focus: () => void } | undefined;
 
+  /**
+   * The queue line's Stop all / Dismiss all, for the process the spinner speaks for (the active
+   * desktop's foreground — the same one `isExecuting` reads). Stop asks the server for every
+   * running and queued command; whatever it does not settle in time becomes dismissable here.
+   */
+  const queueControl = $derived.by(() => {
+    const fg = desktopStore.activeForegroundProcess;
+    if (!fg) return null;
+    const { executions, orphanIds } = desktopStore.queuedExecutions(fg.id);
+    return queueStopControl(executions, orphanIds.length);
+  });
+
+  function stopQueue() {
+    const fg = desktopStore.activeForegroundProcess;
+    if (fg) desktopStore.stopAllExecutions(fg.id);
+  }
+
   // Handle backgrounding the current execution
   function backgroundCurrentExecution() {
     const current = desktopStore.currentExecution;
@@ -1140,6 +1158,7 @@
         onPtySessionCreated={handlePtySessionCreated}
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
+        onStop={() => desktopStore.stopExecution(execution.id)}
       />
     {/each}
 
@@ -1155,6 +1174,22 @@
         >
           Background
         </button>
+        {#if queueControl}
+          <button
+            type="button"
+            class="queue-stop-btn"
+            class:dismiss={queueControl === 'dismiss'}
+            data-testid="queue-stop"
+            data-state={queueControl}
+            disabled={queueControl === 'stopping'}
+            onclick={stopQueue}
+            title={queueControl === 'dismiss'
+              ? 'The server did not confirm — dismiss what is still listed as running'
+              : 'Stop every running and queued command in this tab'}
+          >
+            {stopControlLabel(queueControl, true)}
+          </button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -1246,5 +1281,32 @@
     background-color: var(--bg-hover);
     color: var(--fg-primary);
     border-color: var(--accent-blue);
+  }
+
+  .queue-stop-btn {
+    padding: 4px 12px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-secondary);
+    font-size: 0.85em;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .queue-stop-btn:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--fg-primary);
+    border-color: var(--stderr);
+  }
+
+  .queue-stop-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .queue-stop-btn.dismiss {
+    color: var(--accent-yellow);
+    border-color: var(--accent-yellow);
   }
 </style>

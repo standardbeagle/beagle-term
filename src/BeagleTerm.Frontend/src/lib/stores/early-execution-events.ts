@@ -21,6 +21,11 @@ export interface EarlyExecutionEvents {
   hold(executionId: string | null | undefined, replay: () => void): void;
   /** The execution has been named: runs what was held for it, oldest first. */
   release(executionId: string): void;
+  /**
+   * The page has given up on this execution (the user dismissed its block): drops what was held
+   * for it, and drops what arrives for it from now on, exactly as for an id that aged out.
+   */
+  disown(executionId: string | null | undefined): void;
   /** Execution ids with frames held right now. */
   readonly pending: number;
 }
@@ -78,6 +83,10 @@ export function createEarlyExecutionEvents(options: {
       if (!entry) return;
       held.delete(executionId);
       for (const replay of entry.replays) replay();
+    },
+    disown(executionId) {
+      if (!executionId) return;
+      disown(executionId);
     },
     get pending() {
       return held.size;
