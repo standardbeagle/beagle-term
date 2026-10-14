@@ -36,6 +36,38 @@ public sealed class GitMessageHandlerTests
         Assert.Equal("sm-1", seen);
         var result = Payload(transport.Messages[0]);
         Assert.Equal("sm-1", result.GetProperty("sessionId").GetString());
+        // Every id the request carried comes back, under both correlation spellings.
+        Assert.Equal("c1", result.GetProperty("correlationId").GetString());
+        Assert.Equal("c1", result.GetProperty("requestId").GetString());
+        Assert.Equal("sm-1", result.GetProperty("sessionManagerId").GetString());
+    }
+
+    [Fact]
+    public async Task PtyResolveCommand_EchoesTheRequestIds_AndNeverABlankOne()
+    {
+        var transport = new RecordingTransport();
+        var sender = new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        // `ls` resolves on the static fast path, which touches neither manager.
+        var handler = new PtyMessageHandler(sender, null!, null!,
+            new System.Collections.Concurrent.ConcurrentDictionary<string, bool>());
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((name, route) => routes[name] = route);
+
+        using (var withId = JsonDocument.Parse("""{"command":"ls","correlationId":"r-1","sessionManagerId":"sm-3"}"""))
+            await routes["pty:resolveCommand"](withId.RootElement);
+        using (var withoutId = JsonDocument.Parse("""{"command":"ls"}"""))
+            await routes["pty:resolveCommand"](withoutId.RootElement);
+
+        var first = Payload(transport.Messages[0]);
+        Assert.Equal("r-1", first.GetProperty("correlationId").GetString());
+        Assert.Equal("r-1", first.GetProperty("requestId").GetString());
+        Assert.Equal("sm-3", first.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("ls", first.GetProperty("command").GetString());
+
+        // No id in, no id out: a blank requestId matched every other id-less caller.
+        var second = Payload(transport.Messages[1]);
+        Assert.False(second.TryGetProperty("requestId", out _));
+        Assert.False(second.TryGetProperty("correlationId", out _));
     }
 
     [Fact]

@@ -103,7 +103,6 @@ internal sealed class GitMessageHandler : IMessageHandler
     {
         var ids = RequestIds.From(payload);
         var sessionId = ids.RoutingSessionId;
-        var correlationId = ids.CorrelationId;
         GitProxyResult outcome;
 
         // A "sessionId"/"sessionManagerId" key present but not a usable string (wrong JSON type,
@@ -149,12 +148,12 @@ internal sealed class GitMessageHandler : IMessageHandler
 
         if (outcome.Error is not null)
             response["error"] = outcome.Error;
+        // The routing id under the name the git client matches on; ReplyAs echoes the rest of the
+        // request's ids (both correlation spellings included) without overwriting it.
         if (sessionId is not null)
             response["sessionId"] = sessionId;
-        if (correlationId is not null)
-            response["correlationId"] = correlationId;
 
-        _sender.Send(ResultEvent(frontendMethod), response);
+        _sender.ReplyAs(ResultEvent(frontendMethod), ids, response);
     }
 
     private static string ResultEvent(string frontendMethod)

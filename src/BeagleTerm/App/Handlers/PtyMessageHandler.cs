@@ -178,17 +178,20 @@ internal sealed class PtyMessageHandler : IMessageHandler
     private void HandlePtyResolveCommand(JsonElement payload)
     {
         var command = payload.GetProperty("command").GetString() ?? "";
-        var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
-            ? reqIdElement.GetString() ?? ""
-            : "";
-        var sessionId = payload.TryGetProperty("sessionId", out var sidElement)
-            ? sidElement.GetString()
-            : null;
+        // Every answer — result, progress, failure — echoes the request's ids through RequestIds
+        // (correlationId AND the legacy requestId), never a hand-picked subset. A request with no
+        // id used to be answered with requestId "", which matches any other id-less caller.
+        var ids = RequestIds.From(payload);
+        var sessionId = ids.SessionId;
         // Which runspace to resolve in. Must be the one the command will execute in, or the
         // user's own aliases and functions are invisible to routing.
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smElement)
-            ? smElement.GetString()
-            : null;
+        var sessionManagerId = ids.SessionManagerId;
+
+        void Reply(string type, Dictionary<string, object?> fields)
+        {
+            fields["command"] = command;
+            _sender.ReplyAs(type, ids, fields);
+        }
 
         try
         {
@@ -197,7 +200,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
             var fastResult = CommandAliasResolver.TryResolveWithoutRunspace(command);
             if (fastResult.HasValue)
             {
-                _sender.Send("pty:resolveCommand:result", new { requestId, command, recommendPty = fastResult.Value });
+                Reply("pty:resolveCommand:result", new() { ["recommendPty"] = fastResult.Value });
                 return;
             }
 
@@ -219,7 +222,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
                     while (!resolveDone.IsCancellationRequested)
                     {
                         await Task.Delay(ResolveProgressInterval, resolveDone.Token);
-                        _sender.Send("pty:resolveCommand:progress", new { requestId, command });
+                        Reply("pty:resolveCommand:progress", new());
                     }
                 }
                 catch (OperationCanceledException) { /* resolve finished */ }
@@ -234,8 +237,8 @@ internal sealed class PtyMessageHandler : IMessageHandler
                     // expansion rather than the alias name — otherwise routing an alias to a
                     // PTY only swaps "ran without a TTY" for "could not start terminal process".
                     var (usePty, resolvedCommand) = context.ResolvePty(command, sessionManagerId);
-                    _sender.Send("pty:resolveCommand:result",
-                        new { requestId, command, recommendPty = usePty, resolvedCommand });
+                    Reply("pty:resolveCommand:result",
+                        new() { ["recommendPty"] = usePty, ["resolvedCommand"] = resolvedCommand });
                 }
                 catch (Exception ex)
                 {
@@ -243,13 +246,8 @@ internal sealed class PtyMessageHandler : IMessageHandler
                     // Last-resort PTY default ONLY because the command type is genuinely
                     // undeterminable here (e.g. runspace not ready). Carry the error so the
                     // frontend surfaces it instead of silently misrouting (masked the ls bug).
-                    _sender.Send("pty:resolveCommand:result", new
-                    {
-                        requestId,
-                        command,
-                        recommendPty = true,
-                        error = ErrorSanitizer.ForClient(ex)
-                    });
+                    Reply("pty:resolveCommand:result",
+                        new() { ["recommendPty"] = true, ["error"] = ErrorSanitizer.ForClient(ex) });
                 }
                 finally
                 {
@@ -264,13 +262,8 @@ internal sealed class PtyMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyResolveCommand failed: {ex}");
-            _sender.Send("pty:resolveCommand:result", new
-            {
-                requestId,
-                command,
-                recommendPty = true,
-                error = ErrorSanitizer.ForClient(ex)
-            });
+            Reply("pty:resolveCommand:result",
+                new() { ["recommendPty"] = true, ["error"] = ErrorSanitizer.ForClient(ex) });
         }
     }
 
