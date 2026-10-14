@@ -1573,14 +1573,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
         if (rec.inPage && !restarted) continue;
         settled.add(rec.sessionId);
         if (restarted) {
-          // A terminal this page was showing for it (a reconnect's re-verify, not a cold boot)
-          // would otherwise go on looking live above its own tombstone.
-          endLiveTerminalBlock(ownerProcessId, rec.sessionId);
           lost.push(rec.sessionId);
-          // Render the loss where the terminal was. Keeping the record without showing
-          // anything would leave the pane silently missing, which is the behaviour this
-          // whole change exists to remove. The tombstone names the session it stands for, so
-          // the block can carry a Dismiss that retires the record (F8).
+          // A terminal this page was showing for it (a reconnect's re-verify, not a cold boot) is
+          // ended in place, and IS the tombstone: its own pane marker shows the loss with Restart
+          // and Dismiss, above the last screen it had. A second tombstone block beside it said the
+          // same loss twice — two "session lost" panes, two Dismiss buttons, for one terminal.
+          if (endLiveTerminalBlock(ownerProcessId, rec.sessionId)) continue;
+          // Nothing on screen for it (a cold boot): render the loss where the terminal was.
+          // Keeping the record without showing anything would leave the pane silently missing,
+          // which is the behaviour this whole change exists to remove. The tombstone names the
+          // session it stands for, so the block can carry a Dismiss that retires the record (F8).
           exec.createLostSessionExecution(
             ownerProcessId,
             rec.command || '(session)',
@@ -1657,13 +1659,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
     });
   }
 
-  /** Closes the still-open terminal block bound to `sessionId`, if this page holds one. */
-  function endLiveTerminalBlock(ownerProcessId: string, sessionId: string) {
+  /**
+   * Closes the still-open terminal block bound to `sessionId`, if this page holds one. True when it
+   * did: that block now shows the loss itself (InlinePtyTerminal's pane marker).
+   */
+  function endLiveTerminalBlock(ownerProcessId: string, sessionId: string): boolean {
     const block = ctx.getProcessState(ownerProcessId)?.executions.find((e) =>
       !e.endTime && !e.lostSessionId
       && (ctx.getLiveInlinePtySession(e.id) === sessionId
         || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)));
-    if (block) exec.completePtyExecution(block.id, null);
+    if (!block) return false;
+    exec.completePtyExecution(block.id, null);
+    return true;
   }
 
   /**

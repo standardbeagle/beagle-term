@@ -714,7 +714,9 @@ describe('an inline terminal started in this page', () => {
     expect(interruptions.reasonFor('p-htop')).toBe('daemon-restarted');
     const executions = desktopStore.executionsForDesktop('d1');
     expect(executions.find((e) => e.id === executionId)?.endTime).toBeDefined();
-    expect(executions.some((e) => e.lostSessionId === 'p-htop')).toBe(true);
+    // The ended block IS the tombstone — its pane marker shows the loss with Restart and Dismiss.
+    // A second tombstone block beside it showed the same loss twice.
+    expect(executions.some((e) => e.lostSessionId === 'p-htop')).toBe(false);
   });
 
   it('is left to its own exit event when the SAME daemon simply does not list it', async () => {
