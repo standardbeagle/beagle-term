@@ -7,19 +7,33 @@ namespace BeagleTerm.App;
 
 /// <summary>
 /// Serves the frontend and its backend-fed routes inside the packaged Photino app, where no HTTP
-/// listener runs (that is <see cref="DevServer"/>'s job). The window loads
-/// <c>beagle://app/index.html</c> through a custom scheme, so the page is same-origin with
-/// <c>/session-file</c> (viewer iframes) and <c>/plugins/...</c> (dynamic widget imports) and the
-/// frontend's relative URLs resolve exactly as they do behind the Vite proxy in development.
-/// Loading from <c>file://</c> could not do this: a module import from an opaque file origin is
-/// a CORS failure, and a custom scheme cannot attach CORS headers.
+/// listener runs (that is <see cref="DevServer"/>'s job). The window loads the page from an origin
+/// this class answers for, so the page is same-origin with <c>/session-file</c> (viewer iframes)
+/// and <c>/plugins/...</c> (dynamic widget imports) and the frontend's relative URLs resolve
+/// exactly as they do behind the Vite proxy in development. Loading from <c>file://</c> could not
+/// do this: a module import from an opaque file origin is a CORS failure.
+///
+/// <para>
+/// <b>The origin differs by platform, because the engines differ.</b> WebKit (macOS, Linux) navigates
+/// to a registered custom scheme, so there it is <c>beagle://app</c>. WebView2 does NOT: it only
+/// navigates to a custom scheme registered with the environment before it is created, which
+/// Photino.Native does not do — it intercepts requests and nothing more. A top-level
+/// <c>beagle://</c> navigation was simply refused and the window stayed on about:blank. So on
+/// Windows the page is served from <c>https://beagle.localhost</c>, the WebView2-documented
+/// pattern of a reserved host answered by request interception: `.localhost` never resolves off the
+/// machine, and every other https host is passed through to the network untouched
+/// (<see cref="Owns"/>). (WebKit, conversely, refuses a handler for http/https.)
+/// </para>
 /// </summary>
 internal sealed class PackagedResourceServer
 {
-    public const string Scheme = "beagle";
-    public const string Host = "app";
-    public static string IndexUrl => $"{Scheme}://{Host}/index.html";
+    public const string CustomSchemeOrigin = "beagle://app";
+    public const string WindowsOrigin = "https://beagle.localhost";
 
+    /// <summary>The origin the packaged page is served from on this platform.</summary>
+    public static string OriginForPlatform => OperatingSystem.IsWindows() ? WindowsOrigin : CustomSchemeOrigin;
+
+    private readonly Uri _origin;
     private readonly string _wwwroot;
     private readonly ViewFileServer _viewFileServer;
     private readonly SessionContextManager _sessionContextManager;
@@ -29,19 +43,37 @@ internal sealed class PackagedResourceServer
         string wwwroot,
         ViewFileServer viewFileServer,
         SessionContextManager sessionContextManager,
-        PluginService pluginService)
+        PluginService pluginService,
+        string origin = CustomSchemeOrigin)
     {
+        _origin = new Uri(origin, UriKind.Absolute);
         _wwwroot = Path.GetFullPath(wwwroot);
         _viewFileServer = viewFileServer;
         _sessionContextManager = sessionContextManager;
         _pluginService = pluginService;
     }
 
-    /// <summary>Resolve a custom-scheme request URL to a response body.</summary>
+    /// <summary>The scheme Photino must route to this server.</summary>
+    public string Scheme => _origin.Scheme;
+
+    /// <summary>The page the window loads.</summary>
+    public Uri IndexUrl => new(_origin, "/index.html");
+
+    /// <summary>
+    /// Whether a request is this server's to answer: same scheme, host and port as the origin. On
+    /// Windows the handler sees EVERY https request, and anything that is not ours must go to the
+    /// network as it would without the handler.
+    /// </summary>
+    public bool Owns(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme.Equals(_origin.Scheme, StringComparison.OrdinalIgnoreCase)
+        && uri.Host.Equals(_origin.Host, StringComparison.OrdinalIgnoreCase)
+        && uri.Port == _origin.Port;
+
+    /// <summary>Resolve a request URL on this server's origin to a response body.</summary>
     public async Task<ServedContent> ResolveAsync(string url, CancellationToken cancellationToken = default)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
-            || !uri.Scheme.Equals(Scheme, StringComparison.OrdinalIgnoreCase))
+        if (!Owns(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
             return ServedContent.Error(400, "Bad request");
 
         var path = Uri.UnescapeDataString(uri.AbsolutePath);

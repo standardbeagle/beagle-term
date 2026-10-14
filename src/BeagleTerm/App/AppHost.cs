@@ -66,9 +66,18 @@ public sealed class AppHost : IDisposable
                     Path.GetDirectoryName(indexPath)!,
                     _router.ViewFileServer,
                     _router.SessionContextManager,
-                    _router.PluginService);
-                _window.RegisterCustomSchemeHandler(PackagedResourceServer.Scheme, (object sender, string scheme, string url, out string contentType) =>
+                    _router.PluginService,
+                    PackagedResourceServer.OriginForPlatform);
+                _window.RegisterCustomSchemeHandler(resources.Scheme, (object sender, string scheme, string url, out string contentType) =>
                 {
+                    // Not ours (on Windows the handler sees every https request): no stream means
+                    // Photino leaves the request to WebView2, which fetches it as usual.
+                    if (!resources.Owns(url))
+                    {
+                        contentType = "";
+                        return null!;
+                    }
+
                     ServedContent served;
                     try
                     {
@@ -87,7 +96,7 @@ public sealed class AppHost : IDisposable
                 // http(s) as a FILE PATH, logged "File beagle://app/index.html could not be found",
                 // never set a start URL, and WaitForClose then threw "Startup Parameters Are Not
                 // Valid" — every packaged build since the scheme was introduced failed to open.
-                _window.Load(new Uri(PackagedResourceServer.IndexUrl));
+                _window.Load(resources.IndexUrl);
             }
             else
             {

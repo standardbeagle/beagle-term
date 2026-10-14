@@ -56,6 +56,39 @@ public class PackagedResourceServerTests : IDisposable
         Assert.Contains("index", System.Text.Encoding.UTF8.GetString(r.Content));
     }
 
+    // WebView2 refuses a top-level navigation to an unregistered custom scheme, so on Windows the
+    // page comes from https://beagle.localhost and the handler sees EVERY https request: it must
+    // answer exactly its own origin and leave the rest to the network.
+    [Fact]
+    public async Task WindowsOrigin_ServesTheSamePages_AndOwnsOnlyItsOwnHost()
+    {
+        var server = new PackagedResourceServer(Path.Combine(_root, "wwwroot"), new ViewFileServer(), _contextManager,
+            new PluginService(Path.Combine(_root, "plugins"), Path.Combine(_root, "plugins.kdl")),
+            PackagedResourceServer.WindowsOrigin);
+
+        Assert.Equal("https", server.Scheme);
+        Assert.Equal("https://beagle.localhost/index.html", server.IndexUrl.ToString());
+        Assert.Equal(200, (await server.ResolveAsync("https://beagle.localhost/assets/app.js")).Status);
+
+        Assert.True(server.Owns("https://BEAGLE.localhost/index.html"));
+        Assert.False(server.Owns("https://example.com/index.html"));
+        Assert.False(server.Owns("https://beagle.localhost.example.com/"));
+        Assert.False(server.Owns("https://beagle.localhost:8443/"));
+        Assert.False(server.Owns("http://beagle.localhost/"));
+        Assert.False(server.Owns("beagle://app/"));
+        Assert.Equal(400, (await server.ResolveAsync("https://example.com/assets/app.js")).Status);
+    }
+
+    [Fact]
+    public void TheDefaultOrigin_IsTheCustomScheme_AndThePlatformPicksHttpsOnWindows()
+    {
+        Assert.Equal("beagle", _server.Scheme);
+        Assert.Equal("beagle://app/index.html", _server.IndexUrl.ToString());
+        Assert.Equal(OperatingSystem.IsWindows()
+            ? PackagedResourceServer.WindowsOrigin
+            : PackagedResourceServer.CustomSchemeOrigin, PackagedResourceServer.OriginForPlatform);
+    }
+
     [Fact]
     public async Task StaticAsset_IsServed()
     {
