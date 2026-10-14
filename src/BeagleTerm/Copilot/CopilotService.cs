@@ -216,6 +216,12 @@ public sealed class CopilotService : IAsyncDisposable
     }
 
     /// <summary>
+    /// Whether this service holds the session — so a caller can tell "not mine" from "closed",
+    /// which <see cref="CloseSessionAsync"/> (a no-op for an unknown id) cannot.
+    /// </summary>
+    public bool HasSession(string sessionId) => _sessions.ContainsKey(sessionId);
+
+    /// <summary>
     /// Aborts the current response in a session.
     /// </summary>
     public async Task AbortAsync(string sessionId)

@@ -204,8 +204,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private async Task HandleCopilotAttachAsync(JsonElement payload)
     {
-        var sessionId = payload.TryGetProperty("sessionId", out var sid) ? sid.GetString() : null;
-        if (string.IsNullOrEmpty(sessionId)) return;
+        // Answered, not dropped: a restore waiting on this attach otherwise sat out its whole
+        // silence budget before it could offer the user anything.
+        if (RequireSessionId(payload, "copilot:attach", "copilot:error") is not { } sessionId) return;
 
         var correlationId = payload.TryGetProperty("correlationId", out var corr) ? corr.GetString() : null;
         var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
@@ -302,6 +303,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     /// <summary>Allowlisted text for a request that named a session manager the GUI does not hold.</summary>
     internal const string UnknownSessionManagerError =
         "The session this agent was asked to run in is not connected";
+
+    /// <summary>Allowlisted text for an operation on a session this window does not route.</summary>
+    internal const string UnboundSessionError = AcpMessageHandler.UnboundSessionError;
 
     private async Task HandleCopilotCreateAsync(JsonElement payload)
     {
@@ -491,14 +495,57 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// Where an existing session is served: its remote route, the in-GUI service when that holds
+    /// it, or null when this window routes it nowhere.
+    ///
+    /// <para>
+    /// The null is the point. An id with no remote route used to fall through to the in-GUI
+    /// service, whose close of an unknown id is a silent no-op — so <c>copilot:close</c> answered
+    /// success for a session that was never closed. A remote chat whose route this backend had
+    /// lost (a GUI backend restart under an open page) was "closed", the frontend forgot its desktop
+    /// record on that answer, and the agent ran on with nothing anywhere pointing at it. Same rule
+    /// as <c>AcpMessageHandler.ChannelFor</c>.
+    /// </para>
+    /// </summary>
+    private CopilotRoute? RouteFor(string sessionId)
+    {
+        if (_remoteSessions.TryGetValue(sessionId, out var ctx)) return new CopilotRoute(ctx);
+        return _copilotService.HasSession(sessionId) ? new CopilotRoute(null) : null;
+    }
+
+    /// <summary>A session's route: a remote context, or (null) the in-GUI service.</summary>
+    private sealed record CopilotRoute(BridgeSessionContext? Remote);
+
+    /// <summary>
+    /// Reads the session id an operation on an existing session carries. A missing one is a
+    /// malformed message, answered on <paramref name="errorType"/> with the request's ids rather than
+    /// thrown: the dispatcher's catch-all replies on a generic channel these callers never hear,
+    /// so they used to wait out their whole silence budget for nothing.
+    /// </summary>
+    private string? RequireSessionId(JsonElement payload, string method, string errorType)
+    {
+        if (RequestIds.From(payload).SessionId is { } sessionId) return sessionId;
+        DiagnosticLog.Log($"[AiChatMessageHandler] {method} without a sessionId");
+        _sender.ReplyErrorAs(errorType, RequestIds.From(payload), $"{method} needs a sessionId");
+        return null;
+    }
+
     private async Task HandleCopilotInputAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
-        var content = payload.GetProperty("content").GetString() ?? "";
+        if (RequireSessionId(payload, "copilot:input", "copilot:error") is not { } sessionId) return;
+        var content = payload.TryGetProperty("content", out var contentEl) && contentEl.ValueKind == JsonValueKind.String
+            ? contentEl.GetString() ?? "" : "";
+
+        if (RouteFor(sessionId) is not { } route)
+        {
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), UnboundSessionError);
+            return;
+        }
 
         try
         {
-            if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+            if (route.Remote is { } ctx)
                 await ctx.SendCopilotMessageAsync(sessionId, content);
             else
                 await _copilotService.SendMessageAsync(sessionId, content);
@@ -512,14 +559,22 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
 
     private async Task HandleCopilotCloseAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
+        if (RequireSessionId(payload, "copilot:close", "copilot:close:error") is not { } sessionId) return;
         var ids = RequestIds.From(payload);
+
+        // Unrouted is not closed. Answering success here is how a frontend forgot the record of an
+        // agent still running on a host this backend had lost its route to — see RouteFor.
+        if (RouteFor(sessionId) is not { } route)
+        {
+            _sender.ReplyError("copilot:close", ids, UnboundSessionError);
+            return;
+        }
 
         try
         {
             // The route is dropped only after the host confirmed the kill — see
             // AcpMessageHandler.HandleCloseAsync. A failed kill keeps the session reachable here.
-            if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+            if (route.Remote is { } ctx)
             {
                 await ctx.KillCopilotSessionAsync(sessionId);
                 _remoteSessions.TryRemove(new KeyValuePair<string, BridgeSessionContext>(sessionId, ctx));
@@ -541,11 +596,17 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
 
     private async Task HandleCopilotAbortAsync(JsonElement payload)
     {
-        var sessionId = payload.GetProperty("sessionId").GetString()!;
+        if (RequireSessionId(payload, "copilot:abort", "copilot:error") is not { } sessionId) return;
+
+        if (RouteFor(sessionId) is not { } route)
+        {
+            _sender.ReplyErrorAs("copilot:error", RequestIds.From(payload), UnboundSessionError);
+            return;
+        }
 
         try
         {
-            if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+            if (route.Remote is { } ctx)
                 await ctx.AbortCopilotSessionAsync(sessionId);
             else
                 await _copilotService.AbortAsync(sessionId);
