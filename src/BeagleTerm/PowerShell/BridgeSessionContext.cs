@@ -37,6 +37,7 @@ public sealed class BridgeSessionContext : ISessionContext
     private readonly BridgeFileContext _fileContext;
     private readonly BridgeAiContext _aiContext;
     private readonly BridgeEnvContext _envContext;
+    private readonly Utilities.EventSubscriptionTracker _managerSubscriptions = new(message => DiagnosticLog.Log(message));
     private ISessionBridge? _bridge;
     private bool _disposed;
 
@@ -95,7 +96,12 @@ public sealed class BridgeSessionContext : ISessionContext
         _aiContext = new BridgeAiContext(GetBridgeAsync);
         _envContext = new BridgeEnvContext(GetBridgeAsync, () => WireSessionId);
 
-        _bridgeManager.BridgeReconnected += OnBridgeReconnected;
+        // Through the tracker (.claude/rules/event-subscriptions.md): the manager is a singleton
+        // that outlives every context, so a missed unsubscribe would keep each disposed context
+        // answering reconnects forever.
+        _managerSubscriptions.Track(
+            () => _bridgeManager.BridgeReconnected += OnBridgeReconnected,
+            () => _bridgeManager.BridgeReconnected -= OnBridgeReconnected);
 
         // Keeps _location.Cwd current. Registered through SubscribeNotifications so it inherits
         // the existing lifecycle: attached when the bridge is first acquired, re-attached on
@@ -909,7 +915,7 @@ public sealed class BridgeSessionContext : ISessionContext
         if (_disposed) return;
         _disposed = true;
 
-        _bridgeManager.BridgeReconnected -= OnBridgeReconnected;
+        _managerSubscriptions.Dispose();
 
         lock (_notificationHandlers)
         {
