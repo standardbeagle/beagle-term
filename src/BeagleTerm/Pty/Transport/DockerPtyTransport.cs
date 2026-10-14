@@ -131,21 +131,61 @@ public sealed class DockerPtyTransport : IPtyTransport
         // attach + stdin), which terminates an interactive shell. A daemon-side reaper would
         // be needed to guarantee non-interactive exec teardown.
         _monitorCts?.Cancel();
-        _stream?.Dispose();
+        // Through the adapter, so a read or write blocked in it is released as well.
+        if (_adapter is not null) _adapter.Dispose();
+        else _stream?.Dispose();
     }
 
     public bool WaitForExit(int timeoutMs)
     {
         // Best-effort check via exec inspect
-        if (_client == null || string.IsNullOrEmpty(_execId)) return true;
-        try
+        var client = _client;
+        var execId = _execId;
+        if (client == null || string.IsNullOrEmpty(execId)) return true;
+        return WaitForExecExit(
+            async ct => (await client.Exec.InspectContainerExecAsync(execId, ct).ConfigureAwait(false)).Running,
+            timeoutMs);
+    }
+
+    /// <summary>
+    /// Polls <paramref name="isRunning"/> until the exec has exited or <paramref name="timeoutMs"/>
+    /// has passed, and never blocks longer than that.
+    ///
+    /// <para>
+    /// This was a single <c>InspectContainerExecAsync(...).GetAwaiter().GetResult()</c> with no
+    /// token: it ignored the timeout it was given, and against a Docker daemon that accepted the
+    /// connection and never answered it blocked its caller — a session close — forever. Each
+    /// inspect now runs under the remaining budget and is awaited through <c>WaitAsync</c>, so even
+    /// a call that ignores its token cannot outlast it. An inspect that FAILS still reads as
+    /// "exited" (the historical best effort: the container or the daemon is gone); one that does
+    /// not answer in time is "not proven exited", which is what a timeout means.
+    /// </para>
+    /// </summary>
+    internal static bool WaitForExecExit(Func<CancellationToken, Task<bool>> isRunning, int timeoutMs)
+    {
+        var budget = TimeSpan.FromMilliseconds(Math.Max(0, timeoutMs));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
         {
-            var inspect = _client.Exec.InspectContainerExecAsync(_execId).GetAwaiter().GetResult();
-            return !inspect.Running;
-        }
-        catch
-        {
-            return true;
+            var remaining = budget - clock.Elapsed;
+            if (remaining <= TimeSpan.Zero) remaining = TimeSpan.FromMilliseconds(1);
+
+            using var cts = new CancellationTokenSource(remaining);
+            try
+            {
+                if (!isRunning(cts.Token).WaitAsync(remaining).GetAwaiter().GetResult()) return true;
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+
+            if (clock.Elapsed >= budget) return false;
+            Thread.Sleep(TimeSpan.FromMilliseconds(Math.Min(250, Math.Max(1, (budget - clock.Elapsed).TotalMilliseconds))));
         }
     }
 
