@@ -147,7 +147,11 @@ public sealed class SmHandlerNoResultTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData("sm:exec", """{ "sessionManagerId": "sm-1", "command": "ls", "executionId": "e1" }""", "sm:exec:error")]
-    [InlineData("sm:cancel", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
+    [InlineData("sm:cancel", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:cancel:error")]
+    [InlineData("sm:get-history", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
+    [InlineData("sm:list-processes", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
+    [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "executionId": "e1" }""", "sm:completions:error")]
+    [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "executionId": "e1" }""", "sm:children:error")]
     [InlineData("sm:disconnect", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:error")]
     [InlineData("sm:clear-history", """{ "sessionManagerId": "sm-1", "executionId": "e1" }""", "sm:clear-history:error")]
     public async Task DeadBridge_AnswersOnTheRoutesOwnErrorChannel(
@@ -363,6 +367,180 @@ public sealed class SmHandlerNoResultTests : IDisposable
         await second.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    // --- Every reply echoes its request's ids --------------------------------------------------
+    // The frontend's correlated request settles ONLY on a reply carrying its own correlationId.
+    // sm:processes echoed none, so restore's list settled through a fallback keyed on
+    // sessionManagerId — and two concurrent lists of one manager both took the first reply.
+
+    [Fact]
+    public async Task ListProcesses_EchoesTheRequestsCorrelationId()
+    {
+        _bridge.NextResult = """{ "processes": [] }""";
+
+        await Dispatch("sm:list-processes", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:processes", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-1", payload.GetProperty("sessionManagerId").GetString());
+    }
+
+    [Theory]
+    [InlineData("sm:completions", """{ "sessionManagerId": "sm-1", "input": "l", "correlationId": "c1" }""", "completions:result")]
+    [InlineData("sm:children", """{ "sessionManagerId": "sm-1", "path": "/", "correlationId": "c1" }""", "children:result")]
+    public async Task LegacyResultNames_EchoTheRequestsCorrelationId(string route, string payloadJson, string expectedType)
+    {
+        _bridge.NextResult = """{ "items": [] }""";
+
+        await Dispatch(route, payloadJson);
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal(expectedType, type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    // --- sm:cancel is a request with an answer -----------------------------------------------
+    // Cancel is how a user gets out of a stuck command. It used to answer success on
+    // `sm:cancelled`, which nothing subscribed to and which carried no correlation id, and failure
+    // on the generic sm:error — so nothing could learn whether a cancel had landed.
+
+    [Fact]
+    public async Task Cancel_AnswersOnItsResultChannel_WithTheDaemonsAnswerAndTheRequestsIds()
+    {
+        _bridge.NextResult = """{ "cancelled": true }""";
+
+        await Dispatch("sm:cancel", """{ "sessionManagerId": "sm-1", "executionId": "e1", "correlationId": "c1" }""");
+
+        Assert.Equal(new[] { "sm.cancel" }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:cancel:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("e1", payload.GetProperty("executionId").GetString());
+        Assert.Equal("sm-1", payload.GetProperty("sessionManagerId").GetString());
+        Assert.True(payload.GetProperty("cancelled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Cancel_DaemonRefusal_AnswersOnItsErrorChannel()
+    {
+        _bridge.NextError = "Session manager belongs to another window";
+
+        await Dispatch("sm:cancel", """{ "sessionManagerId": "sm-1", "executionId": "e1", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:cancel:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.Equal("e1", payload.GetProperty("executionId").GetString());
+    }
+
+    [Fact]
+    public async Task Cancel_HostUnreachable_AnswersOnItsErrorChannel_NotSilence()
+    {
+        var handler = new SmHandler(
+            new MessageSender(_transport,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new UnreachableBridgeManager(), new StubResolver(), _registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+        using var _ = handler;
+
+        await routes["sm:cancel"](JsonDocument.Parse(
+            """{ "sessionManagerId": "sm-1", "executionId": "e1", "correlationId": "c1" }""").RootElement);
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:cancel:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.DoesNotContain("unreachable (stub)", payload.GetProperty("error").GetString());
+    }
+
+    // --- An unnamed sm:disconnect is refused ----------------------------------------------------
+
+    /// <summary>
+    /// An id-less disconnect used to resolve to the DEFAULT manager and tear it down — some other
+    /// tab's session, chosen by registration order. A destructive request must name its target.
+    /// </summary>
+    [Fact]
+    public async Task Disconnect_WithoutASessionManagerId_IsRefused_AndStopsNothing()
+    {
+        _registry.Register("sm-default", new LocalTransportConfig());
+
+        await Dispatch("sm:disconnect", """{ "correlationId": "c1" }""");
+
+        Assert.Empty(_bridge.Sent);
+        Assert.True(_registry.TryGet("sm-default", out _));
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task Disconnect_Succeeded_EchoesTheRequestsIds()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true }""";
+
+        await Dispatch("sm:disconnect", """{ "sessionManagerId": "sm-1", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:disconnected", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.False(_registry.TryGet("sm-1", out _));
+    }
+
+    // --- The reconnect controls answer ---------------------------------------------------------
+
+    [Fact]
+    public async Task CancelReconnect_NothingInFlight_AnswersThatNothingWasCancelled()
+    {
+        await Dispatch("sm:cancel-reconnect", """{ "sessionManagerId": "sm-idle", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:cancel-reconnect:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.False(payload.GetProperty("cancelled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task CancelReconnect_InFlight_CancelsAndSaysSo()
+    {
+        var manager = new GatedBridgeManager();
+        var handler = new SmHandler(
+            new MessageSender(_transport,
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new StubBridgeManager(_bridge),
+            new StubResolver(wslManager: manager),
+            _registry);
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((type, h) => routes[type] = h);
+        using var _ = handler;
+        _registry.Register("sm-r", new WslTransportConfig { Distro = "Ubuntu" });
+
+        await routes["sm:reconnect"](JsonDocument.Parse("""{ "sessionManagerId": "sm-r" }""").RootElement);
+        var attempt = await manager.NextAttempt();
+        await routes["sm:cancel-reconnect"](
+            JsonDocument.Parse("""{ "sessionManagerId": "sm-r", "correlationId": "c1" }""").RootElement);
+
+        await attempt.Cancelled.WaitAsync(TimeSpan.FromSeconds(5));
+        var reply = _transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return (Type: doc.RootElement.GetProperty("type").GetString()!,
+                    Payload: doc.RootElement.GetProperty("payload").Clone());
+        }).Single(m => m.Type == "sm:cancel-reconnect:result");
+        Assert.True(reply.Payload.GetProperty("cancelled").GetBoolean());
+        Assert.Equal("c1", reply.Payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task Reconnect_UnknownSessionManager_IsAnsweredWithAnError()
+    {
+        await Dispatch("sm:reconnect", """{ "sessionManagerId": "sm-gone", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:reconnect:error", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
     /// <summary>A bridge that answers every RPC with <see cref="NextResult"/> (null by default).</summary>
@@ -376,6 +554,9 @@ public sealed class SmHandlerNoResultTests : IDisposable
         /// <c>SessionBridge.SendRequestAsync</c> throws once the transport has closed under it.
         /// </summary>
         public int DeadForNextRequests { get; set; }
+
+        /// <summary>When set, every answer is a JSON-RPC error with this message.</summary>
+        public string? NextError { get; set; }
 
         /// <summary>Every method sent, in order, so a test can see a retry happened.</summary>
         public List<string> Sent { get; } = [];
@@ -393,6 +574,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
                 DeadForNextRequests--;
                 throw new IOException("Session bridge disconnected (stub)");
             }
+            if (NextError is { } error)
+                return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32000, error)));
             JsonElement? result = NextResult is null
                 ? null
                 : JsonDocument.Parse(NextResult).RootElement.Clone();
@@ -417,6 +600,19 @@ public sealed class SmHandlerNoResultTests : IDisposable
         public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
             CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
             => Task.FromResult(_bridge);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    /// <summary>A manager whose host cannot be reached: every connect fails.</summary>
+    private sealed class UnreachableBridgeManager : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromException<ISessionBridge>(new IOException("unreachable (stub)"));
 
         public void RemoveBridge(TransportConfig config) { }
 

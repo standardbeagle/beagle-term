@@ -493,8 +493,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
         // Merge correlationId from the original request so the frontend can match responses
         var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
-        if (correlationId is not null)
-            merged["correlationId"] = correlationId;
+        ids.MergeInto(merged);
         // The config's own answers. The page used to re-derive both from the URI it had sent,
         // which cannot know what the backend filled in: a default-distro wsl:// keyed as local,
         // and a workspace URI without a port or user never matched its connection's state.
@@ -652,6 +651,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             var started = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
             if (executionId is not null)
                 started["clientExecutionId"] = executionId;
+            // The daemon's own sessionId/executionId stay (MergeInto never overwrites); this adds
+            // the request's correlation id so a correlated sm:exec settles on its start.
+            ids.MergeInto(started);
             _sender.Send("sm:exec:started", started);
         }
         else
@@ -661,15 +663,26 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         }
     }
 
+    /// <summary>
+    /// Cancel is how a user gets out of a stuck command, so it is a request with an answer on
+    /// every path: <c>sm:cancel:result</c> carrying the daemon's own answer (<c>cancelled</c>,
+    /// and whatever else the host reports) plus <c>sessionManagerId</c>/<c>executionId</c>, or
+    /// <c>sm:cancel:error</c> — an unreachable host, a dead bridge, a refusal, or no result —
+    /// both echoing every id the request carried. It used to answer success on
+    /// <c>sm:cancelled</c>, which nothing subscribed to, and failure on the generic
+    /// <c>sm:error</c>, so nothing could tell whether a cancel had landed. The execution id is
+    /// forwarded as sent, whatever state the execution is in: the daemon owns the distinction
+    /// between a running and a queued execution, not this hop.
+    /// </summary>
     private async Task HandleSmCancelAsync(JsonElement payload)
     {
+        const string method = "sm:cancel";
         var ids = RequestIds.From(payload);
         var sessionManagerId = ResolveSessionManagerId(ids);
-        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids);
+        var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids, method: method);
         if (bridge is null) return;
 
-        var executionId = payload.TryGetProperty("executionId", out var eidEl)
-            ? eidEl.GetString() : null;
+        var executionId = ids.ExecutionId;
 
         if (BeagleTrace.IsEnabled(BeagleTrace.Category.Routing))
         {
@@ -684,16 +697,26 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
         if (executionId is not null) rpcParams["executionId"] = executionId;
 
-        var response = await TryBridgeCallAsync(bridge, "sm.cancel", rpcParams, ids, sessionManagerId);
+        var response = await TryBridgeCallAsync(bridge, "sm.cancel", rpcParams, ids, sessionManagerId,
+            method: method);
         if (response is null) return;
 
         if (response.IsError)
         {
-            SendSmError(ids, sessionManagerId, response.Error?.Message ?? "sm.cancel failed");
+            SendMethodError(method, ids, sessionManagerId, response.Error?.Message ?? "sm.cancel failed");
             return;
         }
 
-        _sender.Send("sm:cancelled", new { sessionManagerId, executionId });
+        if (response.Result is not { } result)
+        {
+            SendMethodError(method, ids, sessionManagerId, NoResult("sm.cancel"));
+            return;
+        }
+
+        var fields = MessageSenderReplyExtensions.Flatten(result);
+        if (sessionManagerId is not null) fields["sessionManagerId"] = sessionManagerId;
+        if (executionId is not null) fields["executionId"] = executionId;
+        _sender.Reply(method, ids, fields);
     }
 
     private async Task HandleSmGetHistoryAsync(JsonElement payload)
@@ -706,7 +729,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?>();
         if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
 
-        var response = await bridge.SendRequestAsync("sm.getHistory", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.getHistory", rpcParams, ids, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -802,7 +826,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var rpcParams = new Dictionary<string, object?>();
         if (sessionManagerId is not null) rpcParams["sessionId"] = sessionManagerId;
 
-        var response = await bridge.SendRequestAsync("sm.listProcesses", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.listProcesses", rpcParams, ids, sessionManagerId);
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -838,6 +863,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         var daemonInstanceId = DaemonInstanceId(result);
         if (daemonInstanceId is not null) fields["daemonInstanceId"] = daemonInstanceId;
 
+        // The request's ids, as sm:history does. Without them the correlated request never
+        // matched: it settled through a fallback keyed on sessionManagerId, so two concurrent
+        // lists of one manager both took the first reply.
+        ids.MergeInto(fields);
         _sender.Send("sm:processes", fields);
     }
 
@@ -858,12 +887,18 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private async Task HandleSmDisconnectAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
-        var sessionManagerId = ResolveSessionManagerId(ids);
+        // Never the default: a disconnect tears a session down, and an unnamed one used to tear
+        // down whichever manager happened to register first — some other tab's work.
+        var sessionManagerId = ids.RoutingSessionId;
+        if (sessionManagerId is null)
+        {
+            SendSmError(ids, null, "sm:disconnect must name the session manager to disconnect");
+            return;
+        }
         var bridge = await GetBridgeForSessionAsync(sessionManagerId, ids);
         if (bridge is null) return;
 
-        var rpcParams = new Dictionary<string, object?>();
-        if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
+        var rpcParams = new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId };
 
         var response = await TryBridgeCallAsync(bridge, "sm.disconnect", rpcParams, ids, sessionManagerId);
         if (response is null) return;
@@ -874,12 +909,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
-        if (sessionManagerId is not null)
-        {
-            _registry.Unregister(sessionManagerId);
-        }
+        _registry.Unregister(sessionManagerId);
 
-        _sender.Send("sm:disconnected", new { sessionManagerId });
+        _sender.ReplyAs("sm:disconnected", ids,
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagerId"] = sessionManagerId });
     }
 
     private async Task HandleSmCompletionsAsync(JsonElement payload)
@@ -904,7 +937,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
         if (requestId is not null) rpcParams["requestId"] = requestId;
 
-        var response = await bridge.SendRequestAsync("sm.getCompletions", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.getCompletions", rpcParams, ids, sessionManagerId,
+            method: "sm:completions");
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -917,6 +952,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
             if (requestId is not null) merged["requestId"] = requestId;
+            ids.MergeInto(merged);
             _sender.Send("completions:result", merged);
         }
         else
@@ -927,13 +963,15 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
 
     private Task HandleSmReconnectAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : null;
+        const string method = "sm:reconnect";
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.SessionManagerId;
 
-        if (string.IsNullOrEmpty(sessionManagerId) ||
-            !_registry.TryGet(sessionManagerId, out var config))
+        // Every refusal is answered (it used to be a silent no-op): a caller that asked for a
+        // reconnect must be able to tell "nothing to reconnect" from a lost request.
+        if (sessionManagerId is null || !_registry.TryGet(sessionManagerId, out var config))
         {
-            // Unknown session manager — silently ignore (no-op per spec).
+            _sender.ReplyError(method, ids, "Unknown session manager; nothing to reconnect");
             return Task.CompletedTask;
         }
 
@@ -941,6 +979,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (connectionKey is null)
         {
             // Local transports have no connection key and do not reconnect.
+            _sender.ReplyError(method, ids, "A local session does not reconnect");
             return Task.CompletedTask;
         }
 
@@ -959,6 +998,12 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             sessionManagerId,
             state = "reconnecting",
             failureReason = (string?)null
+        });
+        // The request is answered once the attempt is started; its outcome arrives as state.
+        _sender.Reply(method, ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["state"] = "reconnecting",
         });
 
         // Fire-and-forget: reconnect runs asynchronously; connection state events
@@ -1031,26 +1076,45 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         catch (ObjectDisposedException) { /* the attempt already finished */ }
     }
 
+    /// <summary>
+    /// Stops a reconnect or connect in flight for a session manager — the user's way out of a
+    /// connect that will not finish. Answers <c>sm:cancel-reconnect:result { sessionManagerId,
+    /// cancelled }</c> (whether anything was in flight to cancel) on every path but a missing id,
+    /// which is <c>sm:cancel-reconnect:error</c>.
+    /// </summary>
     private Task HandleSmCancelReconnectAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : null;
+        const string method = "sm:cancel-reconnect";
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.SessionManagerId;
 
-        if (string.IsNullOrEmpty(sessionManagerId))
+        if (sessionManagerId is null)
+        {
+            _sender.ReplyError(method, ids, "sm:cancel-reconnect must name a session manager");
             return Task.CompletedTask;
+        }
 
+        var cancelled = false;
         // Cancel any in-flight reconnect task tracked in this handler.
         if (_reconnectCts.TryRemove(sessionManagerId, out var cts))
+        {
             CancelQuietly(cts);
+            cancelled = true;
+        }
 
         // Also cancel the underlying manager's bootstrap/reconnect loop.
         if (_registry.TryGet(sessionManagerId, out var config))
         {
             var connectionKey = SessionTransportRegistry.GetConnectionKey(config);
-            if (connectionKey is not null)
-                _transportResolver.CancelConnect(connectionKey);
+            if (connectionKey is not null && _transportResolver.CancelConnect(connectionKey))
+                cancelled = true;
         }
 
+        _sender.Reply(method, ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["cancelled"] = cancelled,
+        });
         return Task.CompletedTask;
     }
 
@@ -1071,7 +1135,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             })
             .ToArray();
 
-        _sender.Send("sm:active-list", new { sessionManagers = sessions });
+        _sender.ReplyAs("sm:active-list", RequestIds.From(payload),
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagers"] = sessions });
         return Task.CompletedTask;
     }
 
@@ -1094,7 +1159,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (sessionManagerId is not null) rpcParams["sessionManagerId"] = sessionManagerId;
         if (requestId is not null) rpcParams["requestId"] = requestId;
 
-        var response = await bridge.SendRequestAsync("sm.getChildren", rpcParams);
+        var response = await TryBridgeCallAsync(bridge, "sm.getChildren", rpcParams, ids, sessionManagerId,
+            method: "sm:children");
+        if (response is null) return;
 
         if (response.IsError)
         {
@@ -1108,6 +1175,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             var merged = JsonSerializer.Deserialize<Dictionary<string, object?>>(result.GetRawText())!;
             if (requestId is not null) merged["requestId"] = requestId;
             if (path is not null) merged["path"] = path;
+            ids.MergeInto(merged);
             _sender.Send("children:result", merged);
         }
         else

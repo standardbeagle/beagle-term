@@ -400,10 +400,11 @@ public class SmProcessHandlerTests : IAsyncLifetime
         await Dispatch("sm:connect", new { connectionKind = "local" });
         _transport.Clear();
 
-        await Dispatch("sm:cancel", new { });
+        await Dispatch("sm:cancel", new { correlationId = "c-cancel" });
 
-        var msg = FindMessage("sm:cancelled");
+        var msg = FindMessage("sm:cancel:result");
         Assert.NotNull(msg);
+        Assert.Equal("c-cancel", msg.Value.Payload.GetProperty("correlationId").GetString());
     }
 
     // sm:get-env and sm:reconcile had tests here and no sender anywhere else — the exact
@@ -936,11 +937,12 @@ public class SmProcessHandlerTests : IAsyncLifetime
     public async Task SmReconnect_UnknownSessionManagerId_IsNoOp()
     {
         // No sm:connect call — registry is empty.
-        // sm:reconnect with an unknown ID should silently do nothing.
+        // sm:reconnect with an unknown ID starts nothing; it is answered on its own error channel.
         await Dispatch("sm:reconnect", new { sessionManagerId = "nonexistent" });
 
-        // No error or state-changed should be emitted.
+        // No generic sm:error and no state change.
         var msgs = GetMessages();
+        Assert.Contains(msgs, m => m.Type == "sm:reconnect:error");
         Assert.DoesNotContain(msgs, m => m.Type == "sm:error");
         Assert.DoesNotContain(msgs, m => m.Type == "sm:state-changed");
     }
