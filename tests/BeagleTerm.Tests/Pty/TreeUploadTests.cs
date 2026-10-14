@@ -448,6 +448,44 @@ public sealed class TreeUploadTests : IDisposable
         Assert.Equal(["proj"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
     }
 
+    [Fact]
+    public void Commit_ReplacesALinkOfTheSameName_NeverMovesIntoItsTarget()
+    {
+        var unlink = StagedPlacementScript.Commit.IndexOf("if [ -L \"$0/$f\" ]; then rm -f \"$0/$f\"", StringComparison.Ordinal);
+        var move = StagedPlacementScript.Commit.IndexOf("mv -f \"$f\" \"$0/$f\"", StringComparison.Ordinal);
+
+        Assert.True(unlink > 0 && move > unlink, StagedPlacementScript.Commit);
+    }
+
+    /// <summary>
+    /// A file uploaded over a symlink to a directory, run for real: the link is replaced by the
+    /// file, and the directory it pointed at is untouched. Plain <c>mv -f</c> followed the link and
+    /// dropped the file inside that directory, outside the destination.
+    /// </summary>
+    [SkippableFact]
+    public async Task SshScript_AFileUploadedOverALinkToADirectory_ReplacesTheLink_AndLeavesItsTargetAlone()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "needs a POSIX sh, tar and symlinks");
+
+        var source = Path.Combine(_root, "src");
+        var dest = Path.Combine(_root, "dest");
+        var elsewhere = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(Path.Combine(source, "proj"));
+        Directory.CreateDirectory(Path.Combine(dest, "proj"));
+        Directory.CreateDirectory(elsewhere);
+        await File.WriteAllTextAsync(Path.Combine(source, "proj", "notes"), "uploaded");
+        File.CreateSymbolicLink(Path.Combine(dest, "proj", "notes"), elsewhere);
+
+        using var archive = new MemoryStream();
+        await TarTreeStreamer.WriteAsync([Path.Combine(source, "proj")], archive, null, default);
+
+        Assert.Equal(0, await RunShAsync(SshTreeUploadCommand.BuildScript(dest), archive.ToArray()));
+        var placed = new FileInfo(Path.Combine(dest, "proj", "notes"));
+        Assert.Null(placed.LinkTarget);
+        Assert.Equal("uploaded", await File.ReadAllTextAsync(placed.FullName));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
     private static async Task<int> RunShAsync(string script, ReadOnlyMemory<byte> stdin)
     {
         var psi = new System.Diagnostics.ProcessStartInfo("sh")

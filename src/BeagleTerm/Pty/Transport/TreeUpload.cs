@@ -438,12 +438,20 @@ public static class StagedPlacementScript
     /// Moves the staged tree into <c>$DST</c>: directories are created (merging into ones already
     /// there), then every other entry is renamed into place. A file is never moved INTO an
     /// existing directory of its own name — plain <c>mv</c> would nest it there silently.
+    /// <para>
+    /// Nor into a directory a SYMLINK of its own name points at: the directory check exempts a
+    /// link, and <c>mv -f file link-to-dir</c> follows the link and drops the file inside its
+    /// target — outside the destination, under the wrong name, with the link left as it was. The
+    /// link itself is replaced instead, which is what GNU <c>mv -T</c> does; it is removed first
+    /// rather than passing <c>-T</c>, which BSD <c>mv</c> (macOS hosts) does not have.
+    /// </para>
     /// </summary>
     public const string Commit =
         "(cd \"$STG\" && " +
         "find . -type d -exec sh -c 'for d; do mkdir -p \"$0/$d\" || exit 1; done' \"$DST\" {} + && " +
         "find . ! -type d -exec sh -c 'for f; do " +
         "if [ -d \"$0/$f\" ] && [ ! -L \"$0/$f\" ]; then echo \"$f: a directory is in the way\" >&2; exit 1; fi; " +
+        "if [ -L \"$0/$f\" ]; then rm -f \"$0/$f\" || exit 1; fi; " +
         "mv -f \"$f\" \"$0/$f\" || exit 1; done' \"$DST\" {} +)";
 }
 
