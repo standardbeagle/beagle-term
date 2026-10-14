@@ -567,3 +567,100 @@ describe('recording a desktop-level PTY', () => {
     expect(desktopStore.desktops.flatMap((d) => d.processes).some((p) => p.id === id)).toBe(false);
   });
 });
+
+/**
+ * A tile is not always settled when the user acts on it: a cold remote connect behind its verify
+ * is many seconds long. Killing it, or closing its tab, in that window must neither leak the
+ * session connected for it nor lose the tile.
+ */
+describe('a desktop-level PTY tile acted on while its verify is in flight', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockAdoptProcess.mockClear();
+    mockDisconnect.mockClear();
+    mockSpawnProcess.mockClear();
+    mockGetSessionManager.mockReset();
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', state: 'connected', daemonInstanceId: 'daemon-A' });
+    mockCreateSessionManager.mockClear();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-tile' });
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+  });
+
+  const LINKED = { daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'key-1', args: [] };
+
+  it('a tile killed mid-verify releases the session the verify connected, and verifies nothing', async () => {
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+
+    desktopStore.killProcess('d1', 'tile');
+    resolve({ sessionManagerId: 'sm-tile' });
+    await settle();
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile');
+    expect(sent('sm:list-processes')).toHaveLength(0);
+  });
+
+  it('a tile killed while its liveness list is out releases its session too', async () => {
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    const [list] = sent('sm:list-processes');
+    expect(list).toBeDefined();
+
+    desktopStore.killProcess('d1', 'tile');
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', correlationId: list.correlationId,
+      processes: [{ id: 'p-htop', state: 'running' }], daemonInstanceId: 'daemon-A'
+    });
+    await settle();
+
+    expect(mockDisconnect).toHaveBeenCalledWith('sm-tile');
+  });
+
+  it('a tile whose tab closed mid-verify is brought back by a same-page reattach, not left blank', async () => {
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    // The verify lands on a detached desktop: not a verdict, and the tile's PTY is not ended.
+    resolve({ sessionManagerId: 'sm-tile' });
+    await settle();
+    expect(mockDisconnect).not.toHaveBeenCalled();
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', {
+      id: 'd1',
+      correlationId: req.correlationId,
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: 'tile',
+        processes: [{
+          id: 'tile', name: 'htop', type: 'pty', command: 'htop',
+          state: 'running', isForeground: true, ...LINKED
+        }],
+        attachments: []
+      }]
+    });
+    await settle();
+
+    // Verified again on its own key, and reattached as a live terminal.
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, 'key-1');
+    const [list] = sent('sm:list-processes');
+    emit('sm:processes', {
+      sessionManagerId: 'sm-tile', correlationId: list.correlationId,
+      processes: [{ id: 'p-htop', state: 'running' }], daemonInstanceId: 'daemon-A'
+    });
+    await settle();
+    expect(ptyBlocks()).toHaveLength(1);
+  });
+});

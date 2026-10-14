@@ -72,6 +72,7 @@ function sent(type: string) {
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { onConnectionChange } from '$lib/stores/messages';
 
 /** Restores one WSL desktop that had inline-PTY attachments recorded against it. */
 function restoreWslDesktopWithPtys(
@@ -436,7 +437,9 @@ describe('inline PTY reattach on restore', () => {
     // Ctrl+C reaches it: the interrupt names the daemon's own execution id.
     mockSend.mockClear();
     desktopStore.cancel();
-    expect(sent('sm:cancel')).toEqual([{ sessionManagerId: 'sm-wsl', executionId: 'x-run' }]);
+    expect(sent('sm:cancel')).toEqual([
+      expect.objectContaining({ sessionManagerId: 'sm-wsl', executionId: 'x-run' })
+    ]);
 
     // Output after the reload lands on the same block, and so does the completion.
     // Output is frame-buffered and this suite runs without a DOM; the completion flushes it.
@@ -530,6 +533,9 @@ describe('detaching and reattaching in the same page', () => {
     ]);
     await Promise.resolve();
     await Promise.resolve();
+    // The tab's session is up: a binding without one is not warm (see "a reattach that must not
+    // be warm" below).
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
     emit('sm:processes', {
       sessionManagerId: 'sm-wsl',
       processes: [{ id: 'p-top', kind: 'pty', state: 'running', name: 'top' }]
@@ -708,5 +714,94 @@ describe('detaching and reattaching in the same page', () => {
     await Promise.resolve();
 
     expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * A warm reattach rebinds to what the page kept. Two things make what it kept worthless, and both
+ * used to be rebound anyway: a tab closed before its `session:created` arrived (the reply had no
+ * tab to land on, so the kept binding has no session and the tab came back with input disabled
+ * for good), and a GUI WebSocket reconnect (every kept manager id names something the new backend
+ * never saw). Both must reattach cold.
+ */
+describe('a reattach that must not be warm', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockAdoptProcess.mockClear();
+    mockGetSessionManager.mockReset();
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    mockCreateSessionManager.mockClear();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-wsl' });
+    interruptions.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+  });
+
+  function reattachD1() {
+    desktopStore.reattachDesktop('d1');
+    const [req] = sent('desktop:reattach');
+    emit('desktop:reattached', {
+      id: 'd1',
+      correlationId: req.correlationId,
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        foregroundProcessId: 'proc-ps',
+        processes: [{
+          id: 'proc-ps', name: 'PowerShell', type: 'powershell', state: 'running',
+          isForeground: true, sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu-24.04'
+        }],
+        attachments: []
+      }]
+    });
+  }
+
+  it('a tab closed between its connect and session:created comes back connected, not input-dead', async () => {
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    // Connected, but its session:created has not arrived yet when the tab is closed.
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+
+    reattachD1();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Cold: the process is connected again under its own key and its tab opened, so the
+    // session:created that answers it has a tab to land on this time.
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
+    expect(sent('workspace:openTab')).toEqual([
+      expect.objectContaining({ processId: 'proc-ps', sessionManagerId: 'sm-wsl' })
+    ]);
+    emit('session:created', { sessionId: 'sess-ps-2', name: 'PowerShell', processId: 'proc-ps' });
+    const proc = desktopStore.desktops.find((d) => d.id === 'd1')?.processes[0];
+    expect(proc?.sessionId).toBe('sess-ps-2');
+  });
+
+  it('a GUI WebSocket reconnect drops the bindings kept for closed tabs, so their reattach is cold', async () => {
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+
+    // The backend restarted under the page: every manager id the page holds is unknown to it.
+    for (const [listener] of vi.mocked(onConnectionChange).mock.calls as unknown as Array<[(c: unknown) => void]>) {
+      listener({ status: 'connected', reconnected: true });
+    }
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+
+    reattachD1();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockCreateSessionManager).toHaveBeenCalledTimes(1);
+    expect(sent('workspace:openTab')).toHaveLength(1);
   });
 });

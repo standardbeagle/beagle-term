@@ -27,8 +27,10 @@ vi.mock('svelte', async () => {
 // Mock session manager store for sessionManagerId-based lookups
 const mockGetSessionManager = vi.fn();
 const mockCreateSessionManager = vi.fn((..._args: any[]) => Promise.resolve({ sessionManagerId: 'sm-local-default' }));
+const mockSessionManagers = new Map<string, unknown>();
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: {
+    get sessionManagers() { return mockSessionManagers; },
     // Scoped connect-progress text (see session-manager.svelte.ts): the desktop facade reads it
     // per session rather than as one global string, so the mock must answer per session too.
     connectingMessageFor: () => null,
@@ -999,5 +1001,61 @@ describe('session:error handler', () => {
     emit('session:error', { error: 'runspace failed', processId: second.id });
 
     expect(desktopStore.desktops[0].processes.map((p) => p.id)).toEqual([first.id]);
+  });
+});
+
+/**
+ * `connection:attach` answers `session:created { desktopId, host }` where `host` is the backend's
+ * CONNECTION KEY, not a URI. The tab it creates used to persist `user@host:22` as its source URI
+ * and carry no session manager, so the first command typed into it threw inside submit and left
+ * a pending block nothing would settle.
+ */
+describe('a session attached from another connection', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockSessionManagers.clear();
+    mockCreateSessionManager.mockClear();
+    mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-attached' });
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+  });
+
+  it('takes its source from the session manager the backend keys that connection under, and connects its own', async () => {
+    const sm = {
+      id: 'sm-ssh', connectionKind: 'ssh', connectionUri: 'workspace://box',
+      connectionKey: 'andy@box:22', state: 'connected'
+    };
+    mockSessionManagers.set('sm-ssh', sm);
+    mockGetSessionManager.mockImplementation((id: string) => (id === 'sm-ssh' ? sm : undefined));
+
+    emit('session:created', {
+      sessionId: 'ps-remote-1', name: 'WS: andy@box', host: 'andy@box:22', desktopId: 'd1', type: 'ps', cwd: '~'
+    });
+    const proc = foregroundProcess()!;
+    expect(proc.source).toEqual({ kind: 'ssh', uri: 'workspace://box', cwd: '~' });
+
+    // Connected under its own key on that host, like a restored tab — so it can run commands.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockCreateSessionManager).toHaveBeenCalledWith('ssh', 'workspace://box', undefined, proc.id);
+    expect(foregroundProcess()!.sessionManagerId).toBe('sm-attached');
+  });
+
+  it('a key no connected manager answers to is not persisted as a URI, and typing reports instead of hanging', () => {
+    emit('session:created', {
+      sessionId: 'ps-remote-2', name: 'WS: ghost', host: 'ghost@nowhere:22', desktopId: 'd1', type: 'ps'
+    });
+    const proc = foregroundProcess()!;
+    expect(proc.source).toBeUndefined();
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+
+    const toast = vi.spyOn(notificationStore, 'showToast');
+    expect(() => desktopStore.execute('Get-Location')).not.toThrow();
+    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
+    expect(toast).toHaveBeenCalledWith('Command not run', expect.stringContaining('not connected'), 'warning');
+    toast.mockRestore();
   });
 });

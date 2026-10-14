@@ -217,6 +217,31 @@ export interface Execution {
    * command from before the restart is never mistaken for one this daemon ran.
    */
   recovered?: boolean;
+  /**
+   * The user pressed Stop on this block and it has not settled yet. The cancel went to the
+   * block's OWN session manager; nothing about it depends on a reply (see execution-actions
+   * `stopExecution`).
+   */
+  stopRequested?: boolean;
+  /**
+   * A Stop that the server has not confirmed in time — or could not even be sent (no session
+   * manager, a disconnected one, a cancel that errored). The block's control turns into Dismiss,
+   * which ends it locally.
+   */
+  stopEscalated?: boolean;
+  /**
+   * Ended HERE, by the page, without a completion from the server; anything that still arrives
+   * for it is ignored. `user`: the user's Dismiss after a Stop the server did not confirm —
+   * "Stopped — the server did not confirm". `not-found`: the cancel was answered `not-found` (the
+   * daemon does not know the execution, or its manager is gone), so nothing will ever complete it.
+   */
+  dismissed?: 'user' | 'not-found';
+  /**
+   * The DAEMON gave up on it (`sm:complete { abandoned: true }`): it ignored the cancel, and the
+   * runspace stays busy until it really ends — later commands in the tab queue behind it until it
+   * ends or the session is stopped. Distinct from `cancelled`, which stopped.
+   */
+  abandoned?: boolean;
 }
 
 export type TerminalOutput =

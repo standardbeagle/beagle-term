@@ -4,7 +4,6 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
-  import { send, on } from '$lib/stores/messages';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
   import { getPlaceholder } from '$lib/utils/placeholder';
@@ -15,6 +14,17 @@
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { queryBashModeStatus } from '$lib/utils/bash-mode-status';
+
+  interface Props {
+    /**
+     * The desktop this input belongs to (one is mounted per desktop). Session-scoped answers it
+     * asks for — the PsBash status — are asked for and applied to THIS desktop's session only.
+     */
+    desktopId?: string;
+  }
+
+  let { desktopId }: Props = $props();
 
   // Key combo that focuses the command input (shown as a hint when unfocused).
   const focusCombo = keybindingsStore.getKeysForAction('command:focus');
@@ -145,11 +155,35 @@
     const ready = desktopStore.isSessionReady;
     if (!wasSessionReady && ready) {
       tick().then(() => inputElement?.focus());
-      // Query PsBash status when session becomes ready
-      const sid = desktopStore.activeSessionId;
-      if (sid) send('bashMode:status', { sessionId: sid });
     }
     wasSessionReady = ready;
+  });
+
+  /**
+   * PsBash status for THIS input's session: its own desktop's foreground session (the active one
+   * when no desktop was given). Asked once per session it lands on, by a correlated request that
+   * only ever answers that question — see lib/utils/bash-mode-status. A reply for a session this
+   * input has since left is dropped; "cannot tell" (null) clears the warning rather than raising
+   * it.
+   */
+  const statusSessionId = $derived.by(() => {
+    if (!desktopId) return desktopStore.activeSessionId;
+    const desktop = desktopStore.desktops.find((d) => d.id === desktopId);
+    return desktop?.processes.find((p) => p.id === desktop.foregroundProcessId)?.sessionId ?? null;
+  });
+
+  $effect(() => {
+    const sessionId = statusSessionId;
+    if (!sessionId) return;
+    const lifetime = new AbortController();
+    void queryBashModeStatus(sessionId, lifetime.signal).then((status) => {
+      if (lifetime.signal.aborted) return;
+      psBashLoaded = status?.loaded ?? true;
+      psBashError = status?.error ?? null;
+      // A reply callback, outside any Svelte event: paint now (flush-sync rule).
+      flushSync();
+    });
+    return () => lifetime.abort();
   });
 
   /** Applies a completion reply. Split out so the await in `requestCompletions` stays readable. */
@@ -183,22 +217,9 @@
   }
 
   onMount(() => {
-    const unsubBashStatus = on<{ loaded: boolean; error?: string | null }>('bashMode:status', (payload) => {
-      flushSync(() => {
-        psBashLoaded = payload.loaded;
-        psBashError = payload.error ?? null;
-      });
-    });
-
-    // Query PsBash module status for the current session
-    if (desktopStore.activeSessionId) {
-      send('bashMode:status', { sessionId: desktopStore.activeSessionId });
-    }
-
     inputElement?.focus();
 
     return () => {
-      unsubBashStatus();
       if (debounceTimer) clearTimeout(debounceTimer);
       // Settle an in-flight completion rather than leaving it attached to a destroyed input.
       inFlightCompletion?.abort();

@@ -205,8 +205,20 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         _sender.Send("sessions:allClosed", new { });
     }
 
+    /// <summary>
+    /// Answers <c>bashMode:status:result</c> (or <c>:error</c>), echoing the request's ids. Every
+    /// mounted command input — one per desktop — asks for its own session, and the reply used to
+    /// be an id-less <c>bashMode:status</c> broadcast that each of them applied: the last session
+    /// to answer set (or cleared) the "PsBash failed" warning on every tab.
+    /// <para>
+    /// A session this handler does not hold (a remote tab's, whose module loads on its own host)
+    /// is an error, not <c>loaded = false</c>: "cannot tell" must not raise a load-failure warning.
+    /// </para>
+    /// </summary>
     private void HandleBashModeStatus(JsonElement payload)
     {
+        const string method = "bashMode:status";
+        var ids = RequestIds.From(payload);
         var sessionId = payload.TryGetProperty("sessionId", out var sidEl)
             ? sidEl.GetString()
             : null;
@@ -217,15 +229,15 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
 
         if (session == null)
         {
-            _sender.Send("bashMode:status", new { loaded = false, error = "No session available" });
+            _sender.ReplyError(method, ids, "No session available");
             return;
         }
 
-        _sender.Send("bashMode:status", new
+        _sender.Reply(method, ids, new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            loaded = session.PsBashModuleLoaded,
-            error = session.PsBashLoadError,
-            sessionId = session.Id
+            ["loaded"] = session.PsBashModuleLoaded,
+            ["error"] = session.PsBashLoadError,
+            ["sessionId"] = session.Id
         });
     }
 }

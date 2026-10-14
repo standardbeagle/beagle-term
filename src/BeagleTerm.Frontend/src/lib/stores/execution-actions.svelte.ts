@@ -16,6 +16,8 @@ import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { stopControlFor } from '$lib/utils/execution-stop';
+import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalStartedPayload, TerminalOutputPayload, TerminalObjectsPayload, TerminalErrorPayload, TerminalCompletePayload, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData } from '$lib/types';
 import type { DesktopContext } from './desktop-shared';
@@ -40,6 +42,13 @@ interface SmCompletePayload {
   executionId: string;
   exitCode: number;
   cwd?: string;
+  /** Ended by a cancel (exit code -1). */
+  cancelled?: boolean;
+  /**
+   * Ignored the cancel: the daemon stopped waiting for it, but the runspace stays busy until it
+   * really ends, and later commands queue behind it.
+   */
+  abandoned?: boolean;
 }
 
 interface SmExecStartedPayload {
@@ -67,12 +76,17 @@ export interface ExecutionTarget {
 }
 
 /** Why a command was dropped instead of run — see `reportDroppedCommand`. */
-export type DroppedCommandReason = 'tab-gone' | 'connect-failed';
+export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-manager';
 
 const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
   'tab-gone': 'the tab it was meant for is no longer available.',
-  'connect-failed': 'the connection for its tab failed. Retry the connection, then run it again.'
+  'connect-failed': 'the connection for its tab failed. Retry the connection, then run it again.',
+  'no-session-manager': 'its tab is not connected to a session yet. Reconnect the tab, then run it again.'
 };
+
+// The Stop / Dismiss machinery lives in execution-stops.svelte.ts; its budget is re-exported for
+// existing importers.
+export { STOP_ESCALATION_MS } from './execution-stops.svelte';
 
 export function createExecutionActions(ctx: DesktopContext) {
 
@@ -99,17 +113,25 @@ export function createExecutionActions(ctx: DesktopContext) {
       if (keep(execution)) continue;
       // A cleared block never starts, so its retry request must go with it.
       pendingExecRequests.delete(execution.id);
-      const sessionId = ctx.takeLiveInlinePtySession(execution.id);
-      if (!sessionId) continue;
-      processStore.killProcess(sessionId);
-      // The session is being ended, so its restore record goes too — otherwise the next reload
-      // reattaches a terminal to a process we just killed.
-      send('desktop:forgetAttachment', { id: sessionId });
+      endInlinePty(execution.id);
     }
 
     flushSync(() => {
       ctx.updateProcessState(processId, (s) => { s.executions = s.executions.filter(keep); });
     });
+  }
+
+  /**
+   * Ends the inline PTY a block holds, if it holds a live one: the process is killed and its
+   * restore record retired — otherwise the next reload reattaches a terminal to a process we just
+   * killed. Shared by the two acts that end a block's terminal from the page: removing the block
+   * (clear, `cls`) and dismissing it.
+   */
+  function endInlinePty(executionId: string) {
+    const sessionId = ctx.takeLiveInlinePtySession(executionId);
+    if (!sessionId) return;
+    processStore.killProcess(sessionId);
+    send('desktop:forgetAttachment', { id: sessionId });
   }
 
   /**
@@ -200,6 +222,15 @@ export function createExecutionActions(ctx: DesktopContext) {
 
   function submit(proc: DesktopProcess, command: string, bashMode: boolean): boolean {
     if (!proc.sessionId) return false;
+    // Checked BEFORE the pending block exists. A process with a session but no session manager (a
+    // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
+    // used to throw after the block was queued, leaving a "Running..." block nothing would ever
+    // settle and nothing could cancel.
+    if (!proc.sessionManagerId) {
+      reportDroppedCommand(command, 'no-session-manager');
+      return false;
+    }
+    const sessionManagerId = proc.sessionManagerId;
     const foregroundProcessId = proc.id;
 
     const trimmed = command.trim();
@@ -209,7 +240,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       id: pendingId,
       command: trimmed,
       sessionId: proc.sessionId,
-      sessionManagerId: proc.sessionManagerId,
+      sessionManagerId,
       startTime: new Date(),
       outputs: []
     };
@@ -221,14 +252,10 @@ export function createExecutionActions(ctx: DesktopContext) {
       s.historyIndex = s.history.length + 1;
     });
 
-    if (!proc.sessionManagerId) {
-      throw new Error(`Process ${foregroundProcessId} has no sessionManagerId — cannot execute`);
-    }
-
     perfCommandSubmitted();
     pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false });
     send('sm:exec', {
-      sessionManagerId: proc.sessionManagerId,
+      sessionManagerId,
       command: trimmed,
       bashMode,
       executionId: pendingId
@@ -244,6 +271,14 @@ export function createExecutionActions(ctx: DesktopContext) {
   const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean }>();
   /** sm:* frames that beat the `sm:exec:started` naming their execution. */
   const earlyEvents = createEarlyExecutionEvents();
+  /** Stop / Dismiss for every running block — see execution-stops.svelte.ts. */
+  const stops = createExecutionStops(ctx, {
+    forget: (executionId) => {
+      pendingExecRequests.delete(executionId);
+      earlyEvents.disown(executionId);
+      endInlinePty(executionId);
+    }
+  });
 
   /**
    * The daemon answered "Session manager not found": it restarted while this page stayed up, so
@@ -256,6 +291,9 @@ export function createExecutionActions(ctx: DesktopContext) {
     if (!request || request.retried || !ctx.rebindProcess) return false;
     request.retried = true;
     void ctx.rebindProcess(processId).then((sessionManagerId) => {
+      // Dismissed while the rebind was out: the user has given up on this command, so it is not
+      // sent again behind their back.
+      if (stops.isDismissed(executionId)) return;
       if (!sessionManagerId) {
         pendingExecRequests.delete(executionId);
         giveUp();
@@ -275,6 +313,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     return true;
   }
 
+  /**
+   * Ctrl+C: stop the NEWEST running execution of the foreground process. The same Stop a block's
+   * own control sends (so it escalates to Dismiss the same way), but never a Dismiss itself — an
+   * interrupt key that silently abandoned a block on its second press would surprise anyone who
+   * pressed it twice out of habit.
+   */
   function cancel() {
     const foregroundProcessId = ctx.getForegroundProcessId();
     if (!foregroundProcessId) return;
@@ -284,13 +328,17 @@ export function createExecutionActions(ctx: DesktopContext) {
     const proc = desktop?.processes.find((p) => p.id === foregroundProcessId);
     if (!proc?.sessionId) return;
 
-    if (!proc.sessionManagerId) {
-      throw new Error(`Process ${foregroundProcessId} has no sessionManagerId — cannot cancel`);
-    }
-
     const executionId = state.activeExecutionIds[state.activeExecutionIds.length - 1];
-    send('sm:cancel', { sessionManagerId: proc.sessionManagerId, executionId });
+    const execution = state.executions.find((e) => e.id === executionId);
+    if (execution) {
+      if (stopControlFor(execution) === 'stop') stops.requestStop(foregroundProcessId, execution);
+      return;
+    }
+    // Listed as running with no block behind it (cleared while it ran): nothing to mark, but the
+    // daemon can still be told to stop it.
+    if (proc.sessionManagerId) stops.sendCancel(proc.sessionManagerId, executionId);
   }
+
 
   function clear() {
     const foregroundProcessId = ctx.getForegroundProcessId();
@@ -922,6 +970,17 @@ export function createExecutionActions(ctx: DesktopContext) {
         perfCommandStarted(executionId);
         if (clientExecutionId) pendingExecRequests.delete(clientExecutionId);
 
+        // A block the user dismissed stays dismissed: its start must not append a fresh block
+        // (the fallback below would, by session manager). If it was dismissed while still pending,
+        // the command did start after all — and the user asked for it to stop, so now that the
+        // daemon has named it, tell the daemon.
+        if (stops.isDismissed(executionId)) return;
+        if (clientExecutionId && stops.isDismissed(clientExecutionId)) {
+          stops.markDismissed(executionId);
+          if (sessionId) stops.sendCancel(sessionId, executionId);
+          return;
+        }
+
         // Prefer direct lookup via the client-assigned pending id for precise routing.
         // Fall back to sessionManagerId lookup for older backends that don't echo clientExecutionId.
         let processId: string | undefined = clientExecutionId
@@ -935,49 +994,57 @@ export function createExecutionActions(ctx: DesktopContext) {
 
         ctx.setExecutionProcess(executionId, processId);
 
-        flushSync(() => {
-          ctx.updateProcessState(processId!, (state) => {
-            // Check if execution with this ID already exists (prevent duplicates)
-            if (state.executions.some((e) => e.id === executionId)) {
+        // The pending id this start renamed, if any — a Stop pressed while it was pending is sent
+        // for the real id below.
+        let renamedFrom: string | undefined;
+        // Mutated directly and flushed after (flush-sync rule: `flushSync(fn)` never runs fn
+        // under vitest's server build).
+        ctx.updateProcessState(processId!, (state) => {
+          // Check if execution with this ID already exists (prevent duplicates)
+          if (state.executions.some((e) => e.id === executionId)) {
+            return;
+          }
+
+          // Find the pending execution by clientExecutionId first, then queue order
+          const pendingId = clientExecutionId ?? state.pendingCommandQueue[0];
+          if (pendingId) {
+            const queueIdx = state.pendingCommandQueue.indexOf(pendingId);
+            const pendingExec = state.executions.find((e) => e.id === pendingId);
+            if (pendingExec && queueIdx >= 0) {
+              // A backend that does not echo clientExecutionId reaches the remap through
+              // the queue instead — the retry request is just as answered, so clear it
+              // here too or the entry leaks for the rest of the page's life.
+              pendingExecRequests.delete(pendingId);
+              state.pendingCommandQueue.splice(queueIdx, 1);
+              ctx.deleteExecutionProcess(pendingId);
+              ctx.setExecutionProcess(executionId, processId!);
+              const collision = state.executions.find((e) => e !== pendingExec && e.id === executionId);
+              if (collision) {
+                state.executions = state.executions.filter((e) => e !== pendingExec);
+              } else {
+                pendingExec.id = executionId;
+                pendingExec.startTime = new Date();
+                state.activeExecutionIds.push(executionId);
+                renamedFrom = pendingId;
+              }
               return;
             }
+          }
 
-            // Find the pending execution by clientExecutionId first, then queue order
-            const pendingId = clientExecutionId ?? state.pendingCommandQueue[0];
-            if (pendingId) {
-              const queueIdx = state.pendingCommandQueue.indexOf(pendingId);
-              const pendingExec = state.executions.find((e) => e.id === pendingId);
-              if (pendingExec && queueIdx >= 0) {
-                // A backend that does not echo clientExecutionId reaches the remap through
-                // the queue instead — the retry request is just as answered, so clear it
-                // here too or the entry leaks for the rest of the page's life.
-                pendingExecRequests.delete(pendingId);
-                state.pendingCommandQueue.splice(queueIdx, 1);
-                ctx.deleteExecutionProcess(pendingId);
-                ctx.setExecutionProcess(executionId, processId!);
-                const collision = state.executions.find((e) => e !== pendingExec && e.id === executionId);
-                if (collision) {
-                  state.executions = state.executions.filter((e) => e !== pendingExec);
-                } else {
-                  pendingExec.id = executionId;
-                  pendingExec.startTime = new Date();
-                  state.activeExecutionIds.push(executionId);
-                }
-                return;
-              }
-            }
-
-            const execution: Execution = {
-              id: executionId,
-              command: '',
-              sessionId,
-              startTime: new Date(),
-              outputs: []
-            };
-            appendExecution(state, execution, holdsLiveInlinePty);
-            state.activeExecutionIds.push(executionId);
-          });
+          const execution: Execution = {
+            id: executionId,
+            command: '',
+            sessionId,
+            startTime: new Date(),
+            outputs: []
+          };
+          appendExecution(state, execution, holdsLiveInlinePty);
+          state.activeExecutionIds.push(executionId);
         });
+        flushSync();
+
+        // Stopped while it waited to be named: the cancel can be addressed now.
+        if (renamedFrom) stops.onStarted(renamedFrom, executionId, sessionId);
 
         // Whatever this execution produced before it was named — see early-execution-events.
         earlyEvents.release(executionId);
@@ -987,6 +1054,8 @@ export function createExecutionActions(ctx: DesktopContext) {
     // sm:* handlers — route session-manager execution output to the same pipeline
     unsubs.push(
       on<SmOutputPayload>('sm:output', function onSmOutput(payload) {
+        // A dismissed block's late frames are not applied — see dismissExecution.
+        if (stops.isDismissed(payload.executionId)) return;
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmOutput(payload));
@@ -998,6 +1067,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<SmObjectPayload>('sm:object', function onSmObject(payload) {
+        if (stops.isDismissed(payload.executionId)) return;
         perfCommandFirstOutput(payload.executionId);
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObject(payload));
@@ -1010,6 +1080,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<SmExecErrorPayload>('sm:exec:error', function onSmExecError(payload) {
+        if (stops.isDismissed(payload.executionId)) return;
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmExecError(payload));
         if (payload.code === 'session-manager-gone'
@@ -1030,6 +1101,8 @@ export function createExecutionActions(ctx: DesktopContext) {
     function reportExecError(processId: string, executionId: string, message: string) {
       bufferOutput(processId, executionId, [{ type: 'error', message }]);
       if (!ctx.getProcessState(processId)?.pendingCommandQueue.includes(executionId)) return;
+      // Settled by the failure: a Stop pressed while it was pending has nothing left to cancel.
+      stops.onSettled(executionId);
       flushExecution(executionId);
       ctx.updateProcessState(processId, (state) => {
         state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
@@ -1045,7 +1118,11 @@ export function createExecutionActions(ctx: DesktopContext) {
 
     unsubs.push(
       on<SmCompletePayload>('sm:complete', function onSmComplete(payload) {
+        // A dismissed block stays as the user left it: a late completion neither revives nor
+        // re-ends it.
+        if (stops.isDismissed(payload.executionId)) return;
         perfCommandComplete(payload.executionId);
+        stops.onSettled(payload.executionId);
         // A dropped exec:started (or a backend that answered nothing at all) would
         // otherwise leak the retry entry for good; completion settles the request
         // whatever id it was filed under.
@@ -1063,6 +1140,9 @@ export function createExecutionActions(ctx: DesktopContext) {
             if (exec) {
               exec.endTime = new Date();
               exec.exitCode = payload.exitCode;
+              // Distinct outcomes, rendered distinctly: a cancel that stopped it, and one it ignored.
+              if (payload.cancelled) exec.cancelled = true;
+              if (payload.abandoned) exec.abandoned = true;
             }
             state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== payload.executionId);
           });
@@ -1111,6 +1191,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     reportDroppedCommand,
     createPtyExecutionOn,
     cancel,
+    stopExecution: stops.stopExecution,
+    dismissExecution: stops.dismissExecution,
+    stopAllExecutions: stops.stopAllExecutions,
+    queuedExecutions: stops.queuedExecutions,
+    registerLocalStop: stops.registerLocalStop,
+    isDismissed: stops.isDismissed,
     clear,
     removeExecutions,
     setInput,

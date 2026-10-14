@@ -7,7 +7,6 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getHostname } from '$lib/utils/source';
-  import { send, on } from '$lib/stores/messages';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import CommandInput from './CommandInput.svelte';
   import ExecutionBlock from './ExecutionBlock.svelte';
@@ -19,9 +18,11 @@
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
+  import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
+  import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
 
   // Connection doctor state
   let doctorHost = $state<string | null>(null);
@@ -589,71 +590,21 @@
     // Combine system prompt and user message into a single initial prompt
     // since the copilot:create API doesn't accept a custom system prompt.
     const fullPrompt = aiCmd.buildSystemPrompt() + '\n\n' + aiCmd.buildUserMessage(text);
-    const aiCorrelationId = crypto.randomUUID();
-    let responseContent = '';
-    let aiSessionId: string | null = null;
-    let cleaned = false;
 
-    const unsubCreated = on<{ sessionId: string; correlationId?: string }>('copilot:created', (payload) => {
-      if (payload.correlationId !== aiCorrelationId) return;
-      aiSessionId = payload.sessionId;
-    });
-
-    const unsubDelta = on<{ sessionId: string; content: string }>('copilot:delta', (payload) => {
-      if (payload.sessionId !== aiSessionId) return;
-      responseContent += payload.content;
-      flushSync(() => {
-        desktopStore.updateAiExecution(executionId, responseContent, false);
-      });
-    });
-
-    const unsubIdle = on<{ sessionId: string }>('copilot:idle', (payload) => {
-      if (payload.sessionId !== aiSessionId) return;
-      flushSync(() => {
-        desktopStore.updateAiExecution(executionId, responseContent, true);
-      });
-      cleanup();
-    });
-
-    const unsubError = on<{ sessionId: string; error: string }>('copilot:error', (payload) => {
-      if (aiSessionId !== null && payload.sessionId !== aiSessionId) return;
-      const errorMsg = responseContent
-        ? responseContent + '\n\n[Error: ' + payload.error + ']'
-        : 'Error: ' + payload.error;
-      flushSync(() => {
-        desktopStore.updateAiExecution(executionId, errorMsg, true);
-      });
-      cleanup();
-    });
-
-    const unsubExited = on<{ sessionId: string }>('copilot:exited', (payload) => {
-      if (payload.sessionId !== aiSessionId) return;
-      if (!responseContent) {
-        flushSync(() => {
-          desktopStore.updateAiExecution(executionId, '(no response)', true);
-        });
-      }
-      cleanup();
-    });
-
-    function cleanup() {
-      if (cleaned) return;
-      cleaned = true;
-      unsubCreated();
-      unsubDelta();
-      unsubIdle();
-      unsubError();
-      unsubExited();
-      if (aiSessionId) {
-        send('copilot:close', { sessionId: aiSessionId });
-      }
-    }
-
-    send('copilot:create', {
-      initialPrompt: fullPrompt,
-      correlationId: aiCorrelationId,
+    // The run owns the matching, the deadline and the close (lib/terminal/ai-command.ts); this
+    // only paints it. The block's Stop control ends it through the registered stopper.
+    let unregisterStop = () => {};
+    const run = runAiCommand({
+      prompt: fullPrompt,
       sessionManagerId: getActiveContext().sessionManagerId,
+      onUpdate: (content, done) => {
+        desktopStore.updateAiExecution(executionId, content, done);
+        // From bus callbacks: paint now (flush-sync rule — mutate first, then flush).
+        flushSync();
+        if (done) unregisterStop();
+      }
     });
+    unregisterStop = desktopStore.registerLocalStop(executionId, () => run.stop());
   }
 
   /**
@@ -900,6 +851,23 @@
   let outputContainer: HTMLDivElement;
   let commandInputRef: { focus: () => void } | undefined;
 
+  /**
+   * The queue line's Stop all / Dismiss all, for the process the spinner speaks for (the active
+   * desktop's foreground — the same one `isExecuting` reads). Stop asks the server for every
+   * running and queued command; whatever it does not settle in time becomes dismissable here.
+   */
+  const queueControl = $derived.by(() => {
+    const fg = desktopStore.activeForegroundProcess;
+    if (!fg) return null;
+    const { executions, orphanIds } = desktopStore.queuedExecutions(fg.id);
+    return queueStopControl(executions, orphanIds.length);
+  });
+
+  function stopQueue() {
+    const fg = desktopStore.activeForegroundProcess;
+    if (fg) desktopStore.stopAllExecutions(fg.id);
+  }
+
   // Handle backgrounding the current execution
   function backgroundCurrentExecution() {
     const current = desktopStore.currentExecution;
@@ -1140,6 +1108,7 @@
         onPtySessionCreated={handlePtySessionCreated}
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
+        onStop={() => desktopStore.stopExecution(execution.id)}
       />
     {/each}
 
@@ -1155,6 +1124,22 @@
         >
           Background
         </button>
+        {#if queueControl}
+          <button
+            type="button"
+            class="queue-stop-btn"
+            class:dismiss={queueControl === 'dismiss'}
+            data-testid="queue-stop"
+            data-state={queueControl}
+            disabled={queueControl === 'stopping'}
+            onclick={stopQueue}
+            title={queueControl === 'dismiss'
+              ? 'The server did not confirm — dismiss what is still listed as running'
+              : 'Stop every running and queued command in this tab'}
+          >
+            {stopControlLabel(queueControl, true)}
+          </button>
+        {/if}
       </div>
     {/if}
   </div>
@@ -1168,7 +1153,7 @@
   {/if}
 
   <div class="command-input-slot">
-    <CommandInput bind:this={commandInputRef} />
+    <CommandInput bind:this={commandInputRef} {desktopId} />
   </div>
 </div>
 
@@ -1246,5 +1231,32 @@
     background-color: var(--bg-hover);
     color: var(--fg-primary);
     border-color: var(--accent-blue);
+  }
+
+  .queue-stop-btn {
+    padding: 4px 12px;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    color: var(--fg-secondary);
+    font-size: 0.85em;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .queue-stop-btn:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+    color: var(--fg-primary);
+    border-color: var(--stderr);
+  }
+
+  .queue-stop-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .queue-stop-btn.dismiss {
+    color: var(--accent-yellow);
+    border-color: var(--accent-yellow);
   }
 </style>

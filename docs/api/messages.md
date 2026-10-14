@@ -126,7 +126,7 @@ Local PowerShell session lifecycle (GUI-side registration of a session manager).
 | `closeAllSessions` | *(none)* | Close every session, including the daemon-side session managers (each bound session gets `sm.disconnect` before the GUI state is cleared — a reset that left them alive leaked their runspaces for the daemon's life). Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
 | `session:rename` | `{ sessionId: string, name: string }` | Rename a session |
 | `session:reconcile` | `{ ... }` | Reconcile GUI process state against the daemon after a reconnect |
-| `bashMode:status` | `{ sessionId?: string }` | Whether bash-mode transpilation is on for a session |
+| `bashMode:status` | `{ sessionId?: string, correlationId }` | Whether the PsBash module loaded for a session. Answered `bashMode:status:result { loaded, error, sessionId }` or `bashMode:status:error`, both echoing the request's ids |
 
 ### Backend to Frontend
 

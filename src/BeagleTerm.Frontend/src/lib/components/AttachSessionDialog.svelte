@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, flushSync } from 'svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { remoteConnectionKey } from '$lib/stores/connection.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { send, on } from '$lib/stores/messages';
 
@@ -22,18 +23,28 @@
 
   let step = $state<Step>('select-connection');
   let selectedSessionManagerId = $state<string | null>(null);
+  /**
+   * The selected connection's key, as the BACKEND computed it (`remoteConnectionKey`). Never the
+   * URI with its scheme stripped: the backend fills in what the URI leaves out (`workspace://host`
+   * is keyed `user@host:22`), so a stripped URI named no connection and every list and attach
+   * answered "Not connected".
+   */
+  let selectedConnectionKey = $state<string | null>(null);
   let sessions = $state<RemoteSession[]>([]);
   let loading = $state(false);
   let error = $state<string | null>(null);
 
-  // Get connected remote session manager IDs with display labels
+  // Connected remote session managers, keyed and labelled by what the backend reported for them.
   const connectedRemotes = $derived(() => {
     const results: { id: string; label: string; connectionKey: string }[] = [];
+    const seen = new Set<string>();
     for (const [id, sm] of sessionManagerStore.sessionManagers) {
       if (sm.state !== 'connected' || sm.connectionKind === 'local') continue;
-      const uri = sm.connectionUri ?? '';
-      const key = uri.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '') || id;
-      results.push({ id, label: key, connectionKey: key });
+      const key = remoteConnectionKey(id);
+      // One entry per connection: several tabs on a host each hold a manager on the same link.
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      results.push({ id, label: sm.hostLabel ?? key, connectionKey: key });
     }
     return results;
   });
@@ -43,6 +54,7 @@
       if (step === 'select-session') {
         step = 'select-connection';
         selectedSessionManagerId = null;
+        selectedConnectionKey = null;
         sessions = [];
         error = null;
       } else {
@@ -59,6 +71,7 @@
 
   function selectConnection(remote: { id: string; connectionKey: string }) {
     selectedSessionManagerId = remote.id;
+    selectedConnectionKey = remote.connectionKey;
     step = 'select-session';
     loading = true;
     error = null;
@@ -68,12 +81,10 @@
   }
 
   function selectSession(session: RemoteSession) {
-    if (!selectedSessionManagerId) return;
+    const connectionKey = selectedConnectionKey;
+    if (!connectionKey) return;
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
-
-    const sm = sessionManagerStore.getSessionManager(selectedSessionManagerId);
-    const connectionKey = sm?.connectionUri?.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '') ?? '';
 
     send('connection:attach', {
       connectionKey,
@@ -95,30 +106,27 @@
     }
   }
 
-  function getSelectedConnectionKey(): string | undefined {
-    if (!selectedSessionManagerId) return undefined;
-    const sm = sessionManagerStore.getSessionManager(selectedSessionManagerId);
-    return sm?.connectionUri?.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '');
-  }
-
   onMount(() => {
+    // Replies name their connection by key; one for a connection this dialog did not ask about
+    // (or no key at all — a blank never matches a blank) is not ours. Bus callbacks: each write is
+    // flushed so the list paints now (flush-sync rule).
     const unsubSessions = on<{ connectionKey: string; sessions: RemoteSession[] }>(
       'connection:sessions',
       (payload) => {
-        if (payload.connectionKey === getSelectedConnectionKey()) {
-          sessions = payload.sessions;
-          loading = false;
-        }
+        if (!selectedConnectionKey || payload.connectionKey !== selectedConnectionKey) return;
+        sessions = payload.sessions;
+        loading = false;
+        flushSync();
       }
     );
 
     const unsubError = on<{ connectionKey: string; error: string }>(
       'connection:sessions:error',
       (payload) => {
-        if (payload.connectionKey === getSelectedConnectionKey()) {
-          error = payload.error;
-          loading = false;
-        }
+        if (!selectedConnectionKey || payload.connectionKey !== selectedConnectionKey) return;
+        error = payload.error;
+        loading = false;
+        flushSync();
       }
     );
 
@@ -138,13 +146,14 @@
           Attach Remote Session
         {:else}
           {@const sm = selectedSessionManagerId ? sessionManagerStore.getSessionManager(selectedSessionManagerId) : undefined}
-          Sessions on {sm?.connectionUri?.replace(/^(?:workspace|wsl|ssh|docker):\/\//, '') ?? selectedSessionManagerId}
+          Sessions on {sm?.hostLabel ?? selectedConnectionKey ?? selectedSessionManagerId}
         {/if}
       </h2>
       {#if step === 'select-session'}
         <button type="button" class="back-btn" onclick={() => {
           step = 'select-connection';
           selectedSessionManagerId = null;
+          selectedConnectionKey = null;
           sessions = [];
           error = null;
         }}>Back</button>

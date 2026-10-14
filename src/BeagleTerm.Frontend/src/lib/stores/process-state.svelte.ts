@@ -13,6 +13,7 @@ import { notificationStore } from '$lib/stores/notifications.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { DesktopContext } from './desktop-shared';
+import { isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 
@@ -123,9 +124,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
-      const stubAlive = ctx.getDesktops().some(
-        (d) => d.id === desktopId && d.processes.some((p) => p.id === processId));
-      if (!stubAlive) {
+      if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') {
         if (isLastProcessUsingSm(result.sessionManagerId, processId)) {
           sessionManagerStore.disconnect(result.sessionManagerId);
         }
@@ -140,9 +139,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // coming: a launcher command queued against this tab waited for good, and the tab had no
       // retry. The retry is the same rebind — the stub carries its source, and the process id is
       // the session key the first attempt used.
-      const stubAlive = ctx.getDesktops().some(
-        (d) => d.id === desktopId && d.processes.some((p) => p.id === processId));
-      if (stubAlive) {
+      if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {
         restoreStatus.reportConnectFailure({
           processId,
           desktopId,
@@ -297,21 +294,12 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }
   }
 
-  // Remote session managers are SHARED per connectionUri: a second
-  // createSessionManager('wsl','wsl://Ubuntu') reattaches and returns the SAME
-  // sessionManagerId, and the restore path reuses existingSmId across every process
-  // with the same smUri. sm:disconnect fully Disposes the SessionManagerInstance on
-  // the daemon, so it must only fire when THIS is the last process using that sm —
-  // otherwise killing one of two processes on the same remote host disposes the
-  // survivor's runspace. Scans ALL desktops, not just the current one.
+  // Remote session managers can be SHARED: sm:disconnect fully disposes the
+  // SessionManagerInstance on the daemon, so it must only fire when THIS is the last process
+  // using that sm — otherwise killing one of two processes on the same remote host disposes the
+  // survivor's runspace. Scans ALL tabs. The one rule, shared with restore (desktop-shared).
   function isLastProcessUsingSm(sessionManagerId: string, excludeProcessId: string): boolean {
-    for (const desktop of ctx.getDesktops()) {
-      for (const p of desktop.processes) {
-        if (p.id === excludeProcessId) continue;
-        if (p.sessionManagerId === sessionManagerId) return false;
-      }
-    }
-    return true;
+    return isLastUserOfSessionManager(ctx.getDesktops(), sessionManagerId, excludeProcessId);
   }
 
   function killProcess(desktopId: string, processId: string): void {
