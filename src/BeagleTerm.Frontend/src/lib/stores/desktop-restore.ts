@@ -1383,10 +1383,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * itself — a tombstone, a reattached terminal — are not the user's (see `isRestoreOwnBlock`).
    *
    * A correlated request with a silence deadline, through the same `listRequest` the liveness
-   * lists use: the correlated half settles on an `sm:error` that echoes our id and on silence;
-   * the uncorrelated half accepts the success reply, which `SmHandler.HandleSmGetHistoryAsync`
-   * still sends without echoing the request's ids. A failure leaves the tab as it already was —
-   * history is a record of the past, and not getting it deletes nothing.
+   * lists use. `SmHandler.HandleSmGetHistoryAsync` echoes the request's ids on `sm:history` and on
+   * `sm:error`, so the correlated half settles on either and on silence; the uncorrelated half is
+   * only the fallback for a host that predates the echo (it accepts a reply carrying no id at
+   * all). A failure leaves the tab as it already was — history is a record of the past, and not
+   * getting it deletes nothing.
    */
   function restoreTranscript(processId: string, sessionManagerId: string) {
     // A command still running when the history was read comes back open (see `isStillRunning`).
