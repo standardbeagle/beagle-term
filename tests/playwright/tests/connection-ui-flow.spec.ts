@@ -211,18 +211,24 @@ test.describe('WSL connection via connection picker UI', () => {
       await page.goto('/');
       await expect(autocompleteInput(page)).toBeVisible({ timeout: 10_000 });
 
-      // Capture placeholder values during connection
-      const progressSteps: string[] = [];
-      let collecting = true;
-
-      // Poll placeholder rapidly while connecting
-      const pollInterval = setInterval(async () => {
-        if (!collecting) return;
-        try {
-          const ph = await textarea(page).getAttribute('placeholder').catch(() => null);
-          if (ph && !progressSteps.includes(ph)) progressSteps.push(ph);
-        } catch { /* page may be mid-navigation */ }
-      }, 200);
+      // Record EVERY placeholder the terminal input takes, in the page. This used to poll every
+      // 200ms from the test, which a warm connect (the bridge to this host already up from an
+      // earlier spec in the same batch) finished between two samples of — it saw nothing at all
+      // and failed for a UI that had shown its progress perfectly well.
+      await page.evaluate(() => {
+        const seen: string[] = [];
+        (window as unknown as { __placeholders: string[] }).__placeholders = seen;
+        const record = () => {
+          for (const t of document.querySelectorAll<HTMLTextAreaElement>('.command-input textarea')) {
+            const ph = t.getAttribute('placeholder');
+            if (ph && !seen.includes(ph)) seen.push(ph);
+          }
+        };
+        new MutationObserver(record).observe(document.body, {
+          subtree: true, childList: true, attributes: true, attributeFilter: ['placeholder'],
+        });
+        record();
+      });
 
       await autocompleteInput(page).fill(`wsl://${distro}`);
       await autocompleteInput(page).press('Enter');
@@ -230,8 +236,8 @@ test.describe('WSL connection via connection picker UI', () => {
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
         timeout: 90_000,
       });
-      collecting = false;
-      clearInterval(pollInterval);
+      const progressSteps = await page.evaluate(
+        () => (window as unknown as { __placeholders: string[] }).__placeholders);
 
       // We should have seen at least one step message (e.g. "Probing WSL environment...",
       // "Deploying session server...", "Opening session bridge...") before "Enter command".
