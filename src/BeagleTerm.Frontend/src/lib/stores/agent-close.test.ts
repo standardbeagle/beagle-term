@@ -16,8 +16,14 @@ vi.mock('$lib/stores/notifications.svelte', () => ({
   notificationStore: { showToast: (...args: string[]) => toasts.push(args) }
 }));
 
-import { closeAgentSession } from './agent-close';
+let killOutcome: { ok: true } | { ok: false; reason: string; message: string };
+vi.mock('$lib/stores/process.svelte', () => ({
+  processStore: { killProcess: vi.fn(async () => killOutcome) }
+}));
+
+import { closeAgentSession, closeClaudeProcess } from './agent-close';
 import { tryRequest } from '$lib/stores/rpc';
+import { processStore } from '$lib/stores/process.svelte';
 
 describe('closeAgentSession', () => {
   beforeEach(() => {
@@ -45,5 +51,56 @@ describe('closeAgentSession', () => {
     expect(sent).toHaveLength(0);
     expect(toasts).toHaveLength(1);
     expect(toasts[0][1]).toContain('Could not close the agent session');
+  });
+});
+
+// /claude's agent is a pipes process. Its close used to send process:kill and forget the record
+// in the same breath, so a kill that never landed left a running CLI that nothing pointed at.
+describe('closeClaudeProcess', () => {
+  beforeEach(() => {
+    sent.length = 0;
+    toasts.length = 0;
+    vi.mocked(tryRequest).mockClear();
+    vi.mocked(processStore.killProcess).mockClear();
+  });
+
+  it('kills the CLI on its own host and forgets the record only once the kill is confirmed', async () => {
+    killOutcome = { ok: true };
+
+    expect(await closeClaudeProcess('proc-1', 'sm-wsl')).toBe(true);
+
+    expect(processStore.killProcess).toHaveBeenCalledWith('proc-1', { sessionManagerId: 'sm-wsl' });
+    expect(sent).toEqual([{ type: 'desktop:forgetAttachment', payload: { id: 'proc-1' } }]);
+    expect(toasts).toHaveLength(0);
+  });
+
+  it('keeps the record and says so when the kill was not confirmed', async () => {
+    killOutcome = { ok: false, reason: 'timeout', message: 'The host did not confirm the process was stopped.' };
+
+    expect(await closeClaudeProcess('proc-1', 'sm-wsl')).toBe(false);
+
+    expect(sent).toHaveLength(0);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0][0]).toBe('Could not close the Claude chat');
+    expect(toasts[0][1]).toContain('did not confirm');
+  });
+
+  it('discards a recovered transcript, not a process, and forgets the record on the answer', async () => {
+    outcome = { ok: true, value: { result: { found: true } } };
+
+    expect(await closeClaudeProcess('proc-dead', 'sm-1', { recovered: true })).toBe(true);
+
+    expect(processStore.killProcess).not.toHaveBeenCalled();
+    expect(tryRequest).toHaveBeenCalledWith('process:transcript',
+      { processId: 'proc-dead', sessionManagerId: 'sm-1', forget: true }, expect.any(Object));
+    expect(sent).toEqual([{ type: 'desktop:forgetAttachment', payload: { id: 'proc-dead' } }]);
+  });
+
+  it('keeps a recovered record whose transcript delete was refused', async () => {
+    outcome = { ok: false, error: { message: 'process.transcript failed' } };
+
+    expect(await closeClaudeProcess('proc-dead', 'sm-1', { recovered: true })).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(toasts).toHaveLength(1);
   });
 });

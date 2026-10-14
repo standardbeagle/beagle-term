@@ -26,6 +26,7 @@
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
+  import { closeClaudeProcess, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
 
   interface Props {
     session: AiChatSession;
@@ -104,8 +105,10 @@
 
   function forgetSuperseded() {
     if (!supersededProcessId) return;
-    send('process:transcript', { processId: supersededProcessId, sessionManagerId, forget: true });
-    send('desktop:forgetAttachment', { id: supersededProcessId });
+    // Through agent-close, like every other close: the record goes only once the transcript
+    // delete is confirmed. Sent back to back, a refused delete left a stored conversation with no
+    // record pointing at it.
+    void closeClaudeProcess(supersededProcessId, sessionManagerId, { recovered: true });
     supersededProcessId = null;
   }
 
@@ -192,6 +195,13 @@
   const permissionMode = $derived(detectPermissionMode(args));
 
   let processId: string | null = null;
+
+  /**
+   * The process is PROVEN gone — it exited, or the daemon answered an attach with not-found — and
+   * its record has already been forgotten for that reason. Closing then has nothing to stop: a
+   * kill would be refused ("not found") and reported as a failed close. Plain: read from teardown.
+   */
+  let processGone = false;
 
   /** Silence budget for a reattach — see the same constant in AcpChat/CopilotChat. */
   const ATTACH_SILENCE_MS = 20_000;
@@ -616,10 +626,14 @@
         return;
       }
 
+      processGone = true;
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
         sess.isProcessing = false;
+        // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
+        sess.pendingPermission = null;
+        sess.pendingQuestion = null;
         sess.updateStatus(`Exited (${payload.exitCode})`, sess.lastResponse);
       });
     });
@@ -648,7 +662,10 @@
       }
       // Only a daemon that answered "not found" proves the process is gone. A busy daemon or a
       // transient bridge fault is "could not verify", and a failed reattach never deletes state.
-      if (payload.code === 'not-found') send('desktop:forgetAttachment', { id: attachProcessId });
+      if (payload.code === 'not-found') {
+        send('desktop:forgetAttachment', { id: attachProcessId });
+        processGone = true;
+      }
       // flushSync: failure surfaced from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -707,18 +724,20 @@
       // `sess.closing`, not `!sess.active`: a teardown runs with every signal reverted to its
       // pre-batch value, so `active` is still true here — see AiChatSession.closing.
       if (processId && sess.closing) {
-        if (recovered && restartRequested) {
+        if (processGone) {
+          // Already gone and already forgotten (exit / not-found) — nothing left to close.
+        } else if (recovered && restartRequested) {
           // Closed to be restarted, not discarded. The stored stream and the record both stay:
           // the replacement forgets them once its own CLI is up (`forgetSuperseded`), and until
           // then they are the only copy of the conversation — a reload finds it again.
         } else {
-          if (recovered) {
-            // No process to kill; the persisted stream is what closing discards.
-            send('process:transcript', { processId, sessionManagerId, forget: true });
-          } else {
-            processStore.killProcess(processId);
-          }
-          send('desktop:forgetAttachment', { id: processId });
+          // A recovered chat has no process to kill — its persisted stream is what closing
+          // discards. Either way the record is forgotten by the close's ANSWER (agent-close),
+          // never alongside it: this used to fire the kill and forget the record in one breath,
+          // so a kill that never landed left a running CLI that nothing pointed at. Bounded, and
+          // the overlay is already gone, so an unanswered close cannot hang anything; it ends in
+          // a toast and the record stays for a reload to bring the chat back.
+          void closeClaudeProcess(processId, sessionManagerId, { recovered });
         }
       } else if (spawnPending && spawnCorrelationId && sess.closing) {
         // Closed before `process:spawned` came back: there is no process id to kill yet, and
@@ -750,14 +769,20 @@
       'process:spawned', (payload) => {
         if (payload.correlationId !== correlationId) return;
         dispose();
-        // The message `processStore.killProcess` sends, sent directly: it needs no entry in the
-        // store, whose own `process:spawned` handler may run after this one.
-        send('process:kill', { processId: payload.processId, sessionManagerId: payload.sessionManagerId ?? owner });
+        // The manager is named explicitly: the store's own `process:spawned` handler may run after
+        // this one, so the process may not be registered yet. A kill that is not confirmed says so.
+        void closeClaudeProcess(payload.processId, payload.sessionManagerId ?? owner);
       });
     const unsubRefused = on<{ correlationId?: string }>('process:error', (payload) => {
+      // Refused: nothing was spawned, so there is nothing to stop.
       if (payload.correlationId === correlationId) dispose();
     });
-    const clearDeadline = silenceDeadline(correlationId, SPAWN_SILENCE_MS, () => dispose());
+    const clearDeadline = silenceDeadline(correlationId, SPAWN_SILENCE_MS, () => {
+      dispose();
+      // Neither spawned nor refused: a CLI may have started that nothing will ever stop. Say so
+      // rather than leak it silently.
+      reportUnconfirmedStartClose('Claude');
+    });
     dispose = () => {
       unsubSpawned();
       unsubRefused();
