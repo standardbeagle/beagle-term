@@ -79,6 +79,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";
     private const string RemoteServerPath = $"~/{RemoteServerDir}/{RemoteServerBinary}";
 
+    /// <summary>Name prefix of the payload upload inside the server directory.</summary>
+    internal const string UploadNamePrefix = ".workspace-server-deploy";
+
     // Per-stage timeouts replace the former single outer deadline as the primary
     // timeout mechanism. The outer ConnectTimeout in WorkspaceConnectionManager is
     // now 120s and acts only as a safety ceiling; these per-stage values sum to
@@ -821,7 +824,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     private async Task<string> UploadTarAsync(string embeddedDir, string remoteDir,
         IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
-        var tarName = ".workspace-server-deploy.tar.gz";
+        var tarName = UploadNamePrefix + ".tar.gz";
         var remoteTar = $"{remoteDir}/{tarName}";
 
         // Prefer pre-built tar, fall back to runtime creation
@@ -954,17 +957,29 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <c>;</c> restarted the chain, so a failed extraction still wrote the NEW version hash
     /// over whatever was on disk — the next connect then trusted a payload that never landed.
     /// Any failure now exits non-zero (reported by <c>RunCommandAsync</c>) before the marker.</para>
+    ///
+    /// <para>The old payload is CLEARED before the new one is unpacked, markers included — the
+    /// WSL deploy has always replaced its directory whole, and this one only removed the binary.
+    /// Unpacking over the old directory left the other flavor's version marker behind: an FD
+    /// deploy wrote <c>.version-fd</c>, a later SC deploy (dotnet gone) overwrote the FD
+    /// <c>deps.json</c> with the SC one, and when dotnet came back the FD marker still matched, so
+    /// nothing was redeployed and every daemon died with "Could not resolve CoreCLR path" for good.
+    /// A stale payload's leftover modules were the same hazard in a quieter form. Kept: logs (the
+    /// daemon writes <c>server.log</c> here) and deploy uploads, of which this connect's own is
+    /// one; uploads abandoned by a cancelled connect are swept once they have sat untouched for
+    /// ten minutes (a file still being written has a fresh mtime).</para>
     /// </summary>
     internal static string BuildExtractScript(string remoteDir, string tarName, string? localHash, string versionFile)
     {
         var tar = PosixShell.Quote(tarName);
         return
             $"{{ cd {PosixShell.Quote(remoteDir)} && " +
-            $"rm -f {RemoteServerBinary} && " +
+            $"find . -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '{UploadNamePrefix}*' -exec rm -rf {{}} + && " +
             $"tar xzf {tar} && " +
             $"{{ if [ -f BeagleTerm.SessionServer ]; then mv BeagleTerm.SessionServer {RemoteServerBinary}; fi; }} && " +
             $"chmod +x {RemoteServerBinary} && " +
             $"rm -f {tar} *.pdb && " +
+            $"find . -maxdepth 1 -name '{UploadNamePrefix}*' -mmin +10 -exec rm -f {{}} + && " +
             // Written beside the marker and renamed over it: atomic, so a reader never sees half a
             // hash, and it replaces a marker the deploying user cannot write in place (a stray
             // root-owned one) because only the DIRECTORY needs to be writable for a rename.

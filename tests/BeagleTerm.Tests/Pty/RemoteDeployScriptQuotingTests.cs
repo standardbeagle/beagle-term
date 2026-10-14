@@ -127,4 +127,103 @@ public class RemoteDeployScriptQuotingTests
             if (File.Exists(candidate)) return candidate;
         return null;
     }
+
+    [Fact]
+    public void SshExtract_ClearsTheOldPayloadAndBothMarkers_BeforeUnpacking()
+    {
+        var script = WorkspaceConnection.BuildExtractScript(
+            "/home/u/.beagle-term", ".workspace-server-deploy.tar.gz", "abc123", "/home/u/.beagle-term/.version");
+
+        var clear = script.IndexOf("find . -mindepth 1 -maxdepth 1", StringComparison.Ordinal);
+        var unpack = script.IndexOf("tar xzf", StringComparison.Ordinal);
+        Assert.True(clear > 0 && unpack > clear, script);
+        // The clear spares logs and the upload it is about to unpack, and nothing else.
+        Assert.Contains("! -name '*.log' ! -name '.workspace-server-deploy*' -exec rm -rf {} +", script[clear..unpack]);
+        Assert.DoesNotContain(";", script[clear..unpack]);
+    }
+
+    /// <summary>
+    /// The flavor flip, run for real: an SC deploy over an FD install must not leave the FD
+    /// marker behind. It did, and when dotnet came back the FD marker matched, nothing was
+    /// redeployed, and the daemon could never start ("Could not resolve CoreCLR path").
+    /// </summary>
+    [SkippableFact]
+    public async Task SshExtract_AnScDeployOverAnFdInstall_LeavesNoFdMarker_InARealShell()
+    {
+        var sh = FindPosixShWithCoreutils();
+        Skip.If(sh is null, "no POSIX sh with find/tar on this machine");
+        var root = Directory.CreateTempSubdirectory("beagle-extract-").FullName;
+        try
+        {
+            var dir = Path.Combine(root, ".beagle-term");
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(Path.Combine(dir, ".version-fd"), "fd-hash");
+            await File.WriteAllTextAsync(Path.Combine(dir, "BeagleTerm.SessionServer.deps.json"), "{\"fd\":true}");
+            await File.WriteAllTextAsync(Path.Combine(dir, "Stale.Module.dll"), "old");
+            await File.WriteAllTextAsync(Path.Combine(dir, "server.log"), "keep me");
+
+            var payload = Path.Combine(root, "payload");
+            Directory.CreateDirectory(payload);
+            await File.WriteAllTextAsync(Path.Combine(payload, "BeagleTerm.SessionServer"), "apphost");
+            await File.WriteAllTextAsync(Path.Combine(payload, "BeagleTerm.SessionServer.deps.json"), "{\"sc\":true}");
+            const string tarName = ".workspace-server-deploy.tok.tar.gz";
+            await using (var file = File.Create(Path.Combine(dir, tarName)))
+            await using (var gz = new System.IO.Compression.GZipStream(file, System.IO.Compression.CompressionLevel.Fastest))
+                await System.Formats.Tar.TarFile.CreateFromDirectoryAsync(payload, gz, includeBaseDirectory: false);
+
+            var posixDir = dir.Replace('\\', '/');
+            var script = WorkspaceConnection.BuildExtractScript(posixDir, tarName, "sc-hash", posixDir + "/.version");
+            var (exit, stderr) = RunScript(sh!, script);
+
+            Assert.True(exit == 0, stderr);
+            Assert.Equal("sc-hash", (await File.ReadAllTextAsync(Path.Combine(dir, ".version"))).Trim());
+            Assert.False(File.Exists(Path.Combine(dir, ".version-fd")));
+            Assert.False(File.Exists(Path.Combine(dir, "Stale.Module.dll")));
+            Assert.Equal("{\"sc\":true}", await File.ReadAllTextAsync(Path.Combine(dir, "BeagleTerm.SessionServer.deps.json")));
+            Assert.True(File.Exists(Path.Combine(dir, "workspace-server")));
+            Assert.Equal("keep me", await File.ReadAllTextAsync(Path.Combine(dir, "server.log")));
+            Assert.False(File.Exists(Path.Combine(dir, tarName)));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    /// <summary>A POSIX sh whose PATH reaches find/tar/gzip (Git's usr/bin on Windows).</summary>
+    private static string? FindPosixShWithCoreutils()
+    {
+        if (!OperatingSystem.IsWindows()) return File.Exists("/bin/sh") ? "/bin/sh" : null;
+        foreach (var root in new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+        })
+        {
+            var candidate = Path.Combine(root, "Git", "usr", "bin", "sh.exe");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static (int Exit, string Stderr) RunScript(string sh, string script)
+    {
+        var psi = new ProcessStartInfo(sh)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(script);
+        // The child's own environment, never this process's (.claude/rules/test-hygiene R1).
+        psi.Environment["PATH"] = Path.GetDirectoryName(sh) + Path.PathSeparator
+            + Environment.GetEnvironmentVariable("PATH");
+        using var p = Process.Start(psi)!;
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        Assert.True(p.WaitForExit(60_000), "the extract script did not finish");
+        return (p.ExitCode, stderr.GetAwaiter().GetResult() + stdout.GetAwaiter().GetResult());
+    }
 }
