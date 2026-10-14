@@ -462,32 +462,39 @@
     document.addEventListener('focusin', handleFocusIn);
 
     const unsubs = [
+      // These handlers run from the WebSocket, outside any Svelte event: each $state write is
+      // followed by a bare flushSync() so it paints now rather than on the next unrelated event
+      // (flush-sync rule — mutate first, then flush, so the write also happens under vitest).
       on<JobDiscoveredPayload>('job:discovered', () => {
         hasJobs = true;
         if (!showSidebar) showSidebar = true;
+        flushSync();
       }),
       on<JobListPayload>('job:list', (payload) => {
         hasJobs = payload.jobs.length > 0;
         if (hasJobs && !showSidebar) showSidebar = true;
+        flushSync();
       }),
       on<PtyBackgroundedPayload>('pty:backgrounded', (_payload) => {
         if (!showSidebar) showSidebar = true;
+        flushSync();
       }),
       on<IframeRequestPayload>('pty:iframe:request', (payload) => {
         for (const desktop of desktopStore.desktops) {
           const proc = desktop.processes.find(p => p.sessionId === payload.sessionId && p.type === 'pty');
           if (proc) {
             const overlay = overlayManager.overlayStates.get(desktop.id);
-            if (overlay) { overlay.iframeState = payload; return; }
+            if (overlay) { overlay.iframeState = payload; flushSync(); return; }
           }
         }
         const overlay = overlayManager.activeOverlay;
-        if (overlay) overlay.iframeState = payload;
+        if (overlay) { overlay.iframeState = payload; flushSync(); }
       }),
       on<IframeRequestPayload>('pty:iframe:release', (payload) => {
         for (const [, overlay] of overlayManager.overlayStates) {
           if (overlay.iframeState?.sessionId === payload.sessionId) {
             overlay.iframeState = null;
+            flushSync();
             return;
           }
         }
