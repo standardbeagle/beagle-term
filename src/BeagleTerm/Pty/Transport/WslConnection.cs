@@ -263,7 +263,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             await BootstrapAsync(ct, progress);
             DiagnosticLog.Log("Bootstrap complete, starting bridge");
             progress?.Report(new ConnectionProgress("wsl:bridge", "Opening session bridge..."));
-            await StartBridgeAsync();
+            await StartBridgeAsync(ct);
 
             // The socket may have vanished between probe and --attach (channel closed) — that
             // justifies a restart. A verify that merely TIMED OUT with the channel open does
@@ -282,7 +282,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
                 progress?.Report(new ConnectionProgress("wsl:restart", "Restarting session daemon..."));
                 await ForceStartDaemonAsync(ct);
                 progress?.Report(new ConnectionProgress("wsl:bridge", "Retrying session bridge..."));
-                await StartBridgeAsync();
+                await StartBridgeAsync(ct);
                 // A just-restarted daemon is the cold case the in-place retry exists for. A second
                 // restart is not offered: if it still cannot be verified, that is reported.
                 if (await VerifyBridgeWithRetryAsync(ct, BridgeStderr) is { } stillFailing)
@@ -888,7 +888,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         try
         {
             CleanupProcess();
-            await StartBridgeAsync().ConfigureAwait(false);
+            await StartBridgeAsync(ct).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException)
@@ -1091,8 +1091,15 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// Does NOT verify it — the caller runs <see cref="RemoteConnectionBase.VerifyBridgeWithRetryAsync"/>
     /// so the restart-or-retry decision lives in one place for both transports.
     /// </summary>
-    private async Task StartBridgeAsync()
+    /// <remarks>
+    /// Takes the connect's token like every other phase. Nothing here can block for long — the
+    /// spawn is synchronous and the readiness pause is 100ms — but a connect cancelled at this
+    /// phase must stop HERE, not spawn a relay and go on to verify it; the verify that follows is
+    /// what bounds the wait for the relay to answer.
+    /// </remarks>
+    private async Task StartBridgeAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         _bridgeProcess = new Process
         {
             StartInfo = new ProcessStartInfo
@@ -1147,7 +1154,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         // Brief pause to give the process time to open the socket before the health RPC.
         // The health RPC (VerifyBridgeAliveAsync) provides the real readiness signal.
-        await Task.Delay(100);
+        await Task.Delay(100, ct);
 
         var reader = new StreamReader(_bridgeProcess.StandardOutput.BaseStream, bufferSize: 65536);
         var writer = new StreamWriter(_bridgeProcess.StandardInput.BaseStream) { AutoFlush = true };
