@@ -87,7 +87,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         },
         // About the host, so every tab on it is told — not whichever connected first.
         hostWideMethods: new HashSet<string> { "server.shuttingDown" },
-        isLive: id => _registry.TryGet(id, out _));
+        isLive: id => _registry.TryGet(id, out _),
+        registry: _registry);
     }
 
     /// <summary>

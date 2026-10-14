@@ -37,7 +37,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // the only way a client learns it was displaced — the GUI has no detach command of
             // its own (process:detach was a dead message and is gone); a disconnect detaches.
             ["process.displaced"] = "process:displaced",
-        });
+        }, registry: registry);
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
