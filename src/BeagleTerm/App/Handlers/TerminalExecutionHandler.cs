@@ -34,6 +34,13 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     private readonly LayoutService _layout;
     private readonly Action<ISessionBridge>? _wireLocalBridge;
 
+    /// <summary>
+    /// What <c>closeAllSessions</c> spends, in total, telling daemons to stop their session
+    /// managers before it clears the GUI state. All are asked at once; one that has not answered
+    /// by then is given up on (its record is retired with the rest).
+    /// </summary>
+    internal static readonly TimeSpan CloseAllDisconnectBudget = TimeSpan.FromSeconds(10);
+
     public TerminalExecutionHandler(
         MessageSender sender,
         SessionManager sessionManager,
@@ -153,12 +160,22 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         // were skipped by the abandonment sweep and held their runspaces for the daemon's life.
         // That accumulation is what the E2E batch backend-restarts were compensating for.
         // sm.disconnect is full stop+dispose (the "user's own end" path), correct for a reset.
-        foreach (var (sessionManagerId, bridge) in _sessionContextManager.GetBoundSessions())
+        //
+        // In parallel, and bounded. These used to be awaited one after another, each on the
+        // bridge's own 30s silence budget, so a reset with a dozen sessions on a host that had
+        // stopped answering took minutes — while the caller (the E2E fixture, which waits a few
+        // seconds) had long moved on. The layout clear below then landed in the middle of the
+        // NEXT test, and that test started from the previous one's restored desktop instead of an
+        // empty one. A reset that cannot reach a host still retires the GUI's record of it.
+        using var disconnectBudget = new CancellationTokenSource(CloseAllDisconnectBudget);
+        await Task.WhenAll(_sessionContextManager.GetBoundSessions().Select(async bound =>
         {
+            var (sessionManagerId, bridge) = bound;
             try
             {
                 await bridge.SendRequestAsync("sm.disconnect",
-                    new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId });
+                    new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId },
+                    disconnectBudget.Token);
             }
             catch (Exception ex)
             {
@@ -166,7 +183,7 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
                 // retires the GUI's record of it.
                 DiagnosticLog.Log($"[TerminalExecutionHandler] closeAllSessions: sm.disconnect for {sessionManagerId} failed: {ex.Message}");
             }
-        }
+        }));
 
         _sessionContextManager.UnregisterAll();
         _sessionManager.DisposeAll();

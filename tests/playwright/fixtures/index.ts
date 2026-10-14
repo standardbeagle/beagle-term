@@ -167,6 +167,19 @@ async function expectActiveTabOn(page: Page, remoteUri: string, timeoutMs: numbe
     page.locator(".tab-bar .tab.active .connection-badge"),
     `active tab never bound to ${remoteUri}`
   ).toHaveText(/\S/, { timeout: timeoutMs });
+
+  // The desktop badge is the DESKTOP's: it names the first remote process on it, whichever that
+  // is. A restored Desktop 1 that already holds a tab on another host (the E2E instance keeps its
+  // layout between specs) shows a badge at once, and the fixture then typed into whatever the
+  // foreground was — a restored WSL tab — while the auto-session was still connecting. The status
+  // bar names the FOREGROUND process's own host, so that is where the proof has to come from.
+  const host = remoteUri.replace(/^[a-z]+:\/\//i, "");
+  if (host) {
+    await expect(
+      page.locator(".status-bar .connection-indicator .connection-label"),
+      `foreground process never bound to ${remoteUri}`
+    ).toHaveText(host, { timeout: timeoutMs });
+  }
 }
 
 /**
@@ -308,10 +321,14 @@ export async function closeAllSessions(): Promise<void> {
     // this machine, but the .NET backend only binds to 127.0.0.1 (IPv4).
     const backendPort = process.env.BACKEND_PORT || "5280";
     const ws = new WS(`ws://127.0.0.1:${backendPort}`);
+    // Above the backend's own bound on the daemon-side stops (TerminalExecutionHandler
+    // CloseAllDisconnectBudget, 10s): the layout is cleared only after them, so resolving
+    // earlier let the next page restore the previous test's desktop — and the clear then land
+    // underneath it.
     const timer = setTimeout(() => {
       ws.close();
       resolve();
-    }, 3000);
+    }, 15_000);
     ws.on("open", () => {
       ws.send(JSON.stringify({ type: "closeAllSessions", payload: {} }));
     });

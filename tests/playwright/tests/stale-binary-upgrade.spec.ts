@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   waitForSession,
+  closeAllSessions,
   resetAppState,
   runCommand,
   textarea,
@@ -100,6 +101,11 @@ test.describe('SSH: stale binary triggers auto-redeploy', () => {
   test('connects after stale binary: hash mismatch triggers redeploy, sm.connect succeeds', async () => {
     test.setTimeout(120_000);
     if (skipIfUnavailable()) return;
+    // Start from an empty layout. The E2E instance keeps its desktops between tests, and each
+    // fresh context below adds a tab to the restored Desktop 1: without this every later test
+    // restored — and reconnected, on hosts whose daemons these tests kill — every tab the earlier
+    // ones opened, plus whatever an earlier spec left (a recovered chat over the terminal).
+    await closeAllSessions();
 
     // Step 1: Corrupt the deployed binary and kill the daemon.
     await corruptContainerBinary();
@@ -231,6 +237,11 @@ test.describe('WSL: stale binary triggers auto-redeploy', { tag: '@destructive' 
   test('connects after stale WSL binary: hash mismatch triggers redeploy, sm.connect succeeds', async () => {
     test.setTimeout(120_000);
     if (skipIfUnavailable()) return;
+    // Start from an empty layout. The E2E instance keeps its desktops between tests, and each
+    // fresh context below adds a tab to the restored Desktop 1: without this every later test
+    // restored — and reconnected, on hosts whose daemons these tests kill — every tab the earlier
+    // ones opened, plus whatever an earlier spec left (a recovered chat over the terminal).
+    await closeAllSessions();
 
     // Step 1: Corrupt deployed binary + remove version file, kill daemon.
     await corruptWslBinary();

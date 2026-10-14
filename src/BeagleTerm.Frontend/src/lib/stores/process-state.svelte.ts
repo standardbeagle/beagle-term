@@ -101,7 +101,18 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   // Creates a visible process stub immediately, then connects the session manager in the
   // background. This keeps the Terminal on screen during the connection so progress steps
   // are visible rather than being hidden behind ConnectionAutocomplete.
-  function createAndConnectProcess(desktopId: string, kind: ConnectionKind, uri: string, displayName: string): void {
+  function createAndConnectProcess(
+    desktopId: string,
+    kind: ConnectionKind,
+    uri: string,
+    displayName: string,
+    /**
+     * `removeOnFailure`: the stub is a REQUEST (an `?auto-session` open), so a connect that fails
+     * removes it rather than keeping a failed tab in the layout, and the toast says so under
+     * `failureTitle`. Without it the stub is kept with a retry, as for a tab the user opened.
+     */
+    opts: { removeOnFailure?: boolean; failureTitle?: string } = {}
+  ): string {
     const processId = crypto.randomUUID();
     const hostname = uri.replace(/^[a-z]+:\/\//, '');
     const stub: DesktopProcess = {
@@ -133,6 +144,15 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
     }).catch((err: Error) => {
+      if (opts.removeOnFailure) {
+        // A request that did not happen leaves nothing behind but the toast that says why.
+        if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {
+          ctx.removeProcess(desktopId, processId);
+        }
+        notificationStore.showToast(opts.failureTitle ?? 'Connection failed', `${uri}: ${err.message}`, 'error',
+          { demand: 'Decide', groupKey: 'connection:failed' });
+        return;
+      }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${err.message}` }));
       // Recorded where every other failed connect is (desktop.svelte.ts `failPendingConnect`,
       // restore's `connectProcess`). The status text alone told nothing else that no session is
@@ -154,6 +174,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           // problem, not one per host.
           { demand: 'Decide', groupKey: 'connection:failed' });
     });
+    return processId;
   }
 
   /**

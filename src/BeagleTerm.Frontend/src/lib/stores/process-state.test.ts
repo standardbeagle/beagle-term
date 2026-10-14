@@ -450,6 +450,79 @@ describe('createAndConnectProcess records a failed connect', () => {
   });
 });
 
+/**
+ * `?auto-session=<remote uri>` on a page whose restored Desktop 1 already holds tabs. The new tab
+ * was added only when its connect resolved, so for those seconds the restored foreground — a tab
+ * on ANOTHER host — was in front and ready: a command typed then ran there, and the late add took
+ * the foreground and hid the block it produced (sc-deployment "FD binary is chosen"). The auto
+ * session is a stub from the first frame now, so nothing else is ever in front while it connects.
+ */
+describe('an auto-session opened onto a restored desktop', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    mockCreateSessionManager.mockReset();
+    restoreStatus.reset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [{
+          id: 'restored-wsl', name: 'beagle-e2e', type: 'powershell', command: 'pwsh', state: 'running',
+          isForeground: true, sourceKind: 'wsl', sourceUri: 'wsl://beagle-e2e'
+        }]
+      }]
+    }));
+  });
+
+  async function settle() {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  it('is the foreground before its connect resolves, so nothing typed can reach the restored tab', async () => {
+    let resolveConnect: (v: { sessionManagerId: string }) => void = () => {};
+    mockCreateSessionManager.mockImplementation((_kind: string, uri: string | null) =>
+      uri === 'workspace://testuser@beagle-test-ssh'
+        ? new Promise((res) => { resolveConnect = res; })
+        : Promise.resolve({ sessionManagerId: 'sm-restored' }));
+
+    const id = desktopStore.createAndConnectProcess('d1', 'ssh', 'workspace://testuser@beagle-test-ssh', '', {
+      removeOnFailure: true, failureTitle: 'Could not open session'
+    });
+
+    // In front at once, and not ready: a command has nowhere to go but this tab's own session.
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
+    expect(desktopStore.activeSessionId).toBeNull();
+    expect(desktopStore.captureExecutionTarget()).toEqual({ desktopId: 'd1', processId: id });
+
+    resolveConnect({ sessionManagerId: 'sm-auto' });
+    await settle();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
+    expect(mockSend).toHaveBeenCalledWith('workspace:openTab',
+      { host: 'workspace://testuser@beagle-test-ssh', processId: id, sessionManagerId: 'sm-auto' });
+  });
+
+  it('a failed open leaves no tab behind, and says so', async () => {
+    mockCreateSessionManager.mockImplementation(() => Promise.reject(new Error('No bridge manager available')));
+    const toast = vi.spyOn((await import('./notifications.svelte')).notificationStore, 'showToast');
+
+    const id = desktopStore.createAndConnectProcess('d1', 'docker', 'docker://box', '', {
+      removeOnFailure: true, failureTitle: 'Could not open session'
+    });
+    await settle();
+
+    expect(desktopStore.desktops[0].processes.some((p) => p.id === id)).toBe(false);
+    expect(restoreStatus.connectFailure(id)).toBeUndefined();
+    expect(toast).toHaveBeenCalledWith('Could not open session', 'docker://box: No bridge manager available',
+      'error', expect.anything());
+    toast.mockRestore();
+  });
+});
+
 describe('closing the last desktop', () => {
   beforeEach(() => {
     handlers.clear();

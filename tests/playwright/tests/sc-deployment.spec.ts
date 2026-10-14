@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   waitForSession,
+  closeAllSessions,
   runCommand,
   textarea,
   checkSshFixture,
@@ -74,6 +75,11 @@ test.describe('SC deployment: no-dotnet container uses SC binary', () => {
   test('SC binary is chosen when dotnet is absent: sm.connect succeeds and command returns output', async () => {
     test.setTimeout(90_000);
     if (skipIfUnavailable()) return;
+    // Start from an empty layout. The E2E instance keeps its desktops between tests, and each
+    // fresh context below adds a tab to the restored Desktop 1: without this every later test
+    // restored — and reconnected, on hosts whose daemons these tests kill — every tab the earlier
+    // ones opened, plus whatever an earlier spec left (a recovered chat over the terminal).
+    await closeAllSessions();
 
     // Connect to the no-dotnet container (port 2229) — backend must detect that
     // dotnet is absent and deploy the SC binary from session-server/linux-x64/.
@@ -164,6 +170,11 @@ test.describe('SC deployment: stale SC binary triggers auto-redeploy', () => {
   test('SC stale binary triggers upgrade: hash mismatch triggers redeploy, sm.connect succeeds', async () => {
     test.setTimeout(120_000);
     if (skipIfUnavailable()) return;
+    // Start from an empty layout. The E2E instance keeps its desktops between tests, and each
+    // fresh context below adds a tab to the restored Desktop 1: without this every later test
+    // restored — and reconnected, on hosts whose daemons these tests kill — every tab the earlier
+    // ones opened, plus whatever an earlier spec left (a recovered chat over the terminal).
+    await closeAllSessions();
 
     // Step 1: Overwrite the .version file with a wrong hash and kill the daemon.
     // Overwriting the version file (not the binary) is sufficient: on next connect
@@ -269,6 +280,11 @@ test.describe('FD deployment: standard container uses FD binary (regression guar
   test('FD binary is chosen when dotnet is present: sm.connect succeeds and command returns output', async () => {
     test.setTimeout(90_000);
     if (skipIfUnavailable()) return;
+    // Start from an empty layout. The E2E instance keeps its desktops between tests, and each
+    // fresh context below adds a tab to the restored Desktop 1: without this every later test
+    // restored — and reconnected, on hosts whose daemons these tests kill — every tab the earlier
+    // ones opened, plus whatever an earlier spec left (a recovered chat over the terminal).
+    await closeAllSessions();
 
     // Connect to the standard dotnet container (port 2232, beagle-test-ssh).
     // Backend detects dotnet is present and uses the FD binary from linux-x64-fd/.

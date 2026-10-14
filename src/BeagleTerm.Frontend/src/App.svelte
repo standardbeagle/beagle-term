@@ -342,6 +342,23 @@
           }
 
           const kind = connectionKindFromString(scheme);
+
+          // A remote auto-session is a visible tab from the first frame: a "Connecting..." stub,
+          // made the foreground NOW, whose own session binds when the connect lands
+          // (createAndConnectProcess — what /ssh and /wsl do). It used to be added only AFTER
+          // the connect resolved, seconds later; until then the restored layout's foreground —
+          // any process on Desktop 1, local or another host — was the one in front, ready and
+          // typeable. A command typed in that window ran on that other session, and the late
+          // addProcess then took the foreground, hiding the block it had just produced.
+          // A failed connect removes the stub: the open did not happen, the toast says why.
+          if (kind !== 'local') {
+            desktopStore.createAndConnectProcess(did, kind, autoSessionUri, '', {
+              removeOnFailure: true,
+              failureTitle: 'Could not open session'
+            });
+            return;
+          }
+
           // Mint the process id up front so it can be the session key, exactly as the local
           // path does: this tab owns its own runspace and reattaches to it across a reload.
           // Connecting without a key joined whatever session already existed on that host.
