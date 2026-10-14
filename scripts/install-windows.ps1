@@ -81,8 +81,12 @@ foreach ($d in $procs) {
 if ($procs) { Start-Sleep -Seconds 2 }
 
 Write-Host "Installing to $appDir" -ForegroundColor Cyan
-if (Test-Path $appDir) { Remove-Item -Recurse -Force $appDir }
+# Clear the CONTENTS, never the directory itself. Removing the directory deleted every file and
+# then failed on the directory when something still held a handle to it (a just-stopped daemon's
+# working directory lingers for a moment) - leaving the install empty and the script stopped
+# before the copy. A held directory handle does not stop its contents being replaced.
 New-Item -ItemType Directory -Force -Path $appDir | Out-Null
+Get-ChildItem -LiteralPath $appDir -Force | Remove-Item -Recurse -Force
 Copy-Item -Path (Join-Path $Source '*') -Destination $appDir -Recurse -Force
 Get-ChildItem -Path $appDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
 
