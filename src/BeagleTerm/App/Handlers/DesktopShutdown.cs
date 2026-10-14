@@ -18,9 +18,20 @@ internal sealed class DesktopShutdown(
     SessionTransportRegistry? registry = null,
     Func<string, Task<bool>>? stopRawPty = null)
 {
+    /// <summary>
+    /// The most one shutdown may take, across every bridge acquisition and stop RPC. The daemon
+    /// heartbeats each request, so a stop it never finishes trips no silence deadline anywhere:
+    /// without this the shutdown waited forever, the frontend's request with it, and the desktop's
+    /// in-flight guard refused every retry. Generous on purpose — it must cover a cold connect
+    /// (120-180s) plus the stops; past it the desktop is kept and the user can retry or force.
+    /// </summary>
+    public TimeSpan Budget { get; init; } = TimeSpan.FromMinutes(5);
+
     public async Task StopAsync(DesktopSnapshot desktop, IReadOnlyList<DesktopProcessBinding>? bindings = null)
     {
         bindings ??= [];
+        using var budget = new CancellationTokenSource(Budget);
+        var ct = budget.Token;
         var bridges = new Dictionary<string, ISessionBridge>();
         // Acquiring a bridge is where the connect deadline lives (120-180s for an unreachable
         // host). A failure is remembered for the rest of this shutdown, keyed like a success, so
@@ -50,7 +61,7 @@ internal sealed class DesktopShutdown(
                 ?? throw new InvalidOperationException("No session bridge for the recorded host");
             try
             {
-                return bridges[key] = await manager.GetOrCreateBridgeAsync(config);
+                return bridges[key] = await manager.GetOrCreateBridgeAsync(config, ct);
             }
             catch (Exception ex)
             {
@@ -100,7 +111,7 @@ internal sealed class DesktopShutdown(
                 var matches = new List<ISessionBridge>();
                 foreach (var candidate in candidates)
                 {
-                    var health = await Call(candidate, "health", new { });
+                    var health = await Call(ct, candidate, "health", new { });
                     if (health.GetProperty("instanceId").GetString() == attachment.DaemonInstanceId)
                         matches.Add(candidate);
                 }
@@ -122,7 +133,7 @@ internal sealed class DesktopShutdown(
                     var holders = new List<ISessionBridge>();
                     foreach (var candidate in candidates)
                     {
-                        var listed = await Call(candidate, attachment.Kind + ".list", new { });
+                        var listed = await Call(ct, candidate, attachment.Kind + ".list", new { });
                         if (listed.GetProperty("sessions").EnumerateArray().Any(s =>
                             s.GetProperty("sessionId").GetString() == attachment.Id))
                             holders.Add(candidate);
@@ -132,7 +143,7 @@ internal sealed class DesktopShutdown(
                     bridge = holders[0];
                     // The list query above already proved presence, so close directly rather than
                     // re-listing on the bridge below.
-                    var closedDirect = await Call(bridge,
+                    var closedDirect = await Call(ct, bridge,
                         attachment.Kind == "acp" ? "acp.close" : "copilot.kill", new { sessionId = attachment.Id });
                     if (!closedDirect.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
                         throw new InvalidOperationException("Agent did not confirm shutdown");
@@ -145,7 +156,7 @@ internal sealed class DesktopShutdown(
             }
             if (attachment.Kind is "pty" or "claude")
             {
-                await Stop(bridge, new { processId = attachment.Id });
+                await Stop(ct, bridge, new { processId = attachment.Id });
                 return;
             }
             var method = attachment.Kind switch
@@ -156,10 +167,10 @@ internal sealed class DesktopShutdown(
             };
             // A journal list also covers exited/recovered chats. Missing means already closed,
             // not an error to suppress by interpreting an RPC error message.
-            var list = await Call(bridge, attachment.Kind + ".list", new { });
+            var list = await Call(ct, bridge, attachment.Kind + ".list", new { });
             if (!list.GetProperty("sessions").EnumerateArray().Any(s =>
                 s.GetProperty("sessionId").GetString() == attachment.Id)) return;
-            var closed = await Call(bridge, method, new { sessionId = attachment.Id });
+            var closed = await Call(ct, bridge, method, new { sessionId = attachment.Id });
             if (!closed.GetProperty(attachment.Kind == "acp" ? "closed" : "ok").GetBoolean())
                 throw new InvalidOperationException("Agent did not confirm shutdown");
         }
@@ -192,14 +203,14 @@ internal sealed class DesktopShutdown(
             // unreachable daemon or an RPC error throws and retains the desktop, as for every
             // other stop here.
             if (process.Type == "pty" && !string.IsNullOrEmpty(process.DaemonProcessId))
-                await Stop(bridge, new { processId = process.DaemonProcessId });
+                await Stop(ct, bridge, new { processId = process.DaemonProcessId });
             // A PTY tile's session is keyed on what it was spawned under (its own id unless
             // recorded otherwise), the same key restore reconnects it with.
-            var stopped = await Stop(bridge, new { sessionKey = process.SessionKey ?? process.Id });
+            var stopped = await Stop(ct, bridge, new { sessionKey = process.SessionKey ?? process.Id });
             if (!stopped.GetProperty("found").GetBoolean() && live?.SessionManagerId is { } sessionManagerId
                 && (process.Type == "pty" || stopped.TryGetProperty("keylessSessionsPresent", out var legacy) && legacy.GetBoolean()))
             {
-                stopped = await Stop(bridge, new { sessionManagerId, legacyOnly = process.Type == "powershell" });
+                stopped = await Stop(ct, bridge, new { sessionManagerId, legacyOnly = process.Type == "powershell" });
                 if (!stopped.GetProperty("found").GetBoolean())
                     throw new InvalidOperationException("The live session binding is stale; shutdown was not verified");
             }
@@ -244,17 +255,17 @@ internal sealed class DesktopShutdown(
         return true;
     }
 
-    private static async Task<JsonElement> Stop(ISessionBridge bridge, object selector)
+    private static async Task<JsonElement> Stop(CancellationToken ct, ISessionBridge bridge, object selector)
     {
-        var result = await Call(bridge, "sm.stop", selector);
+        var result = await Call(ct, bridge, "sm.stop", selector);
         if (!result.GetProperty("stopped").GetBoolean())
             throw new InvalidOperationException("Session did not confirm shutdown");
         return result;
     }
 
-    private static async Task<JsonElement> Call(ISessionBridge bridge, string method, object payload)
+    private static async Task<JsonElement> Call(CancellationToken ct, ISessionBridge bridge, string method, object payload)
     {
-        var response = await bridge.SendRequestAsync(method, payload);
+        var response = await bridge.SendRequestAsync(method, payload, ct);
         if (response.IsError || response.Result is not { ValueKind: JsonValueKind.Object } result)
             throw new InvalidOperationException($"Desktop shutdown RPC failed: {method}");
         return result;
