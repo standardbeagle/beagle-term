@@ -45,6 +45,36 @@ describe('transferStore wire contract', () => {
     expect(transferStore.get('t1')?.bytesTransferred).toBe(4096);
   });
 
+  it('Cancel ends an active transfer here at once, and settles a run() waiting on it', async () => {
+    const pending = transferStore.run('transfer:download', { path: '/x' });
+    const req = sent.find((s) => s.type === 'transfer:download')!;
+    emit('transfer:started', { transferId: 'tc', fileName: 'x', operation: 'download', totalBytes: 100, correlationId: req.payload.correlationId });
+    await Promise.resolve(); await Promise.resolve();
+
+    transferStore.cancel('tc');
+
+    expect(sent).toContainEqual({ type: 'transfer:cancel', payload: { transferId: 'tc' } });
+    expect(transferStore.get('tc')?.status).toBe('cancelled');
+    expect(await pending).toEqual({ ok: false, transferId: 'tc', error: 'Cancelled' });
+
+    // The host finished before it heard the cancel: that is the truth about the file.
+    emit('transfer:complete', { transferId: 'tc', bytesTransferred: 100, duration: 1 });
+    expect(transferStore.get('tc')?.status).toBe('complete');
+  });
+
+  it('the link dropping ends every active transfer with an unknown outcome, keeping its retry', () => {
+    const retry = { type: 'transfer:download', payload: { path: '/y' } };
+    emit('transfer:started', { transferId: 'ta', fileName: 'y', operation: 'download', totalBytes: 10, retry });
+    emit('transfer:started', { transferId: 'td', fileName: 'z', operation: 'download', totalBytes: 10 });
+    emit('transfer:complete', { transferId: 'td', bytesTransferred: 10, duration: 1 });
+
+    for (const h of [...connectionHandlers]) h({ status: 'disconnected' });
+
+    expect(transferStore.get('ta')?.status).toBe('error');
+    expect(transferStore.get('ta')?.retry).toEqual(retry);
+    expect(transferStore.get('td')?.status).toBe('complete');
+  });
+
   it('prefers bytesTransferred when both spellings are present (tree upload)', () => {
     emit('transfer:started', { transferId: 't2', filename: 'dir', direction: 'upload', totalBytes: 10 });
     emit('transfer:complete', { transferId: 't2', bytesTransferred: 10, totalSize: 10, duration: 1 });

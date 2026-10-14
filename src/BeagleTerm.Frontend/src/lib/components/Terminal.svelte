@@ -488,6 +488,10 @@
     target: ExecutionTarget | undefined
   ) {
     void transferStore.run(type, payload).then((outcome) => {
+      if (!outcome.ok && outcome.error === 'Cancelled') {
+        desktopStore.addSystemInfo(command, `${verb} cancelled`, target);
+        return;
+      }
       if (!outcome.ok) {
         desktopStore.addSystemError(command, `${verb} failed: ${outcome.error}`, target);
         return;

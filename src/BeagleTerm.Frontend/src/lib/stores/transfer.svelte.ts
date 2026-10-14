@@ -1,7 +1,17 @@
 import { on, send, onConnectionChange } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 
-export type TransferStatus = 'active' | 'complete' | 'error';
+/**
+ * `cancelled` is the user's own act and is applied at once: a transfer's Cancel used to send
+ * `transfer:cancel` and change nothing, so a transfer whose host had stopped answering showed a
+ * bar, a speed and a Cancel that did nothing — forever. A completion that still arrives afterwards
+ * (the host finished before it heard the cancel) wins, because it is the truth about the files.
+ */
+export type TransferStatus = 'active' | 'complete' | 'error' | 'cancelled';
+
+/** Shown for a transfer that was in flight when the link to the backend dropped. */
+export const TRANSFER_LINK_LOST =
+  'The connection to the backend dropped while this transfer was running; whether it finished is unknown.';
 export type TransferDirection = 'upload' | 'download';
 
 export interface TransferEntry {
@@ -163,9 +173,26 @@ class TransferStore {
         const next = new Map(this.transfers);
         next.set(transferId, updated);
         this.transfers = next;
+      }),
+
+      // The progress and completion of a transfer arrive only over the link. When it drops, an
+      // active entry would otherwise stay "active" for good — nothing will ever report on it to
+      // this page again. It is ended as an error (with its retry), which is what it is from here.
+      onConnectionChange((change) => {
+        if (change.status !== 'disconnected') return;
+        let next: Map<string, TransferEntry> | null = null;
+        for (const [id, entry] of this.transfers) {
+          if (entry.status !== 'active') continue;
+          next ??= new Map(this.transfers);
+          next.set(id, { ...entry, status: 'error', error: TRANSFER_LINK_LOST, completedAt: Date.now() });
+        }
+        if (next) this.transfers = next;
       })
     );
   }
+
+  /** `run()` callers waiting on a transfer, so a local Cancel settles them too. */
+  private _waiters = new Map<string, (outcome: TransferOutcome) => void>();
 
   get(transferId: string): TransferEntry | undefined {
     return this.transfers.get(transferId);
@@ -173,7 +200,7 @@ class TransferStore {
 
   retry(transferId: string) {
     const entry = this.transfers.get(transferId);
-    if (!entry || entry.status !== 'error') return;
+    if (!entry || (entry.status !== 'error' && entry.status !== 'cancelled')) return;
 
     // Replay the original request. Without the descriptor there is nothing faithful to send
     // (a filename alone names neither the source, the target nor the session), so do nothing
@@ -212,8 +239,10 @@ class TransferStore {
       const unsubs: (() => void)[] = [];
       const settle = (outcome: TransferOutcome) => {
         for (const unsub of unsubs.splice(0)) unsub();
+        this._waiters.delete(transferId);
         resolve(outcome);
       };
+      this._waiters.set(transferId, settle);
       const completed = (extra: { localPath?: string; filesTransferred?: number } = {}) => {
         const entry = this.transfers.get(transferId);
         if (entry) settle({ ok: true, transferId, entry, ...extra });
@@ -244,8 +273,29 @@ class TransferStore {
     });
   }
 
+  /**
+   * Cancels a transfer: asks the host to stop it, and ends it HERE at once — the user decided, and
+   * a host that has stopped answering must not be able to keep a bar on screen. See
+   * {@link TransferStatus}.
+   */
   cancel(transferId: string) {
     send('transfer:cancel', { transferId });
+    const entry = this.transfers.get(transferId);
+    if (entry && entry.status === 'active') {
+      const next = new Map(this.transfers);
+      next.set(transferId, { ...entry, status: 'cancelled', completedAt: Date.now() });
+      this.transfers = next;
+    }
+    this._waiters.get(transferId)?.({ ok: false, transferId, error: 'Cancelled' });
+  }
+
+  /** Removes a finished (complete, failed or cancelled) transfer from view. Active ones stay. */
+  dismiss(transferId: string) {
+    const entry = this.transfers.get(transferId);
+    if (!entry || entry.status === 'active') return;
+    const next = new Map(this.transfers);
+    next.delete(transferId);
+    this.transfers = next;
   }
 
   destroy() {

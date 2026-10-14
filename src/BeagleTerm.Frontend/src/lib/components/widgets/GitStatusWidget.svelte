@@ -199,7 +199,11 @@
   // Commit
   function handleCommit(message: string) {
     committing = true;
-    void mutate('git:commit', { message, amend: false }, 'Commit failed');
+    // Cleared on EVERY outcome. Only refreshStatus cleared it, and mutate skips the refresh on a
+    // failed, refused or timed-out commit — which left the button on "..." and the commit form
+    // disabled until the panel was closed.
+    void mutate('git:commit', { message, amend: false }, 'Commit failed')
+      .finally(() => { committing = false; });
   }
 
   // Push / pull / fetch. Each reports its own outcome, then re-reads the repository so the

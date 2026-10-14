@@ -124,6 +124,50 @@ describe('connectionStore', () => {
     });
   });
 
+  describe('an in-progress badge always ends', () => {
+    it('a Cancel the backend never confirms settles the badge as cancelled', () => {
+      vi.useFakeTimers();
+      try {
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'connecting' });
+        connectionStore.cancelConnect('u@h:22');
+        expect(mockSend).toHaveBeenCalledWith('workspace:cancel', { connectionKey: 'u@h:22' });
+        expect(connectionStore.getConnectionState('u@h:22')!.state).toBe('connecting');
+
+        vi.advanceTimersByTime(10_000);
+        const s = connectionStore.getConnectionState('u@h:22')!;
+        expect(s.state).toBe('failed');
+        expect(s.failureReason).toBe('cancelled');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a confirmed cancel is left as the backend reported it', () => {
+      vi.useFakeTimers();
+      try {
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'connecting' });
+        connectionStore.cancelConnect('u@h:22');
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'connected' });
+        vi.advanceTimersByTime(10_000);
+        expect(connectionStore.getConnectionState('u@h:22')!.state).toBe('connected');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('the link to the backend dropping ends every connecting badge, and only those', () => {
+      emit('connection:stateChanged', { connectionKey: 'a@h:22', state: 'connecting' });
+      emit('connection:stateChanged', { connectionKey: 'b@h:22', state: 'reconnecting' });
+      emit('connection:stateChanged', { connectionKey: 'c@h:22', state: 'connected' });
+
+      emit('__connectionChange', { status: 'disconnected', reconnected: false });
+
+      expect(connectionStore.getConnectionState('a@h:22')!.state).toBe('failed');
+      expect(connectionStore.getConnectionState('b@h:22')!.failureReason).toBe('disconnected');
+      expect(connectionStore.getConnectionState('c@h:22')!.state).toBe('connected');
+    });
+  });
+
   describe('state tracking via connection:stateChanged', () => {
     it('stores connection state on stateChanged message', () => {
       emit('connection:stateChanged', {

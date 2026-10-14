@@ -1,6 +1,7 @@
 <script lang="ts">
   import { transferStore, calculateSpeed, formatBytes, formatSpeed, formatEta, formatDuration } from '$lib/stores/transfer.svelte';
   import { calculatePercent } from '$lib/utils/progress';
+  import { onMount } from 'svelte';
 
   interface Props {
     data: Record<string, unknown>;
@@ -11,7 +12,16 @@
   const transferId = $derived(data.transferId as string ?? '');
   const entry = $derived(transferStore.get(transferId));
 
-  const status = $derived(entry?.status ?? 'active');
+  // No entry: either the transfer is a moment from its `transfer:started`, or this page never saw
+  // it at all (it ran before a reload). After a short grace its status is UNKNOWN, not active —
+  // defaulting to active drew a 0 B / 0 B bar that nothing would ever move.
+  const STARTING_GRACE_MS = 5_000;
+  let graceOver = $state(false);
+  onMount(() => {
+    const timer = setTimeout(() => { graceOver = true; }, STARTING_GRACE_MS);
+    return () => clearTimeout(timer);
+  });
+  const status = $derived(entry?.status ?? (graceOver ? 'unknown' : 'starting'));
   const filename = $derived(entry?.filename ?? (data.filename as string ?? ''));
   const bytesTransferred = $derived(entry?.bytesTransferred ?? 0);
   const totalBytes = $derived(entry?.totalBytes ?? 0);
@@ -51,6 +61,24 @@
       {entry?.error ?? 'Transfer failed'}
     </div>
     <button class="transfer-retry" onclick={handleRetry}>Retry</button>
+  </div>
+{:else if status === 'cancelled'}
+  <div class="widget transfer-ended" data-testid="transfer-cancelled">
+    <span class="transfer-icon ended-icon">&#x25A0;</span>
+    <span class="transfer-summary">{filename} — cancelled at {formatBytes(bytesTransferred)}</span>
+    {#if entry?.retry}<button class="transfer-retry" onclick={handleRetry}>Retry</button>{/if}
+  </div>
+{:else if status === 'starting'}
+  <div class="widget transfer-ended" data-testid="transfer-starting">
+    <span class="transfer-icon ended-icon">&#x21BB;</span>
+    <span class="transfer-summary">{filename || 'Transfer'} — starting…</span>
+  </div>
+{:else if status === 'unknown'}
+  <div class="widget transfer-ended" data-testid="transfer-unknown">
+    <span class="transfer-icon ended-icon">?</span>
+    <span class="transfer-summary">
+      {filename || 'Transfer'} — started before this page loaded; its outcome is not known here.
+    </span>
   </div>
 {:else}
   <div class="widget transfer-active">
@@ -150,6 +178,21 @@
     background-color: var(--bg-hover);
     color: var(--fg-primary);
     border-color: var(--fg-muted);
+  }
+
+  .transfer-ended {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: var(--bg-secondary);
+    font-size: 0.85em;
+  }
+
+  .ended-icon {
+    color: var(--fg-muted);
   }
 
   .transfer-active {

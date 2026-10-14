@@ -280,7 +280,9 @@
     }).then((outcome) => {
       // Said under the same heading as the "Uploading…" line below; a refused drop used to
       // leave that line as the last word.
-      if (!outcome.ok) desktopStore.addSystemError('(file drop)', `Upload to ${target} failed: ${outcome.error}`, origin);
+      if (outcome.ok) return;
+      if (outcome.error === 'Cancelled') desktopStore.addSystemInfo('(file drop)', `Upload to ${target} cancelled`, origin);
+      else desktopStore.addSystemError('(file drop)', `Upload to ${target} failed: ${outcome.error}`, origin);
     });
     const names = result.files.map((f) => f.name + (f.isDirectory ? '/' : '')).join(', ');
     desktopStore.addSystemInfo(
@@ -752,6 +754,20 @@
         {transferFormatBytes(rowTransfer.bytesTransferred)} / {transferFormatBytes(rowTransfer.totalBytes)}
         {#if speed > 0} &middot; {formatSpeed(speed)}{/if}
       </span>
+      <!-- A download whose host stops answering must not hold the row for good: Cancel ends it
+           here at once (transferStore.cancel), whatever the host does with the request. -->
+      <button
+        type="button"
+        class="transfer-row-cancel"
+        data-testid="transfer-row-cancel"
+        title="Cancel download"
+        onclick={(e) => { e.stopPropagation(); transferStore.cancel(rowTransfer.transferId); }}
+      >&#x2715;</button>
+    </div>
+  {:else if rowTransfer && rowTransfer.status === 'cancelled'}
+    <div class="transfer-row-progress transfer-row-error">
+      <span class="transfer-row-x">&#x25A0;</span>
+      <span class="transfer-row-label">Download cancelled</span>
     </div>
   {:else if rowTransfer && rowTransfer.status === 'complete'}
     <div class="transfer-row-progress transfer-row-done">
@@ -1308,6 +1324,22 @@
 
   .transfer-row-stats {
     white-space: nowrap;
+  }
+
+  .transfer-row-cancel {
+    background: none;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    color: var(--fg-muted);
+    cursor: pointer;
+    font-size: 0.85em;
+    line-height: 1;
+    padding: 1px 5px;
+  }
+
+  .transfer-row-cancel:hover {
+    color: var(--intent-error);
+    border-color: var(--intent-error);
   }
 
   .transfer-row-spinner {

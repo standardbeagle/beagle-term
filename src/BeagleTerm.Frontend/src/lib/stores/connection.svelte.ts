@@ -268,6 +268,35 @@ function createConnectionStore() {
    */
   function cancelConnect(connectionKey: string): void {
     send('workspace:cancel', { connectionKey });
+    // The badge is driven only by the backend's stateChanged. If the cancel is never confirmed
+    // (the host or the bridge has stopped answering), the user's Cancel must still end it here.
+    const timer = setTimeout(() => {
+      cancelTimers.delete(timer);
+      settleInProgress(connectionKey, 'cancelled', 'Cancelled — the host did not confirm.');
+    }, CANCEL_CONFIRM_MS);
+    cancelTimers.add(timer);
+  }
+
+  /** How long a Cancel waits for the backend's Failed(cancelled) before settling the badge itself. */
+  const CANCEL_CONFIRM_MS = 10_000;
+  const cancelTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  /**
+   * Ends an in-progress (connecting / reconnecting) badge locally, for `connectionKey` or for all.
+   * Only ever moves Connecting/Reconnecting to Failed: a state the backend has already settled is
+   * left alone, and a later stateChanged still wins.
+   */
+  function settleInProgress(connectionKey: string | null, failureReason: ConnectionFailureReason, error: string): void {
+    let next: Map<string, ConnectionState> | null = null;
+    for (const [key, entry] of connectionStates) {
+      if (connectionKey !== null && key !== connectionKey) continue;
+      if (entry.state !== 'connecting' && entry.state !== 'reconnecting') continue;
+      next ??= new Map(connectionStates);
+      next.set(key, { ...entry, state: 'failed', failureReason, error, since: Date.now() });
+    }
+    if (!next) return;
+    connectionStates = next;
+    flushSync();
   }
 
   /**
@@ -282,6 +311,11 @@ function createConnectionStore() {
         flushSync(() => {
           bridgeStatus = change.status;
         });
+        // Nothing reports on a connect to this page once the link is down: a "Connecting..."
+        // badge would otherwise spin until the next stateChanged, which may never come.
+        if (change.status === 'disconnected') {
+          settleInProgress(null, 'disconnected', 'The link to the backend dropped during the connect.');
+        }
       })
     );
 
@@ -342,6 +376,8 @@ function createConnectionStore() {
       unsub();
     }
     unsubscribes = [];
+    for (const timer of cancelTimers) clearTimeout(timer);
+    cancelTimers.clear();
     connectionStates = new Map();
   }
 
