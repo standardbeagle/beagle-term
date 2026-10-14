@@ -2007,7 +2007,9 @@ internal sealed class ManagedSession : IDisposable
 
         _readCts?.Dispose();
         _connection.Dispose();
-        try { _deliverGate.Dispose(); } catch { }
+        // _deliverGate is dropped, not disposed: a disposed SemaphoreSlim abandons its async
+        // waiters (a session.attach replay parked behind the live drain) and they never return.
+        // See ManagedProcess.Dispose.
 
         Volatile.Write(ref _isRunning, 0);
     }

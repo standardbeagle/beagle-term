@@ -1158,7 +1158,11 @@ internal sealed class SessionManagerInstance : IDisposable
                 DisposeStep("host", _host.Dispose);
                 DisposeStep("jobs", _jobManager.Dispose);
             }
-            DisposeStep("exec gate", _execGate.Dispose);
+            // _execGate is NOT disposed. A command still on the runspace holds it and releases it
+            // when the disposed host ends its pipeline; on a disposed semaphore that Release threw,
+            // and the execution queued behind it — parked in ExecuteAsync's WaitAsync — was
+            // abandoned without ever completing, so its sm.complete never went out. Left alone, it
+            // takes the gate, sees IsStopping and fails as a stopped manager's command should.
         }
         finally
         {
@@ -2416,7 +2420,12 @@ internal sealed class ManagedProcess : IDisposable
 
         _readCts?.Dispose();
         _connection.Dispose();
-        try { _deliverGate.Dispose(); } catch { }
+        // _deliverGate is dropped, NOT disposed — ServerClient's write lock, for the same reason.
+        // Disposing a SemaphoreSlim abandons its queued async waiters without completing them, and
+        // the holder's Release then throws on the disposed instance: a process.attach parked behind
+        // a drain that was in flight never returned, and its request heartbeated $/progress
+        // forever. Left alone, the waiter takes the gate, finds no client or a dead process, and
+        // returns. A semaphore whose wait handle was never touched owns nothing unmanaged.
 
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
     }
