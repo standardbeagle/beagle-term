@@ -145,22 +145,30 @@ test.describe('/acp command', () => {
     await runCommand(page, `New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) '${marker}') | Out-Null`);
     await runCommand(page, `Set-Location (Join-Path ([IO.Path]::GetTempPath()) '${marker}')`);
 
-    await openAcp(page);
+    try {
+      await openAcp(page);
 
-    // `/cwd` is the mock's probe: it reports the cwd the client declared in session/new plus the
-    // agent process's real working directory. Both must land in the directory just entered.
-    await acpChatInput(page).fill('/cwd');
-    await acpChatInput(page).press('Enter');
+      // `/cwd` is the mock's probe: it reports the cwd the client declared in session/new plus the
+      // agent process's real working directory. Both must land in the directory just entered.
+      await acpChatInput(page).fill('/cwd');
+      await acpChatInput(page).press('Enter');
 
-    await expect(
-      acpChatMessages(page),
-      'the agent did not answer the cwd probe'
-    ).toContainText(/CWD:/, { timeout: 30_000 });
+      await expect(
+        acpChatMessages(page),
+        'the agent did not answer the cwd probe'
+      ).toContainText(/CWD:/, { timeout: 30_000 });
 
-    await expect(
-      acpChatMessages(page),
-      'the agent was started somewhere other than the session cwd (regression: it used $HOME)'
-    ).toContainText(new RegExp(marker));
+      await expect(
+        acpChatMessages(page),
+        'the agent was started somewhere other than the session cwd (regression: it used $HOME)'
+      ).toContainText(new RegExp(marker));
+    } finally {
+      // The worker-shared session outlives this spec: left in this EMPTY directory, the next
+      // spec's `ls` (connections.spec "ls returns rich object directory listing") printed
+      // nothing and failed whenever the two shared a playwright process.
+      await resetAppState(page);
+      await runCommand(page, 'Set-Location $HOME');
+    }
   });
 
   test('close ACP panel returns to terminal', async ({ localPage: page }) => {
@@ -197,6 +205,51 @@ test.describe('/acp command', () => {
       'the answer never reached the agent — it stayed blocked behind its own turn'
     ).toContainText(/PERMISSION: ok/, { timeout: 30_000 });
     await expect(acpChatInput(page), 'the turn did not end after the answer').toBeEnabled({ timeout: 15_000 });
+  });
+
+  // A turn blocked on the user (a permission prompt) is the one an agent will never end on its
+  // own. Stop must end it — the chat must not sit on "working" with Stop as a no-op — and the
+  // session must take the next prompt afterwards.
+  test('Stop ends a turn blocked on a permission prompt and the chat takes the next prompt', async ({ localPage: page }) => {
+    await openAcp(page);
+
+    await acpChatInput(page).fill('/permission');
+    await acpChatInput(page).press('Enter');
+    const allow = page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' });
+    await expect(allow, 'the permission prompt never reached the chat').toBeVisible({ timeout: 30_000 });
+
+    const stop = acpChat(page).getByTestId('chat-stop');
+    await expect(stop).toBeVisible();
+    await stop.click();
+
+    // Settled within the stop's own bound (5s of silence) either way; the agent confirms by
+    // ending the turn, so no "did not confirm" note is expected from the mock.
+    await expect(stop, 'Stop did not end the turn').toHaveCount(0, { timeout: 15_000 });
+    await expect(acpChatInput(page)).toBeEnabled({ timeout: 10_000 });
+    await expect(acpChatMessages(page)).not.toContainText('did not confirm');
+
+    await acpChatInput(page).fill('after-stop');
+    await acpChatInput(page).press('Enter');
+    await expect(
+      acpChatMessages(page),
+      'the session did not answer after a stopped turn'
+    ).toContainText(/Echo: after-stop/, { timeout: 30_000 });
+  });
+
+  // Close is always available and never waits on the host, including mid-turn; a confirmed
+  // close raises no failure toast.
+  test('Close during a blocked turn closes the chat without a failure', async ({ localPage: page }) => {
+    await openAcp(page);
+    await acpChatInput(page).fill('/permission');
+    await acpChatInput(page).press('Enter');
+    await expect(page.locator('.acp-layer .acp-option-btn', { hasText: 'Allow' })).toBeVisible({ timeout: 30_000 });
+
+    await acpChat(page).getByTestId('chat-close').click();
+    await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+    await expect(textarea(page)).toBeEnabled();
+    // The close is confirmed in the background; give it its bound before concluding no failure.
+    await page.waitForTimeout(6_000);
+    await expect(page.getByText('Could not close the agent')).toHaveCount(0);
   });
 
   // Closing the chat must close the AGENT, and a closed chat must stay closed. The component's
