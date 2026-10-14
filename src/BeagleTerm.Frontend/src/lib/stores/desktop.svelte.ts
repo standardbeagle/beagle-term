@@ -13,7 +13,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import { send, on } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
-import { processConnectionKey } from '$lib/stores/connection.svelte';
+import { processConnectionKey, remoteConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -329,6 +329,31 @@ function createDesktopStore() {
     failedConnects.delete(processId);
     interruptions.clearSession(reportedAs);
     restoreStatus.clearConnectFailure(processId);
+  }
+
+  /**
+   * The source of a session attached from another connection (`connection:attach` →
+   * `session:created { desktopId, host }`).
+   *
+   * `host` there is the backend's CONNECTION KEY (`user@host:22`, a distro name), not a URI, so it
+   * cannot be persisted as one or parsed for a scheme: stored as `source.uri` it named no host a
+   * restore could reconnect to. The source is the session manager the backend reports under that
+   * key — its own kind and URI. A key no connected manager answers to (nothing to reconnect with)
+   * leaves the process without a source; a URI from an older backend is still read as one.
+   */
+  function attachedSource(host: string, cwd?: string): Pick<DesktopProcess, 'source'> {
+    for (const [id, sm] of sessionManagerStore.sessionManagers) {
+      if (sm.connectionKind === 'local' || !sm.connectionUri) continue;
+      if (remoteConnectionKey(id) !== host) continue;
+      return { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd } };
+    }
+    if (!host.includes('://')) return {};
+    const kind: ProcessSource['kind'] =
+      host.startsWith('wsl://') ? 'wsl'
+      : host.startsWith('ssh://') ? 'ssh'
+      : host.startsWith('docker://') ? 'docker'
+      : 'workspace';
+    return { source: { kind, uri: host, cwd } };
   }
 
   /** Sets a desktop's foreground process (optimistic local + backend command). */
@@ -926,28 +951,24 @@ function createDesktopStore() {
           const targetDesktop = desktops.find((d) => d.id === payload.desktopId);
           if (targetDesktop) {
             const processId = crypto.randomUUID();
-            // Derive the connection kind from the host URI scheme so the remote
-            // source persists — otherwise this attached remote session falls back
-            // to local on restart (same bug as createPowerShellProcess).
-            const host = payload.host;
-            const sourceKind: ProcessSource['kind'] =
-              host.startsWith('wsl://') ? 'wsl'
-              : host.startsWith('ssh://') ? 'ssh'
-              : host.startsWith('docker://') ? 'docker'
-              : 'workspace';
             const process: DesktopProcess = {
               id: processId, sessionId: payload.sessionId, type: 'powershell',
               name: payload.name || 'Attached Session',
               command: payload.name || 'Attached Session',
               state: 'running',
-              source: { kind: sourceKind, uri: host, cwd: payload.cwd },
+              ...attachedSource(payload.host, payload.cwd),
               startedAt: new Date().toISOString()
             };
-            // flushSync: adds an attached session process from a WS handler — paint now.
             const targetDesktopId = payload.desktopId;
-            flushSync(() => {
-              addProcess(targetDesktopId, process);
-            });
+            addProcess(targetDesktopId, process);
+            // An attached session arrives with no session manager, and every command goes through
+            // one (`sm:exec`): typed into as it was, the tab threw inside submit and left a
+            // pending block nothing would settle. Connect the tab's own manager on the host it was
+            // attached from, under its own key — exactly what a restored tab gets — so it runs
+            // commands now and comes back the same way after a reload.
+            if (process.source) void restore.rebindProcess(processId);
+            // A WS handler: paint the new tab now (flush-sync rule — mutate, then flush).
+            flushSync();
             send('getEnvironment', { sessionId: payload.sessionId });
             send('getHistory', { sessionId: payload.sessionId });
           }
