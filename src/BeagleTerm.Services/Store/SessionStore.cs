@@ -777,11 +777,17 @@ public sealed class SessionStore : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        var cs = _connection.ConnectionString;
-        _connection.Close();
-        _connection.Dispose();
+        string cs;
+        // Under the same lock every command holds: closing the connection under a transaction in
+        // flight (a layout persist racing shutdown) made its commit throw on a dead connection.
+        lock (_connectionLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            cs = _connection.ConnectionString;
+            _connection.Close();
+            _connection.Dispose();
+        }
         // Clear the connection pool so WAL/SHM file handles are released
         using var poolBuster = new SqliteConnection(cs);
         SqliteConnection.ClearPool(poolBuster);

@@ -9,9 +9,11 @@ namespace BeagleTerm.App.Handlers;
 /// read by any handler that needs to route a request to the bridge that owns
 /// a given session (e.g. ProcessHandler for process:spawn / process:list).
 ///
-/// Tracks the first-registered local session manager ID as the "default" so
-/// legacy callers that do not pass sessionManagerId can still route somewhere
-/// sensible.
+/// Tracks a LOCAL session manager ID as the "default" so legacy callers that do not pass
+/// sessionManagerId can still route somewhere sensible. Only a local manager can be the default:
+/// it used to be whichever registered first, of any kind, and was never re-elected — so a GUI
+/// whose first tab was a WSL or SSH host sent every unnamed request there, and once that manager
+/// disconnected, to nothing at all.
 ///
 /// Also maintains a reverse index connectionKey -&gt; sessionManagerId[] so that
 /// EventBridge can emit sm:state-changed when a connection's state changes.
@@ -21,13 +23,17 @@ internal sealed class SessionTransportRegistry
     private readonly ConcurrentDictionary<string, TransportConfig> _configs = new();
     // Reverse index: connectionKey -> set of sessionManagerIds on that connection.
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _byConnectionKey = new();
-    private volatile string? _defaultSessionManagerId;
+    private readonly object _defaultGate = new();
+    private string? _defaultSessionManagerId;
 
     /// <summary>
-    /// The default session manager ID, set to the first registered ID.
-    /// Null until a session manager has registered.
+    /// The default session manager ID: a registered LOCAL manager (the earliest still registered),
+    /// or null while none is. Never a remote one — an unnamed request must not reach another host.
     /// </summary>
-    public string? DefaultSessionManagerId => _defaultSessionManagerId;
+    public string? DefaultSessionManagerId
+    {
+        get { lock (_defaultGate) return _defaultSessionManagerId; }
+    }
 
     /// <summary>
     /// Raised after a session manager leaves the registry, with the config it had. Anything keyed
@@ -39,13 +45,22 @@ internal sealed class SessionTransportRegistry
 
     /// <summary>
     /// Associates a session manager ID with the transport config used to reach
-    /// its bridge. If this is the first registration, the ID also becomes the
-    /// default. Also indexes by connection key for reverse lookup.
+    /// its bridge. A local manager becomes the default when there is none. Also indexes by
+    /// connection key for reverse lookup.
     /// </summary>
     public void Register(string sessionManagerId, TransportConfig config)
     {
-        _configs[sessionManagerId] = config;
-        _defaultSessionManagerId ??= sessionManagerId;
+        lock (_defaultGate)
+        {
+            if (_configs.TryGetValue(sessionManagerId, out var previous))
+                ForgetConnectionKey(sessionManagerId, previous);
+            _configs[sessionManagerId] = config;
+            _order[sessionManagerId] = Interlocked.Increment(ref _sequence);
+            if (config is LocalTransportConfig)
+                _defaultSessionManagerId ??= sessionManagerId;
+            else if (_defaultSessionManagerId == sessionManagerId)
+                _defaultSessionManagerId = ElectDefaultLocked();
+        }
 
         var key = GetConnectionKey(config);
         if (key is not null)
@@ -75,26 +90,55 @@ internal sealed class SessionTransportRegistry
     }
 
     /// <summary>
-    /// Removes a session manager ID from the registry. If the removed ID was
-    /// the default, the default is cleared; a future Register call will set a
-    /// new default.
+    /// The transport config of a session manager registered on <paramref name="connectionKey"/> —
+    /// how a by-key request (the attach dialog's list/attach) finds its host without asking which
+    /// transport the key belongs to.
+    /// </summary>
+    public bool TryGetConfigForConnectionKey(string connectionKey, out TransportConfig config)
+    {
+        foreach (var id in GetSessionManagerIdsForConnectionKey(connectionKey))
+        {
+            if (_configs.TryGetValue(id, out config!)) return true;
+        }
+        config = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// Removes a session manager ID from the registry. If the removed ID was the default, the
+    /// earliest remaining LOCAL manager takes over; with none left the default is null.
     /// </summary>
     public void Unregister(string sessionManagerId)
     {
-        var removed = _configs.TryRemove(sessionManagerId, out var config);
-        if (removed)
+        bool removed;
+        TransportConfig? config;
+        lock (_defaultGate)
         {
-            var key = GetConnectionKey(config!);
-            if (key is not null && _byConnectionKey.TryGetValue(key, out var set))
-            {
-                set.TryRemove(sessionManagerId, out _);
-            }
-        }
-        if (_defaultSessionManagerId == sessionManagerId)
-        {
-            _defaultSessionManagerId = null;
+            removed = _configs.TryRemove(sessionManagerId, out config);
+            _order.TryRemove(sessionManagerId, out _);
+            if (removed) ForgetConnectionKey(sessionManagerId, config!);
+            if (_defaultSessionManagerId == sessionManagerId)
+                _defaultSessionManagerId = ElectDefaultLocked();
         }
         if (removed) Unregistered?.Invoke(sessionManagerId, config!);
+    }
+
+    // Registration order, so a re-election picks the longest-lived local manager rather than
+    // whichever the dictionary happens to enumerate first.
+    private readonly ConcurrentDictionary<string, long> _order = new();
+    private long _sequence;
+
+    private string? ElectDefaultLocked() => _configs
+        .Where(kv => kv.Value is LocalTransportConfig)
+        .OrderBy(kv => _order.TryGetValue(kv.Key, out var n) ? n : long.MaxValue)
+        .Select(kv => kv.Key)
+        .FirstOrDefault();
+
+    private void ForgetConnectionKey(string sessionManagerId, TransportConfig config)
+    {
+        var key = GetConnectionKey(config);
+        if (key is not null && _byConnectionKey.TryGetValue(key, out var set))
+            set.TryRemove(sessionManagerId, out _);
     }
 
     /// <summary>

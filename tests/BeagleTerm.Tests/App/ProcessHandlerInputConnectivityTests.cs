@@ -85,6 +85,49 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Equal(0, local.ConnectCalls);
     }
 
+    /// <summary>
+    /// A spawn naming a manager this backend does not know used to fall through to the LOCAL
+    /// daemon, the same hole input and resize had already closed: a stale remote id after a
+    /// backend restart started its program on the wrong machine, or was refused there with a
+    /// "not found" that said nothing about the host it named.
+    /// </summary>
+    [Fact]
+    public async Task UnknownSessionManager_Spawn_IsRefused_WithTheRequestsCorrelationId()
+    {
+        var local = new ConnectingManager(new RecordingBridge());
+        var routes = Routes(local, new ProbeManager(live: null));
+
+        await routes["process:spawn"](Json("""{ "sessionManagerId": "sm-unknown", "command": "htop", "correlationId": "c1" }"""))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, local.ConnectCalls);
+        var error = Assert.Single(Messages(), m => m.Type == "process:error");
+        Assert.Equal("unknown-session-manager", error.Payload.GetProperty("code").GetString());
+        Assert.Equal("c1", error.Payload.GetProperty("correlationId").GetString());
+        Assert.Equal("sm-unknown", error.Payload.GetProperty("sessionManagerId").GetString());
+    }
+
+    /// <summary>
+    /// <c>"sessionManagerId": null</c> is "none named", exactly as an absent field is. It used to
+    /// read as a null id that skipped the default, so the spawn reached the daemon naming no
+    /// manager and was refused for a missing parameter.
+    /// </summary>
+    [Fact]
+    public async Task ExplicitNullSessionManagerId_Spawn_UsesTheDefault()
+    {
+        _registry.Register("sm-local", new LocalTransportConfig());
+        var bridge = new RecordingBridge();
+        var routes = Routes(new ConnectingManager(bridge), new ProbeManager(live: null));
+
+        await routes["process:spawn"](Json("""{ "sessionManagerId": null, "command": "htop", "correlationId": "c1" }"""))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { "process.spawn" }, bridge.Sent);
+        Assert.Contains("\"sessionManagerId\":\"sm-local\"", bridge.Params[0]);
+        var spawned = Assert.Single(Messages(), m => m.Type == "process:spawned");
+        Assert.Equal("c1", spawned.Payload.GetProperty("correlationId").GetString());
+    }
+
     [Fact]
     public async Task LocalDaemonDown_Input_DoesNotRespawnIt()
     {
@@ -118,9 +161,29 @@ public sealed class ProcessHandlerInputConnectivityTests
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
 
+    /// <summary>A manager whose connect succeeds with <paramref name="bridge"/>.</summary>
+    private sealed class ConnectingManager(ISessionBridge bridge) : ISessionBridgeManager
+    {
+        public int ConnectCalls;
+
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+        {
+            Interlocked.Increment(ref ConnectCalls);
+            return Task.FromResult(bridge);
+        }
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
     private sealed class RecordingBridge : ISessionBridge
     {
         public List<string> Sent { get; } = [];
+        /// <summary>Each request's params, serialized, in the order they were sent.</summary>
+        public List<string> Params { get; } = [];
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -128,6 +191,7 @@ public sealed class ProcessHandlerInputConnectivityTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             Sent.Add(method);
+            Params.Add(JsonSerializer.Serialize(@params));
             return Task.FromResult(new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null));
         }
 

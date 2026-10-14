@@ -37,7 +37,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // the only way a client learns it was displaced — the GUI has no detach command of
             // its own (process:detach was a dead message and is gone); a disconnect detaches.
             ["process.displaced"] = "process:displaced",
-        });
+        }, registry: registry);
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -76,6 +76,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (!string.IsNullOrEmpty(processId)) fields["processId"] = processId;
         _sender.Send("process:error", fields);
     }
+
+    /// <summary>
+    /// The session manager a <c>process:*</c> request addresses: the one it names, else the
+    /// (always local) default. Read through <see cref="RequestIds"/>, so a JSON <c>null</c> or a
+    /// blank id is "none named", exactly as an absent field is — it used to read as a null id that
+    /// skipped the default and reached the daemon naming no manager at all.
+    /// </summary>
+    private string? SessionManagerIdOf(JsonElement payload)
+        => RequestIds.From(payload).SessionManagerId ?? _registry.DefaultSessionManagerId;
 
     private async Task<ISessionBridge?> GetLocalBridgeAsync(string? correlationId = null,
         string? attachProcessId = null)
@@ -225,12 +234,27 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
     private async Task HandleProcessSpawnAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         // Read correlationId before acquiring the bridge: a bridge failure emits process:error
         // and the caller can only recognize it as its own if that error is stamped.
-        var correlationId = payload.TryGetProperty("correlationId", out var cidEl)
-            ? cidEl.GetString() : null;
+        var correlationId = RequestCorrelation.From(payload);
+
+        // A NAMED manager this backend does not know is refused, as input and resize already
+        // were: falling through to the local route started a stale remote id's program on the
+        // wrong machine (or had the local daemon answer "not found" about a host it is not).
+        if (!_routes.RouteFor(sessionManagerId).IsKnown)
+        {
+            DiagnosticLog.Log($"[ProcessHandler] refused spawn: unknown session manager {sessionManagerId}");
+            var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["error"] = "Unknown session server; the process was not started",
+                ["code"] = "unknown-session-manager",
+                ["sessionManagerId"] = sessionManagerId,
+            };
+            if (correlationId is not null) fields["correlationId"] = correlationId;
+            _sender.Send("process:error", fields);
+            return;
+        }
 
         var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
         if (bridge is null) return;
@@ -290,12 +314,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // its own spawn. Without it the inline PTY that asked for this process has no
             // way to tell the failure is its own, and sits blank waiting for a
             // process:spawned that will never arrive.
-            _sender.Send("process:error", new
-            {
-                error = response.Error?.Message ?? "process.spawn failed",
-                sessionManagerId,
-                correlationId
-            });
+            SendProcessError(response.Error?.Message ?? "process.spawn failed", correlationId, sessionManagerId);
             return;
         }
 
@@ -308,12 +327,17 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
             _sender.Send("process:spawned", merged);
         }
+        else
+        {
+            // A result-less success used to send NOTHING, and the spawning tile sat blank until
+            // its silence deadline. See SmHandler.NoResult.
+            SendProcessError(SmHandler.NoResult("process.spawn"), correlationId, sessionManagerId);
+        }
     }
 
     private async Task HandleProcessInputAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         var processId = payload.TryGetProperty("processId", out var pidEl)
             ? pidEl.GetString() : null;
         var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId);
@@ -350,8 +374,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
     private async Task HandleProcessResizeAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         var processId = payload.TryGetProperty("processId", out var pidEl)
             ? pidEl.GetString() : null;
         var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId);
@@ -386,8 +409,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
 
     private async Task HandleProcessKillAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         // Read before acquiring the bridge, as spawn does: every failure below is answered on
         // process:error, and one that does not echo the request's id cannot be told from any
         // other process's failure — a caller awaiting this kill waits out its silence deadline.
@@ -424,13 +446,14 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
-        _sender.Send("process:killed", new { processId });
+        var killed = new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId };
+        if (correlationId is not null) killed["correlationId"] = correlationId;
+        _sender.Send("process:killed", killed);
     }
 
     private async Task HandleProcessBackgroundAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         // See HandleProcessKillAsync: the id is read first so every failure can echo it.
         var correlationId = RequestCorrelation.From(payload);
         var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
@@ -459,12 +482,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             _sender.Send("process:backgrounded", JsonSerializer.Deserialize<object>(result.GetRawText())!);
         }
+        else
+        {
+            SendProcessError(SmHandler.NoResult("process.background"), correlationId);
+        }
     }
 
     private async Task HandleProcessForegroundAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         // See HandleProcessKillAsync: the id is read first so every failure can echo it.
         var correlationId = RequestCorrelation.From(payload);
         var bridge = await GetBridgeForSessionAsync(sessionManagerId, correlationId);
@@ -493,12 +519,15 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             _sender.Send("process:foregrounded", JsonSerializer.Deserialize<object>(result.GetRawText())!);
         }
+        else
+        {
+            SendProcessError(SmHandler.NoResult("process.foreground"), correlationId);
+        }
     }
 
     private async Task HandleProcessAttachAsync(JsonElement payload)
     {
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         // GetBridgeForSessionAsync answers a manager id this backend never registered from the
         // LOCAL bridge. That keeps a local process reachable across a backend restart, but it also
         // means a stale REMOTE id is asked of the wrong daemon — whose "not found" is true of
@@ -579,6 +608,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             _sender.Send("process:attached", JsonSerializer.Deserialize<object>(result.GetRawText())!);
         }
+        else
+        {
+            // Not "not-found": a result-less answer proves nothing about the process.
+            SendProcessError(SmHandler.NoResult("process.attach"), correlationId, sessionManagerId, processId);
+        }
     }
 
     /// <summary>
@@ -590,8 +624,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     private async Task HandleProcessTranscriptAsync(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
-        var sessionManagerId = payload.TryGetProperty("sessionManagerId", out var smEl)
-            ? smEl.GetString() : _registry.DefaultSessionManagerId;
+        var sessionManagerId = SessionManagerIdOf(payload);
         var bridge = await GetBridgeForSessionAsync(sessionManagerId);
         if (bridge is null)
         {

@@ -389,7 +389,7 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     /// Per-client state: the WebSocket plus a bounded outbound channel drained by a single
     /// async writer task (the only caller of SendAsync). Send() enqueues without blocking.
     /// </summary>
-    private sealed class ClientState : IDisposable
+    internal sealed class ClientState : IDisposable
     {
         private const int OutboundCapacity = 2048;
         private static readonly TimeSpan SendTimeout = TimeSpan.FromSeconds(10);
@@ -398,11 +398,13 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
         private readonly Channel<string> _outbound;
         private readonly CancellationTokenSource _cts;
         private readonly Task _writerTask;
+        private readonly TimeSpan _writerJoinTimeout;
         private int _disposed;
 
-        public ClientState(WebSocket socket, CancellationToken serverToken)
+        public ClientState(WebSocket socket, CancellationToken serverToken, TimeSpan? writerJoinTimeout = null)
         {
             Socket = socket;
+            _writerJoinTimeout = writerJoinTimeout ?? TimeSpan.FromSeconds(2);
             _cts = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             _outbound = Channel.CreateBounded<string>(new BoundedChannelOptions(OutboundCapacity)
             {
@@ -462,8 +464,17 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
             _cts.Cancel();
             _outbound.Writer.TryComplete();
-            try { _writerTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
-            _cts.Dispose();
+            try { _writerTask.Wait(_writerJoinTimeout); } catch { }
+            // Only a finished writer may lose its token source. One still inside a send that
+            // ignores cancellation (a wedged socket) goes on to link a new timeout source from
+            // this one, which throws ObjectDisposedException outside its try — an unobserved
+            // faulted task. Dispose when it ends instead.
+            if (_writerTask.IsCompleted) _cts.Dispose();
+            else _writerTask.ContinueWith(static (_, cts) => ((CancellationTokenSource)cts!).Dispose(), _cts,
+                CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
+
+        /// <summary>Test seam: the single writer task.</summary>
+        internal Task WriterTask => _writerTask;
     }
 }

@@ -24,15 +24,7 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
     private readonly Func<string?, Task<ISessionBridge?>> _resolveBridge;
 
     public FileTreeMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
-        : this(sender, async sessionManagerId =>
-        {
-            var context = sessionManagerId is null
-                ? sessionContextManager.GetLocalContext()
-                : sessionContextManager.TryGetContext(sessionManagerId);
-            return context is BridgeSessionContext bridgeContext
-                ? await bridgeContext.GetSessionBridgeAsync().ConfigureAwait(false)
-                : null;
-        }) { }
+        : this(sender, id => SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id)) { }
 
     internal FileTreeMessageHandler(MessageSender sender,
         Func<string?, Task<ISessionBridge?>> resolveBridge)
@@ -43,16 +35,37 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("filetree:list", HandleList);
-        register("filetree:stat", HandleStat);
-        register("filetree:watch", HandleWatch);
-        register("filetree:unwatch", HandleUnwatch);
+        register("filetree:list", p => Answered("filetree:listResult", p, HandleList));
+        register("filetree:stat", p => Answered("filetree:statResult", p, HandleStat));
+        register("filetree:watch", p => Answered("filetree:watchResult", p, HandleWatch));
+        register("filetree:unwatch", p => Answered("filetree:unwatchResult", p, HandleUnwatch));
+    }
+
+    /// <summary>
+    /// Answers on the request's own result event when the handler throws — no local session yet,
+    /// an unknown session, a bridge that died mid-call. The dispatcher's catch-all answers on the
+    /// generic <c>error</c>, which the file tree does not subscribe to, so the caller waited out
+    /// its whole silence deadline for a failure that had already happened.
+    /// </summary>
+    private async Task Answered(string eventName, JsonElement payload, Func<JsonElement, Task> handler)
+    {
+        try
+        {
+            await handler(payload);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[FileTreeMessageHandler] {eventName} failed: {ex}");
+            var ids = RequestIds.From(payload);
+            SendError(eventName, ids.CorrelationId, ids.RoutingSessionId, ErrorSanitizer.ForClient(ex));
+        }
     }
 
     private async Task HandleList(JsonElement payload)
     {
-        var sessionManagerId = GetString(payload, "sessionManagerId");
-        var correlationId = GetString(payload, "correlationId");
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId;
+        var correlationId = ids.CorrelationId;
         var path = GetString(payload, "path");
         var depth = payload.TryGetProperty("depth", out var depthEl)
             && depthEl.ValueKind == JsonValueKind.Number
@@ -88,8 +101,9 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
 
     private async Task HandleStat(JsonElement payload)
     {
-        var sessionManagerId = GetString(payload, "sessionManagerId");
-        var correlationId = GetString(payload, "correlationId");
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId;
+        var correlationId = ids.CorrelationId;
         var path = GetString(payload, "path");
 
         if (string.IsNullOrEmpty(path))
@@ -122,8 +136,9 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
 
     private async Task HandleWatch(JsonElement payload)
     {
-        var sessionManagerId = GetString(payload, "sessionManagerId");
-        var correlationId = GetString(payload, "correlationId");
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId;
+        var correlationId = ids.CorrelationId;
         var path = GetString(payload, "path");
 
         if (string.IsNullOrEmpty(path))
@@ -153,8 +168,9 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
 
     private async Task HandleUnwatch(JsonElement payload)
     {
-        var sessionManagerId = GetString(payload, "sessionManagerId");
-        var correlationId = GetString(payload, "correlationId");
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ids.RoutingSessionId;
+        var correlationId = ids.CorrelationId;
         var path = GetString(payload, "path");
 
         if (string.IsNullOrEmpty(path))

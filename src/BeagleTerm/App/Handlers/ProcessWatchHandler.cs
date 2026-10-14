@@ -45,15 +45,8 @@ internal sealed class ProcessWatchHandler : IMessageHandler, IDisposable
     private int _disposed;
 
     public ProcessWatchHandler(MessageSender sender, SessionContextManager sessionContextManager)
-        : this(sender, async sessionManagerId =>
-        {
-            var context = sessionManagerId is null
-                ? sessionContextManager.GetLocalContext()
-                : sessionContextManager.TryGetContext(sessionManagerId);
-            return context is BridgeSessionContext bridgeContext
-                ? await bridgeContext.GetSessionBridgeAsync().ConfigureAwait(false)
-                : null;
-        }, DefaultPollInterval) { }
+        : this(sender, id => SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id),
+            DefaultPollInterval) { }
 
     internal ProcessWatchHandler(MessageSender sender, Func<string?, Task<ISessionBridge?>> resolveBridge,
         TimeSpan pollInterval)
@@ -104,7 +97,9 @@ internal sealed class ProcessWatchHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var watch = new Watch(watchId, ids.SessionManagerId, pids);
+        // Either spelling: a watch that named its session as `sessionId` used to sample the LOCAL
+        // host's processes for a remote table.
+        var watch = new Watch(watchId, ids.RoutingSessionId, pids);
         if (!_watches.TryAdd(watchId, watch))
         {
             watch.Dispose();

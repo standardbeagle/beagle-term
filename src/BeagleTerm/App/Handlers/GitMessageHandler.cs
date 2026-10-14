@@ -70,10 +70,7 @@ internal sealed class GitMessageHandler : IMessageHandler
     public GitMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
         : this(sender, async sessionId =>
         {
-            var resolved = sessionId is null
-                ? sessionContextManager.GetLocalContext()
-                : sessionContextManager.TryGetContext(sessionId);
-            if (resolved is not BridgeSessionContext context)
+            if (SessionContextResolution.Resolve(sessionContextManager, sessionId) is not { } context)
                 return null;
             // Cwd is nullable on purpose: a session that cannot report where it is must produce
             // a visible error, not a git invocation in some other directory. The payload may

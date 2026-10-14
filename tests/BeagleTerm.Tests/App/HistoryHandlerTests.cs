@@ -22,7 +22,6 @@ public sealed class HistoryHandlerTests : IDisposable
     private readonly SessionManager _sessionManager = new();
     private readonly FakeBridgeManager _bridgeManager = new();
     private readonly SessionContextManager _contextManager;
-    private readonly SessionStore _store = TempStore.Create();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
     public HistoryHandlerTests()
@@ -32,7 +31,7 @@ public sealed class HistoryHandlerTests : IDisposable
         // A WSL session exists, so the manager is not empty — but nothing is registered as local.
         _contextManager.RegisterBridgeSession("wsl-1", new WslTransportConfig { Distro = "Ubuntu" });
 
-        var handler = new HistoryHandler(_dispatcher.Sender, _contextManager, _store);
+        var handler = new HistoryHandler(_dispatcher.Sender, _contextManager);
         handler.Register((type, h) => _routes[type] = h);
     }
 
@@ -41,7 +40,6 @@ public sealed class HistoryHandlerTests : IDisposable
         _contextManager.Dispose();
         _sessionManager.Dispose();
         _dispatcher.Dispose();
-        _store.Dispose();
     }
 
     private async Task<JsonElement> ErrorReplyFor(string payloadJson)
@@ -69,6 +67,36 @@ public sealed class HistoryHandlerTests : IDisposable
 
         Assert.Equal("corr-h2", payload.GetProperty("correlationId").GetString());
         Assert.Contains("no-such", payload.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// A request that names its session as <c>sessionManagerId</c> means that session. Only
+    /// <c>sessionId</c> was read, so it was answered for the LOCAL session instead.
+    /// </summary>
+    [Fact]
+    public async Task SessionNamedAsSessionManagerId_IsTheSessionResolved()
+    {
+        var payload = await ErrorReplyFor("""{ "correlationId": "corr-h3", "sessionManagerId": "no-such-sm" }""");
+
+        Assert.Contains("no-such-sm", payload.GetProperty("error").GetString());
+    }
+
+    [Theory]
+    [InlineData("env:list", """{ "correlationId": "corr-e1", "sessionManagerId": "no-such-sm" }""")]
+    [InlineData("env:set", """{ "correlationId": "corr-e1", "sessionManagerId": "no-such-sm", "name": "A", "value": "1" }""")]
+    [InlineData("env:delete", """{ "correlationId": "corr-e1", "sessionManagerId": "no-such-sm", "name": "A" }""")]
+    public async Task Environment_SessionNamedAsSessionManagerId_IsTheSessionResolved(string type, string payloadJson)
+    {
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        new EnvironmentHandler(_dispatcher.Sender, _contextManager, new JsonSerializerOptions())
+            .Register((t, h) => routes[t] = h);
+
+        await routes[type](JsonDocument.Parse(payloadJson).RootElement);
+
+        var raw = Assert.Single(_transport.Messages);
+        using var doc = JsonDocument.Parse(raw);
+        Assert.Equal($"{type}:error", doc.RootElement.GetProperty("type").GetString());
+        Assert.Contains("no-such-sm", doc.RootElement.GetProperty("payload").GetProperty("error").GetString());
     }
 
     private sealed class RecordingTransport : IMessageTransport

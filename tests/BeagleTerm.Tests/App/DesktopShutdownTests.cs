@@ -23,6 +23,50 @@ public class DesktopShutdownTests
             JsonDocument.Parse(json).RootElement.Clone(), null));
 
     /// <summary>
+    /// A stuck shutdown is bounded. The daemon heartbeats every request, so a stop it never
+    /// finishes never trips a silence deadline anywhere: the shutdown waited forever, and the
+    /// desktop's in-flight guard refused every retry for as long as the GUI ran.
+    /// </summary>
+    [Fact]
+    public async Task StuckHost_ShutdownGivesUpWithinItsBudget_SoTheDesktopCanBeRetried()
+    {
+        var manager = new HangingBridgeManager();
+        var shutdown = new DesktopShutdown(manager, new TransportResolver(manager, manager))
+        {
+            Budget = TimeSpan.FromMilliseconds(200)
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            shutdown.StopAsync(Desktop(Process("owner"))).WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    /// <summary>A host that accepts every request and answers none.</summary>
+    private sealed class HangingBridgeManager : ISessionBridgeManager, ISessionBridge
+    {
+        public string Host => "stuck";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config, CancellationToken ct = default,
+            IProgress<ConnectionProgress>? progress = null) => Task.FromResult<ISessionBridge>(this);
+
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+            CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            throw new InvalidOperationException("unreachable");
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void RemoveBridge(TransportConfig config) { }
+        public void Dispose() { }
+    }
+
+    /// <summary>
     /// Shutdown resolves each owner on its own recorded host and stops it by its stable session
     /// key. It does NOT create a session to do it (no <c>sm.connect</c>), but it DOES acquire a
     /// bridge through the transport's normal bootstrap policy — the old name

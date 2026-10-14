@@ -228,8 +228,9 @@ public class FileMessageHandlerTests : IDisposable
     }
 
     [Fact]
-    public async Task FileRead_NoRequestId_DefaultsToEmpty()
+    public async Task FileRead_NoRequestId_ReplyCarriesNoId()
     {
+        // Absent, not "": an empty id matches any other empty id (the correlation-ids rule).
         var tmpFile = Path.GetTempFileName();
         try
         {
@@ -237,7 +238,8 @@ public class FileMessageHandlerTests : IDisposable
             await Dispatch("file:read", new { path = tmpFile });
             var msgs = GetMessages();
             Assert.Single(msgs);
-            Assert.Equal("", msgs[0].Payload.GetProperty("requestId").GetString());
+            Assert.False(msgs[0].Payload.TryGetProperty("requestId", out _));
+            Assert.False(msgs[0].Payload.TryGetProperty("correlationId", out _));
         }
         finally
         {

@@ -30,7 +30,11 @@ public sealed class ProcessHandlerDeadBridgeTests : IDisposable
     {
         var sender = new MessageSender(_transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        _handler = new ProcessHandler(sender, new StubBridgeManager(_bridge), new SessionTransportRegistry());
+        // sm-1 is a manager this backend knows: a spawn naming an unknown one is refused before
+        // any bridge is touched (ProcessHandlerInputConnectivityTests).
+        var registry = new SessionTransportRegistry();
+        registry.Register("sm-1", new LocalTransportConfig());
+        _handler = new ProcessHandler(sender, new StubBridgeManager(_bridge), registry);
         _handler.Register((type, handler) => _routes[type] = handler);
     }
 

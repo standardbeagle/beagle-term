@@ -71,7 +71,9 @@ paths:
 
 ## 死訊（發而不訂，或訂而不發）
 
-一端有，一端無。當掃。今無待掃者（2026-09-02 查）。
+一端有，一端無。當掃。今無待掃者（2026-10-14 查）。
+`history:recent:list`／`history:recent:add` 已刪（2026-10-14，前端與 Playwright 皆無發者；前端唯發 `history:recent`，
+ProfileMessageHandler 答之。`list` 敗則答空列，與「無史」不可辨）。
 `closeAllSessions` 非死訊：Playwright 治具 `resetAppState` 發之，唯試用。
 
 已解諸訊：`terminal:object`（前訂已刪）、`process:state-changed`（前訂已刪）、`ai:bridgeFailed`（前訂已刪）、`copilot:closed`（後發已刪）、`sm:state-changed`（後有發，非死訊）、`slash:unknown`（前訂已添 — desktopStore toast）、`ai:localFallback`（後已添 handler — AiChatMessageHandler 強用本地 Copilot；前 CopilotChat「Run locally instead?」鈕觸之）。

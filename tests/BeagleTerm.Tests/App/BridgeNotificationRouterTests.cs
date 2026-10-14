@@ -199,6 +199,99 @@ public class BridgeNotificationRouterTests
         Assert.Equal(new[] { ("mgr-tab-1", "stop"), ("mgr-tab-2", "stop") }, told);
     }
 
+    /// <summary>
+    /// A cancelled or abandoned execution is told apart from a finished one by the daemon's own
+    /// <c>cancelled</c> / <c>abandoned</c> flags on <c>sm.complete</c>; they must cross this hop.
+    /// </summary>
+    [Fact]
+    public void SmComplete_ForwardsCancelledAndAbandoned()
+    {
+        var transport = new RecordingTransport();
+        var router = new BridgeNotificationRouter(
+            new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new Dictionary<string, string> { ["sm.complete"] = "sm:complete" });
+        var bridge = new FakeBridge();
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+
+        bridge.FireNotification("sm.complete", JsonDocument.Parse(
+            "{\"executionId\":\"e1\",\"exitCode\":-1,\"cancelled\":true,\"abandoned\":true}").RootElement);
+
+        var payload = JsonDocument.Parse(Assert.Single(transport.Snapshot())).RootElement.GetProperty("payload");
+        Assert.True(payload.GetProperty("cancelled").GetBoolean());
+        Assert.True(payload.GetProperty("abandoned").GetBoolean());
+        Assert.Equal(-1, payload.GetProperty("exitCode").GetInt32());
+        Assert.Equal("mgr-a", payload.GetProperty("sessionId").GetString());
+    }
+
+    // ── Forgetting: a manager that leaves must not keep the bridge ambiguous ───────
+
+    /// <summary>
+    /// Ids were never removed from a bridge's entry, so once a second tab had shared a host the
+    /// bridge stayed "ambiguous" forever — after that tab disconnected, the remaining tab's
+    /// notifications still went out with no session id.
+    /// </summary>
+    [Fact]
+    public void AManagerThatUnregisters_IsForgotten_AndInjectionResumesForTheOneLeft()
+    {
+        var transport = new RecordingTransport();
+        var registry = new SessionTransportRegistry();
+        var router = new BridgeNotificationRouter(
+            new MessageSender(transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new Dictionary<string, string> { ["sm.output"] = "sm:output" },
+            registry: registry);
+        var bridge = new FakeBridge();
+        registry.Register("mgr-a", new WslTransportConfig { Distro = "Ubuntu" });
+        registry.Register("mgr-b", new WslTransportConfig { Distro = "Ubuntu" });
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-b");
+
+        registry.Unregister("mgr-b");
+        bridge.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e1\"}").RootElement);
+
+        var payload = JsonDocument.Parse(Assert.Single(transport.Snapshot())).RootElement.GetProperty("payload");
+        Assert.Equal("mgr-a", payload.GetProperty("sessionId").GetString());
+    }
+
+    /// <summary>
+    /// A reconnect hands a manager a NEW bridge. Its id stayed on the old one, which then still
+    /// counted it — a manager is served by one bridge at a time.
+    /// </summary>
+    [Fact]
+    public void AManagerWiredOnANewBridge_LeavesItsOldOne()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var old = new FakeBridge();
+        var replacement = new FakeBridge();
+        router.WireIfNeeded(old, sessionManagerId: "mgr-a");
+        router.WireIfNeeded(old, sessionManagerId: "mgr-b");
+
+        router.WireIfNeeded(replacement, sessionManagerId: "mgr-b");
+        old.FireNotification("sm.output", JsonDocument.Parse("{\"executionId\":\"e1\"}").RootElement);
+
+        var payload = JsonDocument.Parse(Assert.Single(transport.Snapshot())).RootElement.GetProperty("payload");
+        Assert.Equal("mgr-a", payload.GetProperty("sessionId").GetString());
+    }
+
+    /// <summary>A dead bridge is dropped and unsubscribed, not held for the life of the GUI.</summary>
+    [Fact]
+    public void ADisconnectedBridge_IsUnwired()
+    {
+        var transport = new RecordingTransport();
+        var router = CreateRouter(transport);
+        var bridge = new FakeBridge();
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+
+        bridge.FireDisconnected();
+
+        Assert.Equal(0, bridge.NotificationSubscribers);
+        Assert.Equal(0, bridge.DisconnectedSubscribers);
+        // Wired afresh — once — if a caller brings it back.
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+        router.WireIfNeeded(bridge, sessionManagerId: "mgr-a");
+        Assert.Equal(1, bridge.NotificationSubscribers);
+    }
+
     [Fact]
     public void WireIfNeeded_WithNullSessionManagerId_ForwardsNotificationUnchanged()
     {
@@ -253,10 +346,16 @@ public class BridgeNotificationRouterTests
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+        public int NotificationSubscribers => NotificationReceived?.GetInvocationList().Length ?? 0;
+        public int DisconnectedSubscribers => Disconnected?.GetInvocationList().Length ?? 0;
+
         public void FireNotification(string method, JsonElement @params)
         {
             NotificationReceived?.Invoke(this, new WorkspaceNotificationEventArgs(method, @params));
         }
+
+        public void FireDisconnected()
+            => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("gone"));
 
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
             => throw new NotSupportedException();

@@ -76,6 +76,14 @@ internal sealed class BridgeNotificationRouter : IDisposable
                 if (!_ids.Contains(sessionManagerId, StringComparer.Ordinal)) _ids.Add(sessionManagerId);
             }
         }
+
+        public void Remove(string sessionManagerId)
+        {
+            lock (_gate) _ids.Remove(sessionManagerId);
+        }
+
+        /// <summary>This bridge's own subscriptions, released when it dies.</summary>
+        public List<IDisposable> Subscriptions { get; } = new();
     }
     // Tracks every NotificationReceived subscription so Dispose() detaches them. The bridge
     // outlives this router (it survives GUI reconnects, which build a fresh MessageRouter and
@@ -90,19 +98,59 @@ internal sealed class BridgeNotificationRouter : IDisposable
     /// Notifications that describe the host, not one session: sent once per manager on the bridge.
     /// </param>
     /// <param name="isLive">
-    /// Whether a wired manager still exists. Ids are minted per connect and never unwired here,
-    /// so a host-wide notice would otherwise also go to every manager the bridge used to serve.
+    /// Whether a wired manager still exists — a second guard for a host-wide notice, behind the
+    /// forgetting that <paramref name="registry"/> drives.
+    /// </param>
+    /// <param name="registry">
+    /// When given, a manager that leaves it is forgotten on every bridge. Ids used to be wired and
+    /// never removed, so a bridge two tabs had shared stayed ambiguous after one of them closed,
+    /// and the remaining tab's notifications went out with no session id for the rest of the run.
     /// </param>
     public BridgeNotificationRouter(
         MessageSender sender,
         IReadOnlyDictionary<string, string> methodToFrontendType,
         IReadOnlySet<string>? hostWideMethods = null,
-        Func<string, bool>? isLive = null)
+        Func<string, bool>? isLive = null,
+        SessionTransportRegistry? registry = null)
     {
         _sender = sender;
         _methodToFrontendType = methodToFrontendType;
         _hostWideMethods = hostWideMethods ?? new HashSet<string>();
         _isLive = isLive ?? (_ => true);
+        if (registry is not null)
+        {
+            // The registry is shared across GUI reconnects; this router is not.
+            _tracker.Track(() => registry.Unregistered += OnUnregistered,
+                () => registry.Unregistered -= OnUnregistered);
+        }
+    }
+
+    private void OnUnregistered(string sessionManagerId, TransportConfig _) => Forget(sessionManagerId);
+
+    /// <summary>Removes <paramref name="sessionManagerId"/> from every bridge it was wired on.</summary>
+    public void Forget(string sessionManagerId) => ForgetExcept(sessionManagerId, keep: null);
+
+    private void ForgetExcept(string sessionManagerId, ISessionBridge? keep)
+    {
+        foreach (var (bridge, entry) in _wiredBridges)
+        {
+            if (!ReferenceEquals(bridge, keep)) entry.Remove(sessionManagerId);
+        }
+    }
+
+    /// <summary>
+    /// Drops a bridge that reported its death: its subscriptions are released and its entry
+    /// removed, so the table holds live bridges only. Not remembered as dead: a later
+    /// <see cref="WireIfNeeded(ISessionBridge,string?)"/> wires it afresh, which is the safe side
+    /// should a transport ever bring the same object back — forwarding silently off for a live
+    /// bridge would lose every notification on it.
+    /// </summary>
+    private void Unwire(ISessionBridge bridge)
+    {
+        if (!_wiredBridges.TryRemove(bridge, out var entry)) return;
+        List<IDisposable> subscriptions;
+        lock (entry.Subscriptions) subscriptions = [.. entry.Subscriptions];
+        foreach (var subscription in subscriptions) subscription.Dispose();
     }
 
     /// <summary>
@@ -121,6 +169,10 @@ internal sealed class BridgeNotificationRouter : IDisposable
     /// </summary>
     public void WireIfNeeded(ISessionBridge bridge, string? sessionManagerId)
     {
+        // A manager is served by one bridge at a time: wired here, it has left any other (a
+        // reconnect hands it a new bridge, and the old one must stop counting it).
+        if (sessionManagerId is not null) ForgetExcept(sessionManagerId, keep: bridge);
+
         var entry = new WiredEntry();
         entry.Add(sessionManagerId);
         if (_wiredBridges.TryAdd(bridge, entry))
@@ -206,9 +258,17 @@ internal sealed class BridgeNotificationRouter : IDisposable
             }
         };
 
-        _tracker.Track(
-            () => bridge.NotificationReceived += handler,
-            () => bridge.NotificationReceived -= handler);
+        EventHandler<TransportDisconnectedEventArgs> onDisconnected = (_, _) => Unwire(bridge);
+
+        lock (entry.Subscriptions)
+        {
+            entry.Subscriptions.Add(_tracker.Track(
+                () => bridge.NotificationReceived += handler,
+                () => bridge.NotificationReceived -= handler));
+            entry.Subscriptions.Add(_tracker.Track(
+                () => bridge.Disconnected += onDisconnected,
+                () => bridge.Disconnected -= onDisconnected));
+        }
     }
 
     public void Dispose() => _tracker.Dispose();

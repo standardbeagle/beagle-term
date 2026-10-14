@@ -57,14 +57,14 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 |------|---------|-------------|
 | `sm:connect` | `{ connectionKind: "local"\|"wsl"\|"ssh", connectionUri?: string, requestedCwd?: string, sessionKey?: string, correlationId?: string }` | Create or attach a session manager |
 | `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object` |
-| `sm:cancel` | `{ sessionManagerId: string, executionId?: string }` | Cancel the running command |
+| `sm:cancel` | `{ sessionManagerId: string, executionId?: string, force?: boolean, correlationId?: string }` | Cancel the running (or queued) command. Always answered: `sm:cancel:result` / `sm:cancel:error` |
 | `sm:completions` | `{ input: string, cursorPosition: number, requestId?: string, sessionManagerId: string }` | Tab completions |
 | `sm:children` | `{ path: string, requestId?: string, sessionManagerId: string }` | Child items at a filesystem path |
 | `sm:get-history` | `{ sessionManagerId: string }` | Execution history recorded by the daemon (restore uses it to rebuild transcripts) |
 | `sm:list-processes` | `{ sessionManagerId: string }` | Live `process.*` entries for a session manager |
-| `sm:disconnect` | `{ sessionManagerId: string }` | Release the session manager (needed alongside `closeSession` to free its runspace) |
-| `sm:reconnect` | `{ sessionManagerId: string }` | Re-establish a dropped bridge |
-| `sm:cancel-reconnect` | `{ sessionManagerId: string }` | Stop a reconnect in progress |
+| `sm:disconnect` | `{ sessionManagerId: string }` | Release the session manager (needed alongside `closeSession` to free its runspace). The id is required: an unnamed disconnect is refused on `sm:error`, never applied to the default |
+| `sm:reconnect` | `{ sessionManagerId: string }` | Re-establish a dropped bridge. Answered `sm:reconnect:result { sessionManagerId, state: "reconnecting" }` once started, `sm:reconnect:error` for an unknown or local manager |
+| `sm:cancel-reconnect` | `{ sessionManagerId: string }` | Stop a reconnect or connect in progress. Answered `sm:cancel-reconnect:result { sessionManagerId, cancelled: boolean }` |
 | `sm:list-active` | *(none)* | Session managers this GUI currently knows |
 | `getEnvironment` | `{ sessionId?: string, correlationId?: string }` | Environment info (cwd, git branch, …) for a session; the local one when unnamed |
 | `getHistory` | `{ sessionId?: string, correlationId?: string }` | Command history for a session; the local one when unnamed |
@@ -82,7 +82,8 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:exec:complete` | `{ sessionId: string, executionId: string, exitCode: number }` | Completion synthesised by the GUI (e.g. `cls`, handled as a view action) |
 | `sm:exec:error` | `{ error: string, executionId?: string, sessionId?: string, ... }` | Execution failed (daemon `sm.error`, or the bridge was unavailable) |
 | `sm:error` | `{ error: string, sessionManagerId?: string, correlationId?: string }` | A non-exec `sm:*` request failed — including a reply that carried no result at all (`"The host returned no result for sm.…"`), which used to send nothing and be indistinguishable from a lost reply |
-| `sm:cancelled` | `{ sessionManagerId: string, executionId?: string }` | Cancellation acknowledged |
+| `sm:cancel:result` | `{ sessionManagerId: string, executionId: string \| null, cancelled: boolean, state: "queued"\|"running"\|"completed"\|"not-found"\|"idle", exitCode?: number \| null, daemonInstanceId?: string, correlationId?: string }` | The daemon's whole answer to `sm.cancel`, plus every id the request carried. `queued`: removed, its `sm:complete` already sent; `running`: stop requested, `sm:complete` follows (with `cancelled`/`abandoned`); `completed`: had finished; `not-found`: unknown execution or manager (carries `daemonInstanceId`); `idle`: nothing was running. Replaces `sm:cancelled`, which nothing subscribed to |
+| `sm:cancel:error` | `{ error: string, sessionManagerId?: string, executionId?: string, correlationId?: string }` | `sm:cancel` could not be delivered or was refused: host unreachable, bridge died, daemon refusal, or no result |
 | `sm:history` | `{ sessionManagerId: string, entries: [...], recovered?: { previousDaemonInstanceId?: string, lastActivity: string, at: string, throughSeq: number, entries: number } }` | Recorded execution history. `recovered` is present only when the daemon seeded this timeline from a transcript a **previous** daemon persisted; entries with `seq <= throughSeq` ran before the restart, and the frontend badges their executions (`Execution.recovered`) |
 | `sm:processes` | `{ sessionManagerId: string, processes: [...], daemonInstanceId?: string }` | Live processes. `daemonInstanceId` is forwarded verbatim from the host and **absent** when it reported none: a recorded attachment missing from the list is forgotten only when the id matches the recorded one; a different id is a daemon-restart casualty, and an unknown id on either side keeps the pre-migration behaviour |
 | `sm:disconnected` | `{ sessionManagerId: string }` | Released |
