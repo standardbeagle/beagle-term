@@ -1153,7 +1153,7 @@
   {/if}
 
   <div class="command-input-slot">
-    <CommandInput bind:this={commandInputRef} />
+    <CommandInput bind:this={commandInputRef} {desktopId} />
   </div>
 </div>
 
