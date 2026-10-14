@@ -15,6 +15,7 @@ namespace BeagleTerm.Pty.Transport;
 internal sealed class SshProcessLineReader : IDisposable
 {
     private readonly StreamReader _reader;
+    private readonly BoundedLineReader _lines;
     private readonly AnonymousPipeServerStream _pipe;
     private Task? _pumpTask;
     private int _disposed;
@@ -26,6 +27,9 @@ internal sealed class SshProcessLineReader : IDisposable
         var pipeClient = new AnonymousPipeClientStream(PipeDirection.In, _pipe.ClientSafePipeHandle);
 
         _reader = new StreamReader(pipeClient, bufferSize: 65536);
+        // Bounded framing, as the daemon reads its clients: an SSH relay that never sends a
+        // newline must end the bridge, not grow one string until the GUI runs out of memory.
+        _lines = new BoundedLineReader(_reader);
 
         // Pump stdout from SSH channel into the pipe in background.
         // Stderr is discarded (Stream.Null).
@@ -51,10 +55,7 @@ internal sealed class SshProcessLineReader : IDisposable
     /// Reads the next line from stdout.
     /// Returns null on EOF.
     /// </summary>
-    public Task<string?> ReadLineAsync(CancellationToken ct)
-    {
-        return _reader.ReadLineAsync(ct).AsTask();
-    }
+    public Task<string?> ReadLineAsync(CancellationToken ct) => _lines.ReadLineAsync(ct);
 
     public void Dispose()
     {

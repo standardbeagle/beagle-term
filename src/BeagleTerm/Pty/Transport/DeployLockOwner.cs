@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -38,20 +39,8 @@ internal sealed record DeployLockOwner(string Token, string Machine, int Pid, lo
     private static readonly Lazy<string> ThisMachine = new(ReadMachineIdentity);
 
     /// <summary>A fresh token for one acquire by this process.</summary>
-    public static DeployLockOwner ForThisProcess()
-    {
-        long start;
-        try
-        {
-            using var self = Process.GetCurrentProcess();
-            start = self.StartTime.ToUniversalTime().Ticks;
-        }
-        catch
-        {
-            start = 0;
-        }
-        return new DeployLockOwner(Guid.NewGuid().ToString("N"), ThisMachine.Value, Environment.ProcessId, start);
-    }
+    public static DeployLockOwner ForThisProcess() =>
+        new(Guid.NewGuid().ToString("N"), ThisMachine.Value, Environment.ProcessId, ThisProcessStart.Value);
 
     /// <summary>
     /// The owner as it is written into the lock. Every field is restricted to characters that
@@ -100,17 +89,62 @@ internal sealed record DeployLockOwner(string Token, string Machine, int Pid, lo
         return new DeployLockOwner(token, machine, pid.Value, start.Value);
     }
 
+    // Tokens this process is acquiring or holding right now, from the first acquire attempt until
+    // the release. See IsProvablyDead: a lock in THIS process's name whose token is not here is an
+    // orphan this process left behind, and nobody else can ever release it early.
+    private static readonly ConcurrentDictionary<string, byte> HeldHere = new(StringComparer.Ordinal);
+
+    private static readonly Lazy<long> ThisProcessStart = new(() =>
+    {
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            return self.StartTime.ToUniversalTime().Ticks;
+        }
+        catch
+        {
+            return 0;
+        }
+    });
+
+    /// <summary>From the first acquire attempt: the host may make the lock before any reply arrives.</summary>
+    internal static void MarkAcquiring(DeployLockOwner owner) => HeldHere[owner.Token] = 0;
+
+    /// <summary>Once the lock is released, or provably never taken.</summary>
+    internal static void MarkReleased(DeployLockOwner owner) => HeldHere.TryRemove(owner.Token, out _);
+
+    internal static bool IsHeldByThisProcess(string token) => HeldHere.ContainsKey(token);
+
     /// <summary>
-    /// True only when the holder is a process of this machine that no longer exists. Every
-    /// uncertain answer is false.
+    /// True only when the holder is a process of this machine that no longer exists — or is THIS
+    /// process, under a token it is no longer acquiring or holding. Every uncertain answer is false.
     /// </summary>
     public static bool IsProvablyDeadOnThisMachine(DeployLockOwner holder) =>
-        IsProvablyDead(holder, ThisMachine.Value, StartTicksOf);
+        IsProvablyDead(holder, ThisMachine.Value, StartTicksOf,
+            Environment.ProcessId, ThisProcessStart.Value, IsHeldByThisProcess);
 
-    internal static bool IsProvablyDead(DeployLockOwner holder, string thisMachine, Func<int, long?> startTicksOf)
+    /// <param name="thisPid">This process's pid, for the own-orphan proof; 0 disables it.</param>
+    /// <param name="thisStart">This process's start ticks; 0 disables the own-orphan proof.</param>
+    /// <param name="heldHere">Whether this process is acquiring or holding a token right now.</param>
+    internal static bool IsProvablyDead(DeployLockOwner holder, string thisMachine, Func<int, long?> startTicksOf,
+        int thisPid = 0, long thisStart = 0, Func<string, bool>? heldHere = null)
     {
         if (string.IsNullOrEmpty(thisMachine) || holder.StartTicks == 0) return false;
         if (!string.Equals(holder.Machine, Sanitize(thisMachine), StringComparison.Ordinal)) return false;
+
+        // The holder is this very process. Its pid is alive — it is us — so the check below can
+        // never call it dead; but a token we are neither acquiring nor holding was left behind by
+        // a connect of ours that was cancelled while the host was still making the lock (the
+        // release raced the remote mkdir and found nothing to remove). Nobody else could ever
+        // release it early, and each later connect in this process waited out the full stale
+        // timeout behind its own ghost. Proven, not guessed: same machine, same pid, same start.
+        if (thisPid != 0 && thisStart != 0 && heldHere is not null
+            && holder.Pid == thisPid
+            && Math.Abs(holder.StartTicks - thisStart) <= StartToleranceTicks)
+        {
+            return !heldHere(holder.Token);
+        }
+
         long? running;
         try
         {

@@ -73,18 +73,26 @@ if ($Keys) {
 # unambiguous even though keys contain spaces.
 $allowed = @()
 if (Test-Path $allowlistPath) {
-    $allowed = Get-Content $allowlistPath |
+    $allowed = @(Get-Content $allowlistPath |
         Where-Object { $_ -notmatch '^\s*#' -and $_ -match '\S' } |
         ForEach-Object {
             $idx = $_.IndexOf('  #')
             $key = if ($idx -ge 0) { $_.Substring(0, $idx) } else { $_ }
             $key.Trim()
-        }
+        })
 }
 
-$violations = $entries | Where-Object { $allowed -notcontains $_.Key } |
-    Select-Object -Property Line -Unique
+$violations = @($entries | Where-Object { $allowed -notcontains $_.Key } |
+    Select-Object -Property Line -Unique)
 
+# An entry that matches no callsite is stale: the code it excused was fixed, moved or renamed.
+# Left in place it only grows the list and can silently excuse a NEW subscription that happens
+# to reuse the text. The list may only shrink, so a stale entry fails like a violation (the
+# test-hygiene allowlist works the same way).
+$liveKeys = @($entries | ForEach-Object { $_.Key })
+$stale = @($allowed | Where-Object { $liveKeys -notcontains $_ })
+
+$failed = $false
 if ($violations.Count -gt 0) {
     Write-Host "ERROR: Unguarded event subscriptions found outside allowlist." -ForegroundColor Red
     Write-Host "       Wrap them with EventSubscriptionTracker.Track(subscribe, unsubscribe)"
@@ -92,8 +100,19 @@ if ($violations.Count -gt 0) {
     Write-Host "       tools/lint/event-subscription-allowlist.txt"
     Write-Host ""
     $violations | ForEach-Object { Write-Host $_.Line }
-    exit 1
+    $failed = $true
 }
+
+if ($stale.Count -gt 0) {
+    if ($failed) { Write-Host "" }
+    Write-Host "ERROR: Stale allowlist entries match no callsite. Delete them from" -ForegroundColor Red
+    Write-Host "       tools/lint/event-subscription-allowlist.txt:"
+    Write-Host ""
+    $stale | ForEach-Object { Write-Host $_ }
+    $failed = $true
+}
+
+if ($failed) { exit 1 }
 
 $callsiteCount = $entries.Count
 Write-Host "OK: all $callsiteCount event subscription callsites are either tracker-guarded or allowlisted." -ForegroundColor Green

@@ -79,6 +79,17 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";
     private const string RemoteServerPath = $"~/{RemoteServerDir}/{RemoteServerBinary}";
 
+    /// <summary>Name prefix of the payload upload inside the server directory.</summary>
+    internal const string UploadNamePrefix = ".workspace-server-deploy";
+
+    /// <summary>
+    /// The payload upload's file name, unique to one lock owner. It was one fixed name for every
+    /// deployer: a contender that judged a slow upload's lock stale wrote its own payload into the
+    /// very file the first was still uploading and about to unpack.
+    /// </summary>
+    internal static string UploadFileName(DeployLockOwner owner) =>
+        $"{UploadNamePrefix}.{DeployLockOwner.Sanitize(owner.Token)}.tar.gz";
+
     // Per-stage timeouts replace the former single outer deadline as the primary
     // timeout mechanism. The outer ConnectTimeout in WorkspaceConnectionManager is
     // now 120s and acts only as a safety ceiling; these per-stage values sum to
@@ -590,18 +601,18 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         // Shared with WSL via RemoteConnectionBase; this path used to skip the question.
         // The approval is re-checked against a fresh probe before it is spent: it was given about
         // a snapshot taken before a wait on a PERSON, and the host does not hold still for that.
+        async Task<RemoteServerState> Reprobe(CancellationToken c)
+        {
+            var again = await RunWithStageTimeoutAsync(c, ProbeTimeoutMs, "bootstrap:probe",
+                cc => ProbeSshAsync(cc));
+            return new RemoteServerState(
+                useFd ? again.VersionFd : again.VersionSc,
+                again.SocketRunning,
+                again.DaemonProcessAlive);
+        }
+
         var approved = await ConfirmAndRevalidateDeploymentAsync(
-            decision, embeddedDir, localHash, remoteHash,
-            async c =>
-            {
-                var again = await RunWithStageTimeoutAsync(c, ProbeTimeoutMs, "bootstrap:probe",
-                    cc => ProbeSshAsync(cc));
-                return new RemoteServerState(
-                    useFd ? again.VersionFd : again.VersionSc,
-                    again.SocketRunning,
-                    again.DaemonProcessAlive);
-            },
-            ct).ConfigureAwait(false);
+            decision, embeddedDir, localHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
 
         if (approved is not { } finalDecision)
         {
@@ -609,9 +620,6 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
                 "Keeping the running session server"));
             return;
         }
-
-        var needsDeploy = finalDecision.NeedsDeploy;
-        var needsDaemonStart = finalDecision.NeedsDaemonStart;
 
         // Everything from here — kill, extract, start — mutates state that a second GUI process on
         // this machine (the dev backend beside the installed app, or another checkout) can be
@@ -628,15 +636,47 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 
         try
         {
-            // Upload pre-built tar via SFTP if deploying
+            // Decided again now that nobody else can be deploying: the snapshot above predates the
+            // lock, and the other window may have installed and started this very build meanwhile.
+            if (await RevalidateUnderDeployLockAsync(finalDecision, embeddedDir, localHash, Reprobe, ct)
+                    .ConfigureAwait(false) is not { } lockedDecision)
+            {
+                progress?.Report(new ConnectionProgress("bootstrap:deploy",
+                    "Another window already deployed the session server"));
+                return;
+            }
+
+            var needsDeploy = lockedDecision.NeedsDeploy;
+            var needsDaemonStart = lockedDecision.NeedsDaemonStart;
+
+            // The upload can outlast the stale bound on a slow link; renewed, it is never judged
+            // abandoned and stolen while it is still being written.
+            await using var renewal = StartDeployLockRenewal(deployLock, RunDeployLockCleanupAsync,
+                message => Log($"{Host}: {message}"));
+
+            // Upload pre-built tar via SFTP if deploying. Named for this lock's owner, so even a
+            // deployer that did steal the lock could never write into the file being unpacked here.
             string? remoteTar = null;
             if (needsDeploy)
             {
+                remoteTar = $"{remoteDir}/{UploadFileName(deployLock)}";
                 progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
                 var uploadInactivityTimeoutMs = ComputeUploadTimeoutMs();
-                remoteTar = await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
-                    c => UploadTarAsync(embeddedDir!, remoteDir, c.Progress, c.CancellationToken),
-                    progress);
+                try
+                {
+                    await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
+                        c => UploadTarAsync(embeddedDir!, remoteDir, remoteTar, c.Progress, c.CancellationToken),
+                        progress);
+                }
+                catch
+                {
+                    // A cancelled or failed upload leaves a partial payload of up to ~100 MB; remove
+                    // it on the cleanup budget, which still works once the connect is cancelled.
+                    // (The next deploy also sweeps any upload left untouched for ten minutes.)
+                    try { await RunDeployLockCleanupAsync($"rm -f {PosixShell.Quote(remoteTar)}; exit 0").ConfigureAwait(false); }
+                    catch (Exception cleanupEx) { Log($"{Host}: could not remove a partial upload: {cleanupEx.Message}"); }
+                    throw;
+                }
             }
 
             // Deploy + Start daemon in a single SSH call
@@ -808,12 +848,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// Falls back to runtime tar creation in dev mode.
     /// Returns the remote path of the uploaded tar.
     /// </summary>
-    private async Task<string> UploadTarAsync(string embeddedDir, string remoteDir,
+    private async Task<string> UploadTarAsync(string embeddedDir, string remoteDir, string remoteTar,
         IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
-        var tarName = ".workspace-server-deploy.tar.gz";
-        var remoteTar = $"{remoteDir}/{tarName}";
-
         // Prefer pre-built tar, fall back to runtime creation
         var localTar = Utilities.ServerDeployment.FindEmbeddedServerTar(_remoteRid!, _useFd);
         string? tempTar = null;
@@ -944,17 +981,29 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <c>;</c> restarted the chain, so a failed extraction still wrote the NEW version hash
     /// over whatever was on disk — the next connect then trusted a payload that never landed.
     /// Any failure now exits non-zero (reported by <c>RunCommandAsync</c>) before the marker.</para>
+    ///
+    /// <para>The old payload is CLEARED before the new one is unpacked, markers included — the
+    /// WSL deploy has always replaced its directory whole, and this one only removed the binary.
+    /// Unpacking over the old directory left the other flavor's version marker behind: an FD
+    /// deploy wrote <c>.version-fd</c>, a later SC deploy (dotnet gone) overwrote the FD
+    /// <c>deps.json</c> with the SC one, and when dotnet came back the FD marker still matched, so
+    /// nothing was redeployed and every daemon died with "Could not resolve CoreCLR path" for good.
+    /// A stale payload's leftover modules were the same hazard in a quieter form. Kept: logs (the
+    /// daemon writes <c>server.log</c> here) and deploy uploads, of which this connect's own is
+    /// one; uploads abandoned by a cancelled connect are swept once they have sat untouched for
+    /// ten minutes (a file still being written has a fresh mtime).</para>
     /// </summary>
     internal static string BuildExtractScript(string remoteDir, string tarName, string? localHash, string versionFile)
     {
         var tar = PosixShell.Quote(tarName);
         return
             $"{{ cd {PosixShell.Quote(remoteDir)} && " +
-            $"rm -f {RemoteServerBinary} && " +
+            $"find . -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '{UploadNamePrefix}*' -exec rm -rf {{}} + && " +
             $"tar xzf {tar} && " +
             $"{{ if [ -f BeagleTerm.SessionServer ]; then mv BeagleTerm.SessionServer {RemoteServerBinary}; fi; }} && " +
             $"chmod +x {RemoteServerBinary} && " +
             $"rm -f {tar} *.pdb && " +
+            $"find . -maxdepth 1 -name '{UploadNamePrefix}*' -mmin +10 -exec rm -f {{}} + && " +
             // Written beside the marker and renamed over it: atomic, so a reader never sees half a
             // hash, and it replaces a marker the deploying user cannot write in place (a stray
             // root-owned one) because only the DIRECTORY needs to be writable for a rename.

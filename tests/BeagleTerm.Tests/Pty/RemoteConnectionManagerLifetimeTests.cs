@@ -111,10 +111,20 @@ public class RemoteConnectionManagerLifetimeTests
         protected override void OnReconnectFailed(string key, Exception lastException)
             => Interlocked.Increment(ref TransportFailureExtras);
 
-        /// <summary>Never succeeds, so a drop's reconnect loop just spins in the background.</summary>
+        /// <summary>Runs the shared attempt (bootstrap + publish) instead of the scripted one.</summary>
+        public bool UseSharedReconnectAttempt { get; set; }
+
+        /// <summary>What a scripted attempt returns, by attempt number; null keeps retrying.</summary>
+        public Func<int, FakeConnection?>? ReconnectAttempt { get; set; }
+
+        /// <summary>
+        /// Never succeeds unless scripted, so a drop's reconnect loop just spins in the background.
+        /// </summary>
         protected override Task<FakeConnection?> TryReconnectAttemptAsync(
             string key, FakeConfig config, int attempt, CancellationToken ct)
-            => Task.FromResult<FakeConnection?>(null);
+            => UseSharedReconnectAttempt
+                ? base.TryReconnectAttemptAsync(key, config, attempt, ct)
+                : Task.FromResult(ReconnectAttempt?.Invoke(attempt));
 
         /// <summary>Test seam onto the shared reconnect-attempt guard.</summary>
         public Task<FakeConnection?> RunGuardedAttemptAsync(
@@ -391,6 +401,131 @@ public class RemoteConnectionManagerLifetimeTests
 
         Assert.Equal(0, Volatile.Read(ref failed));
         Assert.False(manager.Raised(ConnectionStateKind.Failed));
+    }
+
+    // --- publishing: a connection that dropped, or a connect that was cancelled -------------------
+
+    private static async Task<bool> EventuallyAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline) return false;
+            await Task.Delay(10);
+        }
+        return true;
+    }
+
+    [Fact]
+    public async Task InitialConnect_ThatDroppedBeforeItWasPublished_IsNotHandedOut_AndIsReconnected()
+    {
+        // The bridge EOF'd between the bootstrap and the registry write. Its Disconnected found no
+        // entry, disposed it, and started no reconnect; the dead connection was then published,
+        // handed out, reported Connected — and nothing ever reconnected the host.
+        using var manager = new FakeManager
+        {
+            Bootstrap = connection =>
+            {
+                connection.DeclareDeadByWatchdog();
+                return Task.CompletedTask;
+            }
+        };
+
+        await Assert.ThrowsAsync<IOException>(() => manager.GetOrCreateAsync(new FakeConfig("distro")));
+
+        var built = Assert.Single(manager.Built);
+        Assert.False(manager.Holds("distro", built));
+        Assert.Equal(0, SubscriberCount(built, "Disconnected"));
+        Assert.True(await EventuallyAsync(() => manager.Raised(ConnectionStateKind.Reconnecting)),
+            "no reconnect was started for a connection that dropped as it was established");
+    }
+
+    [Fact]
+    public async Task InitialConnect_CancelledAsItsBootstrapCompleted_PublishesNothing()
+    {
+        // workspace:cancel landing in the instant the bootstrap returned. There was no check
+        // between the bootstrap and the publish, so the cancel was simply lost.
+        FakeManager? manager = null;
+        manager = new FakeManager
+        {
+            Bootstrap = _ =>
+            {
+                Assert.True(manager!.CancelConnect("distro"));
+                return Task.CompletedTask;
+            }
+        };
+        using var _ = manager;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => manager.GetOrCreateAsync(new FakeConfig("distro")));
+
+        var built = Assert.Single(manager.Built);
+        Assert.False(manager.Holds("distro", built));
+        Assert.True(manager.Raised(ConnectionStateKind.Failed)); // the Connected it had already said is answered
+        Assert.Equal(0, SubscriberCount(built, "Disconnected"));
+    }
+
+    [Fact]
+    public async Task Disconnect_DuringAnInitialConnect_CancelsIt_AndNothingIsPublished()
+    {
+        // A user's disconnect of a host whose connect was still running cancelled nothing: the
+        // connect landed afterwards and the host came back Connected on its own.
+        FakeManager? manager = null;
+        var bootstrapStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager = new FakeManager
+        {
+            Bootstrap = async _ =>
+            {
+                bootstrapStarted.TrySetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        };
+        using var _ = manager;
+
+        var connect = manager.GetOrCreateAsync(new FakeConfig("distro"));
+        await bootstrapStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        manager.Disconnect("distro");
+        release.TrySetResult(); // the bootstrap itself ignores the token: only the publish step can stop it
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connect.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(manager.Holds("distro", Assert.Single(manager.Built)));
+    }
+
+    [Fact]
+    public async Task ReconnectAttempt_ThatDroppedAsItWasPublished_IsNotReportedAsReconnected()
+    {
+        using var manager = new FakeManager
+        {
+            UseSharedReconnectAttempt = true,
+            Bootstrap = connection =>
+            {
+                connection.DeclareDeadByWatchdog();
+                return Task.CompletedTask;
+            }
+        };
+
+        var result = await manager.RunOneReconnectAttemptForTestAsync(
+            "distro", new FakeConfig("distro"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Null(result); // the loop tries again rather than announcing a dead connection
+        Assert.False(manager.Holds("distro", Assert.Single(manager.Built)));
+    }
+
+    [Fact]
+    public async Task ReconnectLoop_ThatGetsBackADeadConnection_KeepsGoing_InsteadOfReportingConnected()
+    {
+        // A drop between the publish and the loop's success handlers found the loop live and
+        // deferred to it; the loop then raised Connected for the dead connection and exited.
+        using var manager = new FakeManager();
+        var dead = new FakeConnection("host") { Connected = false };
+        var live = new FakeConnection("host");
+        manager.ReconnectAttempt = attempt => attempt == 1 ? dead : live;
+        var reconnected = new List<ISessionBridge>();
+        manager.BridgeReconnected += (_, e) => { lock (reconnected) reconnected.Add(e.NewBridge); };
+
+        await manager.RunLoopAsync("host", manager.NewLoopCts("host")).WaitAsync(TimeSpan.FromSeconds(30));
+
+        lock (reconnected) Assert.Same(live, Assert.Single(reconnected));
     }
 
     [Fact]

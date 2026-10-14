@@ -42,7 +42,6 @@ src/BeagleTerm/App/DiagnosticLog.cs::AppDomain.CurrentDomain.ProcessExit += (_, 
 src/BeagleTerm/App/MessageDispatcher.cs::_transport.MessageReceived += HandleMessage;  # transport lifetime; dispatcher owned by MessageRouter
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridge.Disconnected += OnBridgeDisconnected;  # context lifetime; paired -= in Dispose/finally
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridge.NotificationReceived += handler;  # context lifetime; paired -= in Dispose/finally
-src/BeagleTerm/PowerShell/BridgeSessionContext.cs::_bridgeManager.BridgeReconnected += OnBridgeReconnected;  # context lifetime; paired -= in Dispose/finally
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.Disconnected += OnDisconnected;  # context lifetime; paired -= in Dispose/finally
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.NotificationReceived += OnNotification;  # context lifetime; paired -= in Dispose/finally
 src/BeagleTerm/PowerShell/BridgeSessionContext.cs::bridge.NotificationReceived += handler;  # context lifetime; paired -= in Dispose/finally
@@ -65,18 +64,12 @@ src/BeagleTerm/Pty/Transport/LocalPtyTransport.cs::_connection.ProcessExited += 
 src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.Disconnected += OnBridgeDisconnected;  # bridge lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridge.cs::_bridge.NotificationReceived += OnBridgeNotification;  # bridge lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/LocalSessionBridgeManager.cs::bridge.Disconnected += OnBridgeDisconnected;  # per-connection; paired -= in OnBridgeDisconnected
-src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs::_bridge.Disconnected += OnBridgeDisconnected;  # owned per-connection _bridge (recreated on reconnect); paired -= on replacement/dispose
-src/BeagleTerm/Pty/Transport/WorkspaceConnection.cs::_bridge.NotificationReceived += OnBridgeNotification;  # owned per-connection _bridge (recreated on reconnect); paired -= on replacement/dispose
 src/BeagleTerm/Pty/Transport/WorkspaceConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
-src/BeagleTerm/Pty/Transport/WorkspaceConnectionManager.cs::newConnection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
 src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_connection.Disconnected += OnDisconnected;  # connection/manager lifetime; paired -= in detach/Dispose
 src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_connection.NotificationReceived += OnNotification;  # connection/manager lifetime; paired -= in detach/Dispose
 src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_manager.BridgeReconnectFailed += OnManagerReconnectFailed;  # connection/manager lifetime; paired -= in detach/Dispose
 src/BeagleTerm/Pty/Transport/WorkspacePtyTransport.cs::_manager.BridgeReconnected += OnManagerReconnected;  # connection/manager lifetime; paired -= in detach/Dispose
-src/BeagleTerm/Pty/Transport/WslConnection.cs::_bridge.Disconnected += OnBridgeDisconnected;  # connection lifetime; paired -= in Dispose
-src/BeagleTerm/Pty/Transport/WslConnection.cs::_bridge.NotificationReceived += OnBridgeNotification;  # connection lifetime; paired -= in Dispose
 src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::connection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
-src/BeagleTerm/Pty/Transport/WslConnectionManager.cs::newConnection.Disconnected += OnConnectionDisconnected;  # per-connection; paired -= in OnConnectionDisconnected
 src/BeagleTerm.SessionServer/PipeProcessConnection.cs::_process.Exited += (_, _) =>  # owned child process; connection lifetime, _process disposed in Dispose
 src/BeagleTerm/Program.cs::AppDomain.CurrentDomain.UnhandledException += (_, e) =>  # process lifetime crash hook; fires once, writes crash.log + dialog
 src/BeagleTerm/Program.cs::TaskScheduler.UnobservedTaskException += (_, e) =>  # process lifetime crash hook; fires once, writes crash.log + dialog

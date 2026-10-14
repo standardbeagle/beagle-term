@@ -89,11 +89,16 @@ internal sealed class SessionBridge : ISessionBridge
         return response;
     }
 
-    public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay, TimeProvider? time = null)
+    /// <param name="maxFrameChars">
+    /// Ceiling on one inbound frame (see <see cref="BoundedLineReader"/>); tests lower it.
+    /// </param>
+    public SessionBridge(StreamReader reader, StreamWriter writer, string hostDisplay, TimeProvider? time = null,
+        int maxFrameChars = BoundedLineReader.MaxFrameChars)
     {
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
-        _readLine = ct => reader.ReadLineAsync(ct).AsTask();
+        // Bounded: a peer that never sends a newline must end this bridge, not exhaust the GUI.
+        _readLine = new BoundedLineReader(reader, maxFrameChars).ReadLineAsync;
         _writeLine = (line, ct) => writer.WriteLineAsync(line.AsMemory(), ct);
         _hostDisplay = hostDisplay;
     }

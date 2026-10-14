@@ -157,8 +157,11 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
         Assert.Contains("SOCKET=STOPPED", socketProbe);
         Assert.Contains("RemoteSocketStateScript", source);
 
-        // Probe must detect dotnet availability
-        Assert.Contains("DOTNET_VERSION=", source);
+        // Probe must detect dotnet availability. Like the socket half, the dotnet probe is one
+        // shared spelling now (RemoteConnectionBase.RemoteDotnetProbeScript): the SSH and WSL
+        // probes and the doctor each had their own, and they disagreed on where dotnet may live.
+        Assert.Contains("DOTNET_VERSION=", socketProbe);
+        Assert.Contains("RemoteDotnetProbeScript", source);
     }
 
     // ── Integration tests (Docker fixture required) ──────────────────────────

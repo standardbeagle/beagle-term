@@ -345,6 +345,65 @@ public abstract class RemoteConnectionBase : ISessionBridge
             : (DeploymentDecision?)null;
     }
 
+    /// <summary>
+    /// Re-decides the deploy once the deploy lock is HELD, against what the host looks like now.
+    /// Returns the decision to act on, or null when the caller must attach to what is running.
+    ///
+    /// <para>
+    /// The decision handed in was computed from a probe taken BEFORE the lock was taken, and taking
+    /// it can mean waiting out another deployer (up to <see cref="DeployLockWaitSeconds"/>) — or
+    /// none at all, when that deployer finished and released between this connect's probe and its
+    /// <c>mkdir</c>. Either way the other GUI has usually just installed and started a daemon, and
+    /// acting on the stale snapshot ran <see cref="KillDaemonByPidFileScript"/> against it: the
+    /// winner of the lock killed the daemon the loser had just deployed, every PTY session and
+    /// agent chat on it with it, and redeployed bytes that were already there. Only the contended
+    /// path used to re-probe, and only when it LOST.
+    /// </para>
+    /// <para>
+    /// Paid on every deploy, contended or not — one probe, on a path that already uploads, kills
+    /// and restarts; never on a connect that deploys nothing. <see cref="Utilities.ServerDeployment.Evaluate"/>
+    /// stays the sole judge. An approval to replace a serving daemon is honoured only while it is
+    /// still about the build running now; anything else is a fresh question, exactly as in
+    /// <see cref="ConfirmAndRevalidateDeploymentAsync"/>.
+    /// </para>
+    /// </summary>
+    internal async Task<DeploymentDecision?> RevalidateUnderDeployLockAsync(
+        DeploymentDecision decision,
+        string? embeddedDir,
+        string? localHash,
+        Func<CancellationToken, Task<RemoteServerState>> reprobe,
+        CancellationToken ct)
+    {
+        // What, if anything, a person already agreed to have replaced. ConfirmAndRevalidate leaves
+        // LastKnownRemoteVersion naming the build its approval was about.
+        var approvedReplacing = decision.ReplacesRunningServer;
+        var approvedRemote = LastKnownRemoteVersion;
+
+        var fresh = await reprobe(ct).ConfigureAwait(false);
+        LastKnownRemoteVersion = fresh.RemoteHash;
+
+        var revised = Utilities.ServerDeployment.Evaluate(
+            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive);
+
+        if (revised.IsNoOp)
+        {
+            LogBridge($"Deploy lock taken on {Host}, but the host already serves this build — " +
+                      "another deployer finished first; attaching instead of redeploying");
+            return null;
+        }
+
+        if (!revised.ReplacesRunningServer)
+            return revised;
+
+        if (approvedReplacing && fresh.RemoteHash == approvedRemote)
+            return revised; // the approval is still about the build that is running
+
+        LogBridge($"Deploy lock taken on {Host}, and a session server nobody approved replacing " +
+                  "is serving there now — asking before replacing it");
+        return await ConfirmAndRevalidateDeploymentAsync(
+            revised, embeddedDir, localHash, fresh.RemoteHash, reprobe, ct).ConfigureAwait(false);
+    }
+
     // --- Send guards --------------------------------------------------------
 
     // Both guards return a FAULTED task rather than throwing synchronously. A fire-and-forget
@@ -712,10 +771,15 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>
     /// How long a held deploy lock is honoured before it is treated as abandoned. A deployer that
     /// crashed (or whose GUI was killed) between acquire and release must not wedge the host
-    /// forever; five minutes is comfortably longer than an upload of the full self-contained
-    /// payload over a slow link, so a live deploy is never stolen from.
+    /// forever. "Abandoned" is measured from the lock's last RENEWAL, not its creation: a holder
+    /// touches it every <see cref="DeployLockRenewSeconds"/> for as long as it deploys
+    /// (<see cref="StartDeployLockRenewal"/>), because an upload of the full self-contained payload
+    /// over a slow VPN can outlast any fixed bound, and a live deploy must never be stolen from.
     /// </summary>
     internal const int DeployLockStaleSeconds = 300;
+
+    /// <summary>How often a holder renews its lock while it deploys — well inside the stale bound.</summary>
+    internal const int DeployLockRenewSeconds = 60;
 
     /// <summary>How long a contending deployer waits for the lock before giving up on deploying.</summary>
     internal const int DeployLockWaitSeconds = 30;
@@ -772,8 +836,20 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // stays empty and the lock is correctly never treated as stale (waiting is safe, stealing
         // a live lock is not).
         "  _ts=$(stat -c %Y \"$_LOCK\" 2>/dev/null || stat -f %m \"$_LOCK\" 2>/dev/null || echo \"\"); " +
-        $"  if [ -n \"$_ts\" ] && [ $(( $(date +%s) - _ts )) -gt {DeployLockStaleSeconds} ]; " +
-        "  then rm -rf \"$_LOCK\"; continue; fi; " +
+        // The steal is a RENAME, never an rm of the shared path. Two contenders that both judged
+        // the lock stale used to both `rm -rf "$_LOCK"`: the second removed the lock the first
+        // had just re-made, and both went on to deploy. A rename moves exactly one directory to a
+        // name only this shell uses, and the moved directory is then judged AGAIN — if it is fresh,
+        // this shell grabbed a lock another contender had just taken, and it is put back.
+        $"  if [ -n \"$_ts\" ] && [ $(( $(date +%s) - _ts )) -gt {DeployLockStaleSeconds} ]; then " +
+        "    _S=\"$_LOCK.stale.$$\"; " +
+        "    if mv \"$_LOCK\" \"$_S\" 2>/dev/null; then " +
+        "      _ts=$(stat -c %Y \"$_S\" 2>/dev/null || stat -f %m \"$_S\" 2>/dev/null || echo \"\"); " +
+        $"      if [ -n \"$_ts\" ] && [ $(( $(date +%s) - _ts )) -gt {DeployLockStaleSeconds} ]; " +
+        "      then rm -rf \"$_S\"; continue; fi; " +
+        "      [ -e \"$_LOCK\" ] || mv \"$_S\" \"$_LOCK\" 2>/dev/null; rm -rf \"$_S\" 2>/dev/null; " +
+        "    fi; " +
+        "  fi; " +
         "  _i=$((_i+1)); sleep 0.5; " +
         "done; " +
         "if [ $_held -eq 1 ]; then " +
@@ -790,6 +866,65 @@ public abstract class RemoteConnectionBase : ISessionBridge
     internal static string RemoveDeployLockScript(string token) =>
         DeployLockPathScript +
         $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then rm -rf \"$_LOCK\" 2>/dev/null; fi; exit 0";
+
+    /// <summary>
+    /// Refreshes the lock's age IF the named token still holds it. Never takes a lock and never
+    /// renews someone else's: a holder whose lock was stolen must not keep its successor alive.
+    /// </summary>
+    internal static string RenewDeployLockScript(string token) =>
+        DeployLockPathScript +
+        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then touch \"$_LOCK\" 2>/dev/null; fi; exit 0";
+
+    /// <summary>
+    /// Renews <paramref name="owner"/>'s lock every <paramref name="interval"/> (default
+    /// <see cref="DeployLockRenewSeconds"/>) until disposed, so a deploy that legitimately runs
+    /// longer than <see cref="DeployLockStaleSeconds"/> — a large upload over a slow link — is never
+    /// judged abandoned and stolen mid-write. A failed renewal is logged and retried; the lock then
+    /// ages exactly as it did before renewal existed.
+    /// </summary>
+    /// <param name="run">Runs a short host script on its own budget (the cleanup runner).</param>
+    internal static IAsyncDisposable StartDeployLockRenewal(
+        DeployLockOwner owner, Func<string, Task> run, Action<string> log, TimeSpan? interval = null)
+    {
+        var cts = new CancellationTokenSource();
+        var period = interval ?? TimeSpan.FromSeconds(DeployLockRenewSeconds);
+        var loop = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(period, cts.Token).ConfigureAwait(false);
+                    try
+                    {
+                        await run(RenewDeployLockScript(owner.Token)).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException || !cts.IsCancellationRequested)
+                    {
+                        log($"Could not renew the deploy lock (it keeps ageing): {ex.Message}");
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested)
+            {
+                // Stopped: the deploy is over.
+            }
+        });
+        return new DeployLockRenewal(cts, loop);
+    }
+
+    private sealed class DeployLockRenewal(CancellationTokenSource cts, Task loop) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            cts.Cancel();
+            // A renewal in flight runs on its own short budget; the deploy it guarded is over, so
+            // it is not waited out in full.
+            try { await loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch (TimeoutException) { /* it finishes on its own budget */ }
+            if (loop.IsCompleted) cts.Dispose();
+        }
+    }
 
     /// <summary>
     /// Takes the host's deploy lock: null when another deployer holds it and the bounded wait ran
@@ -811,6 +946,10 @@ public abstract class RemoteConnectionBase : ISessionBridge
         Func<DeployLockOwner, bool>? holderIsProvablyDead = null)
     {
         var owner = self ?? DeployLockOwner.ForThisProcess();
+        // Registered before the first byte goes out: the host can make the lock before a reply
+        // arrives, and a lock in this process's name that is NOT registered is how a later
+        // connect recognises an orphan of ours (DeployLockOwner.IsProvablyDead).
+        DeployLockOwner.MarkAcquiring(owner);
         try
         {
             // One attempt first, without waiting: the uncontended deploy costs the one round
@@ -827,7 +966,11 @@ public abstract class RemoteConnectionBase : ISessionBridge
             }
 
             var output = await run(AcquireDeployLockScript(owner, DeployLockWaitSeconds)).ConfigureAwait(false);
-            return ParseDeployLockAcquired(output) ? owner : null;
+            if (ParseDeployLockAcquired(output)) return owner;
+
+            // The bounded wait ended BUSY on the host: nothing was taken in this name.
+            DeployLockOwner.MarkReleased(owner);
+            return null;
         }
         catch (Exception ex)
         {
@@ -851,6 +994,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
         catch (Exception ex)
         {
             log($"Failed to release the deploy lock (it ages out): {ex.Message}");
+        }
+        finally
+        {
+            // Whatever the host still holds in this name from here on is an orphan, and the next
+            // connect from this process may release it on sight.
+            DeployLockOwner.MarkReleased(owner);
         }
     }
 

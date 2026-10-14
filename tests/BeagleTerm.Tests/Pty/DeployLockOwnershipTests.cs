@@ -339,6 +339,151 @@ public sealed class DeployLockOwnershipTests
         Assert.Contains(host.Log, line => line.Contains("channel closed"));
     }
 
+    // --- cancellation, orphans of this process, renewal, and the steal --------------------------
+
+    [Fact]
+    public async Task AConnectCancelledDuringTheWait_ReleasesByName_AndForgetsTheToken()
+    {
+        // The wait is up to DeployLockWaitSeconds on the host; a user who cancels the connect in it
+        // must be let go at once, and whatever the host made in this name must not be left behind.
+        var host = new Host();
+        var live = Owner(token: "still-deploying");
+        host.Answers.Enqueue(() => Busy(live));
+        host.Answers.Enqueue(() => throw new OperationCanceledException());
+        var self = Owner(token: "mine-cancelled");
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            RemoteConnectionBase.TakeDeployLockAsync(host.Run, host.RunCleanup, host.Log.Add, self, _ => false)
+                .WaitAsync(Bound));
+
+        Assert.Equal(RemoteConnectionBase.RemoveDeployLockScript("mine-cancelled"), Assert.Single(host.Cleanup));
+        Assert.False(DeployLockOwner.IsHeldByThisProcess("mine-cancelled"));
+    }
+
+    [Fact]
+    public async Task AHeldLock_IsThisProcesss_UntilItIsReleased()
+    {
+        var host = new Host();
+        host.Answers.Enqueue(() => RemoteConnectionBase.DeployLockHeldMarker);
+        var self = Owner(token: "held-then-released");
+
+        var held = await RemoteConnectionBase.TakeDeployLockAsync(host.Run, host.RunCleanup, host.Log.Add, self)
+            .WaitAsync(Bound);
+        Assert.True(DeployLockOwner.IsHeldByThisProcess(held!.Token));
+
+        await RemoteConnectionBase.ReleaseDeployLockAsync(held, host.RunCleanup, host.Log.Add).WaitAsync(Bound);
+        Assert.False(DeployLockOwner.IsHeldByThisProcess(held.Token));
+    }
+
+    [Fact]
+    public void ALockInThisProcesssName_ThatItNoLongerHolds_IsAnOrphan()
+    {
+        // A connect cancelled while the host was still making the lock: the release found nothing,
+        // then the mkdir landed. The holder's pid is alive — it is us — so the pid proof alone
+        // never fired, and every later connect from this process waited five minutes on its ghost.
+        const int thisPid = 4242;
+        const long thisStart = 1_000_000_000;
+        var orphan = Owner(token: "ghost", pid: thisPid, start: thisStart);
+
+        Assert.True(DeployLockOwner.IsProvablyDead(orphan, ThisMachine, _ => thisStart,
+            thisPid, thisStart, heldHere: _ => false));
+        // Still acquiring or holding it: alive, however it looks.
+        Assert.False(DeployLockOwner.IsProvablyDead(orphan, ThisMachine, _ => thisStart,
+            thisPid, thisStart, heldHere: _ => true));
+        // Another process that happens to have our pid number on another machine: not ours.
+        Assert.False(DeployLockOwner.IsProvablyDead(Owner(machine: "otherbox.ffffffffffff", pid: thisPid, start: thisStart),
+            ThisMachine, _ => thisStart, thisPid, thisStart, heldHere: _ => false));
+    }
+
+    [Fact]
+    public void TheStaleSteal_IsARename_NeverAnRmOfTheSharedPath()
+    {
+        // Two contenders that both judged the lock stale both ran `rm -rf "$_LOCK"`: the second
+        // removed the lock the first had just re-made, and both deployed.
+        var script = RemoteConnectionBase.AcquireDeployLockScript(Owner(), RemoteConnectionBase.DeployLockWaitSeconds);
+
+        Assert.Contains("mv \"$_LOCK\" \"$_S\"", script);
+        Assert.DoesNotContain("rm -rf \"$_LOCK\"", script);
+        // The moved directory is judged again, and a fresh one is put back.
+        Assert.Contains("[ -e \"$_LOCK\" ] || mv \"$_S\" \"$_LOCK\"", script);
+    }
+
+    [SkippableFact]
+    public void AStaleLock_IsStolenByRename_AndARenewedOneIsNot_InARealShell()
+    {
+        var sh = FindSh();
+        Skip.If(sh is null, "no POSIX sh on this machine");
+        var home = Directory.CreateTempSubdirectory("beagle-deploy-lock-").FullName;
+        try
+        {
+            var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
+            var lockDir = Path.Combine(home, ".beagle-term.deploy.lock");
+            var crashed = Owner(token: "crashed", pid: 11);
+            var slow = Owner(token: "slow-but-alive", pid: 33);
+            var next = Owner(token: "next", pid: 22);
+
+            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
+                RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(crashed, waitSeconds: 0))));
+            Directory.SetLastWriteTimeUtc(lockDir, DateTime.UtcNow.AddMinutes(-10));
+
+            var stolen = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(next, waitSeconds: 0));
+            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(stolen), stolen);
+            Assert.Contains("token=next ", File.ReadAllText(Path.Combine(lockDir, "owner")));
+            Assert.Empty(Directory.GetDirectories(home, ".beagle-term.deploy.lock.stale.*"));
+
+            // A renewal by someone else's token does not refresh the lock...
+            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(next.Token));
+            RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(slow, waitSeconds: 0));
+            Directory.SetLastWriteTimeUtc(lockDir, DateTime.UtcNow.AddMinutes(-10));
+            RunSh(sh!, shellHome, RemoteConnectionBase.RenewDeployLockScript(next.Token));
+            Assert.True(Directory.GetLastWriteTimeUtc(lockDir) < DateTime.UtcNow.AddMinutes(-5));
+
+            // ...its holder's does, and a renewed lock is not stolen however long the deploy runs.
+            RunSh(sh!, shellHome, RemoteConnectionBase.RenewDeployLockScript(slow.Token));
+            var contended = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(next, waitSeconds: 0));
+            Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(contended), contended);
+            Assert.Equal(slow, DeployLockOwner.ParseBusyOutput(contended));
+        }
+        finally
+        {
+            try { Directory.Delete(home, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public async Task ADeployInProgress_RenewsItsLock_UntilItEnds()
+    {
+        var renewals = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var owner = Owner(token: "renewing");
+
+        var renewal = RemoteConnectionBase.StartDeployLockRenewal(owner,
+            script => { renewals.Enqueue(script); return Task.CompletedTask; },
+            _ => { }, TimeSpan.FromMilliseconds(20));
+        var deadline = DateTime.UtcNow + Bound;
+        while (renewals.Count < 2 && DateTime.UtcNow < deadline)
+            await Task.Delay(10);
+        await renewal.DisposeAsync().AsTask().WaitAsync(Bound);
+        var afterStop = renewals.Count;
+        await Task.Delay(100);
+
+        Assert.True(afterStop >= 2, $"renewed {afterStop} times");
+        Assert.All(renewals, script => Assert.Equal(RemoteConnectionBase.RenewDeployLockScript("renewing"), script));
+        Assert.Equal(afterStop, renewals.Count);
+    }
+
+    [Fact]
+    public void EachDeployer_UploadsToItsOwnFile_WhichTheNextDeploySweeps()
+    {
+        var a = WorkspaceConnection.UploadFileName(Owner(token: "aaaa"));
+        var b = WorkspaceConnection.UploadFileName(Owner(token: "bbbb"));
+
+        Assert.NotEqual(a, b);
+        Assert.StartsWith(WorkspaceConnection.UploadNamePrefix + ".", a);
+        Assert.EndsWith(".tar.gz", a);
+        Assert.Contains($"-name '{WorkspaceConnection.UploadNamePrefix}*' -mmin +10",
+            WorkspaceConnection.BuildExtractScript("/h/.beagle-term", a, "x", "/h/.beagle-term/.version"));
+    }
+
     [Fact]
     public async Task AReleaseThatFails_IsLogged_NotThrown()
     {

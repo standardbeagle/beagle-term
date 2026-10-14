@@ -30,10 +30,14 @@ internal sealed class FakeBridge : ISessionBridge
     /// <summary>When set, SendRequestAsync will await this before returning (for timing control).</summary>
     public TaskCompletionSource? RequestGate { get; set; }
 
+    /// <summary>The token each request was sent with, in order.</summary>
+    public List<CancellationToken> SentTokens { get; } = [];
+
     public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
         CancellationToken ct = default)
     {
         SentRequests.Add((method, @params));
+        SentTokens.Add(ct);
 
         if (RequestGate != null)
             await RequestGate.Task;
@@ -425,6 +429,22 @@ public class BridgeSessionContextTests : IDisposable
 
         Assert.True(result);
         Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.resolveCommand");
+    }
+
+    [Fact]
+    public void ResolvePty_PutsNoTotalDeadlineAboveTheBridgesSilenceDeadline()
+    {
+        // A fixed 8s here cut short both a cold bridge acquisition and the daemon's deliberate
+        // wait (up to 30s) for a running command, so routing fell through to "use a PTY" while the
+        // daemon was heartbeating that it was still working. The bridge's silence deadline, which
+        // those heartbeats restart, is the only clock the answer runs under.
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("""{"recommendPty": false}""").RootElement, null));
+
+        Assert.False(_context.ShouldUsePty("some-function"));
+
+        var sent = Assert.Single(_manager.Bridge.SentTokens);
+        Assert.False(sent.CanBeCanceled);
     }
 
     [Fact]
