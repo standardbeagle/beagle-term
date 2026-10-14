@@ -637,15 +637,22 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
         Assert.True(source.Contains("Session daemon failed to start"),
             "ForceStartDaemonSshAsync must throw a clear error when the daemon fails to start.");
 
+        // Kill-by-pid-file and the stale-socket removal are one shared host script now,
+        // RemoteConnectionBase.KillDaemonByPidFileScript (SSH and WSL had drifting copies). The
+        // assertions follow the script to where it lives, and pin that the force start uses it.
+        Assert.True(source.Contains("KillDaemonByPidFileScript"),
+            "ForceStartDaemonSshAsync must run the shared kill-by-pid-file script.");
+        var baseSource = ReadSourceFileOrSkip("RemoteConnectionBase.cs");
+
         // Must kill any existing daemon before starting fresh
         // Source contains escaped quotes: kill \"$_PID\"
-        Assert.True(source.Contains(@"kill \""$_PID\"""),
-            "ForceStartDaemonSshAsync must kill any existing daemon process.");
+        Assert.True(baseSource.Contains(@"kill \""$_PID\"""),
+            "KillDaemonByPidFileScript must kill any existing daemon process.");
 
         // Must remove stale socket
         // Source contains: rm -f \"$SOCK\"
-        Assert.True(source.Contains(@"rm -f \""$SOCK\"""),
-            "ForceStartDaemonSshAsync must remove stale socket files.");
+        Assert.True(baseSource.Contains(@"rm -f \""$SOCK\"""),
+            "KillDaemonByPidFileScript must remove stale socket files.");
     }
 
     [Fact]
