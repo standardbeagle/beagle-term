@@ -80,6 +80,46 @@ export function fallbackForegroundProcessId(
 }
 
 /**
+ * Where a process stands once a connect started for it resolves — the question every
+ * connect-then-bind path has to ask, because a cold connect is seconds long and the user can act
+ * in the meantime:
+ *
+ *   present   still on a tab: bind the session to it.
+ *   killed    its desktop is still a tab and the process is no longer on it — the user closed it.
+ *             The session connected for it belongs to nothing; release it (if nothing else uses it).
+ *   detached  its desktop is no longer a tab. Detaching keeps a desktop's processes and their
+ *             sessions by design, so this is not a verdict: nothing is ended, and the reattach
+ *             brings the process back.
+ */
+export type ProcessPresence = 'present' | 'killed' | 'detached';
+
+export function processPresence(
+  desktops: readonly Pick<Desktop, 'id' | 'processes'>[],
+  desktopId: string,
+  processId: string
+): ProcessPresence {
+  const desktop = desktops.find((d) => d.id === desktopId);
+  if (!desktop) return 'detached';
+  return desktop.processes.some((p) => p.id === processId) ? 'present' : 'killed';
+}
+
+/**
+ * True when no process other than `excludeProcessId`, on any tab, is bound to `sessionManagerId`.
+ *
+ * The ONE last-user rule for releasing a session manager. A manager can be shared — a remote host
+ * reattaches the same id for several processes — and `sm:disconnect` disposes it on the daemon,
+ * so releasing it for one process while a sibling still uses it takes the sibling's runspace.
+ */
+export function isLastUserOfSessionManager(
+  desktops: readonly Pick<Desktop, 'processes'>[],
+  sessionManagerId: string,
+  excludeProcessId: string
+): boolean {
+  return !desktops.some((d) =>
+    d.processes.some((p) => p.id !== excludeProcessId && p.sessionManagerId === sessionManagerId));
+}
+
+/**
  * One desktop attachment as it arrives in `desktop:restored` / `desktop:layout`.
  *
  * The backend sends a single list per desktop and restore partitions it by `kind` — see the

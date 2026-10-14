@@ -35,7 +35,7 @@ import type {
   DesktopAttachmentWire, DesktopContext, PendingAgentRestore, PendingOverlayRestore,
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
-import { fallbackForegroundProcessId } from './desktop-shared';
+import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
@@ -170,9 +170,12 @@ export const VERIFY_TIMEOUT_MS = 15_000;
 interface DetachedProcessBinding {
   sessionId?: string;
   sessionManagerId?: string;
+  /** A desktop-level PTY tile — its session is verified or spawned, never a PowerShell runspace. */
+  pty?: boolean;
   /**
-   * A desktop-level PTY tile restored from a record, bound to nothing (see renderRestoredLayout).
-   * It has no session to lose, so it must not turn a warm reattach cold.
+   * A legacy desktop-level PTY tile: restored from a record with no daemon process to verify and
+   * no args to spawn (see renderRestoredLayout). It has no session to lose, so it must not turn a
+   * warm reattach cold, and there is nothing to bring back.
    */
   inert?: boolean;
 }
@@ -244,14 +247,23 @@ export function createDesktopRestore(deps: RestoreDeps) {
    */
   const restoredPtyExecutionIds = new Set<string>();
 
-  /** Records a desktop's live process bindings as its tab is detached. */
+  /**
+   * Records a desktop's live process bindings as its tab is detached.
+   *
+   * Inert means a legacy tile, classified by what its RECORD can prove — the same test restore uses
+   * for "will this process bring its own agents back" — never by "has no session yet". A tile still
+   * mid-verify or mid-spawn when its tab closed has no session manager either, and calling it inert
+   * made a same-page reattach skip it: a blank tile until reload, its agent chats neither queued nor
+   * reported.
+   */
   function rememberDetached(desktop: Desktop) {
     const bindings = new Map<string, DetachedProcessBinding>();
     for (const p of desktop.processes) {
       bindings.set(p.id, {
         sessionId: p.sessionId,
         sessionManagerId: p.sessionManagerId,
-        inert: p.type === 'pty' && !p.sessionId && !p.sessionManagerId
+        pty: p.type === 'pty',
+        inert: p.type === 'pty' && !processRestoresAgents(p)
       });
     }
     detachedBindings.set(desktop.id, bindings);
@@ -272,6 +284,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * The bindings a reattach can rebind to, if every one of them is still backed by a connected
    * session manager. A partial answer is no answer: rebinding half a desktop and cold-starting
    * the rest would run the two paths against one process list.
+   *
+   * Two exceptions, both desktop-level PTY tiles, neither of which makes the answer partial: a
+   * legacy (inert) tile has nothing to bind, and a tile whose verify or spawn was still in flight
+   * when its tab closed has no session manager YET — `rebindWarm` brings it back the way a cold
+   * restore would, on its own. A PowerShell process with no session id is different: its tab was
+   * closed between the connect and `session:created`, whose reply then had no tab to land on, so
+   * a warm rebind would restore it with input disabled for good. That desktop goes cold.
    */
   function takeWarmBindings(desktopId: string): Map<string, DetachedProcessBinding> | undefined {
     const bindings = detachedBindings.get(desktopId);
@@ -279,7 +298,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     detachedBindings.delete(desktopId);
     for (const b of bindings.values()) {
       if (b.inert) continue;
+      if (b.pty && !b.sessionManagerId) continue;
       if (!b.sessionManagerId) return undefined;
+      if (!b.pty && !b.sessionId) return undefined;
       if (sessionManagerStore.getSessionManager(b.sessionManagerId)?.state !== 'connected') {
         return undefined;
       }
@@ -595,8 +616,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.
-      if (wasKilled(desktopId, p.id)) {
-        if (isLastUserOf(result.sessionManagerId, p.id)) sessionManagerStore.disconnect(result.sessionManagerId);
+      if (processPresence(ctx.getDesktops(), desktopId, p.id) === 'killed') {
+        releaseIfLastUser(result.sessionManagerId, p.id);
         return null;
       }
       flushSync(() => {
@@ -642,7 +663,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     }).catch((err: Error) => {
       console.error('[desktop] createSessionManager failed on restore:', err.message);
       // Nothing to report against, and no tab to offer a retry on.
-      if (wasKilled(desktopId, p.id)) return null;
+      if (processPresence(ctx.getDesktops(), desktopId, p.id) === 'killed') return null;
       flushSync(() => {
         ctx.updateProcess(desktopId, p.id, (pr) => ({
           ...pr,
@@ -898,6 +919,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
     return [
       onConnectionChange((change) => {
         if (change.status !== 'connected' || !change.reconnected) return;
+        // The bindings remembered for closed tabs name session managers the new backend never
+        // saw. A warm reattach would rebind to them and leave a desktop whose every command is
+        // refused, so a closed tab reattached after this comes back cold, like after a reload.
+        detachedBindings.clear();
         rebindAfterReconnect(null);
       }),
       on<{ connectionKey: string; state: string }>('connection:stateChanged', (payload) => {
@@ -917,20 +942,29 @@ export function createDesktopRestore(deps: RestoreDeps) {
   function rebindWarm(desktopId: string, bindings: Map<string, DetachedProcessBinding>) {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
-    flushSync(() => {
-      for (const p of desktop.processes) {
-        ctx.initProcessState(p.id);
-        const kept = bindings.get(p.id);
-        if (!kept?.sessionManagerId) continue;
-        ctx.updateProcess(desktopId, p.id, (pr) => ({
-          ...pr,
-          state: pr.state === 'detached' ? 'running' : pr.state,
-          sessionId: kept.sessionId,
-          sessionManagerId: kept.sessionManagerId
-        }));
-        widgetPanelStore.bindSession(desktopId, p.id, kept.sessionManagerId);
+    /** PTY tiles that kept no session manager: their verify or spawn never finished. */
+    const unbound: string[] = [];
+    // Written directly and flushed once after (flush-sync rule).
+    for (const p of desktop.processes) {
+      ctx.initProcessState(p.id);
+      const kept = bindings.get(p.id);
+      if (!kept?.sessionManagerId) {
+        if (p.type === 'pty') unbound.push(p.id);
+        continue;
       }
-    });
+      ctx.updateProcess(desktopId, p.id, (pr) => ({
+        ...pr,
+        state: pr.state === 'detached' ? 'running' : pr.state,
+        sessionId: kept.sessionId,
+        sessionManagerId: kept.sessionManagerId
+      }));
+      widgetPanelStore.bindSession(desktopId, p.id, kept.sessionManagerId);
+    }
+    flushSync();
+    // Brought back exactly as a cold restore would: verified against its daemon process, or
+    // spawned if it never started (a legacy tile is a no-op). Both queue the tile's own agent
+    // chats once its session is up, so they are not stranded either.
+    for (const processId of unbound) bringBackDesktopPty(desktopId, processId);
   }
 
   // --- Agent chat reattach across reloads ---
@@ -1652,19 +1686,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   /**
-   * True when the desktop is still a tab and the process is no longer on it. A desktop that is
-   * gone is a different thing: detaching keeps its processes and their sessions, and a shutdown
-   * stops them from the backend's own record.
+   * Releases a session manager connected for `processId` when nothing else uses it — the shared
+   * last-user rule (desktop-shared `isLastUserOfSessionManager`).
    */
-  function wasKilled(desktopId: string, processId: string): boolean {
-    const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
-    return !!desktop && !desktop.processes.some((x) => x.id === processId);
-  }
-
-  /** True when no process other than `excludeProcessId` is bound to `sessionManagerId`. */
-  function isLastUserOf(sessionManagerId: string, excludeProcessId: string): boolean {
-    return !ctx.getDesktops().some((d) =>
-      d.processes.some((x) => x.id !== excludeProcessId && x.sessionManagerId === sessionManagerId));
+  function releaseIfLastUser(sessionManagerId: string, processId: string) {
+    if (isLastUserOfSessionManager(ctx.getDesktops(), sessionManagerId, processId)) {
+      sessionManagerStore.disconnect(sessionManagerId);
+    }
   }
 
   /** The session a desktop-level PTY tile lives on: its recorded host, else local. */
@@ -1721,8 +1749,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const current = ctx.getDesktops().find((d) => d.id === desktopId)
         ?.processes.find((x) => x.id === processId);
       if (!current) {
-        // Closed while the connect was out: nothing will ever use this session.
-        if (isLastUserOf(sessionManagerId, processId)) sessionManagerStore.disconnect(sessionManagerId);
+        // Closed (or its tab detached) while the connect was out. Nothing was spawned yet, so
+        // nothing runs in this session; a reattach spawns the tile again (rebindWarm).
+        releaseIfLastUser(sessionManagerId, processId);
         return;
       }
       if (current.daemonProcessId || hasTileTerminal(processId)) return;
@@ -1783,6 +1812,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key).then((result) => {
       const sessionManagerId = result.sessionManagerId;
+      // The tile may have gone while the connect was out — the same check every other connect
+      // path makes. Killed: the session connected for it belongs to nothing, so it is released.
+      // Detached: not a verdict (detaching keeps the tile and its PTY); the reattach verifies it
+      // again (rebindWarm), so nothing is decided or ended here.
+      const presence = processPresence(ctx.getDesktops(), desktopId, processId);
+      if (presence !== 'present') {
+        if (presence === 'killed') releaseIfLastUser(sessionManagerId, processId);
+        return;
+      }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
       flushSync();
       // A chat recorded against this tile is verified on this tile's host before the tile's own
@@ -1808,10 +1846,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
         }
         restoreStatus.clearVerifyFailures(sessionManagerId);
 
-        // The tile may have been closed, or rebound to a restarted PTY, while the list was out.
+        // The tile may have been closed, or rebound to a restarted PTY, while the list was out. A
+        // tile the user killed meanwhile leaves the session this verify connected to nobody.
         const current = ctx.getDesktops().find((d) => d.id === desktopId)
           ?.processes.find((x) => x.id === processId);
-        if (!current || current.daemonProcessId !== daemonProcessId) return;
+        if (!current) {
+          if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') {
+            releaseIfLastUser(sessionManagerId, processId);
+          }
+          return;
+        }
+        if (current.daemonProcessId !== daemonProcessId) return;
 
         const alive = (outcome.value.processes ?? []).some((x) =>
           x.id === daemonProcessId && x.state !== 'exited' && x.state !== 'stopped');
@@ -1840,7 +1885,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           // dead tile comes back on every reload. The session this verify just connected holds a
           // runspace for nothing, so it is released with it.
           ctx.removeProcess(desktopId, processId);
-          if (isLastUserOf(sessionManagerId, processId)) sessionManagerStore.disconnect(sessionManagerId);
+          releaseIfLastUser(sessionManagerId, processId);
           flushSync();
           return;
         }
@@ -1869,7 +1914,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
               ?.processes.find((x) => x.id === processId);
             if (!still || still.daemonProcessId !== sessionId) return;
             ctx.removeProcess(desktopId, processId);
-            if (isLastUserOf(sessionManagerId, processId)) sessionManagerStore.disconnect(sessionManagerId);
+            releaseIfLastUser(sessionManagerId, processId);
             flushSync();
           },
           // A fresh PTY in the same tile, same session, from the recorded command and args —
