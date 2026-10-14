@@ -89,9 +89,12 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _connectLocks = new();
 
-    // CTS registry for in-progress initial bootstrap attempts so a cancel message can cut a
-    // RunWithDeadlineAsync mid-connect. Key cleared on exit of GetOrCreateAsync.
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _inProgressCts = new();
+    // Every initial connect for a key that a cancel must reach: the one bootstrapping AND each one
+    // queued behind it on the per-key connect lock. It held only the bootstrapping one, registered
+    // after the lock was taken, so a cancel left the queued connects untouched — the moment the
+    // cancelled one released the lock, the next began a fresh bootstrap the user had just asked to
+    // stop. Each entry is removed by its own connect on the way out.
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<CancellationTokenSource, byte>> _inProgressCts = new();
 
     // The connect deadline of the bootstrap currently running for each key (initial or reconnect
     // attempt — both run under the per-key connect lock, so there is at most one). A SUSPENDED
@@ -203,15 +206,81 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         return false;
     }
 
-    /// <summary>Gives up on a reconnect loop for the key. Default: there is no such loop to give up on.</summary>
-    public virtual void CancelReconnect(string connectionKey) { }
+    /// <summary>
+    /// Gives up on the reconnect loop for the key: it ends at once and reports the failure in full
+    /// (Failed, the transport extra, <see cref="BridgeReconnectFailed"/>), which is the terminal
+    /// answer everything waiting on the key needs. Shared by every transport.
+    ///
+    /// <para>
+    /// This was SSH-only, on the grounds that WSL is the lean transport — and the lean default
+    /// was a no-op, so a WSL reconnect loop (30 attempts, about 13 minutes) could not be stopped
+    /// by anything short of quitting the app. Anything that can run that long must be
+    /// cancellable by the person waiting on it; that outranks leanness for this one control. The
+    /// rest of WSL's lean behaviour (no per-attempt events, its verify budgets) is untouched.
+    /// </para>
+    /// </summary>
+    public virtual void CancelReconnect(string connectionKey) => CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
 
     /// <summary>
-    /// A deliberate disconnect of the key, with no reconnect to follow. The lean default only
-    /// cancels a connect still in flight for the key — a user who asked to leave a host must never
-    /// find a connect they had started land afterwards — and raises nothing.
+    /// A deliberate disconnect of the key, with no reconnect to follow: cancels a connect still in
+    /// flight, abandons the reconnect loop (its waiters are released without a failure — see
+    /// <see cref="IsReconnectAbandoned"/>), evicts and disposes the connection, and reports
+    /// <c>Disconnected</c> — but only when this manager owned something for the key, since the
+    /// resolver addresses every manager with every key.
     /// </summary>
-    public virtual void Disconnect(string connectionKey) => CancelConnect(connectionKey);
+    public virtual void Disconnect(string connectionKey)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return;
+
+        var owned = CancelConnect(connectionKey);
+        owned |= CancelReconnectLoop(connectionKey, LoopCancel.Disconnected);
+        owned |= RemoveConnection(connectionKey);
+        if (!owned) return;
+
+        // The loop it abandoned raises no state of its own, so without this the host would read
+        // "reconnecting" forever with nothing reconnecting it.
+        RaiseConnectionStateChanged(
+            new ConnectionStateChangedEventArgs(connectionKey, ConnectionStateKind.Disconnected));
+        Console.Error.WriteLine($"[{LogPrefix}] Intentionally disconnected {connectionKey}");
+    }
+
+    // --- The reconnect loop's cancel registry (both transports) ---------------
+
+    /// <summary>Why a reconnect loop was cancelled, which decides what its exit may raise.</summary>
+    protected enum LoopCancel
+    {
+        /// <summary>"Cancel reconnect": nothing takes over, so the loop reports the failure.</summary>
+        GaveUp,
+        /// <summary>"Reconnect now": a replacement loop owns the key's outcome; this one is silent.</summary>
+        Superseded,
+        /// <summary>The user disconnected the host: waiters are released, no failure is shown.</summary>
+        Disconnected,
+    }
+
+    // One CTS per running reconnect loop, so the by-key controls can reach it. Was SSH-only.
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
+
+    // Loops cancelled for a reason other than giving up (see LoopCancel). Keyed by the loop's own
+    // CTS, not by connection key: the key belongs to a successor by the time the old loop reads this.
+    private readonly ConcurrentDictionary<CancellationTokenSource, LoopCancel> _cancelVerdicts = new();
+
+    /// <param name="why">
+    /// What the cancelled loop's exit may raise. <see cref="LoopCancel.Superseded"/> (the caller
+    /// is about to start a replacement loop): nothing — see <see cref="IsReconnectSuperseded"/>.
+    /// <see cref="LoopCancel.Disconnected"/>: BridgeReconnectFailed only — see
+    /// <see cref="IsReconnectAbandoned"/>. <see cref="LoopCancel.GaveUp"/>: the full failure.
+    /// Recorded BEFORE the cancel, because cancelling can run the loop's exit inline on this thread.
+    /// </param>
+    /// <returns>True when a loop was running for the key and was cancelled.</returns>
+    protected bool CancelReconnectLoop(string connectionKey, LoopCancel why)
+    {
+        if (!_reconnectCts.TryRemove(connectionKey, out var cts)) return false;
+
+        if (why != LoopCancel.GaveUp) _cancelVerdicts[cts] = why;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { /* the loop ended in the meantime */ }
+        return true;
+    }
 
     /// <summary>
     /// One reconnect attempt. Returns the now-live connection (which may be one another caller
@@ -380,11 +449,15 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     protected virtual void OnReconnectAttemptStarting(string key, int attempt) { }
 
     /// <summary>
-    /// Creates the CTS governing one reconnect loop. Always linked to <see cref="DisposeToken"/>;
-    /// SSH additionally registers it so <c>CancelReconnect</c> can reach it.
+    /// Creates the CTS governing one reconnect loop: linked to <see cref="DisposeToken"/>, and
+    /// registered so <see cref="CancelReconnect"/> / <see cref="Disconnect"/> can reach it.
     /// </summary>
     protected virtual CancellationTokenSource CreateReconnectCts(string key)
-        => CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+        _reconnectCts[key] = cts;
+        return cts;
+    }
 
     /// <summary>
     /// Records an attempt failure. Return the exception to remember as the loop's last failure,
@@ -409,10 +482,11 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// True when a CANCELLED reconnect loop was cancelled because a newer loop for the same key
     /// replaced it. A superseded loop ends silently: its successor owns the key's terminal event,
     /// and a Failed from the old one tombstones every terminal on a host that the new loop goes
-    /// on to reconnect. The lean default is false — WSL has no manual restart, so nothing can
-    /// supersede its loop.
+    /// on to reconnect. Only a manual restart supersedes (SSH's TriggerReconnect); WSL has none,
+    /// so for it this stays false.
     /// </summary>
-    protected virtual bool IsReconnectSuperseded(string key, CancellationTokenSource cts) => false;
+    protected virtual bool IsReconnectSuperseded(string key, CancellationTokenSource cts)
+        => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Superseded;
 
     /// <summary>
     /// True when a CANCELLED reconnect loop was cancelled by a deliberate disconnect of its host.
@@ -420,16 +494,26 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// transport extra — the disconnect reports <c>Disconnected</c> itself. It still raises
     /// <see cref="BridgeReconnectFailed"/>, carrying a <see cref="ReconnectAbandonedException"/>,
     /// because that event is the only terminal answer the bridge-level waiters on this key (PTY
-    /// transports, an owed session.close, a connect riding the reconnect) will ever get. The lean
-    /// default is false — WSL has no manual disconnect.
+    /// transports, an owed session.close, a connect riding the reconnect) will ever get.
     /// </summary>
-    protected virtual bool IsReconnectAbandoned(string key, CancellationTokenSource cts) => false;
+    protected virtual bool IsReconnectAbandoned(string key, CancellationTokenSource cts)
+        => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Disconnected;
 
-    /// <summary>Tears down this loop's bookkeeping. Runs in the loop's <c>finally</c>.</summary>
+    /// <summary>
+    /// Tears down THIS loop's bookkeeping. Runs in the loop's <c>finally</c>.
+    ///
+    /// <para>Only its own. A manual restart may already have cancelled this loop and installed a
+    /// fresh CTS for the key; removing "whatever is registered" would strip the new loop's entry
+    /// and dispose its live CTS, making it burn every attempt instantly and report failure on a
+    /// reachable host. So the CTS is removed by VALUE, in one step. The task entry is removed by
+    /// whoever published it (StartReconnect's wrapper, SSH TriggerReconnect's continuation): a
+    /// by-key removal here evicted a successor loop that had already replaced this one.</para>
+    /// </summary>
     protected virtual void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {
-        // The ReconnectTasks entry is removed by StartReconnect's wrapper, by VALUE: a by-key
-        // removal here evicted a successor loop that had already replaced this one.
+        ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
+            .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
+        _cancelVerdicts.TryRemove(cts, out _);
         cts.Dispose();
     }
 
@@ -483,12 +567,30 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (Connections.TryGetValue(key, out var existing) && IsUsable(existing))
             return existing;
 
-        // Slow path: need to connect (one at a time per key).
+        // Slow path: need to connect (one at a time per key). Registered BEFORE the wait for the
+        // lock, so CancelConnect reaches this connect while it is still queued behind another.
+        using var inProgressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var inFlight = _inProgressCts.GetOrAdd(key, _ => new ConcurrentDictionary<CancellationTokenSource, byte>());
+        inFlight.TryAdd(inProgressCts, 0);
+        try
+        {
+            return await ConnectUnderLockAsync(key, config, inProgressCts, ct, progress).ConfigureAwait(false);
+        }
+        finally
+        {
+            inFlight.TryRemove(inProgressCts, out _);
+        }
+    }
+
+    private async Task<TConn> ConnectUnderLockAsync(string key, TConfig config,
+        CancellationTokenSource inProgressCts, CancellationToken ct, IProgress<ConnectionProgress>? progress)
+    {
         var connectLock = GetConnectLock(key);
-        await connectLock.WaitAsync(ct);
+        await connectLock.WaitAsync(inProgressCts.Token).ConfigureAwait(false);
 
         try
         {
+            TConn? existing;
             // Double-check after acquiring the lock.
             if (Connections.TryGetValue(key, out existing) && IsUsable(existing))
                 return existing;
@@ -507,10 +609,6 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
             var connection = CreateConnection(key, config);
             var published = false;
-
-            // Register an in-progress CTS so a cancel message can interrupt mid-bootstrap.
-            using var inProgressCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            _inProgressCts[key] = inProgressCts;
 
             // Times each named bootstrap stage, using the same op names on both transports so
             // SSH and WSL connects stay directly comparable.
@@ -575,9 +673,6 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 // Closes the final stage and records connect.total, for successes and failures
                 // alike — a slow failure is as interesting as a slow success.
                 PerfStageTimer.DisposeIfTimer(timedProgress);
-                // By VALUE: only this attempt's CTS.
-                ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_inProgressCts)
-                    .Remove(new KeyValuePair<string, CancellationTokenSource>(key, inProgressCts));
                 ((ICollection<KeyValuePair<string, ConnectDeadline>>)_activeDeadlines)
                     .Remove(new KeyValuePair<string, ConnectDeadline>(key, connectDeadline));
                 connection.ConnectDeadline = null;
@@ -690,22 +785,27 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     }
 
     /// <summary>
-    /// Cancels an in-progress initial bootstrap for the given connection key.
-    /// Fires Failed(Cancelled) via RunWithDeadlineAsync's cancellation path.
-    /// Returns true if a bootstrap was in flight and was cancelled.
+    /// Cancels every initial connect in flight for the given connection key — the one
+    /// bootstrapping (Failed(Cancelled) via RunWithDeadlineAsync's cancellation path) and any
+    /// queued behind it on the connect lock (they end without ever starting).
+    /// Returns true if any was in flight and was cancelled.
     /// </summary>
     public bool CancelConnect(string connectionKey)
     {
         if (string.IsNullOrEmpty(connectionKey)) return false;
+        if (!_inProgressCts.TryGetValue(connectionKey, out var connects)) return false;
 
-        if (_inProgressCts.TryGetValue(connectionKey, out var cts))
+        var cancelled = false;
+        foreach (var cts in connects.Keys)
         {
-            try { cts.Cancel(); }
-            catch (ObjectDisposedException) { /* raced with bootstrap exit */ }
-            return true;
+            try
+            {
+                cts.Cancel();
+                cancelled = true;
+            }
+            catch (ObjectDisposedException) { /* raced with that connect's exit */ }
         }
-
-        return false;
+        return cancelled;
     }
 
     /// <summary>Removes, unsubscribes, and disposes the connection for <paramref name="key"/>.</summary>
@@ -994,6 +1094,10 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
         _disposeCts.Cancel();
         OnDisposing();
+
+        // Linked to the dispose token, so every loop has already been cancelled; each disposes its
+        // own CTS on the way out. Only the registry is cleared here.
+        _reconnectCts.Clear();
 
         foreach (var (_, connection) in Connections)
         {
