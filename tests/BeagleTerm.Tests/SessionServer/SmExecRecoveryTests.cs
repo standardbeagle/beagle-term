@@ -1,0 +1,247 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// Every <c>sm.exec</c> the daemon accepts must end in exactly one <c>sm.complete</c> delivered to
+/// the client that is waiting for it, and every stuck execution must be recoverable by the user
+/// with <c>sm.cancel</c>. A pane that sits at "Running..." forever is the failure all of these
+/// guard against, from a different direction each.
+///
+/// Driven at the handler with real runspaces (Integration: <c>tman testf</c> with this class's
+/// name), over wire captures that wait for one specific frame rather than reading "the next line".
+/// </summary>
+[Collection("IntegrationServer")]
+[Trait("Category", "Integration")]
+public sealed class SmExecRecoveryTests : IAsyncLifetime
+{
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(60);
+
+    private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
+    private readonly ConcurrentDictionary<string, HashSet<string>> _clients = new();
+    private readonly ConcurrentDictionary<string, string> _index = new();
+    private readonly SmRpcHandler _handler;
+    private readonly List<ServerClient> _open = [];
+    private long _nextId;
+
+    public SmExecRecoveryTests()
+    {
+        _handler = new SmRpcHandler(_managers, _clients, _index);
+    }
+
+    private (ServerClient Client, WireCapture Wire) NewClient()
+    {
+        var pair = WireCapture.NewClient();
+        _open.Add(pair.Client);
+        return pair;
+    }
+
+    private async Task<JsonElement> Call(ServerClient client, WireCapture wire, string method, object payload)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        await _handler.HandleAsync(method, client,
+                new JsonRpcRequest(id, method, JsonSerializer.SerializeToElement(payload)), CancellationToken.None)
+            .WaitAsync(Bound);
+        return await wire.ReplyAsync(id, Bound);
+    }
+
+    private async Task<string> ConnectAsync(ServerClient client, WireCapture wire, string key)
+    {
+        var connected = await Call(client, wire, "sm.connect", new { connectionKind = "local", sessionKey = key });
+        return connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+    }
+
+    private async Task<string> ExecAsync(ServerClient client, WireCapture wire, object payload)
+    {
+        var reply = await Call(client, wire, "sm.exec", payload);
+        Assert.True(reply.TryGetProperty("result", out var result), $"sm.exec refused: {reply}");
+        return result.GetProperty("executionId").GetString()!;
+    }
+
+    // --- An exec the daemon accepts reaches the client that sent it ---
+
+    [Fact]
+    public async Task Exec_OnADetachedManager_DeliversItsOutputAndCompletionToTheCaller()
+    {
+        var (gone, goneWire) = NewClient();
+        var id = await ConnectAsync(gone, goneWire, "exec-detached");
+        _managers[id].MarkDisconnectedIf(gone.Id); // its window went away
+
+        var (caller, wire) = NewClient();
+        var executionId = await ExecAsync(caller, wire,
+            new { sessionId = id, command = "Write-Output 'from-detached'", bashMode = false });
+
+        var complete = await wire.NotificationAsync("sm.complete", executionId, Bound);
+        Assert.Equal(0, complete.GetProperty("exitCode").GetInt32());
+        Assert.Contains(wire.Notifications("sm.output").Concat(wire.Notifications("sm.object")),
+            n => n.GetProperty("executionId").GetString() == executionId);
+        // It is the caller's now: a later disconnect of the caller is what detaches it.
+        Assert.True(_managers[id].IsOwnedBy(caller.Id));
+        Assert.Null(_managers[id].DisconnectedAt);
+    }
+
+    [Fact]
+    public async Task ForcedExec_OnAnotherWindowsManager_DeliversToTheForcingWindow()
+    {
+        var (holder, holderWire) = NewClient();
+        var id = await ConnectAsync(holder, holderWire, "exec-forced");
+
+        var (caller, wire) = NewClient();
+        var executionId = await ExecAsync(caller, wire,
+            new { sessionId = id, command = "1", bashMode = false, force = holder.Id });
+
+        var complete = await wire.NotificationAsync("sm.complete", executionId, Bound);
+        Assert.Equal(0, complete.GetProperty("exitCode").GetInt32());
+        Assert.DoesNotContain(holderWire.Notifications("sm.complete"),
+            n => n.GetProperty("executionId").GetString() == executionId);
+    }
+
+    [Fact]
+    public async Task DefaultManager_BuiltAfterItsClientsCleanupBegan_IsNotLeaked()
+    {
+        var (client, wire) = NewClient();
+        client.MarkDisconnectCleanupStarted();
+
+        var reply = await Call(client, wire, "sm.exec", new { command = "1", bashMode = false });
+
+        Assert.True(reply.TryGetProperty("error", out _));
+        Assert.False(_managers.ContainsKey(client.Id), "a default manager outlived its client's cleanup");
+        Assert.False(_clients.ContainsKey(client.Id));
+    }
+
+    // --- sm.cancel always gives a definite outcome ---
+
+    [Fact]
+    public async Task CancelQueued_SettlesItAtOnce_AndTakesItOutOfTheQueue()
+    {
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "cancel-queued");
+        var running = await ExecAsync(client, wire,
+            new { sessionId = id, command = "Start-Sleep -Seconds 30", bashMode = false });
+        var queued = await ExecAsync(client, wire,
+            new { sessionId = id, command = "Write-Output 'must-not-run'", bashMode = false });
+
+        var reply = (await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = queued }))
+            .GetProperty("result");
+        Assert.True(reply.GetProperty("cancelled").GetBoolean());
+        Assert.Equal("queued", reply.GetProperty("state").GetString());
+
+        // Settled now — not when the 30s command ahead of it ends.
+        var complete = await wire.NotificationAsync("sm.complete", queued, TimeSpan.FromSeconds(10));
+        Assert.Equal(-1, complete.GetProperty("exitCode").GetInt32());
+        Assert.True(complete.GetProperty("cancelled").GetBoolean());
+        Assert.Equal(0, _managers[id].ExecQueue.Waiting);
+
+        // Clean up the running one; it settles as cancelled.
+        await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = running });
+        var first = await wire.NotificationAsync("sm.complete", running, Bound);
+        Assert.True(first.GetProperty("cancelled").GetBoolean());
+        Assert.DoesNotContain(wire.Notifications("sm.output"),
+            n => n.GetProperty("executionId").GetString() == queued);
+    }
+
+    [Fact]
+    public async Task CancelRunning_ThatStops_CompletesAsCancelled()
+    {
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "cancel-running");
+        var executionId = await ExecAsync(client, wire,
+            new { sessionId = id, command = "Start-Sleep -Seconds 30", bashMode = false });
+        await WaitUntilRunningAsync(id);
+
+        var reply = (await Call(client, wire, "sm.cancel", new { sessionId = id, executionId }))
+            .GetProperty("result");
+        Assert.Equal("running", reply.GetProperty("state").GetString());
+
+        var complete = await wire.NotificationAsync("sm.complete", executionId, Bound);
+        Assert.Equal(-1, complete.GetProperty("exitCode").GetInt32());
+        Assert.True(complete.GetProperty("cancelled").GetBoolean());
+        Assert.False(complete.GetProperty("abandoned").GetBoolean());
+    }
+
+    /// <summary>
+    /// A blocking .NET call cannot be stopped by PowerShell: <c>Stop()</c> waits for it. The client
+    /// still gets a terminal answer after the grace, told why the session stays busy — and when the
+    /// call finally returns, no second completion and the session is usable again.
+    /// </summary>
+    [Fact]
+    public async Task CancelRunning_ThatWillNotStop_IsReportedAbandoned_OnceOnly()
+    {
+        _handler.CancelGrace = TimeSpan.FromMilliseconds(300);
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "cancel-abandoned");
+        var stuck = await ExecAsync(client, wire,
+            new { sessionId = id, command = "[System.Threading.Thread]::Sleep(12000)", bashMode = false });
+        await WaitUntilRunningAsync(id);
+
+        await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = stuck });
+
+        var complete = await wire.NotificationAsync("sm.complete", stuck, TimeSpan.FromSeconds(9));
+        Assert.True(complete.GetProperty("abandoned").GetBoolean(),
+            "the completion came from the command ending, not from the cancel's backstop");
+        var error = await wire.NotificationAsync("sm.error", stuck, Bound);
+        Assert.Equal(SmRpcHandler.AbandonedMessage, error.GetProperty("error").GetString());
+
+        // Asking again reports the settled outcome, not "running".
+        var again = (await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = stuck }))
+            .GetProperty("result");
+        Assert.Equal("completed", again.GetProperty("state").GetString());
+
+        // The session comes back once the call returns, and the stuck one never completes twice.
+        var next = await ExecAsync(client, wire, new { sessionId = id, command = "1", bashMode = false });
+        var nextComplete = await wire.NotificationAsync("sm.complete", next, Bound);
+        Assert.Equal(0, nextComplete.GetProperty("exitCode").GetInt32());
+        Assert.Single(wire.Notifications("sm.complete"), n => n.GetProperty("executionId").GetString() == stuck);
+    }
+
+    [Fact]
+    public async Task Cancel_OfAnUnknownOrFinishedExecution_SaysSo()
+    {
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "cancel-unknown");
+
+        var unknown = (await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = "nope" }))
+            .GetProperty("result");
+        Assert.False(unknown.GetProperty("cancelled").GetBoolean());
+        Assert.Equal("not-found", unknown.GetProperty("state").GetString());
+
+        var done = await ExecAsync(client, wire, new { sessionId = id, command = "Write-Output done", bashMode = false });
+        await wire.NotificationAsync("sm.complete", done, Bound);
+        var finished = (await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = done }))
+            .GetProperty("result");
+        Assert.Equal("completed", finished.GetProperty("state").GetString());
+        Assert.Equal(_managers[id].Console.CompletionOf(done), finished.GetProperty("exitCode").GetInt32());
+
+        var idle = (await Call(client, wire, "sm.cancel", new { sessionId = id })).GetProperty("result");
+        Assert.Equal("idle", idle.GetProperty("state").GetString());
+
+        var goneManager = (await Call(client, wire, "sm.cancel", new { sessionId = "no-such-manager", executionId = "x" }))
+            .GetProperty("result");
+        Assert.Equal("not-found", goneManager.GetProperty("state").GetString());
+    }
+
+    private async Task WaitUntilRunningAsync(string managerId)
+    {
+        var deadline = DateTime.UtcNow + Bound;
+        while (!_managers[managerId].IsExecuting)
+        {
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("the command never started");
+            await Task.Delay(25);
+        }
+        // Past the exec gate is not yet inside the pipeline; give BeginInvoke a moment.
+        await Task.Delay(300);
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        foreach (var manager in _managers.Values) manager.Dispose();
+        foreach (var client in _open) await client.DisposeAsync();
+    }
+}

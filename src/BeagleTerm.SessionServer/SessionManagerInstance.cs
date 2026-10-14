@@ -1476,6 +1476,31 @@ internal sealed class ConsoleProcess
     }
 
     /// <summary>
+    /// The exit code this timeline recorded for <paramref name="executionId"/>'s completion, or null
+    /// if it holds none (never ran here, still running, or cleared). Lets <c>sm.cancel</c> answer a
+    /// client that missed an <c>sm.complete</c> with the outcome instead of "unknown".
+    /// </summary>
+    public int? CompletionOf(string executionId)
+    {
+        HistoryEntryModel[] entries;
+        lock (_lock) entries = _history.ToArray();
+        for (var i = entries.Length - 1; i >= 0; i--)
+        {
+            var e = entries[i];
+            if (e.Kind != HistoryEntryKind.Complete
+                || !string.Equals(e.ExecutionId, executionId, StringComparison.Ordinal)) continue;
+            return e.Data switch
+            {
+                int code => code,
+                long code => (int)code,
+                JsonElement { ValueKind: JsonValueKind.Number } el when el.TryGetInt32(out var code) => code,
+                _ => -1,
+            };
+        }
+        return null;
+    }
+
+    /// <summary>
     /// Returns a snapshot copy of the history entries.
     /// </summary>
     public List<HistoryEntryModel> GetHistory()
