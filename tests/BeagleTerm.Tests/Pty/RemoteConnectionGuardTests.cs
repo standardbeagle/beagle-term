@@ -722,6 +722,98 @@ public class RemoteConnectionGuardTests
         Assert.Single(confirmer.Calls);
     }
 
+    // --- The deploy is decided again once the deploy lock is held -----------------------
+
+    private static Func<CancellationToken, Task<RemoteConnectionBase.RemoteServerState>> HostNow(
+        string? remoteHash, bool serving, List<int>? probes = null) =>
+        _ =>
+        {
+            probes?.Add(1);
+            return Task.FromResult(new RemoteConnectionBase.RemoteServerState(remoteHash, serving, serving));
+        };
+
+    [Fact]
+    public async Task UnderLock_AnotherWindowDeployedThisBuildWhileWeWaited_AttachesInsteadOfKillingIt()
+    {
+        // The defect: the winner of a contended lock acted on the decision it made BEFORE waiting —
+        // "daemon down, deploy" — and its deploy began by killing, by pid file, the daemon the
+        // other window had just installed and started, every session on it included.
+        var confirmer = new RecordingConfirmer(answer: true);
+        using var connection = ConnectionWithConfirmer(confirmer);
+        var beforeTheLock = ServerDeployment.Evaluate(Embedded, Local, Remote, socketRunning: false);
+        var probes = new List<int>();
+
+        var result = await connection.RevalidateUnderDeployLockAsync(
+            beforeTheLock, Embedded, Local, HostNow(Local, serving: true, probes), CancellationToken.None);
+
+        Assert.Null(result);
+        Assert.Single(probes);
+        Assert.Empty(confirmer.Calls);
+    }
+
+    [Fact]
+    public async Task UnderLock_HostUnchanged_KeepsTheDecision_WithoutAskingAnyone()
+    {
+        var confirmer = new RecordingConfirmer(answer: false);
+        using var connection = ConnectionWithConfirmer(confirmer);
+        var beforeTheLock = ServerDeployment.Evaluate(Embedded, Local, Remote, socketRunning: false);
+
+        var result = await connection.RevalidateUnderDeployLockAsync(
+            beforeTheLock, Embedded, Local, HostNow(Remote, serving: false), CancellationToken.None);
+
+        Assert.Equal(beforeTheLock, result);
+        Assert.Empty(confirmer.Calls);
+    }
+
+    [Fact]
+    public async Task UnderLock_AnotherWindowStartedADifferentBuild_IsAQuestion_NotAKill()
+    {
+        // Nothing was serving when this connect decided, so nobody was asked. Something is serving
+        // now: replacing it ends its sessions, and that needs the same consent as any other kill.
+        const string OtherRemote = "cccc3333";
+        var confirmer = new ScriptedConfirmer((_, _) => false);
+        using var connection = ConnectionWithConfirmer(confirmer);
+        var beforeTheLock = ServerDeployment.Evaluate(Embedded, Local, Remote, socketRunning: false);
+
+        var result = await connection.RevalidateUnderDeployLockAsync(
+            beforeTheLock, Embedded, Local, HostNow(OtherRemote, serving: true), CancellationToken.None);
+
+        Assert.Null(result);
+        var call = Assert.Single(confirmer.Calls);
+        Assert.Equal(OtherRemote, call.Context.RemoteVersion);
+    }
+
+    [Fact]
+    public async Task UnderLock_AnApprovalStillAboutTheRunningBuild_IsNotAskedTwice()
+    {
+        var confirmer = new ScriptedConfirmer((_, _) => true);
+        using var connection = ConnectionWithConfirmer(confirmer);
+        var approved = await connection.ConfirmAndRevalidateDeploymentAsync(
+            Serving(), Embedded, Local, Remote, HostNow(Remote, serving: true), CancellationToken.None);
+
+        var result = await connection.RevalidateUnderDeployLockAsync(
+            approved!.Value, Embedded, Local, HostNow(Remote, serving: true), CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.True(result!.Value.NeedsDeploy);
+        Assert.Single(confirmer.Calls);
+    }
+
+    [Fact]
+    public async Task UnderLock_ACancelledReprobe_Propagates()
+    {
+        using var connection = ConnectionWithConfirmer(new RecordingConfirmer(answer: true));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            connection.RevalidateUnderDeployLockAsync(
+                ServerDeployment.Evaluate(Embedded, Local, Remote, socketRunning: false),
+                Embedded, Local,
+                c => Task.FromCanceled<RemoteConnectionBase.RemoteServerState>(c),
+                cts.Token));
+    }
+
     // --- Prompt identity ----------------------------------------------------------------
 
     [Fact]

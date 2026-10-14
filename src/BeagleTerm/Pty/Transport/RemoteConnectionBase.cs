@@ -345,6 +345,65 @@ public abstract class RemoteConnectionBase : ISessionBridge
             : (DeploymentDecision?)null;
     }
 
+    /// <summary>
+    /// Re-decides the deploy once the deploy lock is HELD, against what the host looks like now.
+    /// Returns the decision to act on, or null when the caller must attach to what is running.
+    ///
+    /// <para>
+    /// The decision handed in was computed from a probe taken BEFORE the lock was taken, and taking
+    /// it can mean waiting out another deployer (up to <see cref="DeployLockWaitSeconds"/>) — or
+    /// none at all, when that deployer finished and released between this connect's probe and its
+    /// <c>mkdir</c>. Either way the other GUI has usually just installed and started a daemon, and
+    /// acting on the stale snapshot ran <see cref="KillDaemonByPidFileScript"/> against it: the
+    /// winner of the lock killed the daemon the loser had just deployed, every PTY session and
+    /// agent chat on it with it, and redeployed bytes that were already there. Only the contended
+    /// path used to re-probe, and only when it LOST.
+    /// </para>
+    /// <para>
+    /// Paid on every deploy, contended or not — one probe, on a path that already uploads, kills
+    /// and restarts; never on a connect that deploys nothing. <see cref="Utilities.ServerDeployment.Evaluate"/>
+    /// stays the sole judge. An approval to replace a serving daemon is honoured only while it is
+    /// still about the build running now; anything else is a fresh question, exactly as in
+    /// <see cref="ConfirmAndRevalidateDeploymentAsync"/>.
+    /// </para>
+    /// </summary>
+    internal async Task<DeploymentDecision?> RevalidateUnderDeployLockAsync(
+        DeploymentDecision decision,
+        string? embeddedDir,
+        string? localHash,
+        Func<CancellationToken, Task<RemoteServerState>> reprobe,
+        CancellationToken ct)
+    {
+        // What, if anything, a person already agreed to have replaced. ConfirmAndRevalidate leaves
+        // LastKnownRemoteVersion naming the build its approval was about.
+        var approvedReplacing = decision.ReplacesRunningServer;
+        var approvedRemote = LastKnownRemoteVersion;
+
+        var fresh = await reprobe(ct).ConfigureAwait(false);
+        LastKnownRemoteVersion = fresh.RemoteHash;
+
+        var revised = Utilities.ServerDeployment.Evaluate(
+            embeddedDir, localHash, fresh.RemoteHash, fresh.SocketRunning, fresh.DaemonProcessAlive);
+
+        if (revised.IsNoOp)
+        {
+            LogBridge($"Deploy lock taken on {Host}, but the host already serves this build — " +
+                      "another deployer finished first; attaching instead of redeploying");
+            return null;
+        }
+
+        if (!revised.ReplacesRunningServer)
+            return revised;
+
+        if (approvedReplacing && fresh.RemoteHash == approvedRemote)
+            return revised; // the approval is still about the build that is running
+
+        LogBridge($"Deploy lock taken on {Host}, and a session server nobody approved replacing " +
+                  "is serving there now — asking before replacing it");
+        return await ConfirmAndRevalidateDeploymentAsync(
+            revised, embeddedDir, localHash, fresh.RemoteHash, reprobe, ct).ConfigureAwait(false);
+    }
+
     // --- Send guards --------------------------------------------------------
 
     // Both guards return a FAULTED task rather than throwing synchronously. A fire-and-forget

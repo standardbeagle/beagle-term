@@ -443,17 +443,17 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // Shared with SSH via RemoteConnectionBase.ConfirmDeploymentAsync. The approval is
         // re-checked against a fresh probe before it is spent: it was given about a snapshot taken
         // before a wait on a PERSON, and the distro does not hold still for that.
+        async Task<RemoteServerState> Reprobe(CancellationToken c)
+        {
+            var again = await ProbeWslAsync(c).ConfigureAwait(false);
+            return new RemoteServerState(
+                useFd ? again.VersionFd : again.VersionSc,
+                again.SocketRunning,
+                again.DaemonProcessAlive);
+        }
+
         var approved = await ConfirmAndRevalidateDeploymentAsync(
-            decision, embeddedDir, localHash, remoteHash,
-            async c =>
-            {
-                var again = await ProbeWslAsync(c).ConfigureAwait(false);
-                return new RemoteServerState(
-                    useFd ? again.VersionFd : again.VersionSc,
-                    again.SocketRunning,
-                    again.DaemonProcessAlive);
-            },
-            ct).ConfigureAwait(false);
+            decision, embeddedDir, localHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
 
         if (approved is not { } finalDecision)
         {
@@ -462,24 +462,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             return;
         }
 
-        var needsDeploy = finalDecision.NeedsDeploy;
-        var needsDaemonStart = finalDecision.NeedsDaemonStart;
-
-        // Find or create tar for deployment
-        string? tarPath = null;
-        if (needsDeploy)
-        {
-            tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd);
-            if (tarPath is null && embeddedDir is not null)
-            {
-                // Dev mode fallback: create tar at runtime
-                tarPath = Path.Combine(Path.GetTempPath(), $"beagle-wsl-deploy-{Guid.NewGuid():N}.tar.gz");
-                await Utilities.ServerDeployment.CreateTarGzAsync(embeddedDir, tarPath, ct);
-            }
-        }
-
         progress?.Report(new ConnectionProgress("wsl:deploy",
-            needsDeploy ? "Deploying session server..." : "Starting session daemon..."));
+            finalDecision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
 
         // Everything from here — kill, extract, start — mutates state that a second GUI process on
         // this machine (the dev backend beside the installed app, or another checkout) can be
@@ -490,22 +474,38 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         var deployLock = await AcquireDeployLockAsync(ct).ConfigureAwait(false);
         if (deployLock is null)
         {
-            try
-            {
-                await HandleDeployLockContentionAsync(
-                    embeddedDir, localHash, targetRid, useFd, progress, ct).ConfigureAwait(false);
-                return;
-            }
-            finally
-            {
-                DeleteRuntimeTar(tarPath, targetRid, useFd);
-            }
+            await HandleDeployLockContentionAsync(
+                embeddedDir, localHash, targetRid, useFd, progress, ct).ConfigureAwait(false);
+            return;
         }
 
+        string? tarPath = null;
         try
         {
-            await DeployAndStartDaemonAsync(needsDeploy, needsDaemonStart, tarPath, localHash,
-                useFd, ct);
+            // Decided again now that nobody else can be deploying: the snapshot above predates the
+            // lock, and the other window may have installed and started this very build meanwhile.
+            if (await RevalidateUnderDeployLockAsync(finalDecision, embeddedDir, localHash, Reprobe, ct)
+                    .ConfigureAwait(false) is not { } lockedDecision)
+            {
+                progress?.Report(new ConnectionProgress("wsl:deploy",
+                    "Another window already deployed the session server"));
+                return;
+            }
+
+            // Found or built only now: whether a payload is needed at all is decided under the lock.
+            if (lockedDecision.NeedsDeploy)
+            {
+                tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd);
+                if (tarPath is null && embeddedDir is not null)
+                {
+                    // Dev mode fallback: create tar at runtime
+                    tarPath = Path.Combine(Path.GetTempPath(), $"beagle-wsl-deploy-{Guid.NewGuid():N}.tar.gz");
+                    await Utilities.ServerDeployment.CreateTarGzAsync(embeddedDir, tarPath, ct);
+                }
+            }
+
+            await DeployAndStartDaemonAsync(lockedDecision.NeedsDeploy, lockedDecision.NeedsDaemonStart,
+                tarPath, localHash, useFd, ct);
         }
         finally
         {

@@ -590,18 +590,18 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         // Shared with WSL via RemoteConnectionBase; this path used to skip the question.
         // The approval is re-checked against a fresh probe before it is spent: it was given about
         // a snapshot taken before a wait on a PERSON, and the host does not hold still for that.
+        async Task<RemoteServerState> Reprobe(CancellationToken c)
+        {
+            var again = await RunWithStageTimeoutAsync(c, ProbeTimeoutMs, "bootstrap:probe",
+                cc => ProbeSshAsync(cc));
+            return new RemoteServerState(
+                useFd ? again.VersionFd : again.VersionSc,
+                again.SocketRunning,
+                again.DaemonProcessAlive);
+        }
+
         var approved = await ConfirmAndRevalidateDeploymentAsync(
-            decision, embeddedDir, localHash, remoteHash,
-            async c =>
-            {
-                var again = await RunWithStageTimeoutAsync(c, ProbeTimeoutMs, "bootstrap:probe",
-                    cc => ProbeSshAsync(cc));
-                return new RemoteServerState(
-                    useFd ? again.VersionFd : again.VersionSc,
-                    again.SocketRunning,
-                    again.DaemonProcessAlive);
-            },
-            ct).ConfigureAwait(false);
+            decision, embeddedDir, localHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
 
         if (approved is not { } finalDecision)
         {
@@ -609,9 +609,6 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
                 "Keeping the running session server"));
             return;
         }
-
-        var needsDeploy = finalDecision.NeedsDeploy;
-        var needsDaemonStart = finalDecision.NeedsDaemonStart;
 
         // Everything from here — kill, extract, start — mutates state that a second GUI process on
         // this machine (the dev backend beside the installed app, or another checkout) can be
@@ -628,6 +625,19 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 
         try
         {
+            // Decided again now that nobody else can be deploying: the snapshot above predates the
+            // lock, and the other window may have installed and started this very build meanwhile.
+            if (await RevalidateUnderDeployLockAsync(finalDecision, embeddedDir, localHash, Reprobe, ct)
+                    .ConfigureAwait(false) is not { } lockedDecision)
+            {
+                progress?.Report(new ConnectionProgress("bootstrap:deploy",
+                    "Another window already deployed the session server"));
+                return;
+            }
+
+            var needsDeploy = lockedDecision.NeedsDeploy;
+            var needsDaemonStart = lockedDecision.NeedsDaemonStart;
+
             // Upload pre-built tar via SFTP if deploying
             string? remoteTar = null;
             if (needsDeploy)
