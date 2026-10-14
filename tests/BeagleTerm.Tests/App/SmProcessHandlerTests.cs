@@ -1048,8 +1048,11 @@ public class SmProcessHandlerTests : IAsyncLifetime
         var cancelJson = JsonSerializer.Serialize(new { sessionManagerId = "sm-wsl" });
         await routes["sm:cancel-reconnect"](JsonDocument.Parse(cancelJson).RootElement);
 
-        // Verify cancel was propagated to the resolver
+        // Verify cancel was propagated to the resolver — to the connect AND to the manager's own
+        // reconnect loop. Only the first used to be: the "Cancel reconnection" button could not
+        // stop an automatic reconnect loop on any transport.
         Assert.True(resolver.CancelConnectCalled);
+        Assert.Equal([wslConfig.ConnectionKey!], resolver.CancelReconnectKeys);
 
         // Release the slow manager and verify no "failed" state is emitted
         slowManager.Release();
@@ -1109,6 +1112,10 @@ public class SmProcessHandlerTests : IAsyncLifetime
             CancelConnectCalled = true;
             return true;
         }
+
+        public List<string> CancelReconnectKeys { get; } = new();
+
+        public void CancelReconnect(string connectionKey) => CancelReconnectKeys.Add(connectionKey);
     }
 
     /// <summary>

@@ -1043,12 +1043,19 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (_reconnectCts.TryRemove(sessionManagerId, out var cts))
             CancelQuietly(cts);
 
-        // Also cancel the underlying manager's bootstrap/reconnect loop.
+        // Also cancel the underlying manager's bootstrap AND its reconnect loop. The comment said
+        // both and the code did only the first: CancelConnect reaches an initial connect, never
+        // the manager's own reconnect loop, so the "Cancel reconnection" button (StatusBar,
+        // OverlayStack) left a dropped host retrying for up to 30 attempts (~13 minutes) with
+        // nothing the user could do to stop it.
         if (_registry.TryGet(sessionManagerId, out var config))
         {
             var connectionKey = SessionTransportRegistry.GetConnectionKey(config);
             if (connectionKey is not null)
+            {
                 _transportResolver.CancelConnect(connectionKey);
+                _transportResolver.CancelReconnect(connectionKey);
+            }
         }
 
         return Task.CompletedTask;

@@ -464,25 +464,8 @@ public sealed class WorkspaceConnectionManager
     private static readonly Lazy<WorkspaceConnectionManager> Instance = new(
         () => new WorkspaceConnectionManager(), LazyThreadSafetyMode.ExecutionAndPublication);
 
-    // SSH-only: the reconnect loop is manually cancellable/restartable (CancelReconnect,
-    // TriggerReconnect, Disconnect), which needs a per-key CTS registry. WSL has no such
-    // controls and therefore no such registry.
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _reconnectCts = new();
-
-    /// <summary>Why a reconnect loop was cancelled, which decides what its exit may raise.</summary>
-    private enum LoopCancel
-    {
-        /// <summary>"Cancel reconnect": nothing takes over, so the loop reports the failure.</summary>
-        GaveUp,
-        /// <summary>"Reconnect now": a replacement loop owns the key's outcome; this one is silent.</summary>
-        Superseded,
-        /// <summary>The user disconnected the host: waiters are released, no failure is shown.</summary>
-        Disconnected,
-    }
-
-    // Loops cancelled for a reason other than giving up (see LoopCancel). Keyed by the loop's own
-    // CTS, not by connection key: the key belongs to a successor by the time the old loop reads this.
-    private readonly ConcurrentDictionary<CancellationTokenSource, LoopCancel> _cancelVerdicts = new();
+    // The reconnect loop's cancel registry (CancelReconnect, Disconnect) lives in the base and
+    // serves both transports. What stays SSH-only is the manual RESTART (TriggerReconnect).
 
     // SSH-only: TriggerReconnect can be invoked for a key whose connection is already gone,
     // so the last-known-good config has to be remembered.
@@ -722,29 +705,7 @@ public sealed class WorkspaceConnectionManager
             $"[{LogPrefix}] Intentionally disconnected {connectionKey}");
     }
 
-    /// <summary>
-    /// Cancels an in-progress reconnect loop for the given connection key and fires the Failed state.
-    /// Nothing takes over from a loop cancelled this way, so the failure events are its terminal
-    /// answer to everything waiting on the key (PTY transports, an owed session.close).
-    /// </summary>
-    public override void CancelReconnect(string connectionKey) => CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
-
-    /// <param name="why">
-    /// What the cancelled loop's exit may raise. <see cref="LoopCancel.Superseded"/> (the caller
-    /// is about to start a replacement loop): nothing — see <see cref="IsReconnectSuperseded"/>.
-    /// <see cref="LoopCancel.Disconnected"/>: BridgeReconnectFailed only — see
-    /// <see cref="IsReconnectAbandoned"/>. <see cref="LoopCancel.GaveUp"/>: the full failure.
-    /// Recorded BEFORE the cancel, because cancelling can run the loop's exit inline on this thread.
-    /// </param>
-    private void CancelReconnectLoop(string connectionKey, LoopCancel why)
-    {
-        if (_reconnectCts.TryRemove(connectionKey, out var cts))
-        {
-            if (why != LoopCancel.GaveUp) _cancelVerdicts[cts] = why;
-            cts.Cancel();
-            cts.Dispose();
-        }
-    }
+    // CancelReconnect is the base's: it serves WSL as well now.
 
     /// <summary>
     /// Triggers a manual reconnect for the given connection key.
@@ -800,12 +761,8 @@ public sealed class WorkspaceConnectionManager
         => RaiseConnectionStateChanged(
             new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Disconnected));
 
-    protected override CancellationTokenSource CreateReconnectCts(string key)
-    {
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(DisposeToken);
-        _reconnectCts[key] = cts;
-        return cts;
-    }
+    // CreateReconnectCts / OnReconnectLoopEnded / IsReconnectSuperseded / IsReconnectAbandoned are
+    // the base's: the loop's cancel registry serves both transports.
 
     protected override void OnReconnectAttemptStarting(string key, int attempt)
     {
@@ -867,36 +824,6 @@ public sealed class WorkspaceConnectionManager
         => ReconnectFailed?.Invoke(this, new WorkspaceReconnectFailedEventArgs(key, lastException));
 
     /// <summary>
-    /// Only tear down OUR OWN bookkeeping. A concurrent TriggerReconnect may have already
-    /// cancelled us and installed a fresh cts/task for this key; removing "whatever is in the
-    /// dict" would strip the new loop's entries and dispose its live CTS, making it burn every
-    /// attempt instantly and report failure on a reachable host.
-    ///
-    /// <para>"Our own" is decided and acted on in ONE step, and only for the CTS. This used to
-    /// look the CTS up, find it was still ours, and then remove both entries by key — two holes.
-    /// A successor could install its CTS between the look and the remove. And our CTS still being
-    /// registered says nothing about the task entry: a loop that has succeeded is replaceable
-    /// while it raises its events (a drop inside those handlers starts the next loop), and that
-    /// successor publishes its task BEFORE it creates its CTS, so this loop's exit found its own
-    /// CTS and evicted the successor's task. The key then had a live loop nobody could see, and
-    /// the next drop started a second one beside it. The task entry is removed by value by
-    /// whoever published it (StartReconnect's wrapper, TriggerReconnect's continuation).</para>
-    /// </summary>
-    protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
-    {
-        ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
-            .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
-        _cancelVerdicts.TryRemove(cts, out _);
-        cts.Dispose();
-    }
-
-    protected override bool IsReconnectSuperseded(string key, CancellationTokenSource cts)
-        => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Superseded;
-
-    protected override bool IsReconnectAbandoned(string key, CancellationTokenSource cts)
-        => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Disconnected;
-
-    /// <summary>
     /// SSH's per-attempt state remap for the reconnect loop. Deliberately NOT the base default:
     /// WSL stays lean and reports nothing per attempt beyond the loop's own events.
     ///
@@ -927,9 +854,5 @@ public sealed class WorkspaceConnectionManager
                 connectionCount = Connections.Count,
             });
         }
-
-        foreach (var (_, cts) in _reconnectCts)
-            cts.Dispose();
-        _reconnectCts.Clear();
     }
 }

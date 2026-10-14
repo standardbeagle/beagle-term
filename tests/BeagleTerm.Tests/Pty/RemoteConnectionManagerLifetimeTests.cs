@@ -132,15 +132,17 @@ public class RemoteConnectionManagerLifetimeTests
             => RunReconnectAttemptAsync(key, new FakeConfig(key),
                 (connection, deadline, _) => attempt(connection, deadline), CancellationToken.None);
 
-        /// <summary>What <see cref="IsReconnectSuperseded"/> answers; false is the lean default.</summary>
-        public bool Superseded { get; set; }
+        /// <summary>Forces <see cref="IsReconnectSuperseded"/>; null leaves the base's verdict.</summary>
+        public bool? Superseded { get; set; }
 
-        protected override bool IsReconnectSuperseded(string key, CancellationTokenSource cts) => Superseded;
+        protected override bool IsReconnectSuperseded(string key, CancellationTokenSource cts)
+            => Superseded ?? base.IsReconnectSuperseded(key, cts);
 
-        /// <summary>What <see cref="IsReconnectAbandoned"/> answers; false is the lean default.</summary>
-        public bool Abandoned { get; set; }
+        /// <summary>Forces <see cref="IsReconnectAbandoned"/>; null leaves the base's verdict.</summary>
+        public bool? Abandoned { get; set; }
 
-        protected override bool IsReconnectAbandoned(string key, CancellationTokenSource cts) => Abandoned;
+        protected override bool IsReconnectAbandoned(string key, CancellationTokenSource cts)
+            => Abandoned ?? base.IsReconnectAbandoned(key, cts);
 
         /// <summary>Test seam: a loop CTS exactly as StartReconnect builds one (linked to disposal).</summary>
         public CancellationTokenSource NewLoopCts(string key) => CreateReconnectCts(key);
@@ -526,6 +528,88 @@ public class RemoteConnectionManagerLifetimeTests
         await manager.RunLoopAsync("host", manager.NewLoopCts("host")).WaitAsync(TimeSpan.FromSeconds(30));
 
         lock (reconnected) Assert.Same(live, Assert.Single(reconnected));
+    }
+
+    // --- anything that can run for minutes can be stopped by the person waiting on it ------------
+
+    [Fact]
+    public async Task CancelReconnect_StopsTheLoop_OnTheLeanTransportToo_ThroughTheInterface()
+    {
+        // The lean (WSL) default was a no-op: a dropped distro's loop ran its 30 attempts (~13
+        // minutes) and nothing the user did could stop it. FakeManager overrides none of the
+        // cancel hooks, so it IS the lean transport here.
+        using var manager = new FakeManager();
+        Exception? cause = null;
+        manager.BridgeReconnectFailed += (_, e) => cause = e.LastException;
+        var loop = manager.RunLoopAsync("distro", manager.NewLoopCts("distro"));
+
+        ((ISessionBridgeManager)manager).CancelReconnect("distro");
+
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        // A user's "cancel reconnect" has no successor: the failure is reported in full.
+        Assert.True(manager.Raised(ConnectionStateKind.Failed));
+        Assert.NotNull(cause);
+        Assert.IsNotType<ReconnectAbandonedException>(cause);
+    }
+
+    [Fact]
+    public async Task Disconnect_StopsTheLoop_ReleasesItsWaitersQuietly_AndReportsDisconnected()
+    {
+        using var manager = new FakeManager();
+        Exception? cause = null;
+        manager.BridgeReconnectFailed += (_, e) => cause = e.LastException;
+        var loop = manager.RunLoopAsync("distro", manager.NewLoopCts("distro"));
+
+        ((ISessionBridgeManager)manager).Disconnect("distro");
+
+        await loop.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.IsType<ReconnectAbandonedException>(cause);
+        Assert.False(manager.Raised(ConnectionStateKind.Failed));
+        Assert.True(manager.Raised(ConnectionStateKind.Disconnected));
+    }
+
+    [Fact]
+    public void Disconnect_OfAKeyThisManagerDoesNotOwn_SaysNothing()
+    {
+        // The resolver hands every key to every manager: a WSL manager must not report an SSH
+        // host as disconnected.
+        using var manager = new FakeManager();
+
+        ((ISessionBridgeManager)manager).Disconnect("me@elsewhere:22");
+
+        lock (manager.States) Assert.Empty(manager.States);
+    }
+
+    [Fact]
+    public async Task CancelConnect_ReachesAConnectQueuedBehindAnother_WhileItWaits()
+    {
+        // A second connect to the same host waits on the per-key connect lock. CancelConnect only
+        // reached the one bootstrapping, so the queued one waited it out and then started a fresh
+        // bootstrap the user had just asked to stop.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var manager = new FakeManager
+        {
+            Bootstrap = async _ =>
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        };
+
+        var first = manager.GetOrCreateAsync(new FakeConfig("distro"));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var queued = manager.GetOrCreateAsync(new FakeConfig("distro"));
+
+        Assert.True(manager.CancelConnect("distro"));
+
+        // The queued one ends while the first is still holding the lock.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(first.IsCompleted);
+
+        release.TrySetResult();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Single(manager.Built); // the queued connect never built anything
     }
 
     [Fact]
