@@ -27,11 +27,17 @@ export function shouldUseProcessProtocol(sessionManagerId: string | undefined): 
  * asking Claude to answer "-", which it replied to with "I received only a '-' with no task."
  * The prompt arrives on stdin as JSON under `--input-format stream-json`; nothing belongs on
  * the command line.
+ *
+ * `--permission-prompt-tool stdio` makes THIS CHAT the one that answers permission prompts and
+ * questions, as `control_request`s on the same stream (see claude-messages.ts). Without it a
+ * `--print` CLI has no one to ask: it denied every tool that needed approval on its own
+ * (`system/permission_denied`), so the Approve dialog could never appear.
  */
 export const CLAUDE_STREAM_JSON_ARGS = [
   '--input-format', 'stream-json',
   '--output-format', 'stream-json',
   '--verbose',
+  '--permission-prompt-tool', 'stdio',
   '--print',
 ] as const;
 

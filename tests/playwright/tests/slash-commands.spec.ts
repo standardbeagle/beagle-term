@@ -303,6 +303,69 @@ test.describe('/claude command', () => {
     await expect(textarea(page)).toBeVisible();
     await expect(textarea(page)).toBeEnabled();
   });
+
+  // The host control protocol (`--permission-prompt-tool stdio`). The mock speaks the shapes the
+  // real CLI does: `/permission` and `/ask` BLOCK the turn on this chat's answer, `/hang` starts a
+  // turn only an interrupt can end. Before, the chat parsed shapes no CLI emits and never told the
+  // CLI it would answer, so the real one denied every prompt itself and Stop had nothing to send.
+  async function say(p: Page, text: string) {
+    const input = p.locator('.input-area textarea');
+    await expect(input).toBeEnabled({ timeout: 10_000 });
+    await input.fill(text);
+    await input.press('Enter');
+  }
+
+  test('a permission prompt reaches the user and Approve lets the tool run', async ({ localPage: page }) => {
+    await openClaude(page);
+    await say(page, '/permission');
+
+    const dialog = page.getByRole('dialog', { name: 'Permission request' });
+    await expect(dialog, 'the CLI\'s permission prompt never reached the chat').toBeVisible({ timeout: 15_000 });
+    await expect(dialog).toContainText('Write');
+    await dialog.getByRole('button', { name: 'Approve' }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(chatMessages(page), 'the answer never reached the CLI').toContainText('PERMISSION: allow', { timeout: 15_000 });
+  });
+
+  test('Deny is delivered to the CLI as a denial', async ({ localPage: page }) => {
+    await openClaude(page);
+    await say(page, '/permission');
+    const dialog = page.getByRole('dialog', { name: 'Permission request' });
+    await expect(dialog).toBeVisible({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Deny' }).click();
+    await expect(chatMessages(page)).toContainText('PERMISSION: deny', { timeout: 15_000 });
+  });
+
+  test('a question reaches the user and the answer reaches the CLI', async ({ localPage: page }) => {
+    await openClaude(page);
+    await say(page, '/ask');
+
+    const dialog = page.getByRole('dialog', { name: 'Claude is asking a question' });
+    await expect(dialog, 'the CLI\'s question never reached the chat').toBeVisible({ timeout: 15_000 });
+    await expect(dialog).toContainText('Which color?');
+    await dialog.getByPlaceholder('Type your response...').fill('blue');
+    await dialog.getByPlaceholder('Type your response...').press('Enter');
+
+    await expect(chatMessages(page)).toContainText('ANSWER: blue', { timeout: 15_000 });
+  });
+
+  test('Stop interrupts a turn the CLI would never end, and the chat takes the next prompt', async ({ localPage: page }) => {
+    await openClaude(page);
+    await say(page, '/hang');
+
+    const stop = claudeChat(page).getByTestId('chat-stop');
+    await expect(stop, 'the turn never showed as running').toBeVisible({ timeout: 15_000 });
+    await stop.click();
+
+    // Confirmed by the CLI (its result), well inside the stop deadline — not settled locally.
+    await expect(stop, 'Stop did not end the turn').toHaveCount(0, { timeout: 10_000 });
+    await expect(chatMessages(page)).not.toContainText('did not confirm');
+
+    await say(page, 'after-stop');
+    await expect(chatMessages(page), 'the CLI did not take a prompt after the interrupt')
+      .toContainText('Echo: after-stop', { timeout: 15_000 });
+  });
 });
 
 test.describe('/x PTY from local session', () => {

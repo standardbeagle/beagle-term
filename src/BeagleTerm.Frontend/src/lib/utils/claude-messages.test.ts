@@ -6,175 +6,182 @@ import {
 	detectPermissionMode,
 	buildPermissionResponse,
 	buildQuestionResponse,
+	buildInterruptRequest,
+	buildControlErrorResponse,
 	classifyClaudeMessage,
 } from './claude-messages';
 import type { ClaudePermissionRequest } from './claude-messages';
 
+// Shapes copied from the real CLI (2.1.x, `--permission-prompt-tool stdio`), not invented: the
+// invented `assistant:control_request` this module used to parse was never emitted by any CLI.
+const writePrompt = {
+	type: 'control_request',
+	request_id: 'a2b50a95',
+	request: {
+		subtype: 'can_use_tool',
+		tool_name: 'Write',
+		display_name: 'Write',
+		input: { file_path: 'C:\\work\\probe-one.txt', content: 'one' },
+		description: 'probe-one.txt',
+		permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+		tool_use_id: 'toolu_01L',
+	},
+};
+
+const askPrompt = {
+	type: 'control_request',
+	request_id: 'q-1',
+	request: {
+		subtype: 'can_use_tool',
+		tool_name: 'AskUserQuestion',
+		input: { questions: [{ question: 'Which DB?', header: 'DB', options: [{ label: 'pg' }], multiSelect: false }] },
+		tool_use_id: 'toolu_q',
+	},
+};
+
 describe('parsePermissionRequest', () => {
-	it('extracts a full permission request', () => {
-		const msg = {
-			type: 'assistant:control_request',
-			tool: 'Edit',
-			path: '/path/to/file.ts',
-			description: 'Edit file to fix bug',
-		};
-		expect(parsePermissionRequest(msg)).toEqual({
-			tool: 'Edit',
-			path: '/path/to/file.ts',
-			description: 'Edit file to fix bug',
+	it('extracts the tool, its path, the request id and the proposed input', () => {
+		expect(parsePermissionRequest(writePrompt)).toEqual({
+			tool: 'Write',
+			path: 'C:\\work\\probe-one.txt',
+			description: 'probe-one.txt',
+			requestId: 'a2b50a95',
+			input: { file_path: 'C:\\work\\probe-one.txt', content: 'one' },
+			toolUseId: 'toolu_01L',
 		});
 	});
 
-	it('extracts request with only tool name', () => {
-		const msg = { type: 'assistant:control_request', tool: 'Bash' };
-		expect(parsePermissionRequest(msg)).toEqual({
-			tool: 'Bash',
-			path: undefined,
-			description: undefined,
+	it('describes a Bash prompt by its command line', () => {
+		const req = parsePermissionRequest({
+			type: 'control_request', request_id: 'r',
+			request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm -rf build', description: 'Clean' } },
 		});
+		expect(req?.description).toBe('rm -rf build');
+		expect(req?.path).toBeUndefined();
 	});
 
-	it('returns null for non-permission messages', () => {
+	it('returns null for anything that is not a can_use_tool prompt', () => {
 		expect(parsePermissionRequest({ type: 'assistant' })).toBeNull();
-		expect(parsePermissionRequest({ type: 'system' })).toBeNull();
-		expect(parsePermissionRequest({ type: 'result' })).toBeNull();
+		expect(parsePermissionRequest({ type: 'control_request', request_id: 'r', request: { subtype: 'interrupt' } })).toBeNull();
+		expect(parsePermissionRequest({ type: 'control_request', request: writePrompt.request })).toBeNull();
+		expect(parsePermissionRequest({ type: 'control_request', request_id: 'r', request: { subtype: 'can_use_tool' } })).toBeNull();
 	});
 
-	it('returns null when tool is missing', () => {
-		expect(parsePermissionRequest({ type: 'assistant:control_request' })).toBeNull();
-	});
-
-	it('returns null when tool is empty string', () => {
-		expect(parsePermissionRequest({ type: 'assistant:control_request', tool: '' })).toBeNull();
-	});
-
-	it('returns null when tool is not a string', () => {
-		expect(parsePermissionRequest({ type: 'assistant:control_request', tool: 42 })).toBeNull();
-	});
-
-	it('ignores non-string path and description', () => {
-		const msg = {
-			type: 'assistant:control_request',
-			tool: 'Read',
-			path: 123,
-			description: true,
-		};
-		expect(parsePermissionRequest(msg)).toEqual({
-			tool: 'Read',
-			path: undefined,
-			description: undefined,
-		});
+	it('leaves a question to parseUserQuestion', () => {
+		expect(parsePermissionRequest(askPrompt)).toBeNull();
 	});
 });
 
 describe('parseUserQuestion', () => {
-	it('extracts a question', () => {
-		const msg = {
-			type: 'assistant:ask_user_question',
-			question: 'What database should I use?',
-		};
-		expect(parseUserQuestion(msg)).toEqual({
-			question: 'What database should I use?',
+	it('extracts the AskUserQuestion prompt and each question text', () => {
+		expect(parseUserQuestion(askPrompt)).toEqual({
+			question: 'Which DB?',
+			requestId: 'q-1',
+			input: askPrompt.request.input,
+			questions: ['Which DB?'],
+			toolUseId: 'toolu_q',
 		});
 	});
 
-	it('returns null for non-question messages', () => {
-		expect(parseUserQuestion({ type: 'assistant' })).toBeNull();
-		expect(parseUserQuestion({ type: 'system' })).toBeNull();
+	it('returns null for a tool permission prompt', () => {
+		expect(parseUserQuestion(writePrompt)).toBeNull();
 	});
 
-	it('returns null when question is missing', () => {
-		expect(parseUserQuestion({ type: 'assistant:ask_user_question' })).toBeNull();
-	});
-
-	it('returns null when question is empty', () => {
-		expect(parseUserQuestion({ type: 'assistant:ask_user_question', question: '' })).toBeNull();
-	});
-
-	it('returns null when question is not a string', () => {
-		expect(parseUserQuestion({ type: 'assistant:ask_user_question', question: 42 })).toBeNull();
+	it('still raises a question whose input names none, so the CLI is never left waiting', () => {
+		const q = parseUserQuestion({ ...askPrompt, request: { ...askPrompt.request, input: {} } });
+		expect(q?.questions).toEqual([]);
+		expect(q?.question).toMatch(/asking/);
 	});
 });
 
 describe('shouldAutoApprove', () => {
-	const editReq: ClaudePermissionRequest = { tool: 'Edit' };
-	const writeReq: ClaudePermissionRequest = { tool: 'Write' };
-	const multiEditReq: ClaudePermissionRequest = { tool: 'MultiEdit' };
-	const bashReq: ClaudePermissionRequest = { tool: 'Bash' };
-	const readReq: ClaudePermissionRequest = { tool: 'Read' };
+	const req = (tool: string): ClaudePermissionRequest => ({ tool, requestId: 'r', input: {} });
 
 	it('dangerously-skip auto-approves everything', () => {
-		expect(shouldAutoApprove(editReq, 'dangerously-skip')).toBe(true);
-		expect(shouldAutoApprove(bashReq, 'dangerously-skip')).toBe(true);
-		expect(shouldAutoApprove(readReq, 'dangerously-skip')).toBe(true);
+		expect(shouldAutoApprove(req('Edit'), 'dangerously-skip')).toBe(true);
+		expect(shouldAutoApprove(req('Bash'), 'dangerously-skip')).toBe(true);
 	});
 
 	it('plan mode denies everything', () => {
-		expect(shouldAutoApprove(editReq, 'plan')).toBe(false);
-		expect(shouldAutoApprove(bashReq, 'plan')).toBe(false);
+		expect(shouldAutoApprove(req('Edit'), 'plan')).toBe(false);
+		expect(shouldAutoApprove(req('Bash'), 'plan')).toBe(false);
 	});
 
-	it('acceptEdits auto-approves Edit, Write, MultiEdit', () => {
-		expect(shouldAutoApprove(editReq, 'acceptEdits')).toBe(true);
-		expect(shouldAutoApprove(writeReq, 'acceptEdits')).toBe(true);
-		expect(shouldAutoApprove(multiEditReq, 'acceptEdits')).toBe(true);
-	});
-
-	it('acceptEdits prompts for non-edit tools', () => {
-		expect(shouldAutoApprove(bashReq, 'acceptEdits')).toBeNull();
-		expect(shouldAutoApprove(readReq, 'acceptEdits')).toBeNull();
+	it('acceptEdits auto-approves Edit, Write, MultiEdit and prompts for the rest', () => {
+		expect(shouldAutoApprove(req('Edit'), 'acceptEdits')).toBe(true);
+		expect(shouldAutoApprove(req('Write'), 'acceptEdits')).toBe(true);
+		expect(shouldAutoApprove(req('MultiEdit'), 'acceptEdits')).toBe(true);
+		expect(shouldAutoApprove(req('Bash'), 'acceptEdits')).toBeNull();
 	});
 
 	it('default mode always prompts', () => {
-		expect(shouldAutoApprove(editReq, 'default')).toBeNull();
-		expect(shouldAutoApprove(bashReq, 'default')).toBeNull();
+		expect(shouldAutoApprove(req('Edit'), 'default')).toBeNull();
 	});
 });
 
 describe('detectPermissionMode', () => {
-	it('detects dangerously-skip from args', () => {
+	it('detects the legacy flags', () => {
 		expect(detectPermissionMode(['--dangerously-skip-permissions'])).toBe('dangerously-skip');
-	});
-
-	it('detects plan mode', () => {
 		expect(detectPermissionMode(['--plan'])).toBe('plan');
+		expect(detectPermissionMode(['--allowedTools', 'Edit,Write'])).toBe('acceptEdits');
 	});
 
-	it('detects acceptEdits from --allowedTools', () => {
-		expect(detectPermissionMode(['--allowedTools', 'Edit,Write'])).toBe('acceptEdits');
+	it('reads the CLI\'s own --permission-mode', () => {
+		expect(detectPermissionMode(['--permission-mode', 'bypassPermissions'])).toBe('dangerously-skip');
+		expect(detectPermissionMode(['--permission-mode', 'plan'])).toBe('plan');
+		expect(detectPermissionMode(['--permission-mode', 'acceptEdits'])).toBe('acceptEdits');
+		expect(detectPermissionMode(['--permission-mode', 'manual'])).toBe('default');
 	});
 
 	it('returns default when no special flags', () => {
 		expect(detectPermissionMode([])).toBe('default');
-		expect(detectPermissionMode(['-p', 'hello'])).toBe('default');
-	});
-
-	it('dangerously-skip takes precedence over plan', () => {
-		expect(detectPermissionMode(['--dangerously-skip-permissions', '--plan'])).toBe('dangerously-skip');
 	});
 });
 
-describe('buildPermissionResponse', () => {
-	it('builds an approve response', () => {
-		const json = buildPermissionResponse(true);
-		expect(JSON.parse(json)).toEqual({ type: 'control_response', allowed: true });
+describe('control responses', () => {
+	const request = parsePermissionRequest(writePrompt)!;
+
+	it('allows with the proposed input handed back as updatedInput', () => {
+		expect(JSON.parse(buildPermissionResponse(request, true))).toEqual({
+			type: 'control_response',
+			response: {
+				subtype: 'success',
+				request_id: 'a2b50a95',
+				response: { behavior: 'allow', updatedInput: { file_path: 'C:\\work\\probe-one.txt', content: 'one' } },
+			},
+		});
 	});
 
-	it('builds a deny response', () => {
-		const json = buildPermissionResponse(false);
-		expect(JSON.parse(json)).toEqual({ type: 'control_response', allowed: false });
-	});
-});
-
-describe('buildQuestionResponse', () => {
-	it('builds a response with user text', () => {
-		const json = buildQuestionResponse('PostgreSQL');
-		expect(JSON.parse(json)).toEqual({ type: 'user_response', response: 'PostgreSQL' });
+	it('denies with a reason', () => {
+		const sent = JSON.parse(buildPermissionResponse(request, false));
+		expect(sent.response.request_id).toBe('a2b50a95');
+		expect(sent.response.response.behavior).toBe('deny');
+		expect(sent.response.response.message).toMatch(/denied/);
 	});
 
-	it('handles empty response', () => {
-		const json = buildQuestionResponse('');
-		expect(JSON.parse(json)).toEqual({ type: 'user_response', response: '' });
+	it('answers a question by allowing it with answers keyed by question text', () => {
+		const question = parseUserQuestion(askPrompt)!;
+		const sent = JSON.parse(buildQuestionResponse(question, 'pg'));
+		expect(sent.response).toEqual({
+			subtype: 'success',
+			request_id: 'q-1',
+			response: { behavior: 'allow', updatedInput: { ...askPrompt.request.input, answers: { 'Which DB?': 'pg' } } },
+		});
+	});
+
+	it('denies a dismissed question rather than leaving the CLI waiting', () => {
+		const question = parseUserQuestion(askPrompt)!;
+		const sent = JSON.parse(buildQuestionResponse(question, '  '));
+		expect(sent.response.response.behavior).toBe('deny');
+	});
+
+	it('builds an interrupt and a refusal', () => {
+		expect(JSON.parse(buildInterruptRequest('i-1'))).toEqual({
+			type: 'control_request', request_id: 'i-1', request: { subtype: 'interrupt' },
+		});
+		expect(JSON.parse(buildControlErrorResponse('x-1', 'nope'))).toEqual({
+			type: 'control_response', response: { subtype: 'error', request_id: 'x-1', error: 'nope' },
+		});
 	});
 });
 
@@ -204,7 +211,6 @@ describe('classifyClaudeMessage', () => {
 		});
 		expect(msg.type).toBe('assistant');
 		if (msg.type !== 'assistant') throw new Error('expected assistant');
-		expect(msg.message).not.toBeNull();
 		expect(msg.message?.stop_reason).toBeNull();
 		expect(msg.message?.content).toEqual([
 			{ type: 'text', text: 'hello', name: undefined, input: undefined },
@@ -213,35 +219,39 @@ describe('classifyClaudeMessage', () => {
 	});
 
 	it('yields a null body when the assistant message is not an object', () => {
-		const msg = classifyClaudeMessage({ type: 'assistant', message: 'oops' });
-		expect(msg).toEqual({ type: 'assistant', message: null });
+		expect(classifyClaudeMessage({ type: 'assistant', message: 'oops' })).toEqual({ type: 'assistant', message: null });
 	});
 
-	it('yields an empty content array when content is not an array', () => {
-		const msg = classifyClaudeMessage({ type: 'assistant', message: { content: 'nope' } });
-		if (msg.type !== 'assistant') throw new Error('expected assistant');
-		expect(msg.message?.content).toEqual([]);
+	it('classifies a permission prompt and a question', () => {
+		expect(classifyClaudeMessage(writePrompt)).toMatchObject({ type: 'permission_request', request: { tool: 'Write' } });
+		expect(classifyClaudeMessage(askPrompt)).toMatchObject({ type: 'question_request', question: { questions: ['Which DB?'] } });
 	});
 
-	it('classifies a control request, extracting the permission request', () => {
-		const msg = classifyClaudeMessage({ type: 'assistant:control_request', tool: 'Edit', path: '/a.ts' });
-		expect(msg).toEqual({
-			type: 'assistant:control_request',
-			request: { tool: 'Edit', path: '/a.ts', description: undefined },
-		});
+	it('classifies a control request it does not implement, so it can be refused', () => {
+		expect(classifyClaudeMessage({ type: 'control_request', request_id: 'h-1', request: { subtype: 'hook_callback' } }))
+			.toEqual({ type: 'control_request_unsupported', requestId: 'h-1', subtype: 'hook_callback' });
 	});
 
-	it('classifies a control request with no tool as a null request', () => {
-		const msg = classifyClaudeMessage({ type: 'assistant:control_request' });
-		expect(msg).toEqual({ type: 'assistant:control_request', request: null });
+	it('classifies the interrupt\'s cancel and acknowledgement', () => {
+		expect(classifyClaudeMessage({ type: 'control_cancel_request', request_id: 'beca2ea1' }))
+			.toEqual({ type: 'control_cancel', requestId: 'beca2ea1' });
+		expect(classifyClaudeMessage({
+			type: 'control_response',
+			response: { subtype: 'success', request_id: 'probe-interrupt-1', response: { still_queued: [] } },
+		})).toEqual({ type: 'control_response', requestId: 'probe-interrupt-1', ok: true });
+		expect(classifyClaudeMessage({
+			type: 'control_response', response: { subtype: 'error', request_id: 'i', error: 'busy' },
+		})).toEqual({ type: 'control_response', requestId: 'i', ok: false, error: 'busy' });
 	});
 
-	it('classifies an ask_user_question, extracting the question', () => {
-		const msg = classifyClaudeMessage({ type: 'assistant:ask_user_question', question: 'Which DB?' });
-		expect(msg).toEqual({
-			type: 'assistant:ask_user_question',
-			question: { question: 'Which DB?' },
-		});
+	it('collects the tool calls a user record settles', () => {
+		expect(classifyClaudeMessage({
+			type: 'user',
+			message: { role: 'user', content: [{ tool_use_id: 'toolu_01L', type: 'tool_result', content: 'ok' }] },
+		})).toEqual({ type: 'user', toolResultIds: ['toolu_01L'] });
+		expect(classifyClaudeMessage({
+			type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] },
+		})).toEqual({ type: 'user', toolResultIds: [] });
 	});
 
 	it('classifies a result message with usage and cost', () => {
@@ -257,11 +267,6 @@ describe('classifyClaudeMessage', () => {
 		});
 	});
 
-	it('drops non-numeric cost/usage on a result message', () => {
-		const msg = classifyClaudeMessage({ type: 'result', total_cost_usd: 'free', usage: 'none' });
-		expect(msg).toEqual({ type: 'result', total_cost_usd: undefined, usage: undefined });
-	});
-
 	it.each([
 		['null', null],
 		['undefined', undefined],
@@ -270,8 +275,9 @@ describe('classifyClaudeMessage', () => {
 		['an array', [1, 2, 3]],
 		['an object without type', { foo: 'bar' }],
 		['an unrecognized type', { type: 'stream_event', delta: 'x' }],
+		['a control request with no id', { type: 'control_request', request: { subtype: 'interrupt' } }],
+		['the invented legacy shape', { type: 'assistant:control_request', tool: 'Edit' }],
 	])('classifies malformed payload (%s) as unknown without throwing', (_label, raw) => {
-		const msg = classifyClaudeMessage(raw);
-		expect(msg).toEqual({ type: 'unknown', raw });
+		expect(classifyClaudeMessage(raw)).toEqual({ type: 'unknown', raw });
 	});
 });

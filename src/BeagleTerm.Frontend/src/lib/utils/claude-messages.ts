@@ -1,9 +1,27 @@
 /**
- * Parsing and classification for Claude CLI stream-JSON messages.
+ * Parsing and classification for Claude CLI stream-JSON messages, and the control protocol the
+ * chat speaks back.
  *
- * Claude CLI with `--output-format stream-json` emits one JSON object per line.
- * This module extracts permission requests and user questions from that stream
- * so the UI can prompt the user and send responses back.
+ * Claude CLI with `--output-format stream-json` emits one JSON object per line. Spawned with
+ * `--permission-prompt-tool stdio` (see `CLAUDE_STREAM_JSON_ARGS`) it also asks its HOST — this
+ * chat — before using a tool, over the same stream, and takes an interrupt from it. The shapes,
+ * verified against the real CLI (2.1.x):
+ *
+ *   CLI  → host  {"type":"control_request","request_id":R,"request":{"subtype":"can_use_tool",
+ *                  "tool_name":"Write","input":{...},"description":"...","tool_use_id":"toolu_.."}}
+ *   host → CLI   {"type":"control_response","response":{"subtype":"success","request_id":R,
+ *                  "response":{"behavior":"allow","updatedInput":{...}}}}      (or behavior "deny")
+ *   host → CLI   {"type":"control_request","request_id":I,"request":{"subtype":"interrupt"}}
+ *   CLI  → host  {"type":"control_cancel_request","request_id":R}   (the prompt the interrupt voided)
+ *                {"type":"control_response","response":{"subtype":"success","request_id":I,...}}
+ *                ... then the turn's `result`.
+ *
+ * A question (`AskUserQuestion`) is a `can_use_tool` like any other; it is answered by allowing
+ * it with `answers` added to its input.
+ *
+ * This replaced two invented shapes (`assistant:control_request`, `assistant:ask_user_question`)
+ * that no CLI ever emitted: the CLI was never told a host would answer, so it denied every
+ * prompt itself (`system/permission_denied`) and Stop had nothing to send.
  */
 
 /** A permission request from Claude asking to use a tool. */
@@ -11,44 +29,85 @@ export interface ClaudePermissionRequest {
   tool: string;
   path?: string;
   description?: string;
+  /** The CLI's control request id; the answer must name it. */
+  requestId: string;
+  /** The tool input as the CLI proposed it; an allow hands it back unchanged as `updatedInput`. */
+  input: Record<string, unknown>;
+  /** The tool call this prompt is about — how a replayed prompt is known to be settled. */
+  toolUseId?: string;
 }
 
-/** A question from Claude asking the user for input. */
+/** A question from Claude asking the user for input (the `AskUserQuestion` tool). */
 export interface ClaudeQuestion {
+  /** What the dialog shows: every question text, in order. */
   question: string;
+  requestId: string;
+  input: Record<string, unknown>;
+  /** Each question's own text — the keys of the `answers` the CLI reads. */
+  questions: string[];
+  toolUseId?: string;
 }
 
 /** Permission auto-approve modes. */
 export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'dangerously-skip' | 'plan';
 
-/**
- * Checks whether a parsed Claude JSON message is a permission request.
- * Returns the extracted request or null if not a permission message.
- */
-export function parsePermissionRequest(msg: Record<string, unknown>): ClaudePermissionRequest | null {
-  if (msg.type !== 'assistant:control_request') return null;
+/** The tool the CLI asks its questions through; answered, not approved. */
+const ASK_USER_QUESTION = 'AskUserQuestion';
 
-  const tool = typeof msg.tool === 'string' ? msg.tool : '';
-  if (!tool) return null;
+function questionTexts(input: Record<string, unknown>): string[] {
+  const list = Array.isArray(input.questions) ? input.questions : [];
+  return list
+    .map((q) => (isRecord(q) && typeof q.question === 'string' ? q.question : ''))
+    .filter((q) => q.length > 0);
+}
 
-  return {
-    tool,
-    path: typeof msg.path === 'string' ? msg.path : undefined,
-    description: typeof msg.description === 'string' ? msg.description : undefined,
-  };
+function controlRequestOf(msg: Record<string, unknown>): { requestId: string; request: Record<string, unknown> } | null {
+  if (msg.type !== 'control_request') return null;
+  if (typeof msg.request_id !== 'string' || !msg.request_id || !isRecord(msg.request)) return null;
+  return { requestId: msg.request_id, request: msg.request };
 }
 
 /**
- * Checks whether a parsed Claude JSON message is a user question.
- * Returns the extracted question or null if not a question message.
+ * The tool permission the CLI is asking for, or null when the message is not one (including a
+ * question, which {@link parseUserQuestion} takes).
  */
+export function parsePermissionRequest(msg: Record<string, unknown>): ClaudePermissionRequest | null {
+  const control = controlRequestOf(msg);
+  if (!control || control.request.subtype !== 'can_use_tool') return null;
+  const tool = typeof control.request.tool_name === 'string' ? control.request.tool_name : '';
+  if (!tool || tool === ASK_USER_QUESTION) return null;
+
+  const input = isRecord(control.request.input) ? control.request.input : {};
+  const path = [input.file_path, input.notebook_path, input.path].find((p) => typeof p === 'string') as string | undefined;
+  // What the user is approving: a command line for Bash, else the CLI's own one-line summary.
+  const description = typeof input.command === 'string'
+    ? input.command
+    : typeof control.request.description === 'string' ? control.request.description : undefined;
+  return {
+    tool,
+    path,
+    description,
+    requestId: control.requestId,
+    input,
+    toolUseId: typeof control.request.tool_use_id === 'string' ? control.request.tool_use_id : undefined,
+  };
+}
+
+/** The question the CLI is asking the user (`AskUserQuestion`), or null. */
 export function parseUserQuestion(msg: Record<string, unknown>): ClaudeQuestion | null {
-  if (msg.type !== 'assistant:ask_user_question') return null;
+  const control = controlRequestOf(msg);
+  if (!control || control.request.subtype !== 'can_use_tool') return null;
+  if (control.request.tool_name !== ASK_USER_QUESTION) return null;
 
-  const question = typeof msg.question === 'string' ? msg.question : '';
-  if (!question) return null;
-
-  return { question };
+  const input = isRecord(control.request.input) ? control.request.input : {};
+  const questions = questionTexts(input);
+  return {
+    question: questions.length > 0 ? questions.join('\n\n') : 'Claude is asking for your input.',
+    requestId: control.requestId,
+    input,
+    questions,
+    toolUseId: typeof control.request.tool_use_id === 'string' ? control.request.tool_use_id : undefined,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -87,14 +146,44 @@ export interface ClaudeAssistantMessage {
   message: ClaudeAssistantBody | null;
 }
 
-export interface ClaudeControlRequestMessage {
-  type: 'assistant:control_request';
-  request: ClaudePermissionRequest | null;
+/** The CLI asks permission to use a tool. */
+export interface ClaudePermissionRequestMessage {
+  type: 'permission_request';
+  request: ClaudePermissionRequest;
 }
 
-export interface ClaudeAskUserQuestionMessage {
-  type: 'assistant:ask_user_question';
-  question: ClaudeQuestion | null;
+/** The CLI asks the user a question. */
+export interface ClaudeQuestionRequestMessage {
+  type: 'question_request';
+  question: ClaudeQuestion;
+}
+
+/** A control request this chat does not implement; it must be refused, or the CLI waits on it. */
+export interface ClaudeUnsupportedControlRequestMessage {
+  type: 'control_request_unsupported';
+  requestId: string;
+  subtype: string;
+}
+
+/** The CLI withdrew a prompt (an interrupt voided it): its dialog must go. */
+export interface ClaudeControlCancelMessage {
+  type: 'control_cancel';
+  requestId: string;
+}
+
+/** The CLI's answer to a control request this chat sent (an interrupt). */
+export interface ClaudeControlResponseMessage {
+  type: 'control_response';
+  requestId: string;
+  ok: boolean;
+  error?: string;
+}
+
+/** A `user` record: the CLI echoing a turn's tool results (and an interrupt's notice). */
+export interface ClaudeUserMessage {
+  type: 'user';
+  /** Tool calls this record settles — a replayed prompt for one of these was answered. */
+  toolResultIds: string[];
 }
 
 export interface ClaudeResultMessage {
@@ -117,8 +206,12 @@ export interface ClaudeUnknownMessage {
 export type ClaudeStreamMessage =
   | ClaudeSystemMessage
   | ClaudeAssistantMessage
-  | ClaudeControlRequestMessage
-  | ClaudeAskUserQuestionMessage
+  | ClaudePermissionRequestMessage
+  | ClaudeQuestionRequestMessage
+  | ClaudeUnsupportedControlRequestMessage
+  | ClaudeControlCancelMessage
+  | ClaudeControlResponseMessage
+  | ClaudeUserMessage
   | ClaudeResultMessage
   | ClaudeUnknownMessage;
 
@@ -172,10 +265,42 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
       };
     case 'assistant':
       return { type: 'assistant', message: parseAssistantBody(raw.message) };
-    case 'assistant:control_request':
-      return { type: 'assistant:control_request', request: parsePermissionRequest(raw) };
-    case 'assistant:ask_user_question':
-      return { type: 'assistant:ask_user_question', question: parseUserQuestion(raw) };
+    case 'control_request': {
+      const question = parseUserQuestion(raw);
+      if (question) return { type: 'question_request', question };
+      const request = parsePermissionRequest(raw);
+      if (request) return { type: 'permission_request', request };
+      const control = controlRequestOf(raw);
+      if (!control) return { type: 'unknown', raw };
+      return {
+        type: 'control_request_unsupported',
+        requestId: control.requestId,
+        subtype: typeof control.request.subtype === 'string' ? control.request.subtype : '',
+      };
+    }
+    case 'control_cancel_request':
+      return typeof raw.request_id === 'string' && raw.request_id
+        ? { type: 'control_cancel', requestId: raw.request_id }
+        : { type: 'unknown', raw };
+    case 'control_response': {
+      const response = isRecord(raw.response) ? raw.response : null;
+      if (!response || typeof response.request_id !== 'string') return { type: 'unknown', raw };
+      return {
+        type: 'control_response',
+        requestId: response.request_id,
+        ok: response.subtype === 'success',
+        ...(typeof response.error === 'string' ? { error: response.error } : {}),
+      };
+    }
+    case 'user': {
+      const body = isRecord(raw.message) ? raw.message : null;
+      const content = body && Array.isArray(body.content) ? body.content : [];
+      const toolResultIds = content
+        .filter((c): c is Record<string, unknown> => isRecord(c) && c.type === 'tool_result')
+        .map((c) => (typeof c.tool_use_id === 'string' ? c.tool_use_id : ''))
+        .filter((id) => id.length > 0);
+      return { type: 'user', toolResultIds };
+    }
     case 'result':
       return {
         type: 'result',
@@ -222,24 +347,66 @@ export function shouldAutoApprove(
  * and `--plan` flags. Falls back to `'default'`.
  */
 export function detectPermissionMode(args: string[]): ClaudePermissionMode {
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
     if (arg === '--dangerously-skip-permissions') return 'dangerously-skip';
     if (arg === '--plan') return 'plan';
+    // The CLI's own spelling. Its other modes (default, manual, auto, dontAsk) decide for
+    // themselves what to ask; whatever they do ask reaches the user.
+    if (arg === '--permission-mode') {
+      switch (args[i + 1]) {
+        case 'bypassPermissions': return 'dangerously-skip';
+        case 'plan': return 'plan';
+        case 'acceptEdits': return 'acceptEdits';
+      }
+    }
   }
   if (args.includes('--allowedTools')) return 'acceptEdits';
   return 'default';
 }
 
-/**
- * Builds the JSON response string for a permission control response.
- */
-export function buildPermissionResponse(allowed: boolean): string {
-  return JSON.stringify({ type: 'control_response', allowed });
+function controlSuccess(requestId: string, response: Record<string, unknown>): string {
+  return JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } });
 }
 
 /**
- * Builds the JSON response string for a user question response.
+ * The answer to a tool permission prompt. An allow hands the CLI's proposed input back unchanged
+ * (`updatedInput` is required); a deny carries the reason the model is shown.
  */
-export function buildQuestionResponse(response: string): string {
-  return JSON.stringify({ type: 'user_response', response });
+export function buildPermissionResponse(
+  request: Pick<ClaudePermissionRequest, 'requestId' | 'input'>,
+  allowed: boolean,
+): string {
+  return controlSuccess(request.requestId, allowed
+    ? { behavior: 'allow', updatedInput: request.input }
+    : { behavior: 'deny', message: 'The user denied this tool use.' });
+}
+
+/**
+ * The answer to a question. Answered: the question tool is allowed with `answers` (question text
+ * → answer) added to its input. Dismissed (an empty answer): denied, so the CLI is not left
+ * waiting on a dialog the user closed.
+ */
+export function buildQuestionResponse(
+  question: Pick<ClaudeQuestion, 'requestId' | 'input' | 'questions'>,
+  answer: string,
+): string {
+  if (!answer.trim()) {
+    return controlSuccess(question.requestId, { behavior: 'deny', message: 'The user dismissed the question without answering.' });
+  }
+  const keys = question.questions.length > 0 ? question.questions : ['answer'];
+  return controlSuccess(question.requestId, {
+    behavior: 'allow',
+    updatedInput: { ...question.input, answers: Object.fromEntries(keys.map((q) => [q, answer])) },
+  });
+}
+
+/** Asks the CLI to stop its running turn; it answers, voids any open prompt, then ends the turn. */
+export function buildInterruptRequest(requestId: string): string {
+  return JSON.stringify({ type: 'control_request', request_id: requestId, request: { subtype: 'interrupt' } });
+}
+
+/** Refuses a control request this chat does not implement, so the CLI does not wait on it. */
+export function buildControlErrorResponse(requestId: string, error: string): string {
+  return JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error } });
 }

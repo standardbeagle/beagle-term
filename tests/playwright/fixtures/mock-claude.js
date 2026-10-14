@@ -66,7 +66,7 @@ for (let i = 0; i < args.length; i++) {
   if (args[i] === '--input-format' && args[i + 1] === 'stream-json') {
     hasStreamInput = true;
     i++;
-  } else if (args[i] === '--print' && args[i + 1]) {
+  } else if (args[i] === '--print' && args[i + 1] && !args[i + 1].startsWith('--')) {
     printPrompt = args[i + 1] === '-' ? '' : args[i + 1];
     i++;
   }
@@ -74,8 +74,97 @@ for (let i = 0; i < args.length; i++) {
 
 if (resumedId) emitResponse(resumedId, 'Resumed session: ');
 
+// --- The host control protocol (`--permission-prompt-tool stdio`), as the real CLI speaks it ---
+// Probes, sent as the user's message:
+//   /permission  asks to use Write and BLOCKS the turn on the answer -> "PERMISSION: allow|deny"
+//   /ask         asks a question (AskUserQuestion) and blocks       -> "ANSWER: <answer>|(dismissed)"
+//   /hang        starts a turn that never ends on its own (only an interrupt ends it)
+// An interrupt (`control_request` subtype interrupt) is acknowledged, voids an open prompt with
+// `control_cancel_request`, and ends the turn with a `result` -- the order the real CLI uses.
+const hostPrompts = process.argv.includes('--permission-prompt-tool');
+let pending = null;      // { requestId, kind, toolUseId }
+let turnOpen = false;
+let seq = 0;
+
+function emit(obj) { process.stdout.write(JSON.stringify(obj) + '\n'); }
+
+function emitText(text, stopReason) {
+  emit({
+    type: 'assistant',
+    message: { model, id: 'msg_mock_' + (++seq), type: 'message', role: 'assistant',
+      content: [{ type: 'text', text }], stop_reason: stopReason === undefined ? 'end_turn' : stopReason },
+    session_id: sessionId,
+  });
+}
+
+function emitResult(text) {
+  turnOpen = false;
+  emit({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 1,
+    result: text, session_id: sessionId, total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } });
+}
+
+function askHost(kind, toolName, input) {
+  const toolUseId = 'toolu_mock_' + (++seq);
+  const requestId = 'req_mock_' + seq;
+  emit({ type: 'assistant', message: { model, id: 'msg_mock_' + seq, type: 'message', role: 'assistant',
+    content: [{ type: 'tool_use', id: toolUseId, name: toolName, input }], stop_reason: null }, session_id: sessionId });
+  pending = { requestId, kind, toolUseId };
+  emit({ type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: toolName,
+    display_name: toolName, input, description: toolName === 'Write' ? 'mock-file.txt' : undefined, tool_use_id: toolUseId } });
+}
+
+function onControlResponse(response) {
+  if (!pending || !response || response.request_id !== pending.requestId) return;
+  const answer = response.response || {};
+  const { kind, toolUseId } = pending;
+  pending = null;
+  emit({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId,
+    content: answer.behavior === 'allow' ? 'ok' : 'denied', is_error: answer.behavior !== 'allow' }] }, session_id: sessionId });
+  let text;
+  if (kind === 'permission') {
+    text = 'PERMISSION: ' + (answer.behavior === 'allow' ? 'allow' : 'deny');
+  } else {
+    const answers = answer.behavior === 'allow' && answer.updatedInput && answer.updatedInput.answers;
+    text = 'ANSWER: ' + (answers ? Object.values(answers).join(', ') : '(dismissed)');
+  }
+  emitText(text);
+  emitResult(text);
+}
+
+function onControlRequest(msg) {
+  const subtype = msg.request && msg.request.subtype;
+  if (subtype !== 'interrupt') {
+    emit({ type: 'control_response', response: { subtype: 'error', request_id: msg.request_id, error: 'unsupported: ' + subtype } });
+    return;
+  }
+  if (pending) {
+    emit({ type: 'control_cancel_request', request_id: pending.requestId });
+    pending = null;
+  }
+  emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } } });
+  if (turnOpen) {
+    emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] }, session_id: sessionId });
+    emitResult('interrupted');
+  }
+}
+
+function onUserMessage(content) {
+  turnOpen = true;
+  if (hostPrompts && content === '/permission') {
+    askHost('permission', 'Write', { file_path: '/tmp/mock-file.txt', content: 'x' });
+  } else if (hostPrompts && content === '/ask') {
+    askHost('question', 'AskUserQuestion', { questions: [{ question: 'Which color?', header: 'Color',
+      options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });
+  } else if (content === '/hang') {
+    emitText('Working on it...', null);
+  } else {
+    emitResponse(content || '(empty)');
+    turnOpen = false;
+  }
+}
+
 if (hasStreamInput) {
-  // Stream-json mode: read user messages from stdin
+  // Stream-json mode: read user messages (and the host's control messages) from stdin
   let buf = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -95,7 +184,11 @@ if (hasStreamInput) {
           } else if (typeof contentArr === 'string') {
             content = contentArr;
           }
-          emitResponse(content || '(empty)');
+          onUserMessage(content);
+        } else if (msg.type === 'control_request') {
+          onControlRequest(msg);
+        } else if (msg.type === 'control_response') {
+          onControlResponse(msg.response);
         }
       } catch (_) { /* skip non-JSON lines */ }
     }

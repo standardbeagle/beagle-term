@@ -70,6 +70,30 @@ function output(processId: string, ...records: object[]) {
   deliver('process:output', { processId, data: btoa(text) });
 }
 
+/** What this chat wrote to a process's stdin, decoded back into records. */
+function inputs(processId: string): Record<string, any>[] {
+  return sent('process:input')
+    .filter((p) => p.processId === processId)
+    .flatMap((p) => new TextDecoder().decode(Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0)))
+      .split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)));
+}
+
+/** A real-CLI permission prompt (`--permission-prompt-tool stdio`). */
+function writePrompt(requestId: string, toolUseId = `toolu-${requestId}`) {
+  return {
+    type: 'control_request', request_id: requestId,
+    request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: '/x', content: 'y' }, tool_use_id: toolUseId },
+  };
+}
+
+/** A real-CLI question (`AskUserQuestion` through can_use_tool). */
+function askPrompt(requestId: string, text: string, toolUseId = `toolu-${requestId}`) {
+  return {
+    type: 'control_request', request_id: requestId,
+    request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: text }] }, tool_use_id: toolUseId },
+  };
+}
+
 async function settle() {
   await tick();
   await Promise.resolve();
@@ -175,30 +199,99 @@ describe('ClaudeChat Stop and dialogs', () => {
     host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   }
 
-  it('Stop ends the wait at once — there is no interrupt to ask for — and kills nothing', async () => {
+  it('Stop sends the CLI an interrupt, and the turn ends on the CLI\'s own result', async () => {
     const session = await liveChat('proc-1');
     send('long job', session);
     await settle();
     expect(session.isProcessing).toBe(true);
     mockSend.mockClear();
 
-    (host!.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement).click();
+    const stop = host!.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement;
+    stop.click();
     await settle();
 
-    expect(session.isProcessing).toBe(false);
-    expect(session.messages.at(-1)!.content).toContain('no interrupt');
+    const [interrupt] = inputs('proc-1');
+    expect(interrupt).toMatchObject({ type: 'control_request', request: { subtype: 'interrupt' } });
+    expect(typeof interrupt.request_id).toBe('string');
     expect(sent('process:kill')).toEqual([]);
+    // Waiting on the CLI, not settled locally.
+    expect(session.isProcessing).toBe(true);
+    expect(stop.textContent).toContain('Stopping');
 
-    // The stopped turn's late output is ignored until the CLI ends it.
-    output('proc-1', { type: 'assistant', message: { content: [{ type: 'text', text: 'late' }], stop_reason: null } });
+    output('proc-1',
+      { type: 'control_response', response: { subtype: 'success', request_id: interrupt.request_id, response: {} } },
+      { type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } },
+      { type: 'result', subtype: 'success' });
     await settle();
+
     expect(session.isProcessing).toBe(false);
-    expect(session.messages.some((m) => m.content === 'late')).toBe(false);
-    expect(session.turnAbandoned).toBe(true);
+    expect(session.messages.some((m) => /did not confirm/.test(m.content))).toBe(false);
+  });
 
-    output('proc-1', { type: 'result', subtype: 'success' });
+  it('an interrupt the CLI never confirms is settled locally after the stop deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await liveChat('proc-1');
+      send('long job', session);
+      await settle();
+      (host!.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement).click();
+      await settle();
+
+      vi.advanceTimersByTime(6_000);
+      await settle();
+      expect(session.isProcessing).toBe(false);
+      expect(session.messages.at(-1)!.content).toContain('did not confirm');
+
+      // The stopped turn's late output is ignored until the CLI ends it.
+      output('proc-1', { type: 'assistant', message: { content: [{ type: 'text', text: 'late' }], stop_reason: null } });
+      await settle();
+      expect(session.messages.some((m) => m.content === 'late')).toBe(false);
+      output('proc-1', { type: 'result', subtype: 'success' });
+      await settle();
+      expect(session.turnAbandoned).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Approve answers the CLI\'s own request id with the proposed input', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1', writePrompt('req-7'));
     await settle();
-    expect(session.turnAbandoned).toBe(false);
+    expect(session.pendingPermission?.tool).toBe('Write');
+    mockSend.mockClear();
+
+    const approve = [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!;
+    approve.click();
+    await settle();
+
+    expect(inputs('proc-1')).toEqual([{
+      type: 'control_response',
+      response: { subtype: 'success', request_id: 'req-7',
+        response: { behavior: 'allow', updatedInput: { file_path: '/x', content: 'y' } } },
+    }]);
+    expect(session.pendingPermission).toBeNull();
+  });
+
+  it('a prompt the interrupt voided is withdrawn', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1', writePrompt('req-8'));
+    await settle();
+    expect(session.pendingPermission).not.toBeNull();
+
+    output('proc-1', { type: 'control_cancel_request', request_id: 'req-8' });
+    await settle();
+    expect(session.pendingPermission).toBeNull();
+  });
+
+  it('refuses a control request it does not implement instead of leaving the CLI waiting', async () => {
+    await liveChat('proc-1');
+    mockSend.mockClear();
+    output('proc-1', { type: 'control_request', request_id: 'h-1', request: { subtype: 'hook_callback' } });
+    await settle();
+    expect(inputs('proc-1')).toEqual([{
+      type: 'control_response', response: { subtype: 'error', request_id: 'h-1', error: 'Unsupported control request: hook_callback' },
+    }]);
   });
 
   it('a prompt whose answer cannot be sent is still dismissed', async () => {
@@ -206,7 +299,7 @@ describe('ClaudeChat Stop and dialogs', () => {
     mountChat(session);
     await settle();
     // Never spawned: no process to send to.
-    session.pendingQuestion = { question: 'Which?' };
+    session.pendingQuestion = { question: 'Which?', requestId: 'q', input: {}, questions: ['Which?'] };
     await settle();
 
     const cancel = [...host!.querySelectorAll('button')].find((b) => /cancel/i.test(b.textContent ?? ''));
@@ -230,8 +323,8 @@ describe('ClaudeChat reattach replay', () => {
     return { session, el };
   }
 
-  const permission = { type: 'assistant:control_request', tool: 'Edit', path: '/x' };
-  const question = { type: 'assistant:ask_user_question', question: 'Which file?' };
+  const permission = writePrompt('r-perm');
+  const question = askPrompt('r-q', 'Which file?');
 
   it('does not auto-answer a replayed permission request', async () => {
     // --dangerously-skip-permissions auto-approves everything — LIVE. Replayed, the request was
@@ -245,7 +338,7 @@ describe('ClaudeChat reattach replay', () => {
     expect(sent('process:input')).toEqual([]);
   });
 
-  it('does not re-raise replayed permission or question prompts', async () => {
+  it('does not raise replayed prompts while the replay is still arriving', async () => {
     const { session } = await reattach();
 
     output('proc-a', permission, question);
@@ -254,6 +347,48 @@ describe('ClaudeChat reattach replay', () => {
     expect(session.pendingPermission).toBeNull();
     expect(session.pendingQuestion).toBeNull();
     expect(session.blockedOnUser).toBe(false);
+  });
+
+  it('a replayed prompt nothing settled is raised once the replay is over — never auto-answered', async () => {
+    // The CLI is still BLOCKED on it (a blocked CLI emits nothing more for that turn), so a reload
+    // must land on the prompt, not on a chat waiting for an answer nobody can give.
+    vi.useFakeTimers();
+    try {
+      const { session } = await reattach({ args: ['--dangerously-skip-permissions'] });
+      output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' }, permission);
+      await settle();
+      mockSend.mockClear();
+
+      vi.advanceTimersByTime(2_000);
+      await settle();
+      expect(session.pendingPermission?.requestId).toBe('r-perm');
+      expect(session.isProcessing).toBe(true);
+      expect(sent('process:input')).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a replayed prompt that was answered, voided, or whose turn ended stays down', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = await reattach();
+      output('proc-a',
+        writePrompt('answered', 'tu-1'),
+        { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-1', content: 'ok' }] } },
+        askPrompt('voided', 'Gone?'),
+        { type: 'control_cancel_request', request_id: 'voided' },
+        writePrompt('ended'),
+        { type: 'result', subtype: 'success' });
+      await settle();
+
+      vi.advanceTimersByTime(2_000);
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      expect(session.pendingQuestion).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('raises prompts again once the user has spoken in this window', async () => {
@@ -270,22 +405,22 @@ describe('ClaudeChat reattach replay', () => {
 
     output('proc-a', question);
     await settle();
-    expect(session.pendingQuestion).toEqual({ question: 'Which file?' });
+    expect(session.pendingQuestion?.question).toBe('Which file?');
   });
 
   it('raises a prompt that arrives after the replay burst has gone quiet', async () => {
     vi.useFakeTimers();
     try {
       const { session } = await reattach();
-      output('proc-a', question);
+      output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' });
       await settle();
       expect(session.pendingQuestion).toBeNull();
 
       // The burst is over; a CLI that was mid-turn now asks live.
       vi.advanceTimersByTime(2_000);
-      output('proc-a', { type: 'assistant:ask_user_question', question: 'Live one?' });
+      output('proc-a', askPrompt('live', 'Live one?'));
       await settle();
-      expect(session.pendingQuestion).toEqual({ question: 'Live one?' });
+      expect(session.pendingQuestion?.question).toBe('Live one?');
     } finally {
       vi.useRealTimers();
     }

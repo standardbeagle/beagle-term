@@ -36,7 +36,8 @@
      * processing. Returns the abort request's correlation id; the shell then waits on that
      * request's SILENCE (the backend's heartbeat restarts it) for the turn to end, and settles it
      * locally if it does not. Returns nothing when no request could be sent. Omitted by a provider
-     * with no interrupt (Claude over a pipe): its Stop only stops waiting.
+     * with no interrupt: its Stop only stops waiting. (Claude's is the CLI's own `interrupt`
+     * control request over its stdin.)
      */
     onAbortRequest?: (session: AiChatSession) => string | null | void;
     /**
@@ -347,9 +348,9 @@
     }
     if (event.key === 'Escape') {
       // resolveChatEscapeAction: abort > background > close. A processing turn with no
-      // interrupt behind it (Claude — its turn rides a pipe with no interrupt RPC) must
-      // background, never close: closing kills the pipes process and forgets its
-      // transcript, so one "get me out" keystroke would destroy running work.
+      // interrupt behind it (a provider that passes no onAbortRequest) must background, never
+      // close: closing kills the agent and forgets its transcript, so one "get me out"
+      // keystroke would destroy running work.
       switch (resolveChatEscapeAction(session.isProcessing, onAbortRequest != null, onBackground != null)) {
         case 'abort':
           // Through the shell's stop, so Escape gets the same confirmation deadline as the button.

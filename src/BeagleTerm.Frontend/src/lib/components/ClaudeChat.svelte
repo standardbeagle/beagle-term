@@ -10,9 +10,11 @@
     detectPermissionMode,
     buildPermissionResponse,
     buildQuestionResponse,
+    buildInterruptRequest,
+    buildControlErrorResponse,
     classifyClaudeMessage,
   } from '$lib/utils/claude-messages';
-  import type { ClaudeStreamMessage } from '$lib/utils/claude-messages';
+  import type { ClaudeStreamMessage, ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
   import {
     createClaudeOutputParser,
     buildClaudeSpawnArgs,
@@ -227,9 +229,41 @@
   const REPLAY_QUIET_MS = 1_500;
 
   function endReplay() {
+    const wasReplaying = replaying;
     replaying = false;
     if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
     replayQuietTimer = null;
+    if (wasReplaying) raiseUnsettledReplayedPrompt();
+  }
+
+  /**
+   * Prompts seen in the replay that nothing after them settled, by CLI request id. A prompt the
+   * CLI is still BLOCKED on has nothing after it — no tool result, no cancel, no end of turn —
+   * because a blocked CLI emits nothing more for that turn. Raising it again once the replay is
+   * over is what lets a reload land on the prompt instead of a chat that waits forever on an
+   * answer nobody can give. Answered prompts are settled by their tool result, voided ones by
+   * `control_cancel_request`, and everything by the turn's `result`.
+   */
+  const replayedPrompts = new Map<string, { permission?: ClaudePermissionRequest; question?: ClaudeQuestion }>();
+
+  function settleReplayedPrompts(toolUseIds: string[]) {
+    if (toolUseIds.length === 0) return;
+    for (const [id, p] of replayedPrompts) {
+      const toolUseId = p.permission?.toolUseId ?? p.question?.toolUseId;
+      if (toolUseId && toolUseIds.includes(toolUseId)) replayedPrompts.delete(id);
+    }
+  }
+
+  function raiseUnsettledReplayedPrompt() {
+    // The newest one: the CLI asks one prompt at a time and blocks on it.
+    const last = [...replayedPrompts.values()].pop();
+    replayedPrompts.clear();
+    if (!last || session.turnAbandoned) return;
+    // Raised as a dialog, never auto-answered: the user decides what a recovered prompt means.
+    if (last.permission) session.pendingPermission = last.permission;
+    else if (last.question) session.pendingQuestion = last.question;
+    session.isProcessing = true;
+    flushSync();
   }
 
   /** (Re)starts the quiet window after which the replay burst is taken to be over. */
@@ -322,16 +356,34 @@
 
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
+  function answerPermission(request: ClaudePermissionRequest, allowed: boolean): boolean {
+    return sendResponse(buildPermissionResponse(request, allowed) + CLAUDE_INPUT_EOL);
+  }
+
   function sendPermissionResponse(allowed: boolean) {
-    const delivered = sendResponse(buildPermissionResponse(allowed) + CLAUDE_INPUT_EOL);
+    const request = session.pendingPermission;
     session.pendingPermission = null;
-    if (!delivered) noteUndelivered('permission answer');
+    if (!request) return;
+    if (!answerPermission(request, allowed)) noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
-    const delivered = sendResponse(buildQuestionResponse(response) + CLAUDE_INPUT_EOL);
+    const question = session.pendingQuestion;
     session.pendingQuestion = null;
-    if (!delivered) noteUndelivered('answer');
+    if (!question) return;
+    if (!sendResponse(buildQuestionResponse(question, response) + CLAUDE_INPUT_EOL)) noteUndelivered('answer');
+  }
+
+  /**
+   * Stop: asks the CLI to interrupt its turn. It answers, voids any open prompt
+   * (`control_cancel_request`), and ends the turn with its `result` — which is what clears the
+   * shell's stop wait. The returned id is what the shell budgets; with no confirmation inside the
+   * stop deadline the shell settles the turn locally and says so. Null when there is no process.
+   */
+  function interruptTurn(): string | null {
+    if (!processId) return null;
+    const requestId = crypto.randomUUID();
+    return sendResponse(buildInterruptRequest(requestId) + CLAUDE_INPUT_EOL) ? requestId : null;
   }
 
   function processClaudeJson(msg: ClaudeStreamMessage, helpers: AiChatHelpers) {
@@ -364,8 +416,8 @@
         break;
 
       case 'assistant':
-        // The user stopped this turn (Stop only stops waiting — the CLI has no interrupt here) and
-        // was told so: its late output must not flip the chat back to working.
+        // The user stopped this turn and it was settled locally (the interrupt went unconfirmed):
+        // its late output must not flip the chat back to working.
         if (session.turnAbandoned) break;
         if (msg.message) {
           const blocks = msg.message.content;
@@ -405,28 +457,56 @@
         }
         break;
 
-      case 'assistant:control_request': {
+      case 'permission_request': {
         const permReq = msg.request;
-        // Replayed: answered long ago (see `replaying`). Neither raised nor auto-answered.
-        if (permReq && !replaying && !session.turnAbandoned) {
-          const auto = shouldAutoApprove(permReq, permissionMode);
-          if (auto !== null) {
-            sendPermissionResponse(auto);
-          } else {
-            session.pendingPermission = permReq;
-          }
-        }
+        // Replayed: probably answered long ago (see `replaying`) — held, and raised only if
+        // nothing after it settles it (raiseUnsettledReplayedPrompt).
+        if (replaying) { replayedPrompts.set(permReq.requestId, { permission: permReq }); break; }
+        // A turn the user stopped: refuse rather than leave the CLI waiting on nobody.
+        if (session.turnAbandoned) { answerPermission(permReq, false); break; }
+        const auto = shouldAutoApprove(permReq, permissionMode);
+        if (auto !== null) answerPermission(permReq, auto);
+        else session.pendingPermission = permReq;
         break;
       }
 
-      case 'assistant:ask_user_question': {
-        if (msg.question && !replaying && !session.turnAbandoned) {
-          session.pendingQuestion = msg.question;
+      case 'question_request': {
+        if (replaying) { replayedPrompts.set(msg.question.requestId, { question: msg.question }); break; }
+        if (session.turnAbandoned) {
+          sendResponse(buildQuestionResponse(msg.question, '') + CLAUDE_INPUT_EOL);
+          break;
         }
+        session.pendingQuestion = msg.question;
         break;
       }
+
+      case 'control_request_unsupported':
+        // Refused, or the CLI blocks on an answer this chat will never give. Not on replay: it
+        // was refused when it was live.
+        if (!replaying) {
+          sendResponse(buildControlErrorResponse(msg.requestId, `Unsupported control request: ${msg.subtype || 'unknown'}`)
+            + CLAUDE_INPUT_EOL);
+        }
+        break;
+
+      case 'control_cancel':
+        // The CLI withdrew a prompt — an interrupt voided it. Its dialog must not outlive it.
+        replayedPrompts.delete(msg.requestId);
+        if (session.pendingPermission?.requestId === msg.requestId) session.pendingPermission = null;
+        if (session.pendingQuestion?.requestId === msg.requestId) session.pendingQuestion = null;
+        break;
+
+      case 'user':
+        settleReplayedPrompts(msg.toolResultIds);
+        break;
+
+      case 'control_response':
+        // The answer to an interrupt. Success is followed by the turn's `result`, which is the
+        // confirmation the shell waits on; a refusal leaves the shell's stop deadline to settle it.
+        break;
 
       case 'result':
+        replayedPrompts.clear();
         // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
         session.endAbandonedTurn();
         session.isProcessing = false;
@@ -878,6 +958,7 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
+  onAbortRequest={interruptTurn}
   {onClose}
   {onBackground}
   {onInsertCommand}
