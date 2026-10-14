@@ -115,7 +115,23 @@ public class WebSocketTransportReceiveTests
 
     // Only the socket boundary is simulated; all assembly, decoding, deadlines and rejection
     // run through the same receive loop used by accepted HttpListener connections.
-    private sealed class ScriptedWebSocket(IEnumerable<(byte[] Bytes, bool End)> frames, bool stall = false) : WebSocket
+    [Fact]
+    public async Task ReceiveMessages_CloseWhileTheWriterIsSending_AbortsInsteadOfThrowing()
+    {
+        // The peer closed while the writer task had a SendAsync outstanding. WebSocket allows one
+        // outstanding send, and a close frame is a send: CloseOutputAsync threw
+        // InvalidOperationException, which escaped this fire-and-forget loop and surfaced as an
+        // unobserved task exception (two crash reports in one E2E run).
+        using var socket = new ScriptedWebSocket([], sendInFlight: true);
+        using var transport = new WebSocketTransport();
+
+        await transport.ReceiveMessagesAsync(socket, CancellationToken.None);
+
+        Assert.Equal(WebSocketState.Aborted, socket.State);
+    }
+
+    private sealed class ScriptedWebSocket(
+        IEnumerable<(byte[] Bytes, bool End)> frames, bool stall = false, bool sendInFlight = false) : WebSocket
     {
         private readonly IEnumerator<(byte[] Bytes, bool End)> _frames = frames.GetEnumerator();
         private WebSocketState _state = WebSocketState.Open;
@@ -129,6 +145,8 @@ public class WebSocketTransportReceiveTests
             => CloseOutputAsync(status, description, ct);
         public override Task CloseOutputAsync(WebSocketCloseStatus status, string? description, CancellationToken ct)
         {
+            if (sendInFlight)
+                throw new InvalidOperationException("There is already one outstanding 'SendAsync' call for this WebSocket instance.");
             _state = WebSocketState.Closed;
             return Task.CompletedTask;
         }

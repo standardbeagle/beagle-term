@@ -1783,6 +1783,31 @@ describe('Stop / Dismiss on a running block', () => {
     unsubs.forEach((u) => u());
   });
 
+  it('Stop and Dismiss kill an inline terminal the process store never saw, by its own session manager', async () => {
+    // The store does not track inline terminals. Without the block naming its manager, the kill
+    // was refused unsent: Stop did nothing, and Dismiss left the PTY running in the daemon.
+    const { ctx, actions, unsubs } = setup();
+    ctx.executionProcessMap.set('pty-9', processId);
+    ctx.processStates.get(processId)!.executions.push({
+      id: 'pty-9', command: 'htop', sessionId: 'sess-1', startTime: new Date(),
+      outputs: [{ type: 'pty', command: 'htop', args: [], sessionManagerId: 'sm-own' }]
+    });
+    ctx.liveInlinePtys.set('pty-9', 'proc-unseen');
+
+    actions.stopExecution('pty-9');
+    expect(mockSend).toHaveBeenCalledWith('process:kill',
+      expect.objectContaining({ processId: 'proc-unseen', sessionManagerId: 'sm-own' }));
+
+    mockSend.mockClear();
+    vi.advanceTimersByTime(STOP_ESCALATION_MS);
+    actions.stopExecution('pty-9');
+    expect(exec(ctx, 'pty-9')!.dismissed).toBe('user');
+    expect(mockSend).toHaveBeenCalledWith('process:kill',
+      expect.objectContaining({ processId: 'proc-unseen', sessionManagerId: 'sm-own' }));
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-unseen' });
+    unsubs.forEach((u) => u());
+  });
+
   it('a terminal block whose spawn was never answered is dismissable at once', () => {
     const { ctx, actions, unsubs } = setup();
     ctx.processStates.get(processId)!.executions.push({

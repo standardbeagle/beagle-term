@@ -506,6 +506,7 @@ function createDesktopStore() {
       return false;
     },
     getLiveInlinePtySession: (executionId) => liveInlinePtySessions.get(executionId),
+    hasPendingInlineSpawn: (executionId) => pendingInlineSpawns.has(executionId),
     takeLiveInlinePtySession: (executionId) => {
       const sessionId = liveInlinePtySessions.get(executionId);
       if (sessionId !== undefined) liveInlinePtySessions.delete(executionId);
@@ -611,23 +612,32 @@ function createDesktopStore() {
     // Idempotent: the spawn-adoption path below and the component's own process:spawned handler
     // both report the same binding, and the backend needs to hear about it once.
     if (liveInlinePtySessions.get(executionId) === sessionId) return;
-    // The user dismissed this block before its spawn was answered: the process that just came up
-    // belongs to nothing on screen, so it is ended rather than recorded and left running unseen.
-    if (exec.isDismissed(executionId)) {
-      // Addressed to the session manager the block spawned on (its pty output names it): the
-      // process store may not know the process yet, and a kill without a manager id is routed to
-      // the default session — possibly another host.
+    // Addressed to the session manager the block spawned on (its pty output names it): the
+    // process store may not know the process yet, and a kill without a manager id is routed to
+    // the default session — possibly another host.
+    const killSpawned = () => {
       let smId: string | undefined;
       for (const [, state] of processStates) {
         const pty = state.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
         if (pty && pty.type === 'pty') { smId = pty.sessionManagerId; break; }
       }
       send('process:kill', smId ? { processId: sessionId, sessionManagerId: smId } : { processId: sessionId });
+    };
+    // The user dismissed this block before its spawn was answered: the process that just came up
+    // belongs to nothing on screen, so it is ended rather than recorded and left running unseen.
+    if (exec.isDismissed(executionId)) {
+      killSpawned();
       return;
     }
     // Registered before the ownership checks below: even an execution the layout cannot
     // attribute has a process that must be re-attached on remount and ended on clear.
     liveInlinePtySessions.set(executionId, sessionId);
+    // Stopped while the spawn was out (Stop waits on it rather than calling it unreachable): end
+    // the process the moment it is ours. Its exit then closes the block like any stopped terminal.
+    for (const [, state] of processStates) {
+      const e = state.executions.find((x) => x.id === executionId);
+      if (e && e.stopRequested && !e.endTime) { killSpawned(); break; }
+    }
 
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return;

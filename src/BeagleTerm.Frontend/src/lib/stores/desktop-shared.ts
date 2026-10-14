@@ -287,6 +287,11 @@ export interface DesktopContext {
   // issued once. An unmount never touches this: it is a detach, and the next mount re-attaches.
   getLiveInlinePtySession(executionId: string): string | undefined;
   takeLiveInlinePtySession(executionId: string): string | undefined;
+  /**
+   * The block's PTY spawn has been sent and not yet answered. A Stop in that window is not
+   * "unreachable": the process is ended as soon as it is bound (recordInlinePtySession).
+   */
+  hasPendingInlineSpawn?(executionId: string): boolean;
 
   // Agent chats that survived a reload, waiting to be reopened.
   //

@@ -45,7 +45,7 @@ internal sealed class CrashReport
         if (Explanation.Remedy is { } remedy) sb.AppendLine($"What to do:    {remedy}");
         sb.AppendLine();
         sb.AppendLine($"When:          {At:yyyy-MM-dd HH:mm:ss zzz} ({At.UtcDateTime:O})");
-        sb.AppendLine($"Phase:         {(Running ? "running (the window was open)" : "startup (the window never opened)")}");
+        sb.AppendLine($"Phase:         {(Running ? "running" : "startup (before the app was up)")}");
         sb.AppendLine($"Version:       {AppVersion()}");
         sb.AppendLine($"Executable:    {Environment.ProcessPath}");
         sb.AppendLine($"Process:       {Environment.ProcessId}, up {Uptime()}");

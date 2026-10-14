@@ -244,6 +244,13 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
         {
             // Expected during shutdown
         }
+        catch (Exception ex)
+        {
+            // This handler runs fire-and-forget per connection: anything that escapes it is an
+            // unobserved task exception, not an error anyone can act on. One client's socket
+            // failing is that client's disconnect.
+            DiagnosticLog.Log($"[WebSocketTransport] client {clientId} ended on {ex.GetType().Name}: {ex.Message}");
+        }
         finally
         {
             if (_clients.TryRemove(clientId, out var state))
@@ -270,7 +277,17 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                    await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", deadline.Token);
+                    try
+                    {
+                        await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "Closing", deadline.Token);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // A close frame is a send, and the writer task has one outstanding — the
+                        // socket allows only one. The peer is leaving either way; drop the socket
+                        // rather than let this escape a loop nothing awaits.
+                        ws.Abort();
+                    }
                     return;
                 }
                 if (result.MessageType != WebSocketMessageType.Text || result.Count > maxMessageBytes - messageBytes)

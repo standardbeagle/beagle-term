@@ -120,6 +120,15 @@
       });
     }
 
+    // Always offered. The only way to end a tab used to be a middle-click nobody would guess, so a
+    // tab stuck on "Connecting..." (a host that never answers) sat there for the whole connect
+    // deadline with nothing on screen to stop it. Closing a connecting tab abandons its connect:
+    // the stub goes now, and a session that lands later is released (createAndConnectProcess).
+    items.push({
+      label: proc.connectionStatus === 'Connecting...' ? 'Cancel connection and close' : 'Close',
+      action: () => onKill(processId)
+    });
+
     contextMenu = { x: e.clientX, y: e.clientY, items };
   }
 

@@ -93,6 +93,14 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
     return ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === processId)?.sessionManagerId;
   }
 
+  /** The session manager an inline terminal block's process lives in: its own record first. */
+  function inlinePtySessionManagerId(processId: string, execution: Execution): string | undefined {
+    const pty = execution.outputs.find((o) => o.type === 'pty');
+    return (pty && pty.type === 'pty' ? pty.sessionManagerId : undefined)
+      ?? execution.sessionManagerId
+      ?? processSessionManagerId(processId);
+  }
+
   /**
    * No session manager the server could act for: none at all, one this page no longer knows, or
    * one whose link is down. A cancel sent there cannot be confirmed, so Stop goes straight to
@@ -228,8 +236,20 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
       // A terminal block: stopping it is ending its process. One whose spawn was never answered
       // has nothing on the server to stop, so it is dismissable at once.
       const live = ctx.getLiveInlinePtySession(id);
-      if (live) processStore.killProcess(live);
-      else unreachable = true;
+      if (live) {
+        // Named by the block's own session manager. The process store does not track inline
+        // terminals, and an unknown process with no manager to address is refused without a
+        // word — so Stop sent nothing, the block waited out the escalation, and Dismiss then
+        // "ended" it in the page while the terminal ran on in the daemon with nothing pointing
+        // at it. A kill that still cannot be sent goes straight to Dismiss.
+        void processStore.killProcess(live, { sessionManagerId: inlinePtySessionManagerId(processId, execution) })
+          .then((outcome) => { if (!outcome.ok) escalateStop(id); });
+      } else if (!ctx.hasPendingInlineSpawn?.(id)) {
+        unreachable = true;
+      }
+      // else: the spawn is still out. The block is marked stopping, and the process is killed the
+      // moment it is bound (desktop.svelte.ts recordInlinePtySession); the escalation still runs,
+      // so a spawn that never answers ends at Dismiss as before.
     } else {
       const sessionManagerId = execution.sessionManagerId ?? processSessionManagerId(processId);
       unreachable = sessionManagerUnreachable(sessionManagerId);
@@ -372,8 +392,15 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
     clearEscalation(executionId);
   }
 
+  /** The session manager an inline terminal block's process lives in, by block id. */
+  function ptySessionManagerFor(executionId: string): string | undefined {
+    const found = locateExecution(executionId);
+    return found ? inlinePtySessionManagerId(found.processId, found.execution) : undefined;
+  }
+
   return {
     requestStop,
+    ptySessionManagerFor,
     stopExecution,
     dismissExecution,
     stopAllExecutions,

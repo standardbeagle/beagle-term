@@ -448,6 +448,22 @@ describe('createAndConnectProcess records a failed connect', () => {
 
     expect(restoreStatus.connectFailure(stub.id)).toBeUndefined();
   });
+
+  it('raises no "Connection failed" toast for a connect the user cancelled by closing its tab', async () => {
+    const toast = vi.spyOn((await import('./notifications.svelte')).notificationStore, 'showToast');
+    toast.mockClear();
+    let rejectConnect: (e: Error) => void = () => {};
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((_, rej) => { rejectConnect = rej; }));
+    desktopStore.createAndConnectProcess('d1', 'ssh', 'workspace://u@198.51.100.42', '');
+    const stub = desktopStore.desktops[0].processes[0];
+    desktopStore.killProcess('d1', stub.id);
+
+    rejectConnect(new Error('timed out'));
+    await settle();
+
+    expect(toast).not.toHaveBeenCalled();
+    toast.mockRestore();
+  });
 });
 
 /**

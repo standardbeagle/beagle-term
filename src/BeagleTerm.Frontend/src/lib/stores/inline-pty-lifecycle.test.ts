@@ -221,6 +221,25 @@ describe('an inline PTY spawn in flight', () => {
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
   });
 
+  it('a Stop pressed while the spawn is out waits for it, and kills the process the moment it is bound', () => {
+    // It used to call the block unreachable and offer Dismiss at once; the terminal then came up
+    // and ran on, still bound to a block the user had asked to stop.
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+    mockSend.mockClear();
+
+    desktopStore.stopExecution(executionId);
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.stopRequested).toBe(true);
+    expect(block.stopEscalated).toBeFalsy();
+    expect(sent('process:kill')).toEqual([]);
+
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:htop', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+  });
+
   it('ignores a reply that belongs to another block', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;

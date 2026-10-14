@@ -162,6 +162,26 @@ test('a command that ignores the cancel is reported abandoned and the session re
   await expect(activeBlocks(page).last()).toContainText('after-abandoned', { timeout: 30_000 });
 });
 
+test('Stop on a running terminal block ends its process and the tab takes commands again', async ({ localPage: page }) => {
+  // An inline terminal runs until its program exits — a PTY is "Running..." by nature. Stop on
+  // its block is the user's way to end it: the process is killed and the block closes.
+  const index = await activeBlocks(page).count();
+  await textarea(page).fill('/x pwsh -NoLogo');
+  await textarea(page).press('Enter');
+  const block = activeBlocks(page).nth(index);
+  await expect(block.locator('.xterm'), 'the terminal never started').toBeVisible({ timeout: 30_000 });
+  const stop = block.getByTestId('execution-stop');
+  await expect(stop).toHaveAttribute('data-state', 'stop', { timeout: 10_000 });
+
+  // Pressed as soon as it shows — possibly before the spawn is answered, which must still end
+  // the terminal (it used to offer Dismiss and leave the PTY running once it came up).
+  await stop.click();
+
+  await expect(stop, 'the terminal block did not end when stopped').toHaveCount(0, { timeout: 15_000 });
+  await runCommand(page, 'Write-Output "after-pty-stop"');
+  await expect(activeBlocks(page).last()).toContainText('after-pty-stop', { timeout: 15_000 });
+});
+
 test('Stop on one desktop leaves another desktop\'s command running', async ({ localPage: page }) => {
   const index1 = await activeBlocks(page).count();
   await textarea(page).fill('Start-Sleep -Seconds 6; Write-Output "desk1-survived"');

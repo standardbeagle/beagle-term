@@ -144,6 +144,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
     }).catch((err: Error) => {
+      // The user closed the tab while it was connecting: they cancelled it. Its connect then
+      // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
+      // already dismissed reads as a second, unrelated problem.
+      if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') return;
       if (opts.removeOnFailure) {
         // A request that did not happen leaves nothing behind but the toast that says why.
         if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {

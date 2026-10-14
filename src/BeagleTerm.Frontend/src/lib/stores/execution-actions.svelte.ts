@@ -128,9 +128,12 @@ export function createExecutionActions(ctx: DesktopContext) {
    * (clear, `cls`) and dismissing it.
    */
   function endInlinePty(executionId: string) {
+    // Read before the block lets go of its terminal: the kill must name the process's own session
+    // manager, or the process store refuses it unsent and the PTY runs on, unreachable.
+    const sessionManagerId = stops.ptySessionManagerFor(executionId);
     const sessionId = ctx.takeLiveInlinePtySession(executionId);
     if (!sessionId) return;
-    processStore.killProcess(sessionId);
+    void processStore.killProcess(sessionId, { sessionManagerId });
     send('desktop:forgetAttachment', { id: sessionId });
   }
 

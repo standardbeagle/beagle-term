@@ -127,6 +127,9 @@ public static class Program
                 cts.Cancel();
             };
 
+            // A dev server has no window to wait for: from here it is serving, and a failure is
+            // "stopped", not "could not start".
+            CrashPhase.MarkRunning();
             server.RunAsync(cts.Token).GetAwaiter().GetResult();
         }
         else
