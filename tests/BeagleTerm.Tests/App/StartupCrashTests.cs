@@ -1,40 +1,172 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using BeagleTerm.App.Crash;
 using BeagleTerm.Store;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
 
 /// <summary>
-/// A startup crash in the WinExe GUI has no console, so the old handler's stderr lines were never
-/// seen: a database written by a newer build made the app look like it simply did not open. The
-/// message shown in the native dialog has to say what happened and where the details are.
+/// The crash dialog is the only thing a user sees when the WinExe GUI fails — there is no console.
+/// It used to say "BeagleTerm could not start (ArgumentException)." for a broken install that could
+/// have been named; these pin that each failure we can recognise is explained in the user's terms,
+/// and that nothing internal (paths, connection strings) leaks into the explanation.
 /// </summary>
 public class StartupCrashTests
 {
     [Fact]
-    public void SchemaTooNew_ShowsTheExceptionsOwnMessage_AndTheCrashLogPath()
+    public void SchemaTooNew_ShowsTheExceptionsOwnMessage()
     {
         var ex = new SessionStoreSchemaTooNewException(storedVersion: 9, supportedVersion: 8);
-        var log = Path.Combine("C:", "logs", "crash.log");
 
-        var text = Program.StartupCrash.BuildMessage(ex, log);
+        var e = CrashExplainer.Explain(ex, running: false);
 
         // That message is written to be user-safe (two version numbers and what to do).
-        Assert.Contains(ex.Message, text);
-        Assert.Contains("BEAGLETERM_INSTANCE", text);
-        Assert.Contains(log, text);
+        Assert.Contains(ex.Message, e.Explanation);
+        Assert.Contains("BEAGLETERM_INSTANCE", e.Explanation);
+        Assert.NotNull(e.Remedy);
     }
 
     [Fact]
-    public void OtherExceptions_GetAGenericLine_NotTheirInternals()
+    public void PhotinoWithNothingToShow_IsExplainedAsABrokenInstall()
+    {
+        // The exact exception every packaged build since the beagle:// scheme threw on start.
+        var ex = new ArgumentException(
+            "Startup Parameters Are Not Valid: \nAn initial URL or HTML string must be supplied in StartUrl or StartString for the browser control to naviage to.");
+
+        var e = CrashExplainer.Explain(ex, running: false);
+
+        Assert.Contains("nothing to show", e.Headline);
+        Assert.Contains("installation", e.Explanation);
+        Assert.Contains("Reinstall", e.Remedy);
+    }
+
+    [Theory]
+    [InlineData("Unable to load DLL 'WebView2Loader.dll' or one of its dependencies.")]
+    [InlineData("Could not create the WebView2 environment.")]
+    public void MissingWebView2_LinksToTheRuntime(string message)
+    {
+        var e = CrashExplainer.Explain(new DllNotFoundException(message), running: false);
+
+        Assert.Contains("WebView2", e.Headline);
+        Assert.Equal(CrashExplainer.WebView2Url, e.HelpUrl);
+        Assert.NotNull(e.HelpLabel);
+    }
+
+    [Fact]
+    public void AMissingComponent_IsNamedByItsSimpleName_NeverItsPath()
+    {
+        var ex = new FileNotFoundException("Could not load file or assembly.",
+            @"C:\Users\someone\secret\BeagleTerm.Services.dll");
+
+        var e = CrashExplainer.Explain(ex, running: false);
+
+        Assert.Contains("BeagleTerm.Services.dll", e.Explanation);
+        Assert.DoesNotContain("someone", e.Explanation);
+    }
+
+    [Fact]
+    public void Wrappers_AreLookedThrough()
+    {
+        var inner = new ArgumentException("Startup Parameters Are Not Valid");
+        var wrapped = new AggregateException(new TargetInvocationException(new TypeInitializationException("X", inner)));
+
+        Assert.Same(inner, CrashExplainer.Unwrap(wrapped));
+        Assert.Contains("nothing to show", CrashExplainer.Explain(wrapped, running: false).Headline);
+    }
+
+    [Fact]
+    public void AnUnrecognisedFailure_NamesOnlyItsType_AndSaysWhetherTheWindowWasUp()
     {
         var ex = new InvalidOperationException("Connection string 'Data Source=/home/x/secret.db' failed");
-        var log = "/tmp/crash.log";
 
-        var text = Program.StartupCrash.BuildMessage(ex, log);
+        var atStart = CrashExplainer.Explain(ex, running: false);
+        var later = CrashExplainer.Explain(ex, running: true);
 
-        Assert.Contains("could not start", text);
-        Assert.Contains(nameof(InvalidOperationException), text);
-        Assert.DoesNotContain("secret.db", text);
-        Assert.Contains(log, text);
+        Assert.Contains("couldn't start", atStart.Headline);
+        Assert.Contains("stopped unexpectedly", later.Headline);
+        Assert.Contains(nameof(InvalidOperationException), atStart.Explanation);
+        Assert.DoesNotContain("secret.db", atStart.Explanation);
+        Assert.DoesNotContain("secret.db", later.Explanation);
+    }
+
+    [Fact]
+    public void TheDialogText_AlwaysSaysSessionsAreSafe_AndWhereTheReportIs()
+    {
+        var e = CrashExplainer.Explain(new InvalidOperationException("x"), running: true);
+
+        var text = CrashDialog.PlainText(e, @"C:\r\crash-1.txt");
+
+        Assert.StartsWith(e.Headline, text);
+        Assert.Contains(CrashExplainer.SessionsAreSafe, text);
+        Assert.Contains(@"C:\r\crash-1.txt", text);
+    }
+
+    [Fact]
+    public void TheReport_StandsOnItsOwn_AndIsWrittenToADatedFileAndCrashLog()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "beagle-crash-test-" + Guid.NewGuid().ToString("N"));
+        var log = Path.Combine(dir, "debug.log");
+        Directory.CreateDirectory(dir);
+        File.WriteAllLines(log, Enumerable.Range(1, 100).Select(i => $"line {i}"));
+        try
+        {
+            Exception ex;
+            try { throw new InvalidOperationException("boom"); } catch (Exception caught) { ex = caught; }
+            var report = new CrashReport
+            {
+                Exception = ex,
+                Explanation = CrashExplainer.Explain(ex, running: true),
+                Running = true,
+                DiagnosticLogPath = log,
+            };
+
+            var path = report.Write(dir);
+
+            Assert.NotNull(path);
+            Assert.StartsWith(Path.Combine(dir, "crash-reports"), path);
+            var text = File.ReadAllText(path!);
+            Assert.Equal(text, File.ReadAllText(Path.Combine(dir, "crash.log")));
+            Assert.Contains("BeagleTerm stopped unexpectedly", text);
+            Assert.Contains("System.InvalidOperationException: boom", text);
+            Assert.Contains(RuntimeInformation.FrameworkDescription, text);
+            // The tail of the log, not the whole of it.
+            Assert.Contains("line 100", text);
+            Assert.DoesNotContain("line 40" + Environment.NewLine, text);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OldReports_ArePrunedToTheRetainedCount()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "beagle-crash-test-" + Guid.NewGuid().ToString("N"));
+        var reports = Path.Combine(dir, "crash-reports");
+        Directory.CreateDirectory(reports);
+        try
+        {
+            for (var i = 0; i < CrashReport.Retained + 5; i++)
+            {
+                var f = Path.Combine(reports, $"crash-old-{i:D3}.txt");
+                File.WriteAllText(f, "old");
+                File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-30).AddMinutes(i));
+            }
+
+            new CrashReport
+            {
+                Exception = new InvalidOperationException("x"),
+                Explanation = new CrashExplanation("h", "e"),
+                Running = false,
+            }.Write(dir);
+
+            Assert.Equal(CrashReport.Retained, Directory.GetFiles(reports, "crash-*.txt").Length);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 }

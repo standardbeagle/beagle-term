@@ -96,6 +96,23 @@ internal static class DiagnosticLog
         catch { /* best effort — logging must never stop the app starting */ }
     }
 
+    /// <summary>This process's log file — what a crash report quotes and points at.</summary>
+    internal static string CurrentPath => LogPath;
+
+    /// <summary>
+    /// Writes out everything queued, synchronously. For a crash report, which quotes the tail of
+    /// this file and must see the lines leading up to the failure. Never throws.
+    /// </summary>
+    internal static void FlushNow()
+    {
+        var sb = new StringBuilder();
+        while (Queue.Reader.TryRead(out var line))
+            sb.Append(line);
+        if (sb.Length == 0) return;
+        try { File.AppendAllText(LogPath, sb.ToString()); }
+        catch { /* best effort */ }
+    }
+
     internal static void Log(string message, [CallerMemberName] string? caller = null)
     {
         var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";

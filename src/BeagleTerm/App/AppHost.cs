@@ -83,7 +83,11 @@ public sealed class AppHost : IDisposable
                     contentType = served.ContentType;
                     return new MemoryStream(served.Content);
                 });
-                _window.Load(PackagedResourceServer.IndexUrl);
+                // A Uri, never the string: Photino's Load(string) treats anything that is not
+                // http(s) as a FILE PATH, logged "File beagle://app/index.html could not be found",
+                // never set a start URL, and WaitForClose then threw "Startup Parameters Are Not
+                // Valid" — every packaged build since the scheme was introduced failed to open.
+                _window.Load(new Uri(PackagedResourceServer.IndexUrl));
             }
             else
             {
@@ -92,6 +96,9 @@ public sealed class AppHost : IDisposable
         }
 
         _window.WindowClosing += OnWindowClosing;
+        // From here a crash is "stopped unexpectedly", not "could not start": the user has seen
+        // the window, and the crash dialog says so (CrashExplainer).
+        _window.RegisterWindowCreatedHandler((_, _) => Crash.CrashPhase.MarkRunning());
     }
 
     public void Run()

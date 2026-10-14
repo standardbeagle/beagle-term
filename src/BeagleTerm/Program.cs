@@ -1,66 +1,10 @@
-using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using BeagleTerm.App;
-using BeagleTerm.Store;
+using BeagleTerm.App.Crash;
 
 namespace BeagleTerm;
 
 public static class Program
 {
-    /// <summary>
-    /// A startup crash in a WinExe has no console to print to, so writing to stderr and exiting
-    /// left the user with a window that never appeared and no explanation. This tells them.
-    /// </summary>
-    internal static class StartupCrash
-    {
-        private const uint MB_OK = 0x0;
-        private const uint MB_ICONERROR = 0x10;
-        private const uint MB_SETFOREGROUND = 0x10000;
-        private const uint MB_TOPMOST = 0x40000;
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
-
-        /// <summary>
-        /// The text a user sees. Only <see cref="SessionStoreSchemaTooNewException"/> carries a
-        /// message written to be shown as-is (two version numbers and what to do about them);
-        /// anything else gets a generic line, and the full exception goes to the crash log.
-        /// </summary>
-        internal static string BuildMessage(Exception ex, string crashLogPath)
-        {
-            var reason = ex switch
-            {
-                SessionStoreSchemaTooNewException tooNew => tooNew.Message,
-                _ => $"BeagleTerm could not start ({ex.GetType().Name})."
-            };
-            return $"{reason}\n\nDetails were written to:\n{crashLogPath}";
-        }
-
-        /// <summary>
-        /// Shows the message where the user will see it: a native message box on Windows (there
-        /// is no console), stderr elsewhere. Never throws — this runs inside the crash handler.
-        /// </summary>
-        internal static void Report(Exception ex, string crashLogPath)
-        {
-            var text = BuildMessage(ex, crashLogPath);
-            try
-            {
-                if (OperatingSystem.IsWindows())
-                    ShowMessageBox(text);
-                else
-                    Console.Error.WriteLine(text);
-            }
-            catch
-            {
-                // Best effort: the crash log is already on disk.
-            }
-        }
-
-        [SupportedOSPlatform("windows")]
-        private static void ShowMessageBox(string text) =>
-            MessageBoxW(IntPtr.Zero, text, "BeagleTerm", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
-    }
-
     [STAThread]
     public static void Main(string[] args)
     {
@@ -79,9 +23,19 @@ public static class Program
                 exitProcess: false); // the runtime terminates after this handler returns
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
-            // Logged and shown, but not fatal: since .NET 4.5 an unobserved task exception does
-            // not crash the process, and turning it into one would be a regression.
-            ReportCrash(e.Exception, exitProcess: false);
+            // Recorded, never shown: since .NET 4.5 an unobserved task exception does not end the
+            // process, so a crash dialog for one tells the user the app died while it carries on.
+            // It used to show one — and, sharing the once-only flag, suppress the dialog for a
+            // real crash that came after. The report is still written for diagnosis.
+            DiagnosticLog.Log($"Unobserved task exception: {e.Exception}");
+            new CrashReport
+            {
+                Exception = e.Exception,
+                Explanation = new CrashExplanation("Unobserved background task failure (not fatal)",
+                    "A background task failed and nothing awaited it. The app kept running."),
+                Running = CrashPhase.IsRunning,
+                DiagnosticLogPath = DiagnosticLog.CurrentPath,
+            }.Write();
             e.SetObserved();
         };
 
@@ -98,9 +52,10 @@ public static class Program
     private static int _crashReported;
 
     /// <summary>
-    /// Writes the crash log and shows the crash dialog once. Re-entrant and idempotent: the
-    /// unhandled-exception hook and the Run() catch can both fire for the same failure, and a
-    /// second dialog on top of the first helps nobody.
+    /// The root of every route out of the app: writes the crash report and shows the crash dialog,
+    /// once. Re-entrant and idempotent — the unhandled-exception hook and the Run() catch can both
+    /// fire for the same failure, and a second dialog on top of the first helps nobody. Never
+    /// throws: if any step fails the next still runs.
     /// </summary>
     private static void ReportCrash(Exception ex, bool exitProcess)
     {
@@ -110,26 +65,37 @@ public static class Program
             return;
         }
 
-        var crashLog = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "beagle-term", "crash.log");
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(crashLog)!);
-            File.WriteAllText(crashLog, $"{DateTime.UtcNow:O}\n{ex}");
-        }
-        catch
-        {
-            // The report below still names the path; the user learns where it SHOULD be.
-        }
+        var running = CrashPhase.IsRunning;
+        CrashExplanation explanation;
+        try { explanation = CrashExplainer.Explain(ex, running); }
+        catch { explanation = new CrashExplanation("BeagleTerm couldn't start", "Something went wrong."); }
 
-        // A WinExe has no console, so stderr alone is invisible: a schema-too-new database
-        // (dev tree and installed app sharing sessions.db) used to look like "the app does
-        // not open". Show it, then exit.
-        StartupCrash.Report(ex, crashLog);
-        Console.Error.WriteLine($"BeagleTerm crashed: {ex.Message}");
-        Console.Error.WriteLine($"Full log: {crashLog}");
+        try { DiagnosticLog.Log($"FATAL ({(running ? "running" : "startup")}): {ex}"); DiagnosticLog.FlushNow(); }
+        catch { /* the report below carries the exception regardless */ }
+
+        var report = new CrashReport
+        {
+            Exception = ex,
+            Explanation = explanation,
+            Running = running,
+            DiagnosticLogPath = SafeLogPath(),
+        };
+        var reportPath = report.Write();
+
+        var choice = CrashDialog.Show(explanation, ex, SafeRender(report), reportPath, running);
+        if (choice == CrashDialog.Choice.TryAgain) CrashDialog.Relaunch();
+
         if (exitProcess) Environment.Exit(1);
+    }
+
+    private static string? SafeLogPath()
+    {
+        try { return DiagnosticLog.CurrentPath; } catch { return null; }
+    }
+
+    private static string SafeRender(CrashReport report)
+    {
+        try { return report.Render(); } catch { return report.Exception.ToString(); }
     }
 
     private static void Run(string[] args)
@@ -143,6 +109,11 @@ public static class Program
         // backend load a DIFFERENT module set than the shipped app, so dev and prod were never
         // running the same PowerShell. The SDK next to this binary is the only correct answer.
         Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
+
+        // `--crash-test <kind>`: raises the failure the crash dialog explains, so the dialog can be
+        // seen and checked without breaking an install. Not documented to users; harmless if found.
+        if (GetStringArg(args, "--crash-test") is { } crashTest)
+            throw CrashTest(crashTest);
 
         if (HasFlag(args, "--dev-server"))
         {
@@ -179,6 +150,27 @@ public static class Program
                 DiagnosticLog.Log("Shutdown cleanup timed out after 3s — force exiting");
             }
             Environment.Exit(0);
+        }
+    }
+
+    private static Exception CrashTest(string kind)
+    {
+        switch (kind)
+        {
+            case "running":
+                CrashPhase.MarkRunning();
+                return new InvalidOperationException("Simulated failure while running (--crash-test running).");
+            case "no-page":
+                return new ArgumentException(
+                    "Startup Parameters Are Not Valid: \nAn initial URL or HTML string must be supplied in StartUrl or StartString.");
+            case "webview2":
+                return new DllNotFoundException("Unable to load DLL 'WebView2Loader.dll' or one of its dependencies.");
+            case "missing":
+                return new FileNotFoundException("Could not load file or assembly.", "BeagleTerm.Services, Version=1.0.0.0");
+            case "schema":
+                return new BeagleTerm.Store.SessionStoreSchemaTooNewException(storedVersion: 12, supportedVersion: 11);
+            default:
+                return new InvalidOperationException($"Simulated startup failure (--crash-test {kind}).");
         }
     }
 
