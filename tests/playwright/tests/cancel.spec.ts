@@ -102,7 +102,7 @@ test('Stop all ends the running command and everything queued behind it', async 
   }
 
   // The session is usable again: nothing is still queued behind the stopped commands.
-  await runCommand(page, 'Write-Output "after-stop-all"');
+  await runCommand(page, "Write-Output ('after' + '-stop-all')");
   await expect(activeBlocks(page).last()).toContainText('after-stop-all', { timeout: 15_000 });
 });
 
@@ -132,7 +132,7 @@ test('a stop the server never confirms escalates to Dismiss, which ends the bloc
 
   // The command really ran on: its late completion must not resurrect or re-badge the block,
   // and the session must take commands again once it has finished there.
-  await runCommand(page, 'Write-Output "after-dismiss"');
+  await runCommand(page, "Write-Output ('after' + '-dismiss')");
   await expect(activeBlocks(page).last()).toContainText('after-dismiss', { timeout: 20_000 });
   await expect(dismissed).toBeVisible();
   await expect(block.locator('.badge.cancelled, .badge.success')).toHaveCount(0);
@@ -142,16 +142,18 @@ test('a command that ignores the cancel is reported abandoned and the session re
   // A blocking .NET call cannot be interrupted by StopPipeline: the daemon gives up waiting
   // after its grace period and completes the block as abandoned.
   const index = await activeBlocks(page).count();
-  // The Stop must land INSIDE the blocking call. A Stop that arrives between the two statements is
-  // honoured — StopPipeline stops cleanly before the Sleep starts — and the block is (correctly)
-  // cancelled, not abandoned. That happened under load when the click followed the marker by
-  // ~80ms (the daemon log showed no abandon: the command had settled as cancelled). So: the marker
-  // proves the command started, and the pause puts the pipeline well into the Sleep.
-  await textarea(page).fill('Write-Output "abandon-started"; [System.Threading.Thread]::Sleep(12000)');
+  // The Stop must land INSIDE the blocking call: a command still QUEUED is (correctly) cancelled
+  // outright, and one stopped between its two statements stops cleanly — neither is abandoned.
+  // The previous test leaves a dismissed `Start-Sleep 9` running on the host by design, so in a
+  // full run this command queues behind it. The marker is therefore COMPUTED: the block's header
+  // shows the command line, and a literal marker matched it before the command had even started
+  // (which is how this failed only as the first batch of a full run). The pause then puts the
+  // pipeline well into the Sleep.
+  await textarea(page).fill(`Write-Output ('abandon' + '-running'); [System.Threading.Thread]::Sleep(12000)`);
   await textarea(page).press('Enter');
   const block = activeBlocks(page).nth(index);
   const stop = block.getByTestId('execution-stop');
-  await expect(block).toContainText('abandon-started', { timeout: 15_000 });
+  await expect(block, 'the command never started running').toContainText('abandon-running', { timeout: 30_000 });
   await expect(stop).toHaveAttribute('data-state', 'stop', { timeout: 10_000 });
   await page.waitForTimeout(1_000);
   await stop.click();
@@ -160,7 +162,7 @@ test('a command that ignores the cancel is reported abandoned and the session re
   await expect(stop).toHaveCount(0);
 
   // Later commands queue behind it on the host until it ends, then run.
-  await textarea(page).fill('Write-Output "after-abandoned"');
+  await textarea(page).fill("Write-Output ('after' + '-abandoned')");
   await textarea(page).press('Enter');
   await expect(activeBlocks(page).last()).toContainText('after-abandoned', { timeout: 30_000 });
 });
@@ -181,13 +183,13 @@ test('Stop on a running terminal block ends its process and the tab takes comman
   await stop.click();
 
   await expect(stop, 'the terminal block did not end when stopped').toHaveCount(0, { timeout: 15_000 });
-  await runCommand(page, 'Write-Output "after-pty-stop"');
+  await runCommand(page, "Write-Output ('after' + '-pty-stop')");
   await expect(activeBlocks(page).last()).toContainText('after-pty-stop', { timeout: 15_000 });
 });
 
 test('Stop on one desktop leaves another desktop\'s command running', async ({ localPage: page }) => {
   const index1 = await activeBlocks(page).count();
-  await textarea(page).fill('Start-Sleep -Seconds 6; Write-Output "desk1-survived"');
+  await textarea(page).fill("Start-Sleep -Seconds 6; Write-Output ('desk1' + '-survived')");
   await textarea(page).press('Enter');
   await expect(activeBlocks(page).nth(index1).getByTestId('execution-stop')).toBeVisible({ timeout: 10_000 });
 
