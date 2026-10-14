@@ -635,8 +635,8 @@ public sealed class SessionServer : IAsyncDisposable
     public void EnableRemoteShutdown(Action<string> onShutdown) => _onShutdownRequested = onShutdown;
 
     /// <summary>
-    /// Ends this daemon on request: tells every attached client first, saves state, then hands
-    /// the run loop to the host's stop hook.
+    /// Ends this daemon on request: saves state, tells every attached client (in parallel, each
+    /// bounded), then hands the run loop to the host's stop hook.
     ///
     /// <para>
     /// The notification carries the daemon's <see cref="InstanceId"/> because a client cannot
@@ -670,6 +670,12 @@ public sealed class SessionServer : IAsyncDisposable
 
         if (handler is null) return;
 
+        // Save FIRST. The stopper gives this daemon a fixed grace (LocalServerDiscovery.GracePeriod)
+        // before it kills, and the notification below used to go out first, awaited client by
+        // client: one wedged GUI held its write for the full send timeout, the grace ran out, and
+        // the daemon was killed before SaveState ever ran — the one thing a graceful stop is for.
+        SaveState();
+
         var notification = JsonRpcProtocol.SerializeNotification("server.shuttingDown", new
         {
             reason,
@@ -677,15 +683,31 @@ public sealed class SessionServer : IAsyncDisposable
             pid = Environment.ProcessId,
         });
 
-        foreach (var (_, other) in _clients)
-        {
-            // Best effort per client: one wedged GUI must not keep the others uninformed, nor
-            // hold up a stop the user asked for.
-            try { await other.WriteLineAsync(notification, cancellationToken); } catch { }
-        }
-
-        SaveState();
+        // Best effort, in parallel, each bounded: one wedged client must neither keep the others
+        // uninformed nor hold up a stop the user asked for.
+        await NotifyAllBoundedAsync(_clients.Values.ToArray(), notification, ShutdownNotifyBound);
         handler(reason);
+    }
+
+    /// <summary>How long <c>server.shutdown</c> waits for any one client to take its notice.</summary>
+    internal static readonly TimeSpan ShutdownNotifyBound = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Writes <paramref name="line"/> to every client at once and returns when each has taken it or
+    /// <paramref name="perClient"/> has passed, whichever is first. Never throws.
+    /// </summary>
+    internal static async Task NotifyAllBoundedAsync(IReadOnlyCollection<ServerClient> clients,
+        string line, TimeSpan perClient)
+    {
+        using var cts = new CancellationTokenSource(perClient);
+        var writes = clients.Select(async c =>
+        {
+            // WaitAsync as well as the token: the token covers the write lock, the bound covers
+            // anything below it that does not honour one.
+            try { await c.WriteLineAsync(line, cts.Token).WaitAsync(perClient); }
+            catch { /* this client is not told; the others still are */ }
+        });
+        await Task.WhenAll(writes);
     }
 
     /// <summary>
