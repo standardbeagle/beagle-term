@@ -395,6 +395,21 @@ internal static class DispatchOrdering
             return Scoped(method, request.GetStringParam("sessionId"));
         }
 
+        // A spawn names no process — it creates one — so it used to fall to "process:<default>",
+        // and the GUI bridge is ONE client for every desktop: a spawn parked behind another
+        // manager's slow work (a provider that takes seconds to start a child, a process gate held
+        // by a 10s StopAsync) stalled every new tile in every desktop. Spawns into one manager
+        // stay ordered against each other and against that manager's process list; spawns into
+        // different managers no longer wait on each other.
+        if (method is "process.spawn" or "process.list")
+            return "process-sm:" + (request.GetStringParam("sessionManagerId") ?? "<default>");
+
+        // A one-shot command (`process.run`) owns no stream and no session state: it runs a child to
+        // completion and returns its output. Unordered, like the other stateless reads below,
+        // rather than queued on the default chain behind a spawn for up to its 30s run timeout.
+        if (method == "process.run")
+            return null;
+
         // PTY / pipe byte streams and their geometry: input order IS the user's typing.
         if (method.StartsWith("process.", StringComparison.Ordinal))
             return Scoped(method, request.GetStringParam("processId"));
@@ -472,10 +487,31 @@ internal static class DispatchOrdering
         if (method.StartsWith("git.", StringComparison.Ordinal) && MutatingGit(method))
             return "git:" + (request.GetStringParam("cwd") ?? "<default>");
 
-        // file.*, filetree.* (reads), git.* reads, net.*, capabilities.*, health: independent
+        // A write is a mutation of one file, so two of them to one path must land in the order they
+        // were sent: unordered, a quick save-then-save (an editor's autosave beside an explicit
+        // save) could run the older content last, and the file kept the edit the user had already
+        // superseded. Keyed by the RESOLVED path, exactly as file.write resolves it, so `a.txt`
+        // relative to /home/u and `/home/u/a.txt` are one chain; writes to different files stay
+        // concurrent.
+        if (method == "file.write")
+            return "file:" + FileWriteKey(request.GetStringParam("path"), request.GetStringParam("cwd"));
+
+        // file.* reads, filetree.* (reads), git.* reads, net.*, capabilities.*, health: independent
         // reads and one-shot actions. They own no stream, so ordering them buys nothing and
         // costs latency.
         return null;
+    }
+
+    private static string FileWriteKey(string? path, string? cwd)
+    {
+        if (string.IsNullOrEmpty(path)) return "<none>";
+        string resolved;
+        // A path the handler will refuse (traversal, an escape) still gets a deterministic key:
+        // its own text. It is refused either way; it only has to stay ordered with its twins.
+        try { resolved = FileRpcHandler.ResolveRemotePath(path, cwd); }
+        catch (Exception) { resolved = path; }
+        // One file, one chain, on a case-insensitive filesystem too.
+        return OperatingSystem.IsWindows() ? resolved.ToUpperInvariant() : resolved;
     }
 
     private static bool MutatingGit(string method) => method is

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
@@ -541,6 +542,47 @@ public class ClientDispatchSchedulerTests
         Assert.Equal(stage, merge);
         Assert.NotEqual(stage, otherRepo);
         Assert.Null(read);
+    }
+
+    [Fact]
+    public void FileWritesSerializePerResolvedPath_ReadsStayUnordered()
+    {
+        // Two saves to one file must land in the order they were sent; unordered, the older
+        // content could be written last. The relative and absolute spellings of one file are one
+        // chain, because the key is the path file.write itself resolves.
+        var root = Path.GetFullPath(Path.GetTempPath());
+        var file = Path.Combine(root, "notes.txt");
+        var abs = DispatchOrdering.KeyFor(Request("file.write",
+            JsonSerializer.Serialize(new { path = file, content = "a" })), true);
+        var rel = DispatchOrdering.KeyFor(Request("file.write",
+            JsonSerializer.Serialize(new { path = "notes.txt", cwd = root, content = "b" })), true);
+        var other = DispatchOrdering.KeyFor(Request("file.write",
+            JsonSerializer.Serialize(new { path = Path.Combine(root, "other.txt"), content = "c" })), true);
+        var read = DispatchOrdering.KeyFor(Request("file.read",
+            JsonSerializer.Serialize(new { path = file })), true);
+
+        Assert.NotNull(abs);
+        Assert.Equal(abs, rel);
+        Assert.NotEqual(abs, other);
+        Assert.Null(read);
+    }
+
+    [Fact]
+    public void SpawnsIntoDifferentManagersDoNotQueueBehindEachOther()
+    {
+        // process.spawn names no process, so it used to share ONE default chain for the whole
+        // client — and the GUI bridge is one client for every desktop. A spawn stuck behind a
+        // slow stop stalled every desktop's new tile.
+        var spawnA1 = DispatchOrdering.KeyFor(Request("process.spawn", """{"sessionManagerId":"a","command":"x"}"""), true);
+        var spawnA2 = DispatchOrdering.KeyFor(Request("process.spawn", """{"sessionManagerId":"a","command":"y"}"""), true);
+        var spawnB = DispatchOrdering.KeyFor(Request("process.spawn", """{"sessionManagerId":"b","command":"x"}"""), true);
+        var input = DispatchOrdering.KeyFor(Request("process.input", "{}"), true);
+
+        Assert.Equal(spawnA1, spawnA2);
+        Assert.NotEqual(spawnA1, spawnB);
+        Assert.NotEqual(spawnA1, input);
+        // A one-shot run owns no stream: it must not sit behind a spawn either.
+        Assert.Null(DispatchOrdering.KeyFor(Request("process.run", """{"command":"git"}"""), true));
     }
 
     [Fact]
