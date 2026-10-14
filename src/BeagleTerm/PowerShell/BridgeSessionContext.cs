@@ -432,13 +432,21 @@ public sealed class BridgeSessionContext : ISessionContext
         // Throw on failure so HandlePtyResolveCommand surfaces the error to the frontend and
         // only IT applies a last-resort PTY default (with the error attached). The fast path
         // above still answers known PS-native commands without any RPC.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        var bridge = await GetBridgeAsync(cts.Token);
+        //
+        // No deadline of its own. A fixed 8s here covered BOTH the bridge acquisition (a cold
+        // connect is 10s and more, and has its own connect budget) and the daemon's
+        // ResolveCommandForPty, which deliberately WAITS up to 30s for a running command rather
+        // than answer "busy". It cut both short, the routing fell through to the last-resort PTY
+        // default, and the daemon's $/progress heartbeat — which exists so a slow answer is never
+        // reported as a dead one — was defeated by a total-duration clock above it. What bounds
+        // this now is what bounds every other bridge call: the connect deadline for acquiring the
+        // bridge, and the bridge's silence deadline (restarted by each heartbeat) for the answer.
+        var bridge = await GetBridgeAsync();
         // A caller-supplied sessionManagerId still wins (some callers know a manager this context
         // was not registered for); otherwise WireSessionId is already the canonical one. The
         // former local workaround here is gone: every ps.* call now addresses the same runspace.
         var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? WireSessionId : sessionManagerId;
-        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command }, cts.Token);
+        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command });
 
         if (response.IsError)
             throw new InvalidOperationException(
