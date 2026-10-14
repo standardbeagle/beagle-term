@@ -786,6 +786,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// <summary>A detached-but-running chat keeps the daemon alive — see SessionServer.CheckIdle.</summary>
     internal bool HasRunningAgents => _journal.HasRunningSessions();
 
+    private static readonly TimeSpan ClientStartTimeout = TimeSpan.FromSeconds(60);
+
     private async Task EnsureClientStartedAsync()
     {
         if (_client != null) return;
@@ -800,12 +802,17 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             var copilotClient = new CopilotClient(options);
             try
             {
-                await copilotClient.StartAsync().ConfigureAwait(false);
+                // Bounded: a CLI that hangs at startup (an auth prompt nobody can see, a wedged
+                // update check) held _clientLock forever, and with it every later copilot.create,
+                // resume and model list — each heartbeating as "still working" with nothing a user
+                // could cancel. A timeout fails the request; the next one tries a fresh start.
+                await copilotClient.StartAsync().WaitAsync(ClientStartTimeout).ConfigureAwait(false);
                 _client = copilotClient;
             }
             catch
             {
-                await copilotClient.DisposeAsync().ConfigureAwait(false);
+                try { await copilotClient.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception disposeError) { RpcErrorScrub.LogFault("copilot client dispose after failed start", disposeError); }
                 throw;
             }
         }

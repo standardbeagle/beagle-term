@@ -423,6 +423,31 @@ public class ManagedProcessReattachTests
             s => s.Contains("earlier-transcript", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A disposal must not strand a delivery parked on the deliver gate. Dispose used to dispose
+    /// the gate: the holder's Release then threw on it and the waiter was abandoned, so a
+    /// <c>process.attach</c> waiting behind a drain never answered and heartbeated forever.
+    /// </summary>
+    [Fact]
+    public async Task Dispose_DoesNotStrandADeliveryWaitingOnTheGate()
+    {
+        using var h = Harness.Create(hasScreen: false);
+        var gate = (SemaphoreSlim)typeof(ManagedProcess)
+            .GetField("_deliverGate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(h.Process)!;
+
+        // Stand in for a drain that is mid-send when the process is torn down.
+        Assert.True(await gate.WaitAsync(TimeSpan.FromSeconds(5)));
+        var (client, _) = Harness.NewClient();
+        var parked = h.Process.ResumeAfterAttachAsync(client);
+        Assert.False(parked.IsCompleted);
+
+        h.Process.Dispose();
+        gate.Release(); // the drain's finally
+
+        await parked.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private static byte[] Bytes(string s) => Encoding.UTF8.GetBytes(s);
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)

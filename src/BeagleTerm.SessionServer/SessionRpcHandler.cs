@@ -184,27 +184,20 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var sessionId = Guid.NewGuid().ToString("N");
         ServerLog.Log($"Creating session {sessionId}: command={command} args=[{string.Join(", ", args)}] cwd={cwd} cols={cols} rows={rows}");
 
-        // Build PTY environment: start with server process env + terminal vars,
-        // then overlay the client's PS session env so $env:XXX changes propagate.
-        var ptyEnv = BuildPtyEnvironment(cols.Value, rows.Value);
-        {
-            var envSm = psSessionId != null && _sessionManagers.TryGetValue(psSessionId, out var envBySession)
-                ? envBySession
-                : null;
-            if (envSm != null)
-            {
-                // The overlay only: ptyEnv already holds the process environment, which is what
-                // the runspace's Env: drive reads, and going through the runspace here failed the
-                // create whenever a command had been running longer than the read wait.
-                foreach (var kvp in envSm.GetEnvironmentOverlay())
-                    ptyEnv[kvp.Key] = kvp.Value;
-            }
-        }
+        // The same environment and command resolution a process.spawn PTY gets (PtyEnvironment):
+        // server env + the owning PS session's overlay (so $env:XXX changes propagate) + terminal
+        // vars. The overlay only — never the runspace, which failed the create whenever a command
+        // had been running longer than the read wait.
+        var envSm = psSessionId != null && _sessionManagers.TryGetValue(psSessionId, out var envBySession)
+            ? envBySession
+            : null;
+        var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
+        var (app, commandLine) = AiCliOverride.Resolve(command, args);
 
         var ptyConnection = await PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
         {
-            App = command,
-            CommandLine = args,
+            App = app,
+            CommandLine = commandLine,
             Cols = cols.Value,
             Rows = rows.Value,
             Cwd = cwd,
@@ -664,29 +657,4 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
     }
 
-    private static Dictionary<string, string> BuildPtyEnvironment(int cols, int rows)
-    {
-        // Inherit the full parent environment (server was launched via login shell,
-        // so this includes the user's PATH, NVM_DIR, XDG_* dirs, etc.)
-        var env = new Dictionary<string, string>();
-        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is string key && entry.Value is string value)
-                env[key] = value;
-        }
-
-        // Override PTY-specific vars
-        env["TERM"] = "xterm-256color";
-        env["COLORTERM"] = "truecolor";
-        env["COLUMNS"] = cols.ToString();
-        env["LINES"] = rows.ToString();
-
-        // Ensure critical vars have sane defaults
-        if (!env.ContainsKey("HOME"))
-            env["HOME"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!env.ContainsKey("LANG"))
-            env["LANG"] = "en_US.UTF-8";
-
-        return env;
-    }
 }

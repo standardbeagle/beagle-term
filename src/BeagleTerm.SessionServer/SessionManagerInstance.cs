@@ -698,8 +698,13 @@ internal sealed class SessionManagerInstance : IDisposable
     /// ownership-is-not-lifetime violation, in the runspace instead of the PTY.
     /// A pending explicit stop also retains the manager: sweeping its id would lose the retry
     /// path for transcript deletion even when its processes have already stopped.
+    /// Commands still QUEUED count too: <see cref="IsExecuting"/> reads the exec gate, which is
+    /// free for the instant between one queued command finishing and the next starting, and a
+    /// sweep or disconnect cleanup landing there disposed the manager with work accepted and
+    /// acknowledged but never run — the client then waited for an sm.complete that could not come.
     /// </summary>
-    public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || HasRunningJobs;
+    public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || !ExecQueue.IsIdle
+        || HasRunningJobs;
 
     /// <summary>
     /// Transitions this session manager to a new state.
@@ -1058,80 +1063,23 @@ internal sealed class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows)
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows) =>
+        // The overlay is read from memory, never the runspace: this used to call
+        // GetEnvironmentVariables(), which runs `Get-ChildItem Env:` under the exec gate and so
+        // threw RunspaceBusyException out of every spawn made while a command had been running for
+        // more than the read wait. PowerShell's Env: drive is the process environment (there is
+        // no per-runspace block), so the only session-specific part is the overlay.
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay());
+
+    /// <summary>
+    /// A copy of this session's own variables, deletion tombstones (null) included — what
+    /// <see cref="PtyEnvironment.Build"/> layers over the inherited environment for every PTY this
+    /// session owns, in either id-space (<c>process.spawn</c> and <c>session.create</c>).
+    /// </summary>
+    internal IReadOnlyDictionary<string, string?> SnapshotEnvironmentOverlay()
     {
-        var env = new Dictionary<string, string>();
-        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
-        {
-            if (entry.Key is string key && entry.Value is string value)
-                env[key] = value;
-        }
-
-        // Overlay session manager's env vars. Read from the PROCESS, never the runspace: this used
-        // to call GetEnvironmentVariables(), which runs `Get-ChildItem Env:` under the exec gate
-        // and so threw RunspaceBusyException out of every spawn made while a command had been
-        // running for more than the read wait. PowerShell's Env: drive is the process environment
-        // (there is no per-runspace block), so the runspace read returned what the loop above
-        // already copied; the only session-specific part is the overlay, which needs no runspace.
-        // A deleted variable (null tombstone) is skipped, as it always was here: removing it from
-        // this dictionary cannot unset it in the child (see the NO_COLOR note below).
         lock (_envLock)
-        {
-            foreach (var (name, value) in _envOverlay)
-            {
-                if (value == null) continue;
-                // Windows names are case-insensitive: replace the inherited entry rather than
-                // adding a twin under different casing.
-                var key = OperatingSystem.IsWindows()
-                    ? env.Keys.FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) ?? name
-                    : name;
-                env[key] = value;
-            }
-        }
-
-        // PTY-specific vars
-        env["TERM"] = "xterm-256color";
-        env["COLORTERM"] = "truecolor";
-        env["COLUMNS"] = cols.ToString();
-        env["LINES"] = rows.ToString();
-
-        // ...and do not contradict them. The whole parent environment is copied in above, so a
-        // NO_COLOR exported globally (a common developer setting, and present on CI boxes)
-        // travelled into the PTY and overrode the colour support just advertised — every
-        // colour-aware CLI (anything using chalk/supports-color, e.g. claude) rendered
-        // monochrome inside a terminal claiming truecolor.
-        //
-        // Only an INHERITED suppression is overridden. A colour preference set explicitly for
-        // THIS session (via ps.setEnvVar → _envOverlay) is a deliberate choice and wins.
-        //
-        // Checked against the overlay, not GetEnvironmentVariables(): the latter is the host's
-        // full environment, which already contains whatever NO_COLOR the daemon inherited — so
-        // testing it treats the inherited value as a user preference and this never fires.
-        //
-        // FORCE_COLOR rather than unsetting NO_COLOR, because unsetting is not possible here:
-        // the PTY layer merges this dictionary OVER the parent environment rather than
-        // replacing it, so Remove() leaves the parent's NO_COLOR=1 intact, and assigning ""
-        // does not help either — an empty value is dropped when the Windows environment block
-        // is built, so the parent's value survives again. (TERM proves the dictionary IS
-        // applied: it is unset in the parent and does arrive.) FORCE_COLOR is ranked above
-        // NO_COLOR by chalk/supports-color, which is what the affected CLIs use, and setting
-        // it to 3 is a true statement — this PTY is the truecolor terminal it advertises.
-        // A user who wants monochrome here can set FORCE_COLOR=0 on the session.
-        bool colourPinnedForSession;
-        lock (_envLock)
-        {
-            colourPinnedForSession = _envOverlay.ContainsKey("NO_COLOR")
-                || _envOverlay.ContainsKey("FORCE_COLOR");
-        }
-        if (!colourPinnedForSession)
-            env["FORCE_COLOR"] = "3";
-
-        if (!env.ContainsKey("HOME"))
-            env["HOME"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!env.ContainsKey("LANG"))
-            env["LANG"] = "en_US.UTF-8";
-
-        return env;
+            return new Dictionary<string, string?>(_envOverlay, StringComparer.OrdinalIgnoreCase);
     }
 
     // Appended to every executed command so $? and $LASTEXITCODE are snapshotted in the SAME
@@ -1215,7 +1163,11 @@ internal sealed class SessionManagerInstance : IDisposable
                 DisposeStep("host", _host.Dispose);
                 DisposeStep("jobs", _jobManager.Dispose);
             }
-            DisposeStep("exec gate", _execGate.Dispose);
+            // _execGate is NOT disposed. A command still on the runspace holds it and releases it
+            // when the disposed host ends its pipeline; on a disposed semaphore that Release threw,
+            // and the execution queued behind it — parked in ExecuteAsync's WaitAsync — was
+            // abandoned without ever completing, so its sm.complete never went out. Left alone, it
+            // takes the gate, sees IsStopping and fails as a stopped manager's command should.
         }
         finally
         {
@@ -1521,6 +1473,31 @@ internal sealed class ConsoleProcess
     public HistoryEntryModel AppendComplete(int exitCode, string executionId)
     {
         return Append(HistoryEntryKind.Complete, exitCode, executionId);
+    }
+
+    /// <summary>
+    /// The exit code this timeline recorded for <paramref name="executionId"/>'s completion, or null
+    /// if it holds none (never ran here, still running, or cleared). Lets <c>sm.cancel</c> answer a
+    /// client that missed an <c>sm.complete</c> with the outcome instead of "unknown".
+    /// </summary>
+    public int? CompletionOf(string executionId)
+    {
+        HistoryEntryModel[] entries;
+        lock (_lock) entries = _history.ToArray();
+        for (var i = entries.Length - 1; i >= 0; i--)
+        {
+            var e = entries[i];
+            if (e.Kind != HistoryEntryKind.Complete
+                || !string.Equals(e.ExecutionId, executionId, StringComparison.Ordinal)) continue;
+            return e.Data switch
+            {
+                int code => code,
+                long code => (int)code,
+                JsonElement { ValueKind: JsonValueKind.Number } el when el.TryGetInt32(out var code) => code,
+                _ => -1,
+            };
+        }
+        return null;
     }
 
     /// <summary>
@@ -1889,20 +1866,19 @@ internal sealed class ManagedProcess : IDisposable
             _screen.Resize(cols, rows);
     }
 
-    public void Kill()
+    /// <summary>
+    /// <c>process.kill</c>: ends the child for certain — the polite kill, then a hard one if it is
+    /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
+    /// </summary>
+    public Task<PtyTermination.Outcome> TerminateAsync()
     {
         if (Model.State == ProcessModelState.Exited)
-            return;
-
-        try
-        {
-            _connection.Kill();
-        }
-        catch
-        {
-            // Process may have already exited
-        }
+            return Task.FromResult(PtyTermination.Outcome.Exited);
+        return Task.Run(() => PtyTermination.Terminate(_connection, KillGrace, KillHardWait));
     }
+
+    internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
+    internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
 
     /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -1923,13 +1899,14 @@ internal sealed class ManagedProcess : IDisposable
     /// The synchronous kill-and-confirm behind <see cref="StopConnectionAsync"/>, for a caller that
     /// is already synchronous (<c>SessionManagerInstance.Dispose</c>) — it used to block on
     /// <c>StopConnectionAsync(...).GetAwaiter().GetResult()</c>, which also needed a free thread-pool
-    /// thread to make progress. Bounded: the exit wait is 10s.
+    /// thread to make progress. Bounded: 10s in all — a polite kill, and after 3s of being ignored a
+    /// hard one (<see cref="PtyTermination"/>). A refused polite kill is still reported, not pressed
+    /// past: a strict stop says what failed.
     /// </summary>
     internal static void StopConnection(IPtyConnection connection)
     {
-        try { connection.Kill(); }
-        catch when (connection.WaitForExit(0)) { /* It exited before the kill arrived. */ }
-        if (!connection.WaitForExit(10_000))
+        if (PtyTermination.Terminate(connection, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(7),
+                rethrowRefusedKill: true) == PtyTermination.Outcome.Unconfirmed)
             throw new TimeoutException("The process did not confirm its exit");
     }
 
@@ -2460,11 +2437,9 @@ internal sealed class ManagedProcess : IDisposable
 
         if (Model.State != ProcessModelState.Exited)
         {
-            try
-            {
-                _connection.Kill();
-                _connection.WaitForExit(1000);
-            }
+            // Escalates past an ignored SIGHUP (PtyTermination); no wait after the hard kill —
+            // SIGKILL is not refusable, and the connection is closed next regardless.
+            try { PtyTermination.Terminate(_connection, TimeSpan.FromSeconds(1), TimeSpan.Zero); }
             catch { }
         }
 
@@ -2473,7 +2448,12 @@ internal sealed class ManagedProcess : IDisposable
 
         _readCts?.Dispose();
         _connection.Dispose();
-        try { _deliverGate.Dispose(); } catch { }
+        // _deliverGate is dropped, NOT disposed — ServerClient's write lock, for the same reason.
+        // Disposing a SemaphoreSlim abandons its queued async waiters without completing them, and
+        // the holder's Release then throws on the disposed instance: a process.attach parked behind
+        // a drain that was in flight never returned, and its request heartbeated $/progress
+        // forever. Left alone, the waiter takes the gate, finds no client or a dead process, and
+        // returns. A semaphore whose wait handle was never touched owns nothing unmanaged.
 
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
     }

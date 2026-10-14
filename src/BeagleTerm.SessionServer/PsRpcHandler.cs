@@ -48,25 +48,9 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         Register("ps.getHistory", HandlePsGetHistory);
     }
 
-    internal SessionManagerInstance GetOrCreateSessionManager(string sessionId, string clientId)
-    {
-        if (_sessionManagers.TryGetValue(sessionId, out var existing))
-            return existing;
-
-        var sm = new SessionManagerInstance(sessionId, clientId);
-        if (_sessionManagers.TryAdd(sessionId, sm))
-        {
-            var sessions = _clientPsSessions.GetOrAdd(clientId, _ => new HashSet<string>());
-            lock (sessions) { sessions.Add(sessionId); }
-            return sm;
-        }
-
-        // Another thread won the race; dispose our instance and use theirs
-        sm.Dispose();
-        return _sessionManagers.TryGetValue(sessionId, out var winner)
-            ? winner
-            : throw new ObjectDisposedException("Client disconnected during session manager initialization");
-    }
+    /// <summary>The client's default (unnamed) session manager, built on first use.</summary>
+    private SessionManagerInstance GetOrCreateDefaultSessionManager(ServerClient client) =>
+        ClientDefaultSessionManager.GetOrCreate(_sessionManagers, _clientPsSessions, client);
 
     /// <summary>Same text <c>sm.exec</c> answers with; the frontend keys its recovery on it.</summary>
     internal const string SessionManagerNotFoundMessage = "Session manager not found";
@@ -90,7 +74,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     {
         var named = request.GetStringParam("sessionId");
         if (string.IsNullOrEmpty(named))
-            return GetOrCreateSessionManager(client.Id, client.Id);
+            return GetOrCreateDefaultSessionManager(client);
         if (_sessionManagers.TryGetValue(named, out var existing))
             return existing;
 
@@ -118,19 +102,19 @@ internal sealed class PsRpcHandler : RpcHandlerBase
     /// is only correct in the runspace the command will execute in.
     /// </summary>
     /// <remarks>
-    /// Never creates a fresh session manager the way <see cref="GetOrCreateSessionManager"/>
+    /// Never creates a fresh session manager the way <see cref="GetOrCreateDefaultSessionManager"/>
     /// does. A brand-new runspace has none of the user's profile aliases or functions loaded,
     /// so it answers "unknown command" for precisely the things this lookup exists to
     /// classify — and "unknown" routes to a PTY that then cannot exec an alias name. When the
     /// requested id is not registered, prefer an existing session manager belonging to this
     /// client (there is normally exactly one) over inventing an empty one.
     /// </remarks>
-    private SessionManagerInstance GetSessionManagerForResolve(string sessionId, string clientId)
+    private SessionManagerInstance GetSessionManagerForResolve(string sessionId, ServerClient client)
     {
         if (_sessionManagers.TryGetValue(sessionId, out var exact))
             return exact;
 
-        if (_clientPsSessions.TryGetValue(clientId, out var owned))
+        if (_clientPsSessions.TryGetValue(client.Id, out var owned))
         {
             string[] candidates;
             lock (owned) { candidates = owned.ToArray(); }
@@ -152,7 +136,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
         // registered under the requested name — a manager under a stale name makes the next
         // sm.exec / ps.* that names it find "existing" and run in an empty session, which is the
         // silent success ResolveSessionManagerAsync refuses.
-        return GetOrCreateSessionManager(clientId, clientId);
+        return GetOrCreateDefaultSessionManager(client);
     }
 
     private async Task HandlePsExecute(ServerClient client, JsonRpcRequest request,
@@ -477,7 +461,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             else
             {
                 var sessionId = request.GetStringParam("sessionId") ?? client.Id;
-                var sm = GetSessionManagerForResolve(sessionId, client.Id);
+                var sm = GetSessionManagerForResolve(sessionId, client);
                 // Under the runspace gate: a Get-Command against a runspace mid-command is the
                 // concurrency error, surfaced as the NEXT command failing to start.
                 CommandAliasResolver.PtyRoutingDecision decision;

@@ -22,10 +22,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // connectionUri) so a client cannot pass sessionKey="ssh://host" and collide with a
     // URI-keyed slot. The prefix is applied at EVERY read/write of this dictionary.
     private readonly ConcurrentDictionary<string, string> _reattachIndex;
-    // Every accepted execution (queued or running), bound to the manager it was submitted to so a
-    // targeted sm.cancel can be checked against the manager the caller names.
-    private sealed record ExecutionRecord(string SessionId, CancellationTokenSource Cts);
-    private readonly ConcurrentDictionary<string, ExecutionRecord> _runningExecutions = new();
+    // Every accepted execution (queued or running) — see SmExecutionRecord.
+    private readonly ConcurrentDictionary<string, SmExecutionRecord> _runningExecutions = new();
     // The command queue is the manager's own (SessionManagerInstance.ExecQueue): bounded and FIFO,
     // and shared with ps.execute, which drives the same runspace. sm.exec serializes on the
     // session's runspace anyway (via SessionManagerInstance._execGate), but that gate is internal,
@@ -140,18 +138,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // divergent cwd, env and history. The same-client case was already safe (an id-less
         // sm.connect keys to sm:<default>, so one client's connects serialise); this covers the
         // two-client case, which is the one that actually happens.
-        // A gate can be retired (ForgetSessionState) between GetOrAdd and acquiring it. Holding a
-        // retired gate would let this connect run beside one that took the replacement — the
-        // two-runspaces race the gate exists to prevent — so re-check it is still current.
-        SemaphoreSlim gate;
-        while (true)
-        {
-            gate = _connectGates.GetOrAdd(indexKey, _ => new SemaphoreSlim(1, 1));
-            await gate.WaitAsync(cancellationToken);
-            if (_connectGates.TryGetValue(indexKey, out var current) && ReferenceEquals(current, gate))
-                break;
-            gate.Release();
-        }
+        var gate = await EnterConnectGateAsync(indexKey, cancellationToken);
         try
         {
             await ConnectUnderKeyAsync(client, request, indexKey, connectionKind, connectionUri,
@@ -161,6 +148,51 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Acquires <paramref name="indexKey"/>'s connect gate — the lock <c>sm.connect</c>'s reattach,
+    /// an <c>sm.exec</c> takeover and the abandonment sweep all take, so none of them can judge a
+    /// manager and act on it while another changes who holds it.
+    /// </summary>
+    private async Task<SemaphoreSlim> EnterConnectGateAsync(string indexKey, CancellationToken ct)
+    {
+        // A gate can be retired (ForgetSessionState) between GetOrAdd and acquiring it. Holding a
+        // retired gate would let this connect run beside one that took the replacement — the
+        // two-runspaces race the gate exists to prevent — so re-check it is still current.
+        while (true)
+        {
+            var gate = _connectGates.GetOrAdd(indexKey, _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(ct);
+            if (_connectGates.TryGetValue(indexKey, out var current) && ReferenceEquals(current, gate))
+                return gate;
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Makes <paramref name="client"/> the attached holder of <paramref name="sm"/>: ownership, the
+    /// notification binding, and the per-client set that disconnect cleanup walks. Throws
+    /// <see cref="InvalidOperationException"/> if the manager is stopping.
+    /// </summary>
+    private void HandOver(ServerClient client, SessionManagerInstance sm)
+    {
+        // Dropping it from the PREVIOUS owner's set is not bookkeeping tidiness: that set is what
+        // CleanupClient walks when the old socket finally faults, and a manager left in it is a
+        // manager the old client's late cleanup still tries to detach or dispose. The id check in
+        // CleanupClient makes that harmless; removing it here stops the stale sets accumulating.
+        var previousOwner = sm.ClientId;
+        sm.Reattach(client.Id);
+        sm.BindNotificationClient(client);
+        if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal)
+            && _clientPsSessions.TryGetValue(previousOwner, out var previousSessions))
+        {
+            lock (previousSessions) { previousSessions.Remove(sm.Id); }
+        }
+
+        var sessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
+        lock (sessions) { sessions.Add(sm.Id); }
+        ReleaseIfClientIsGone(client, sm);
     }
 
     /// <summary>
@@ -181,23 +213,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                     "Session manager is stopping; retry shutdown", cancellationToken);
                 return;
             }
-            // Hand the manager over from whoever held it. Dropping it from the PREVIOUS owner's
-            // set is not bookkeeping tidiness: that set is what CleanupClient walks when the old
-            // socket finally faults, and a manager left in it is a manager the old client's late
-            // cleanup still tries to detach or dispose. The id check in CleanupClient makes that
-            // harmless; removing it here stops the stale sets accumulating at all.
-            var previousOwner = existing.ClientId;
-            existing.Reattach(client.Id);
-            existing.BindNotificationClient(client);
-            if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal)
-                && _clientPsSessions.TryGetValue(previousOwner, out var previousSessions))
-            {
-                lock (previousSessions) { previousSessions.Remove(existingId); }
-            }
-
-            var sessions = _clientPsSessions.GetOrAdd(client.Id, _ => new HashSet<string>());
-            lock (sessions) { sessions.Add(existingId); }
-            ReleaseIfClientIsGone(client, existing);
+            // Hand the manager over from whoever held it.
+            HandOver(client, existing);
 
             var envInfo = existing.GetEnvironmentInfo();
             await client.WriteResponseAsync(request.Id, new
@@ -452,25 +469,6 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         return validSchemes.Any(s => uri.StartsWith(s, StringComparison.OrdinalIgnoreCase));
     }
 
-    private SessionManagerInstance GetOrCreateSessionManager(string sessionId, string clientId)
-    {
-        if (_sessionManagers.TryGetValue(sessionId, out var existing))
-            return existing;
-
-        var sm = new SessionManagerInstance(sessionId, clientId);
-        if (_sessionManagers.TryAdd(sessionId, sm))
-        {
-            var sessions = _clientPsSessions.GetOrAdd(clientId, _ => new HashSet<string>());
-            lock (sessions) { sessions.Add(sessionId); }
-            return sm;
-        }
-
-        sm.Dispose();
-        return _sessionManagers.TryGetValue(sessionId, out var winner)
-            ? winner
-            : throw new ObjectDisposedException("Client disconnected during session manager initialization");
-    }
-
     private async Task HandleSmExec(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -492,43 +490,55 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // on the next disconnect). The user's command ran, looked fine, and executed in the wrong
         // directory with none of their session state. The unnamed default path below keeps its
         // auto-create — that id is the client's own and has no prior meaning to contradict.
+        //
+        // ONE lookup decides it. This used to check ContainsKey and then call a get-or-create: a
+        // manager stopped or swept between the two was rebuilt, empty, under the id the caller
+        // still held — the very silent success the check exists to refuse.
         var namedSessionId = request.GetStringParam("sessionId");
-        if (!string.IsNullOrEmpty(namedSessionId) && !_sessionManagers.ContainsKey(namedSessionId))
-        {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Session manager not found",
-                    // The instance id lets the caller tell "the daemon restarted, reconnect" from
-                    // "that manager was closed" without a second, non-atomic health round trip.
-                    new { sessionManagerId = namedSessionId, daemonInstanceId = SessionServer.InstanceId },
-                    cancellationToken);
-            return;
-        }
-
-        var sessionId = namedSessionId ?? client.Id;
         var cwd = request.GetStringParam("cwd");
         var bashModeParam = request.GetParam("bashMode");
         var bashMode = bashModeParam?.ValueKind != JsonValueKind.False;
 
-        SessionManagerInstance sm;
-        try
+        SessionManagerInstance? sm;
+        if (!string.IsNullOrEmpty(namedSessionId))
         {
-            sm = GetOrCreateSessionManager(sessionId, client.Id);
-            if (sm.IsOwnedBy(client.Id)) sm.BindNotificationClient(client);
+            if (!_sessionManagers.TryGetValue(namedSessionId, out sm))
+            {
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                        "Session manager not found",
+                        // The instance id lets the caller tell "the daemon restarted, reconnect"
+                        // from "that manager was closed" without a second, non-atomic health
+                        // round trip.
+                        new { sessionManagerId = namedSessionId, daemonInstanceId = SessionServer.InstanceId },
+                        cancellationToken);
+                return;
+            }
         }
-        catch
+        else
         {
-            if (!request.IsNotification)
-                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
-                    "PowerShell not available on remote host", cancellationToken);
+            try
+            {
+                sm = ClientDefaultSessionManager.GetOrCreate(_sessionManagers, _clientPsSessions, client);
+            }
+            catch
+            {
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        "PowerShell not available on remote host", cancellationToken);
+                return;
+            }
+        }
+        var sessionId = sm.Id;
+
+        if (sm.IsOwnedBy(client.Id) && sm.DisconnectedAt is null)
+        {
+            sm.BindNotificationClient(client);
+        }
+        else if (!await TakeOverForExecAsync(client, request, sm, cancellationToken))
+        {
             return;
         }
-
-        // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours to
-        // run commands on (its holder id travels in the error data, for an informed `force`). A
-        // DETACHED manager has no holder and stays usable by anyone, as it is for stop.
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
 
         // cwd is applied INSIDE the command's turn on the runspace (ExecuteAsync syncCwd), not
         // here: here is before the exec gate, and a second command typed while the first runs
@@ -538,7 +548,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // A connection owns the request, not the running command. sm.cancel or manager disposal
         // ends execution; losing this bridge must leave it available to the next bridge.
         var execCts = new CancellationTokenSource();
-        _runningExecutions.TryAdd(executionId, new ExecutionRecord(sessionId, execCts));
+        var record = new SmExecutionRecord(sessionId, execCts);
+        _runningExecutions.TryAdd(executionId, record);
 
         // The queued work waits for the acknowledgement so its first sm.output can never reach the
         // client before the executionId it belongs to. Result: whether the ack went out.
@@ -550,10 +561,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         // The queue belongs to the manager, so it is never retired under a caller and a recycled
         // id (the client-default id is reused) gets its new manager's own queue.
         var admitted = sm.ExecQueue.Enqueue(() => RunExecutionAsync(
-            sm, sessionId, executionId, command, cwd, bashMode, execCts, acked.Task),
+            sm, sessionId, executionId, command, cwd, bashMode, record, acked.Task),
             // Charged until the command has finished, not merely until it is acknowledged: the
             // dispatcher's allowance for this request ends at the ack below.
-            ExecQueue.BytesOf(command, cwd));
+            ExecQueue.BytesOf(command, cwd),
+            // So a cancel while it waits can take it out of the queue (sm.cancel).
+            tag: executionId);
 
         if (admitted != ExecQueue.EnqueueResult.Accepted)
         {
@@ -587,90 +600,218 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
+    /// <c>sm.exec</c> by a client that is not the manager's attached holder: the manager is
+    /// DETACHED (nobody holds it), or another live window holds it and the caller named that holder
+    /// in <c>force</c>. Either way the caller takes it over before its command is queued.
+    ///
+    /// <para>
+    /// The ownership guard used to admit both cases and leave the binding alone. But
+    /// <c>sm.output</c> / <c>sm.object</c> / <c>sm.complete</c> go only to the manager's bound
+    /// notification client, which is bound only for its holder — so the command was accepted, its
+    /// executionId returned, and every byte of its output and its completion went to nobody (a
+    /// detached manager has no one bound) or to the other window. The pane sat at "Running..."
+    /// forever. Running a command in a session is the strongest claim on it there is; the tmux
+    /// contract already gives a detached session to whoever reclaims it, and a forced exec is an
+    /// informed takeover, the shape attach's takeover has.
+    /// </para>
+    /// <para>
+    /// Under the manager's connect gate, as <c>sm.connect</c>'s reattach is, so the abandonment
+    /// sweep (which judges and disposes under that gate) cannot dispose the manager between this
+    /// check and the hand-over. The guard is decided under the gate too: the holder it names is the
+    /// one being replaced. A manager with no index key (a client default) has no gate; the
+    /// registration re-check below is all that stands between it and a concurrent sweep.
+    /// </para>
+    /// </summary>
+    /// <returns>True when the caller now holds the manager; false after an error reply.</returns>
+    private async Task<bool> TakeOverForExecAsync(ServerClient client, JsonRpcRequest request,
+        SessionManagerInstance sm, CancellationToken ct)
+    {
+        var gate = sm.IndexKey is { } key ? await EnterConnectGateAsync(key, ct) : null;
+        try
+        {
+            if (!_sessionManagers.TryGetValue(sm.Id, out var current) || !ReferenceEquals(current, sm))
+            {
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                        "Session manager not found",
+                        new { sessionManagerId = sm.Id, daemonInstanceId = SessionServer.InstanceId }, ct);
+                return false;
+            }
+
+            // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours
+            // to run commands on (its holder id travels in the error data, for an informed
+            // `force`). A DETACHED manager has no holder.
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
+                    sm.DisconnectedAt is null ? sm.ClientId : null, ct))
+                return false;
+
+            var previous = sm.ClientId;
+            HandOver(client, sm);
+            ServerLog.Log($"sm.exec: client {Short(client.Id)} took over session manager {Short(sm.Id)} " +
+                $"from {Short(previous)} to run a command");
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            // Reattach refuses a stopping manager.
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    SessionManagerInstance.StoppingMessage, ct);
+            return false;
+        }
+        finally
+        {
+            gate?.Release();
+        }
+    }
+
+    private static string Short(string id) => id[..Math.Min(8, id.Length)];
+
+    /// <summary>How long a cancelled RUNNING command gets to stop before it is reported abandoned.</summary>
+    internal TimeSpan CancelGrace { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Public text of the error an abandoned execution reports. Fixed (security rule 3): it states
+    /// the situation and the way out, never a runtime detail.
+    /// </summary>
+    internal const string AbandonedMessage =
+        "The command did not stop when cancelled. It is no longer tracked here, but the session " +
+        "stays busy until it ends; commands sent meanwhile wait behind it. Stop the session to end it.";
+
+    /// <summary>
+    /// The ONE terminal report of an execution: the transcript's Complete entry (with an error
+    /// entry first, when there is one) and the matching <c>sm.error</c> / <c>sm.complete</c>.
+    /// Whoever claims <see cref="SmExecutionRecord.TrySettle"/> first reports; everyone after is a
+    /// no-op. Never throws: a completion that cannot be written must not fault a drain loop.
+    /// </summary>
+    private static async Task SettleAsync(SessionManagerInstance sm, SmExecutionRecord record,
+        string executionId, int exitCode, string? error = null, bool cancelled = false,
+        bool abandoned = false)
+    {
+        if (!record.TrySettle()) return;
+        try
+        {
+            var console = sm.Console;
+            if (error is not null) console.AppendError(error, executionId);
+            console.AppendComplete(exitCode, executionId);
+
+            if (error is not null)
+                await sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
+                {
+                    sessionId = record.SessionId,
+                    executionId,
+                    error
+                }));
+
+            await sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.complete", new
+            {
+                sessionId = record.SessionId,
+                executionId,
+                exitCode,
+                cwd = sm.Cwd,
+                // Additive: an older client reads exitCode -1 as it always has.
+                cancelled,
+                abandoned
+            }));
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"sm.exec: completion of {record.SessionId}/{executionId} could not be reported: " +
+                $"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>Drops an execution from the registry once nothing will report on it again.</summary>
+    private void Forget(string executionId, SmExecutionRecord record)
+    {
+        _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
+        record.Cts.Dispose();
+    }
+
+    /// <summary>
     /// One queued execution, run by its manager's <see cref="ExecQueue"/> drain loop (so never
-    /// beside another execution for the same manager). Owns its own completion reporting.
+    /// beside another execution for the same manager). Owns its own completion reporting, through
+    /// <see cref="SettleAsync"/>.
     /// </summary>
     private async Task RunExecutionAsync(SessionManagerInstance sm, string sessionId, string executionId,
-        string command, string? cwd, bool bashMode, CancellationTokenSource execCts, Task<bool> ackTask)
+        string command, string? cwd, bool bashMode, SmExecutionRecord record, Task<bool> ackTask)
     {
-          try
-          {
+        try
+        {
             if (!await ackTask)
             {
                 // The ack write failed: nobody knows this executionId, so do not run it.
-                _runningExecutions.TryRemove(executionId, out _);
-                execCts.Dispose();
+                Forget(executionId, record);
                 return;
             }
+
+            // A cancel that arrived while it waited has already reported it (sm.cancel settles a
+            // queued execution itself); it must never touch the runspace. Decided atomically with
+            // the cancel, so "reported cancelled" and "ran anyway" cannot both happen.
+            if (!record.TryStart())
+            {
+                Forget(executionId, record);
+                return;
+            }
+
             var console = sm.Console;
+            var execCts = record.Cts;
             try
             {
                 var effectiveCommand = bashMode
                     ? sm.TranspileBash(command) ?? command
                     : command;
 
-                // A queued execution whose sm.cancel arrived while it waited no-ops here without
-                // ever touching the runspace (falls to the OperationCanceledException handler
-                // below). Only the running execution is recorded in _runningExecutionBySession, so
-                // sm.cancel stops the pipeline for the running one and merely drops a queued one.
-                execCts.Token.ThrowIfCancellationRequested();
+                // Only the running execution is recorded in _runningExecutionBySession, so an
+                // untargeted sm.cancel knows which one to stop.
                 _runningExecutionBySession[sessionId] = executionId;
-                // Captured while this execution still owns the runspace: anything read after the
-                // turn ends can belong to whatever ran next. Declared out here so the completion
-                // notification below reports THIS command's values.
-                int exitCode;
-                string completedCwd;
                 try
                 {
-                // The boundary the transcript is rebuilt from: without this the history is a
-                // flat stream of output nobody can attribute to a command. Recorded as TYPED
-                // (the original), not as transpiled — the transcript shows what the user did.
-                console.AppendCommand(command, executionId);
+                    // The boundary the transcript is rebuilt from: without this the history is a
+                    // flat stream of output nobody can attribute to a command. Recorded as TYPED
+                    // (the original), not as transpiled — the transcript shows what the user did.
+                    console.AppendCommand(command, executionId);
 
-                await sm.ExecuteAsync(
-                    effectiveCommand,
-                    output =>
-                    {
-                        console.AppendOutput(output, executionId);
-                        var notification = JsonRpcProtocol.SerializeNotification("sm.output", new
+                    // Output after the execution has been settled (abandoned by the cancel
+                    // watchdog) is dropped: the client has closed that block, and the transcript
+                    // already says how it ended.
+                    await sm.ExecuteAsync(
+                        effectiveCommand,
+                        output =>
                         {
-                            sessionId,
-                            executionId,
-                            output
-                        });
-                        _ = sm.SendNotificationAsync(notification);
-                    },
-                    obj =>
-                    {
-                        console.AppendObject(obj, executionId);
-                        var notification = JsonRpcProtocol.SerializeNotification("sm.object", new
+                            if (record.IsSettled) return;
+                            console.AppendOutput(output, executionId);
+                            _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.output", new
+                            {
+                                sessionId,
+                                executionId,
+                                output
+                            }));
+                        },
+                        obj =>
                         {
-                            sessionId,
-                            executionId,
-                            data = obj
-                        });
-                        _ = sm.SendNotificationAsync(notification);
-                    },
-                    error =>
-                    {
-                        console.AppendError(error, executionId);
-                        var notification = JsonRpcProtocol.SerializeNotification("sm.error", new
+                            if (record.IsSettled) return;
+                            console.AppendObject(obj, executionId);
+                            _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
+                            {
+                                sessionId,
+                                executionId,
+                                data = obj
+                            }));
+                        },
+                        error =>
                         {
-                            sessionId,
-                            executionId,
-                            error
-                        });
-                        _ = sm.SendNotificationAsync(notification);
-                    },
-                    execCts.Token,
-                    syncCwd: cwd);
-
-                // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0:
-                // a native command that fails nonzero without throwing (e.g. `git push`) must
-                // report its actual code, while a successful cmdlet still reports 0.
-                exitCode = sm.LastExitCode;
-                completedCwd = sm.Cwd;
-                console.AppendComplete(exitCode, executionId);
+                            if (record.IsSettled) return;
+                            console.AppendError(error, executionId);
+                            _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
+                            {
+                                sessionId,
+                                executionId,
+                                error
+                            }));
+                        },
+                        execCts.Token,
+                        syncCwd: cwd);
                 }
                 finally
                 {
@@ -678,113 +819,166 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                         new KeyValuePair<string, string>(sessionId, executionId));
                 }
 
-                var complete = JsonRpcProtocol.SerializeNotification("sm.complete", new
-                {
-                    sessionId,
-                    executionId,
-                    exitCode,
-                    cwd = completedCwd
-                });
-                await sm.SendNotificationAsync(complete);
+                // Real exit code from the runspace ($LASTEXITCODE via $?), not a hardcoded 0:
+                // a native command that fails nonzero without throwing (e.g. `git push`) must
+                // report its actual code, while a successful cmdlet still reports 0. Read before
+                // anything else can run on the runspace: the queue runs the next command only
+                // after this returns.
+                await SettleAsync(sm, record, executionId, sm.LastExitCode);
             }
             catch (OperationCanceledException)
             {
-                // Recorded unconditionally: if the execution was cancelled while still QUEUED,
-                // no Command entry exists and this Complete is an orphan a transcript rebuild
-                // simply ignores; if it was cancelled mid-run, this is the honest end marker.
-                console.AppendComplete(-1, executionId);
-                var complete = JsonRpcProtocol.SerializeNotification("sm.complete", new
-                {
-                    sessionId,
-                    executionId,
-                    exitCode = -1,
-                    cwd = sm.Cwd
-                });
-                await sm.SendNotificationAsync(complete);
+                await SettleAsync(sm, record, executionId, -1, cancelled: true);
             }
             catch (Exception ex)
             {
                 // The user's own PowerShell error passes through; an internal fault is logged and
                 // replaced (security rule 3). The transcript gets the same text as the wire: it is
                 // replayed to clients by sm.getHistory.
-                var error = PsRpcHandler.DescribeExecFault("sm.exec", ex);
-                console.AppendError(error, executionId);
-                console.AppendComplete(1, executionId);
-                var errorNotification = JsonRpcProtocol.SerializeNotification("sm.error", new
-                {
-                    sessionId,
-                    executionId,
-                    error
-                });
-                await sm.SendNotificationAsync(errorNotification);
-
-                var complete = JsonRpcProtocol.SerializeNotification("sm.complete", new
-                {
-                    sessionId,
-                    executionId,
-                    exitCode = 1,
-                    cwd = sm.Cwd
-                });
-                await sm.SendNotificationAsync(complete);
+                await SettleAsync(sm, record, executionId, 1,
+                    error: PsRpcHandler.DescribeExecFault("sm.exec", ex));
             }
             finally
             {
-                _runningExecutions.TryRemove(executionId, out _);
-                execCts.Dispose();
+                Forget(executionId, record);
             }
-          }
-          catch (Exception fault)
-          {
-            // Completion writes can throw if the client disconnected mid-exec; log instead
-            // of letting the work-item fault unobserved (client just won't get sm.complete).
+        }
+        catch (Exception fault)
+        {
+            // Never let the work item fault unobserved; the drain loop only logs.
             ServerLog.Log($"sm.exec work-item for {sessionId}/{executionId} faulted after dispatch: {fault.GetType().Name}: {fault.Message}");
-          }
+        }
     }
 
+    /// <summary>
+    /// <c>sm.cancel { sessionId?, executionId? }</c> — ALWAYS a definite answer, and an execution it
+    /// cancels always gets its <c>sm.complete</c>. The reply is
+    /// <c>{ cancelled, executionId, state, exitCode? }</c>:
+    /// <list type="bullet">
+    /// <item><c>queued</c> — it had not started: it is out of the queue, will never run, and its
+    /// <c>sm.complete</c> (<c>exitCode: -1, cancelled: true</c>) has been sent.</item>
+    /// <item><c>running</c> — its pipeline has been told to stop; its <c>sm.complete</c>
+    /// (<c>cancelled: true</c>) follows when it does, or after <see cref="CancelGrace"/> regardless —
+    /// then with <c>abandoned: true</c> and an <c>sm.error</c> saying the session stays busy.</item>
+    /// <item><c>completed</c> (<c>cancelled: false</c>, with <c>exitCode</c>) — it had already
+    /// finished; the client missed or has not yet seen its <c>sm.complete</c>.</item>
+    /// <item><c>not-found</c> (<c>cancelled: false</c>) — this manager has no such execution (or
+    /// the manager itself is gone): nothing is running under that id, so the client may settle it.</item>
+    /// <item><c>idle</c> (<c>cancelled: false</c>) — an untargeted cancel with nothing running.</item>
+    /// </list>
+    /// It used to answer <c>{ cancelled: true }</c> whatever happened, including for an id nothing
+    /// knew, and a queued execution's completion waited for its turn in the queue — which, behind a
+    /// command that would not stop, never came.
+    /// </summary>
     private async Task HandleSmCancel(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
         var executionId = request.GetStringParam("executionId");
 
+        Task Reply(object result) => request.IsNotification
+            ? Task.CompletedTask
+            : client.WriteResponseAsync(request.Id, result, cancellationToken);
+
+        if (!_sessionManagers.TryGetValue(sessionId, out var target))
+        {
+            // The manager is gone, so nothing runs under it: the definite answer is "not found".
+            await Reply(new
+            {
+                cancelled = false, executionId, state = "not-found",
+                daemonInstanceId = SessionServer.InstanceId
+            });
+            return;
+        }
+
         // Cancelling is destructive to someone's work, so it is guarded as sm.stop is: another
         // live window's manager is refused. Checked against the manager the caller NAMES (or its
         // own default), whichever form of cancel follows.
-        _sessionManagers.TryGetValue(sessionId, out var target);
-        if (target is not null && await OwnershipGuard.RefuseIfForeignAsync(client, request,
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
             target.DisconnectedAt is null ? target.ClientId : null, cancellationToken)) return;
 
-        if (!string.IsNullOrEmpty(executionId))
+        if (string.IsNullOrEmpty(executionId))
         {
-            // Targeted cancel: cancel exactly this execution's CTS. If it is the one currently
-            // running the runspace pipeline, also stop the pipeline; if it is still queued, the
-            // CTS cancel alone makes it no-op when dequeued -- we must NOT call sm.Cancel(), which
-            // would stop the DIFFERENT execution actually running on the shared runspace.
-            // An execution belongs to ONE manager: an id submitted to another manager is not
-            // found here, so a caller cannot cancel it by naming a manager it may act on.
-            if (_runningExecutions.TryGetValue(executionId, out var record)
-                && string.Equals(record.SessionId, sessionId, StringComparison.Ordinal))
+            // Untargeted: whatever is running now. An sm.exec is cancelled exactly as if named.
+            if (_runningExecutionBySession.TryGetValue(sessionId, out var runningId))
             {
-                try { await record.Cts.CancelAsync(); }
-                catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
-
-                if (target is not null
-                    && _runningExecutionBySession.TryGetValue(sessionId, out var runningId)
-                    && runningId == executionId)
-                {
-                    target.Cancel();
-                }
+                executionId = runningId;
+            }
+            else
+            {
+                // Not one of ours (a ps.execute on the same runspace), or nothing at all.
+                var busy = target.IsExecuting;
+                if (busy) target.Cancel();
+                await Reply(new { cancelled = busy, executionId = (string?)null, state = busy ? "running" : "idle" });
+                return;
             }
         }
-        else if (target is not null)
+
+        // An execution belongs to ONE manager: an id submitted to another manager is not found
+        // here, so a caller cannot cancel it by naming a manager it may act on.
+        if (!_runningExecutions.TryGetValue(executionId, out var record)
+            || !string.Equals(record.SessionId, sessionId, StringComparison.Ordinal)
+            || record.IsSettled)
         {
-            // Untargeted cancel (no executionId): stop whatever is currently running.
-            target.Cancel();
+            var exitCode = target.Console.CompletionOf(executionId);
+            await Reply(exitCode is { } code
+                ? new { cancelled = false, executionId, state = "completed", exitCode = (int?)code }
+                : new { cancelled = false, executionId, state = "not-found", exitCode = (int?)null });
+            return;
         }
 
-        if (!request.IsNotification)
+        if (record.TryCancelQueued())
         {
-            await client.WriteResponseAsync(request.Id, new { cancelled = true }, cancellationToken);
+            try { await record.Cts.CancelAsync(); }
+            catch (ObjectDisposedException) { /* the drain loop took and forgot it meanwhile */ }
+            // It will never start (RunExecutionAsync checks TryStart). Out of the queue now, so it
+            // stops holding a slot and its bytes — behind a stuck command its turn never comes —
+            // and its completion is reported now, not at that turn.
+            if (target.ExecQueue.TryRemove(executionId))
+                Forget(executionId, record);
+            // else: the drain loop has just taken it; it sees the cancel and forgets itself.
+            await SettleAsync(target, record, executionId, -1, cancelled: true);
+            await Reply(new { cancelled = true, executionId, state = "queued" });
+            return;
+        }
+
+        // Running. Stop exactly this execution's pipeline: its token is what ExecuteAsync polls,
+        // and the host cancel is checked against the running id so that a cancel never stops the
+        // DIFFERENT execution actually on the runspace.
+        try { await record.Cts.CancelAsync(); }
+        catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
+        if (_runningExecutionBySession.TryGetValue(sessionId, out var onRunspace) && onRunspace == executionId)
+            target.Cancel();
+
+        _ = AbandonIfStillRunningAsync(target, record, executionId);
+        await Reply(new { cancelled = true, executionId, state = "running" });
+    }
+
+    /// <summary>
+    /// The backstop behind a running cancel. PowerShell's Stop cannot interrupt everything — a
+    /// blocking .NET call, a native read that ignores the signal — and its <c>Stop()</c> then
+    /// blocks until the call returns, so the execution's own completion may be minutes away or
+    /// never. After <see cref="CancelGrace"/> the execution is reported finished anyway (cancelled,
+    /// abandoned, with <see cref="AbandonedMessage"/>), so the client's block settles and the user
+    /// is told why the session is still busy and how to end it. The command keeps the runspace
+    /// until it really ends — there is no safe way to take a runspace back from a pipeline that
+    /// will not stop — and whatever it reports after this is dropped (it is settled).
+    /// </summary>
+    private async Task AbandonIfStillRunningAsync(SessionManagerInstance sm, SmExecutionRecord record,
+        string executionId)
+    {
+        try
+        {
+            await Task.Delay(CancelGrace);
+            if (record.IsSettled) return;
+            ServerLog.Log($"sm.cancel: execution {record.SessionId}/{executionId} did not stop within " +
+                $"{CancelGrace.TotalSeconds:0.#}s; reported abandoned, session stays busy until it ends");
+            await SettleAsync(sm, record, executionId, -1, error: AbandonedMessage,
+                cancelled: true, abandoned: true);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"sm.cancel watchdog for {executionId} faulted: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

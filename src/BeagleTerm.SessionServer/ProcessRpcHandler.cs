@@ -259,7 +259,9 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        managed.Kill();
+        // Ended for certain: a polite kill, then a hard one if it is ignored. The polite kill alone
+        // (SIGHUP on Linux) let a program that ignores it answer "killed" and run on.
+        var outcome = await managed.TerminateAsync();
         // The user ended it, so its persisted stream (a /claude chat's) goes with it. An exit
         // the CLI chose for itself keeps the file until retention: nothing asks for it, but
         // nothing said the user was done with it either.
@@ -271,7 +273,12 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
             await client.WriteResponseAsync(request.Id, new
             {
                 processId,
-                killed = true
+                killed = true,
+                // Whether its exit was confirmed, and whether it took the hard kill. `exited:false`
+                // is rare (a process stuck in the kernel) and still final from here: there is
+                // nothing stronger to send.
+                exited = outcome != PtyTermination.Outcome.Unconfirmed,
+                forced = outcome == PtyTermination.Outcome.Forced
             }, cancellationToken);
         }
     }
