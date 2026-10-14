@@ -155,6 +155,9 @@
       return;
     }
 
+    // A recovered transcript is all history — and there is no process behind it to answer, so an
+    // auto-approve here would write into a pipe that no longer exists.
+    replaying = true;
     flushSync(() => {
       // One parser for the whole transcript: chunk boundaries fall anywhere, mid-record and
       // mid-character, and the parser is what stitches them back together.
@@ -203,6 +206,39 @@
    */
   let processGone = false;
 
+  /**
+   * True while what arrives on the pipe is HISTORY: a reattach's ring replay (a pipes process
+   * replays its retained transcript from the top) or a recovered transcript being read back.
+   *
+   * A permission request or a question in there was answered long ago — by the user, or by an
+   * auto-approve that wrote its answer to stdin, which the stdout ring never shows. Acting on it
+   * again wrote a stray response into the CLI and put a dead dialog in front of the user, so while
+   * this is set prompts are neither raised nor auto-answered.
+   *
+   * The daemon sends no end-of-replay marker (it answers the attach, THEN replays), so the end is
+   * taken from two signals this chat does have: the user's own input from this window — anything
+   * the CLI says after that answers it, so it is live — and the replay burst going quiet
+   * ({@link REPLAY_QUIET_MS} with no output after the attach is confirmed), which is what lets a
+   * prompt a mid-turn CLI raises live, after the burst, still reach the user.
+   * Plain, not `$state`: nothing renders it.
+   */
+  let replaying = false;
+  let replayQuietTimer: ReturnType<typeof setTimeout> | null = null;
+  const REPLAY_QUIET_MS = 1_500;
+
+  function endReplay() {
+    replaying = false;
+    if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+    replayQuietTimer = null;
+  }
+
+  /** (Re)starts the quiet window after which the replay burst is taken to be over. */
+  function noteReplayActivity() {
+    if (!replaying) return;
+    if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+    replayQuietTimer = setTimeout(endReplay, REPLAY_QUIET_MS);
+  }
+
   /** Silence budget for a reattach — see the same constant in AcpChat/CopilotChat. */
   const ATTACH_SILENCE_MS = 20_000;
 
@@ -220,6 +256,9 @@
 
   /** The attach is proven: a reply arrived, or the ring replayed its first byte. */
   function confirmAttached() {
+    // The replay follows the attach's answer; its quiet window starts here, so an empty ring
+    // (nothing to replay) still ends it.
+    noteReplayActivity();
     if (!clearAttachDeadline && session.isConnected) return;
     settleAttach();
     // flushSync: reached from a WS output callback and from a message handler alike — paint now.
@@ -242,6 +281,8 @@
   function sendAttach(sess: AiChatSession, targetProcessId: string) {
     reattachFailure = null;
     settleAttach();
+    // Everything the daemon sends back first is the ring, replayed from the top — history.
+    replaying = true;
     const correlationId = crypto.randomUUID();
     send('process:attach', { processId: targetProcessId, sessionManagerId, correlationId });
     // Settles on silence and on the link dropping (agent-attempt.ts) — a bare deadline sat out
@@ -351,7 +392,8 @@
 
       case 'assistant:control_request': {
         const permReq = msg.request;
-        if (permReq) {
+        // Replayed: answered long ago (see `replaying`). Neither raised nor auto-answered.
+        if (permReq && !replaying) {
           const auto = shouldAutoApprove(permReq, permissionMode);
           if (auto !== null) {
             sendPermissionResponse(auto);
@@ -363,7 +405,7 @@
       }
 
       case 'assistant:ask_user_question': {
-        if (msg.question) {
+        if (msg.question && !replaying) {
           session.pendingQuestion = msg.question;
         }
         break;
@@ -371,6 +413,10 @@
 
       case 'result':
         session.isProcessing = false;
+        // The turn is over, so nothing it asked can still be answered. Left up, a prompt kept the
+        // ring on needs-input for a CLI that was merely idle, and an answer would go nowhere.
+        session.pendingPermission = null;
+        session.pendingQuestion = null;
         helpers.setActiveTool(null);
         session.updateStatus(session.isConnected ? 'Ready' : 'Disconnected', session.lastResponse);
         session.messages = session.messages.map(m =>
@@ -439,6 +485,7 @@
         // attach is answered by the ring replay itself. Whichever proof arrives first — this or
         // `process:attached` — is what flips the panel to connected.
         confirmAttached();
+        noteReplayActivity();
         // flushSync: streamed Claude tokens arrive off a WS-driven output callback, so every
         // session.messages/status mutation in parseOutputLines must paint live, not on next click.
         flushSync(() => {
@@ -549,6 +596,9 @@
       // The previous teardown unsubscribed the output stream, so re-bind it — and ONLY that:
       // spawning or attaching again here is how a second claude ended up racing the first.
       bindProcess(sess.sessionId);
+      // A replay this chat was still in when it re-ran: restart its quiet window (the teardown
+      // cleared the timer), or it would stay "history" until the user typed.
+      noteReplayActivity();
     } else if (attachProcessId) {
       // Reattach: the CLI is already running on its host. Adopt first — this page never spawned
       // the process, so without an entry input/kill would route to the default session manager —
@@ -706,6 +756,10 @@
     return () => {
       settleAttach();
       settleSpawn();
+      // The replay window's timer only; whether the stream is history stays as it was, since a
+      // remount re-binds the same stream.
+      if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);
+      replayQuietTimer = null;
       unsubAttached();
       unsubSpawned();
       unsubExited();
@@ -791,6 +845,9 @@
   }
 
   function handleSendMessage(_sess: AiChatSession, content: string) {
+    // The user spoke in this window: whatever the CLI says next answers it, so it is live.
+    // (Not for a recovered transcript — there is no CLI to answer; the composer is disabled.)
+    if (!recovered) endReplay();
     // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
     sendResponse(buildClaudeUserMessage(content));
   }

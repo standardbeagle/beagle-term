@@ -168,3 +168,88 @@ describe('ClaudeChat close', () => {
     expect(sent('desktop:forgetAttachment')).toEqual([]);
   });
 });
+
+describe('ClaudeChat reattach replay', () => {
+  /** A chat reattaching to a running pipes process, as restore opens it. */
+  async function reattach(props: Record<string, unknown> = {}) {
+    const session = openSession();
+    const el = mountChat(session, { attachProcessId: 'proc-a', ...props });
+    await settle();
+    deliver('process:attached', { processId: 'proc-a' });
+    await settle();
+    return { session, el };
+  }
+
+  const permission = { type: 'assistant:control_request', tool: 'Edit', path: '/x' };
+  const question = { type: 'assistant:ask_user_question', question: 'Which file?' };
+
+  it('does not auto-answer a replayed permission request', async () => {
+    // --dangerously-skip-permissions auto-approves everything — LIVE. Replayed, the request was
+    // answered long ago; answering again writes a stray response into the CLI's stdin.
+    await reattach({ args: ['--dangerously-skip-permissions'] });
+    mockSend.mockClear();
+
+    output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' }, permission);
+    await settle();
+
+    expect(sent('process:input')).toEqual([]);
+  });
+
+  it('does not re-raise replayed permission or question prompts', async () => {
+    const { session } = await reattach();
+
+    output('proc-a', permission, question);
+    await settle();
+
+    expect(session.pendingPermission).toBeNull();
+    expect(session.pendingQuestion).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+  });
+
+  it('raises prompts again once the user has spoken in this window', async () => {
+    const { session } = await reattach();
+    output('proc-a', { type: 'system', subtype: 'init', session_id: 'cli-1' });
+    await settle();
+
+    // Anything after the user's own input is the CLI answering THIS window — live.
+    session.inputValue = 'go on';
+    const textarea = host!.querySelector('textarea')!;
+    textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await settle();
+    expect(sent('process:input').length).toBeGreaterThan(0);
+
+    output('proc-a', question);
+    await settle();
+    expect(session.pendingQuestion).toEqual({ question: 'Which file?' });
+  });
+
+  it('raises a prompt that arrives after the replay burst has gone quiet', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session } = await reattach();
+      output('proc-a', question);
+      await settle();
+      expect(session.pendingQuestion).toBeNull();
+
+      // The burst is over; a CLI that was mid-turn now asks live.
+      vi.advanceTimersByTime(2_000);
+      output('proc-a', { type: 'assistant:ask_user_question', question: 'Live one?' });
+      await settle();
+      expect(session.pendingQuestion).toEqual({ question: 'Live one?' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a result clears any prompt still pending', async () => {
+    const session = await liveChat('proc-1');
+    output('proc-1', question);
+    await settle();
+    expect(session.pendingQuestion).not.toBeNull();
+
+    output('proc-1', { type: 'result', subtype: 'success' });
+    await settle();
+    expect(session.pendingQuestion).toBeNull();
+    expect(session.pendingPermission).toBeNull();
+  });
+});
