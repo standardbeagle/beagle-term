@@ -1,12 +1,30 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import { send, on } from '$lib/stores/messages';
+  import { onMount, untrack } from 'svelte';
+  import { tryRequest } from '$lib/stores/rpc';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
+    /**
+     * The session manager whose environment this panel reads and edits. Omitted, it follows the
+     * active desktop's foreground session — the same session the file tree and the Modules panel
+     * follow. Every request names it: an unnamed `env:*` is answered by the LOCAL session, which
+     * is how editing a variable on a WSL or SSH tab used to change the Windows host's instead.
+     */
+    sessionManagerId?: string;
     onClose: () => void;
   }
 
-  let { onClose }: Props = $props();
+  let { sessionManagerId: explicitSessionManagerId, onClose }: Props = $props();
+
+  const sessionManagerId = $derived.by(() => {
+    if (explicitSessionManagerId) return explicitSessionManagerId;
+    const desktop = desktopStore.activeDesktop;
+    if (!desktop) return undefined;
+    const fg = (desktop.foregroundProcessId
+      ? desktop.processes.find((p) => p.id === desktop.foregroundProcessId)
+      : undefined) ?? desktop.processes[0];
+    return fg?.sessionManagerId;
+  });
 
   interface EnvVar {
     name: string;
@@ -15,12 +33,16 @@
 
   let variables = $state<EnvVar[]>([]);
   let loading = $state(true);
+  let errorMessage = $state<string | null>(null);
   let filter = $state('');
   let editingVar = $state<string | null>(null);
   let editValue = $state('');
   let newVarName = $state('');
   let newVarValue = $state('');
   let showNewForm = $state(false);
+
+  let destroyed = false;
+  const lifetime = new AbortController();
 
   const filteredVars = $derived(
     filter
@@ -33,47 +55,96 @@
   );
 
   onMount(() => {
-    const unsubList = on<{ variables: EnvVar[] }>('env:list:result', (payload) => {
-      variables = payload.variables;
-      loading = false;
-    });
-
-    const unsubSet = on<{ name: string; value: string; success: boolean }>(
-      'env:set:result',
-      (payload) => {
-        if (payload.success) {
-          // Update local state
-          const idx = variables.findIndex((v) => v.name === payload.name);
-          if (idx >= 0) {
-            variables[idx] = { name: payload.name, value: payload.value };
-          } else {
-            variables = [...variables, { name: payload.name, value: payload.value }].sort((a, b) =>
-              a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
-            );
-          }
-          editingVar = null;
-          showNewForm = false;
-          newVarName = '';
-          newVarValue = '';
-        }
-      }
-    );
-
-    const unsubDelete = on<{ name: string; success: boolean }>('env:delete:result', (payload) => {
-      if (payload.success) {
-        variables = variables.filter((v) => v.name !== payload.name);
-      }
-    });
-
-    // Request initial list
-    send('env:list', {});
-
     return () => {
-      unsubList();
-      unsubSet();
-      unsubDelete();
+      destroyed = true;
+      lifetime.abort();
     };
   });
+
+  // The list belongs to one session: a foreground switch shows the new session's variables.
+  $effect(() => {
+    void sessionManagerId;
+    untrack(() => {
+      editingVar = null;
+      showNewForm = false;
+      void loadVariables();
+    });
+  });
+
+  /** The ids every request carries: the panel's session, or none for the local one. */
+  function target(owner: string | undefined): Record<string, string> {
+    return owner ? { sessionManagerId: owner } : {};
+  }
+
+  /** True while a reply for `owner` is still about what the panel shows. */
+  function stillOwnedBy(owner: string | undefined): boolean {
+    return !destroyed && owner === sessionManagerId;
+  }
+
+  function report(what: string, error: { code: string; message: string }) {
+    if (error.code !== 'aborted') errorMessage = `${what}: ${error.message}`;
+  }
+
+  async function loadVariables() {
+    const owner = sessionManagerId;
+    loading = true;
+    errorMessage = null;
+    const outcome = await tryRequest<{ variables: EnvVar[] }>('env:list', target(owner), {
+      signal: lifetime.signal
+    });
+    if (!stillOwnedBy(owner)) return;
+    loading = false;
+    if (!outcome.ok) {
+      variables = [];
+      report('Failed to load environment variables', outcome.error);
+      return;
+    }
+    variables = outcome.value.variables;
+  }
+
+  async function setVariable(name: string, value: string) {
+    const owner = sessionManagerId;
+    const outcome = await tryRequest<{ name: string; value: string; success: boolean }>(
+      'env:set',
+      { ...target(owner), name, value },
+      { signal: lifetime.signal }
+    );
+    if (!stillOwnedBy(owner)) return;
+    if (!outcome.ok) {
+      report(`Failed to set ${name}`, outcome.error);
+      return;
+    }
+    errorMessage = null;
+    const result = outcome.value;
+    const idx = variables.findIndex((v) => v.name === result.name);
+    if (idx >= 0) {
+      variables[idx] = { name: result.name, value: result.value };
+    } else {
+      variables = [...variables, { name: result.name, value: result.value }].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      );
+    }
+    editingVar = null;
+    showNewForm = false;
+    newVarName = '';
+    newVarValue = '';
+  }
+
+  async function deleteVariable(name: string) {
+    const owner = sessionManagerId;
+    const outcome = await tryRequest<{ name: string; success: boolean }>(
+      'env:delete',
+      { ...target(owner), name },
+      { signal: lifetime.signal }
+    );
+    if (!stillOwnedBy(owner)) return;
+    if (!outcome.ok) {
+      report(`Failed to delete ${name}`, outcome.error);
+      return;
+    }
+    errorMessage = null;
+    variables = variables.filter((v) => v.name !== outcome.value.name);
+  }
 
   function startEdit(v: EnvVar) {
     editingVar = v.name;
@@ -82,7 +153,7 @@
 
   function saveEdit() {
     if (editingVar) {
-      send('env:set', { name: editingVar, value: editValue });
+      void setVariable(editingVar, editValue);
     }
   }
 
@@ -93,13 +164,13 @@
 
   function deleteVar(name: string) {
     if (confirm(`Delete environment variable "${name}"?`)) {
-      send('env:delete', { name });
+      void deleteVariable(name);
     }
   }
 
   function addNew() {
     if (newVarName.trim()) {
-      send('env:set', { name: newVarName.trim(), value: newVarValue });
+      void setVariable(newVarName.trim(), newVarValue);
     }
   }
 
@@ -125,7 +196,7 @@
       <button type="button" class="btn-icon" onclick={() => (showNewForm = !showNewForm)} title="Add variable">
         +
       </button>
-      <button type="button" class="btn-icon" onclick={() => send('env:list', {})} title="Refresh">
+      <button type="button" class="btn-icon" onclick={() => void loadVariables()} title="Refresh">
         ↻
       </button>
       <button type="button" class="btn-icon close-btn" onclick={onClose} title="Close">
@@ -168,6 +239,9 @@
   {/if}
 
   <div class="var-list">
+    {#if errorMessage}
+      <div class="error" role="alert">{errorMessage}</div>
+    {/if}
     {#if loading}
       <div class="loading">Loading...</div>
     {:else if filteredVars.length === 0}
@@ -213,6 +287,11 @@
 </div>
 
 <style>
+  .error {
+    padding: 8px 12px;
+    color: var(--error-color, #f87171);
+  }
+
   .env-panel {
     display: flex;
     flex-direction: column;
