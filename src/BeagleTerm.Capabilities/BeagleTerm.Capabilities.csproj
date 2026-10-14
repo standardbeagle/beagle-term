@@ -18,9 +18,11 @@
 
       Keep this list identical to BeagleTerm.SessionServer's. A RID here that the server does not
       publish is wasted restore work; a RID the server publishes that is missing here reintroduces
-      the trap for that platform.
+      the trap for that platform. win-x64 is on it because the server IS published for win-x64 —
+      the local daemon beside the Windows app (scripts/publish-windows.ps1). Without it every
+      Windows publish wrote a net10.0/win-x64 section that the next plain restore deleted again.
     -->
-    <RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>

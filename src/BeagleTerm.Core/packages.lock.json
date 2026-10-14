@@ -1965,6 +1965,418 @@
         "resolved": "9.0.19",
         "contentHash": "E5uyItEfolypaxoEVwupbSxgJW4VDqGa8/2S7ZYd/xyqSuzBBOheiGMqBd1060qHuT2IRbwc8tg6xp/g6xcv5A=="
       }
+    },
+    "net10.0/win-x64": {
+      "Microsoft.PowerShell.SDK": {
+        "type": "Direct",
+        "requested": "[7.5.10, )",
+        "resolved": "7.5.10",
+        "contentHash": "o5inCquqpAh+awPwLArnEyfJBKugo/S9r1aPIeg1N+7luERrV0t5Wb33qQSi3W4F78/e/d2FIixNTuAkzTWe9g==",
+        "dependencies": {
+          "Microsoft.Bcl.AsyncInterfaces": "9.0.19",
+          "Microsoft.Extensions.ObjectPool": "9.0.19",
+          "Microsoft.Management.Infrastructure.CimCmdlets": "7.5.10",
+          "Microsoft.PowerShell.Commands.Diagnostics": "7.5.10",
+          "Microsoft.PowerShell.Commands.Management": "7.5.10",
+          "Microsoft.PowerShell.Commands.Utility": "7.5.10",
+          "Microsoft.PowerShell.ConsoleHost": "7.5.10",
+          "Microsoft.PowerShell.Security": "7.5.10",
+          "Microsoft.WSMan.Management": "7.5.10",
+          "Microsoft.Win32.Registry.AccessControl": "9.0.19",
+          "Microsoft.Win32.SystemEvents": "9.0.19",
+          "Microsoft.Windows.Compatibility": "9.0.19",
+          "System.CodeDom": "9.0.19",
+          "System.ComponentModel.Composition": "9.0.19",
+          "System.ComponentModel.Composition.Registration": "9.0.19",
+          "System.Configuration.ConfigurationManager": "9.0.19",
+          "System.Data.Odbc": "9.0.19",
+          "System.Data.OleDb": "9.0.19",
+          "System.Data.SqlClient": "4.9.1",
+          "System.Diagnostics.EventLog": "9.0.19",
+          "System.Diagnostics.PerformanceCounter": "9.0.19",
+          "System.DirectoryServices": "9.0.19",
+          "System.DirectoryServices.AccountManagement": "9.0.19",
+          "System.DirectoryServices.Protocols": "9.0.19",
+          "System.Drawing.Common": "9.0.19",
+          "System.IO.Packaging": "9.0.19",
+          "System.IO.Ports": "9.0.19",
+          "System.Management": "9.0.19",
+          "System.Management.Automation": "7.5.10",
+          "System.Net.Http.WinHttpHandler": "9.0.19",
+          "System.Private.ServiceModel": "4.10.3",
+          "System.Reflection.Context": "9.0.19",
+          "System.Runtime.Caching": "9.0.19",
+          "System.Security.Cryptography.Pkcs": "9.0.19",
+          "System.Security.Cryptography.ProtectedData": "9.0.19",
+          "System.Security.Cryptography.Xml": "9.0.19",
+          "System.Security.Permissions": "9.0.19",
+          "System.ServiceModel.Duplex": "4.10.3",
+          "System.ServiceModel.Http": "4.10.3",
+          "System.ServiceModel.NetTcp": "4.10.3",
+          "System.ServiceModel.Primitives": "4.10.3",
+          "System.ServiceModel.Security": "4.10.3",
+          "System.ServiceModel.Syndication": "9.0.19",
+          "System.ServiceProcess.ServiceController": "9.0.19",
+          "System.Speech": "9.0.19",
+          "System.Web.Services.Description": "8.0.0",
+          "System.Windows.Extensions": "9.0.19",
+          "runtime.android-arm.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.android-arm64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.android-x64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.android-x86.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-arm.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-arm64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-bionic-arm64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-bionic-x64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-musl-arm.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-musl-arm64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-musl-x64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.linux-x64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.maccatalyst-arm64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.maccatalyst-x64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.osx-arm64.runtime.native.System.IO.Ports": "9.0.19",
+          "runtime.osx-x64.runtime.native.System.IO.Ports": "9.0.19"
+        }
+      },
+      "Microsoft.Management.Infrastructure.CimCmdlets": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "SzGK1IrrGLEbRozCDDsVNs+HygQ2KzeWMNNyrPtT9wHeUdacPUmVDziCtSE9qg5URLn72kqwHw2pBvqcBQr/EQ==",
+        "dependencies": {
+          "System.Management.Automation": "7.5.10"
+        }
+      },
+      "Microsoft.Management.Infrastructure.Runtime.Unix": {
+        "type": "Transitive",
+        "resolved": "3.0.0",
+        "contentHash": "QZE3uEDvZ0m7LabQvcmNOYHp7v1QPBVMpB/ild0WEE8zqUVAP5y9rRI5we37ImI1bQmW5pZ+3HNC70POPm0jBQ=="
+      },
+      "Microsoft.Management.Infrastructure.Runtime.Win": {
+        "type": "Transitive",
+        "resolved": "3.0.0",
+        "contentHash": "uwMyWN33+iQ8Wm/n1yoPXgFoiYNd0HzJyoqSVhaQZyJfaQrJR3udgcIHjqa1qbc3lS6kvfuUMN4TrF4U4refCQ=="
+      },
+      "Microsoft.PowerShell.Commands.Diagnostics": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "LHaNWvZYXC4WWAROrvVw7SituLqJl5Cjyq8sMzBr7DdPAaiCiUqSAPB+0y1+uO9vyXWV0ZDYCk72mtZ+vQsCyw==",
+        "dependencies": {
+          "System.Management.Automation": "7.5.10"
+        }
+      },
+      "Microsoft.PowerShell.Commands.Management": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "3j3h7B9OtQe4/ioQ5IlRL4m7IA64SEdN8yDMLcizvMkYhEPbqVagOOK7E8A3XpaFGrmPe7fpmncKCfg2AKKgTA==",
+        "dependencies": {
+          "Microsoft.PowerShell.Security": "7.5.10",
+          "System.Diagnostics.EventLog": "9.0.19",
+          "System.ServiceProcess.ServiceController": "9.0.19"
+        }
+      },
+      "Microsoft.PowerShell.Commands.Utility": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "rwy32hLC0qtTxMV5k7uxW+69RQE87LZtXfJY3Z/6qcooCW/eURvpNctEp1rmFykZs0jW/FgYSwDIwzMnfpeSRw==",
+        "dependencies": {
+          "Json.More.Net": "2.0.2",
+          "JsonPointer.Net": "5.0.2",
+          "JsonSchema.Net": "7.2.3",
+          "Markdig.Signed": "0.38.0",
+          "Microsoft.CodeAnalysis.Analyzers": "3.11.0",
+          "Microsoft.CodeAnalysis.CSharp": "4.11.0",
+          "Microsoft.PowerShell.MarkdownRender": "7.2.1",
+          "Microsoft.Win32.SystemEvents": "9.0.19",
+          "System.Drawing.Common": "9.0.19",
+          "System.Management.Automation": "7.5.10"
+        }
+      },
+      "Microsoft.PowerShell.ConsoleHost": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "KN/doPFgYE8TYGYLK/yB366rBLAnncaOw1QeYdIJi+zTYQbZwbJbjZnl8pOafLxAeKCZq6fe5YG+VhECDZuiMw==",
+        "dependencies": {
+          "System.Management.Automation": "7.5.10"
+        }
+      },
+      "Microsoft.PowerShell.CoreCLR.Eventing": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "W581GSuwPFNNJrhN/Yssls5XXmD4ZGJ0lj9g3w6etiON0xc4BRWcOf6v3cLaFz6wJSFC4klCL1B4ieOp0VfBKw==",
+        "dependencies": {
+          "System.Diagnostics.EventLog": "9.0.19"
+        }
+      },
+      "Microsoft.PowerShell.Native": {
+        "type": "Transitive",
+        "resolved": "700.0.0",
+        "contentHash": "F1L0wFLzMn01kbt75VQwXjRtpO21yJuPhRvwkrkunPVU8eyLdb1RHVigHIbBSIw7xV5rF6S+1fC0SWWJ1M3J5Q=="
+      },
+      "Microsoft.PowerShell.Security": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "XmMARYxhewrjCwevofzFVf00oc2Yn2OyQT+d2RRInRi3s3EMH/jis6goqC0Jig/8WXhdFNTDkiBlQFvEDA7ngA==",
+        "dependencies": {
+          "System.Management.Automation": "7.5.10"
+        }
+      },
+      "Microsoft.Security.Extensions": {
+        "type": "Transitive",
+        "resolved": "1.4.0",
+        "contentHash": "MnHXttc0jHbRrGdTJ+yJBbGDoa4OXhtnKXHQw70foMyAooFtPScZX/dN+Nib47nuglc9Gt29Gfb5Zl+1lAuTeA=="
+      },
+      "Microsoft.Win32.Registry.AccessControl": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "pDEH4+Bkx8Gn5gU0C84x0gSPBQ0AvwLcb8sqkySVxg/0q1j7qu2hnxyLRUHaUQdFkIBXZ1J3byQkNihESU76eQ=="
+      },
+      "Microsoft.Win32.SystemEvents": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "VP2edB6mVEMG3WtnW2tFjPPiFyQG2ROuZ863mFUjF9ZTsr75lHsWoi9uy+hbtBEcVyPrS2fFq6xewoJydePIiw=="
+      },
+      "Microsoft.WSMan.Management": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "LG/eHht02IDLOjvoNe9gDIUS4SXNg0+0WfZjha366HSCfDkzxds22uKE6Jcym0NJafDFTHSfrUbqZFjXC54gvQ==",
+        "dependencies": {
+          "Microsoft.WSMan.Runtime": "7.5.10",
+          "System.Diagnostics.EventLog": "9.0.19",
+          "System.Management.Automation": "7.5.10",
+          "System.ServiceProcess.ServiceController": "9.0.19"
+        }
+      },
+      "Microsoft.WSMan.Runtime": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "UY/YJk4l5/WSF/YurqMiGgKaR81RqBrprlhx1Pw4tgg96t1+g0fOE1Hf76ovW25/JdkJbzVsukoYGnU2TpkPag=="
+      },
+      "runtime.android-arm.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "94arQGPv35yzEiv3BGUxzr1Zq7UKoQcEyoX9j9O8PGn136WfTGjyXkr6qWz+kNE1llRKOY6Uez+Ky+alpgRncg=="
+      },
+      "runtime.android-arm64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "AqNv8MfYC4lev5dj4wpEj5a7mP7Tg8bgeJBRPjftBFADm4glyEXg5O9rh4qbgymxSXDKcpypVWVU+4/wjxfceQ=="
+      },
+      "runtime.android-x64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "xhAjc5tQ23ADmpTJdrkawX3mhhkfI1K7FuwVLO+Ab5WThLiE6NG7r/xvMq7hnWpLXb6iLb55wPdbAxWQYup/vg=="
+      },
+      "runtime.android-x86.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "3Q05KAdbCfEol22s4uKFtOeS9ge15waCiBpuZgYPQR40Ah7wT3vP1at8DRwv6JQ6j60gd7oBgKqgj26QXR1AIg=="
+      },
+      "runtime.linux-arm.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "Gosdtn6pMILTzRs9VQ+hAPd+sXPtXMHvnRTzCa4yzRGHyhdvMqAZnRx3TsqecqzVeDTvjazecN2yo7h6tA2AxA=="
+      },
+      "runtime.linux-arm64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "jiq6scuoVBcnE0Z2LEZo9hi4co81jfZSZOtqaanf2GZ7iUp8lr2l7MIlgpgN+lPlhRSpze4I9BF5BMT0yaZRlg=="
+      },
+      "runtime.linux-bionic-arm64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "x13ocTaEDTVmWz66AYPK+mmH9+i15/n8bNq72A2sfhJMKwJVRti/EmKmhWd85dkztZIGoNekBgjBrT3w4JG49Q=="
+      },
+      "runtime.linux-bionic-x64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "i8ptrp73TLizacvxnwhwu+wX+7EXclxyR4fwb5E5ezjLxu3C933Cvl5I12r9i02xNQGpe2DdfmBD0nN8P+bjWg=="
+      },
+      "runtime.linux-musl-arm.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "c3Gtl0ljhSUVPevNhtps+qe2/w/7u7RwgppgPgYA7Y1UKaryphGMp+cTQw3gDEZA2s+iSd0VP+3y5UycSYAznQ=="
+      },
+      "runtime.linux-musl-arm64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "1SWpHr1EgD6xAloBlIWiHnnqcAJL0rYSRZMLs+Hlo/W4CqDJI/Ecw6tsDYoKf9URtoqJUBaEzJeYzoiN8D2Z5A=="
+      },
+      "runtime.linux-musl-x64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "91BcugAfXc7Szz51/waaoBgeVdq9ccRrLEgPt3EaGCuKA7TIk1cwO3vc/gbG0WAUAA7/Sc4D537ymr5IRr61CA=="
+      },
+      "runtime.linux-x64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "jrrZJZ+0M6USfrCFYJJB+yKe9hGBfUaw2i3RbJoYmXXwHnmMZIevBYNnqXoKTIrCqH5w/32p03XpdMXRhT1eDA=="
+      },
+      "runtime.maccatalyst-arm64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "jfph7hzYQIxHRZSXOfLJC4ptKClEr3VhE1BhyPZNx+ZYHJxZu9uyzNbKBA3yIZJgVKHYU6Qa12FyimRZhvYB+Q=="
+      },
+      "runtime.maccatalyst-x64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "E6JunLkw6SF/unbdDYCBySkiPohaNoK4qqOo1JNJ0b+LutfrfdQ61a+V9ncz66YTKVt4PrZBngC8P6m8HPesrQ=="
+      },
+      "runtime.osx-arm64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "6c4ZLjD1Wv0+TMgsiKbX/X1l/MdmIiNwkS4YBqpPdLXpJZT/RZK/12HR57vZ0qPxn+7kir/m4Dy9N5IGFupiYg=="
+      },
+      "runtime.osx-x64.runtime.native.System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "7vWJK4HiTROFjBhpeWS4mFXv4z3Ha5WKJ5eQmC+J6IYEWqf1Gel0SWWxxgzZQ4q4nGJWOOTy+H6H5qPxv5+Shw=="
+      },
+      "runtime.win-arm64.runtime.native.System.Data.SqlClient.sni": {
+        "type": "Transitive",
+        "resolved": "4.4.0",
+        "contentHash": "LbrynESTp3bm5O/+jGL8v0Qg5SJlTV08lpIpFesXjF6uGNMWqFnUQbYBJwZTeua6E/Y7FIM1C54Ey1btLWupdg=="
+      },
+      "runtime.win-x64.runtime.native.System.Data.SqlClient.sni": {
+        "type": "Transitive",
+        "resolved": "4.4.0",
+        "contentHash": "38ugOfkYJqJoX9g6EYRlZB5U2ZJH51UP8ptxZgdpS07FgOEToV+lS11ouNK2PM12Pr6X/PpT5jK82G3DwH/SxQ=="
+      },
+      "runtime.win-x86.runtime.native.System.Data.SqlClient.sni": {
+        "type": "Transitive",
+        "resolved": "4.4.0",
+        "contentHash": "YhEdSQUsTx+C8m8Bw7ar5/VesXvCFMItyZF7G1AUY+OM0VPZUOeAVpJ4Wl6fydBGUYZxojTDR3I6Bj/+BPkJNA=="
+      },
+      "System.Data.Odbc": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "/KntNo0XsBda4idYTYgtQ4ZsFwwsO94CR93pCCVQ7CxiMnvhVnuzjkuCIiE965B/yFRpmysxkh+JNaYuRf47hA=="
+      },
+      "System.Data.OleDb": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "W1OcrmvIXtr7qC/WBoMUYDA/3irnD/8r4a1XqWWU11l4baEpHvfXXoKEb5KkOABOz3rk0ZpzMAIfOUoZ/1wzCQ==",
+        "dependencies": {
+          "System.Configuration.ConfigurationManager": "9.0.19",
+          "System.Diagnostics.PerformanceCounter": "9.0.19"
+        }
+      },
+      "System.Data.SqlClient": {
+        "type": "Transitive",
+        "resolved": "4.9.1",
+        "contentHash": "A7RK9I4UaVHJ407GTfy37S4ABHt1+lZ+/uoA54zTv0XaaWgHO5BtXSMzMVqB6socIHEeeK5K1YRgaxCEfD79wQ==",
+        "dependencies": {
+          "runtime.native.System.Data.SqlClient.sni": "4.4.0"
+        }
+      },
+      "System.Diagnostics.EventLog": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "ZLXV/uMNqLPm5n9fvX38wTX2rMIE8qp3Q5UHUgJvkvME22fgJaQase1fjWb8+jsZbaQv1jjPvJx6WiHh0u8W9A=="
+      },
+      "System.Diagnostics.PerformanceCounter": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "fVhfPkAFVlMJ6YlMT6np1i1oOnKgIhi/7uYSACQntuMTqZrauJ7RmED05UHmi4bpP6tm1wkpRk7rqfuH9CMSqg==",
+        "dependencies": {
+          "System.Configuration.ConfigurationManager": "9.0.19"
+        }
+      },
+      "System.DirectoryServices": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "bbEeR1VnAbo6PWJarEiiRYLKNX7nkqEZaA9MTnKLfYPdDbrcIm/LOVpkBkX0PrusvC3uNU/BPultodUo8kkGhA=="
+      },
+      "System.DirectoryServices.AccountManagement": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "1DPgxcliUMbG132nrKh6T4NIGpiAzZrLFb1u/rlMbODbp2nviRSMghdP114vucA5oxSd3O7e/nFwos6Xxdr8kQ==",
+        "dependencies": {
+          "System.Configuration.ConfigurationManager": "9.0.19",
+          "System.DirectoryServices": "9.0.19",
+          "System.DirectoryServices.Protocols": "9.0.19"
+        }
+      },
+      "System.DirectoryServices.Protocols": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "1driBRmQFfFC8loDRAHctJ86nqsZ8B2HktmO7LwjissU32zfWTOaYbCkMDuZwuDpAFxQe/R9A8PwxR8Wi86eOA=="
+      },
+      "System.IO.Ports": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "lShOqmBPhdRrEBwH0DpHZvnoc7MXlP6aEcg7LrrKgJW5wyQR2Z6773d4E9LRZxCqqp/H6CTHPy9TuVh/OajVag==",
+        "dependencies": {
+          "runtime.native.System.IO.Ports": "9.0.19"
+        }
+      },
+      "System.Management": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "ir3LEDNe/844mcWKF4lsFFZjP06WPk3qv9x3csDkBZMb12tRMv0gRhvJZtmR/6f31EMzT8GWF0jk07Qq2ZAzDA==",
+        "dependencies": {
+          "System.CodeDom": "9.0.19"
+        }
+      },
+      "System.Management.Automation": {
+        "type": "Transitive",
+        "resolved": "7.5.10",
+        "contentHash": "7EXIGpOf+vamPYBOMADgFQ/gq65R3bcRaEBdYPkCxOUvOGuVEvFHfhKA5NNhz7ogwFqHu9q+ipH/k42SJKCZDg==",
+        "dependencies": {
+          "Microsoft.ApplicationInsights": "2.22.0",
+          "Microsoft.Management.Infrastructure": "3.0.0",
+          "Microsoft.PowerShell.CoreCLR.Eventing": "7.5.10",
+          "Microsoft.PowerShell.Native": "700.0.0",
+          "Microsoft.Security.Extensions": "1.4.0",
+          "Microsoft.Win32.Registry.AccessControl": "9.0.19",
+          "Newtonsoft.Json": "13.0.4",
+          "System.CodeDom": "9.0.19",
+          "System.Configuration.ConfigurationManager": "9.0.19",
+          "System.Diagnostics.EventLog": "9.0.19",
+          "System.DirectoryServices": "9.0.19",
+          "System.Management": "9.0.19",
+          "System.Security.Cryptography.Pkcs": "9.0.19",
+          "System.Security.Cryptography.ProtectedData": "9.0.19",
+          "System.Security.Permissions": "9.0.19",
+          "System.Windows.Extensions": "9.0.19"
+        }
+      },
+      "System.Net.Http.WinHttpHandler": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "kvzWLDERm/H461zfPUFJhnilc1pd2d0uY/yioZ4ma6SWEfmj1SWvTTXLS3smk9BhHizbKkXsinwbK5VOZ1LvKA=="
+      },
+      "System.Runtime.Caching": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "KlNvTJiYZc3fPaWVA0M2z23P2k1iUC0ZoKuP7Gbe9TrrgEKVzoL5GGoCZVUQhKxPPRI/wCbZBN7q0F0mCvqieQ==",
+        "dependencies": {
+          "System.Configuration.ConfigurationManager": "9.0.19"
+        }
+      },
+      "System.Security.Cryptography.Pkcs": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "/T5xGxh3IT465U8rLzDvZDolVlLGqUqTunZNHSvkkRBkflblFBzvJO4qTzNwjCApygv81KIec8epg46X0h+yIw=="
+      },
+      "System.ServiceProcess.ServiceController": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "dWDPlLxDaWu0NcsWK2j+AWYL0Qz0KLpEdCdEOJRp9ihAMqyxu8kJFt2RhlFba/Ix2WkHky9UBx/wjlRPN4fjTQ==",
+        "dependencies": {
+          "System.Diagnostics.EventLog": "9.0.19"
+        }
+      },
+      "System.Speech": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "o78TkgjhvT+QT8hc7DrUXMk5CBV/JdrmNPAg3sh4NUXKCnKx5P3J8R5tLarXW9e9vD900Vk7xU9UMt/7rV79RQ=="
+      },
+      "System.Windows.Extensions": {
+        "type": "Transitive",
+        "resolved": "9.0.19",
+        "contentHash": "E5uyItEfolypaxoEVwupbSxgJW4VDqGa8/2S7ZYd/xyqSuzBBOheiGMqBd1060qHuT2IRbwc8tg6xp/g6xcv5A=="
+      }
     }
   }
 }

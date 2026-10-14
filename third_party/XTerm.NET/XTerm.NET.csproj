@@ -24,7 +24,7 @@
       Windows build silently strips them. Full reasoning in BeagleTerm.Capabilities.csproj.
       Keep in step with BeagleTerm.SessionServer's list.
     -->
-    <RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>XTerm</RootNamespace>

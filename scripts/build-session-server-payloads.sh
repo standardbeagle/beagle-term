@@ -22,8 +22,8 @@ CONFIGURATION="${1:-Release}"
 RID=linux-x64
 
 # A PLAIN restore, on purpose (AGENTS.md security requirement 5). Every project the session
-# server references declares `<RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>`,
-# so a plain restore writes all three net10.0/<rid> lockfile sections for every project.
+# server references declares `<RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>`,
+# so a plain restore writes every net10.0/<rid> lockfile section for every project.
 # `-r linux-x64` narrows the restore to one RID and STRIPS the other two from the lockfiles —
 # the same damage the old "git checkout the lockfiles afterwards" trap used to paper over, and
 # which that trap would also have hidden if a RuntimeIdentifiers line went missing. If this

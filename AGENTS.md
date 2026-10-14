@@ -804,16 +804,18 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    the `net10.0/<rid>` sections — silently deleting what remote self-contained deploy needs,
    while every Windows build stays green.
    `BeagleTerm.Capabilities`, `.Core`, `.Services` and `third_party/XTerm.NET` therefore declare
-   `<RuntimeIdentifiers>linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>`, matching
-   `BeagleTerm.SessionServer`. **Keep the four lists in step**: a RID the server publishes but a
-   dependency omits reintroduces the trap for that platform.
+   `<RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>`, matching
+   `BeagleTerm.SessionServer`. **Keep the five lists in step**: a RID the server publishes but a
+   dependency omits reintroduces the trap for that platform. `win-x64` was that RID for a while —
+   the server is published for it as the Windows app's local daemon, so every `tman publish-win`
+   added a `net10.0/win-x64` section that the next plain restore removed again.
    This replaced a standing "git checkout those lockfiles after any restore" workaround. If you
    ever see a diff deleting `net10.0/<rid>` sections, a `RuntimeIdentifiers` line has gone
    missing — do not re-add the workaround.
    **Do not restore with `-r <rid>` to "fix" a lockfile.** That narrows the restore to one RID and
    strips the other two, which is the same damage in a new shape — it was the old workaround's
    companion habit and it now causes the problem it used to paper over. A plain
-   `dotnet restore BeagleTerm.sln` produces all three.
+   `dotnet restore BeagleTerm.sln` produces every declared RID.
    Still watch for plain **version drift** (`7.5.9` → `7.5.10`): a restore picks up newer patch
    versions, it is not your change, and it does not belong in a feature diff.
 
