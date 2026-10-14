@@ -149,13 +149,29 @@
     </button>
     <span class="prompt">$</span>
     <span class="command">{execution.command}</span>
-    {#if execution.abandoned}
+    {#if execution.dismissed === 'not-found'}
+      <!-- The cancel was answered not-found: nothing on the server will ever complete it. -->
+      <span
+        class="badge dismissed"
+        data-testid="execution-dismissed"
+        data-reason="not-found"
+        title="The session server no longer has this command (it restarted, or the session is gone)."
+      >Ended — the server no longer has this command</span>
+    {:else if execution.dismissed}
       <!-- Ended here by the user's Dismiss: the server never confirmed it stopped. -->
+      <span
+        class="badge dismissed"
+        data-testid="execution-dismissed"
+        data-reason="user"
+        title="Dismissed here after the server did not confirm the stop. Anything it still sends is ignored."
+      >Stopped — the server did not confirm</span>
+    {:else if execution.abandoned}
+      <!-- The daemon gave up waiting for it to honour the cancel; it is still running there. -->
       <span
         class="badge abandoned"
         data-testid="execution-abandoned"
-        title="Dismissed here after the server did not confirm the stop. Anything it still sends is ignored."
-      >Stopped — the server did not confirm</span>
+        title="It ignored the cancel and is still running on the host. Later commands in this tab queue behind it until it ends or the session is stopped."
+      >Abandoned — did not stop when cancelled; later commands queue behind it until it ends or the session is stopped</span>
     {:else if execution.cancelled}
       <span class="badge cancelled">(cancelled)</span>
     {:else if execution.backgrounded}
@@ -276,7 +292,7 @@
           sessionManagerId={execution.sessionManagerId}
         />
       {/if}
-      {#if execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.abandoned}
+      {#if execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed}
         <div class="no-output">(no output)</div>
       {/if}
     </div>
@@ -365,8 +381,13 @@
     color: var(--fg-muted);
   }
 
-  .badge.abandoned {
+  .badge.dismissed {
     color: var(--accent-yellow);
+    font-style: italic;
+  }
+
+  .badge.abandoned {
+    color: var(--stderr);
     font-style: italic;
   }
 

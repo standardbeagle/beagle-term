@@ -1654,7 +1654,7 @@ describe('Stop / Dismiss on a running block', () => {
 
     expect(exec(ctx, 'x-1')!.endTime).toBeInstanceOf(Date);
     expect(exec(ctx, 'x-1')!.stopEscalated).toBeFalsy();
-    expect(exec(ctx, 'x-1')!.abandoned).toBeFalsy();
+    expect(exec(ctx, 'x-1')!.dismissed).toBeUndefined();
     unsubs.forEach((u) => u());
   });
 
@@ -1670,7 +1670,7 @@ describe('Stop / Dismiss on a running block', () => {
     actions.stopExecution('x-1');
     const dismissed = exec(ctx, 'x-1')!;
     expect(dismissed.endTime).toBeInstanceOf(Date);
-    expect(dismissed.abandoned).toBe(true);
+    expect(dismissed.dismissed).toBe('user');
     expect(ctx.processStates.get(processId)!.activeExecutionIds).toEqual([]);
 
     // The server answers after all: nothing is revived, re-ended or thrown.
@@ -1682,7 +1682,7 @@ describe('Stop / Dismiss on a running block', () => {
     const after = exec(ctx, 'x-1')!;
     expect(after.outputs).toEqual([]);
     expect(after.exitCode).toBeUndefined();
-    expect(after.abandoned).toBe(true);
+    expect(after.dismissed).toBe('user');
     expect(ctx.processStates.get(processId)!.executions).toHaveLength(1);
     unsubs.forEach((u) => u());
   });
@@ -1745,7 +1745,7 @@ describe('Stop / Dismiss on a running block', () => {
     actions.stopExecution(pendingId);
     const state = ctx.processStates.get(processId)!;
     expect(state.pendingCommandQueue).toEqual([]);
-    expect(exec(ctx, pendingId)!.abandoned).toBe(true);
+    expect(exec(ctx, pendingId)!.dismissed).toBe('user');
     expect(actions.pendingExecRequestCountForTest()).toBe(0);
 
     // The command did start after all: no second block appears, and the daemon is told to stop it.
@@ -1776,7 +1776,7 @@ describe('Stop / Dismiss on a running block', () => {
 
     vi.advanceTimersByTime(STOP_ESCALATION_MS);
     actions.stopExecution('pty-1');
-    expect(exec(ctx, 'pty-1')!.abandoned).toBe(true);
+    expect(exec(ctx, 'pty-1')!.dismissed).toBe('user');
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-daemon-7' });
     expect(ctx.liveInlinePtys.has('pty-1')).toBe(false);
     unsubs.forEach((u) => u());
@@ -1792,7 +1792,7 @@ describe('Stop / Dismiss on a running block', () => {
     actions.stopExecution('pty-2');
     expect(exec(ctx, 'pty-2')!.stopEscalated).toBe(true);
     actions.stopExecution('pty-2');
-    expect(exec(ctx, 'pty-2')!.abandoned).toBe(true);
+    expect(exec(ctx, 'pty-2')!.dismissed).toBe('user');
     expect(actions.isDismissed('pty-2')).toBe(true);
     unsubs.forEach((u) => u());
   });
@@ -1832,7 +1832,7 @@ describe('Stop / Dismiss on a running block', () => {
     const state = ctx.processStates.get(processId)!;
     expect(state.activeExecutionIds).toEqual([]);
     expect(state.pendingCommandQueue).toEqual([]);
-    expect(state.executions.every((e) => e.abandoned && e.endTime)).toBe(true);
+    expect(state.executions.every((e) => e.dismissed === 'user' && e.endTime)).toBe(true);
     unsubs.forEach((u) => u());
   });
 
@@ -1846,6 +1846,71 @@ describe('Stop / Dismiss on a running block', () => {
 
     actions.cancel();
     expect(exec(ctx, 'x-1')!.endTime).toBeUndefined();
+    unsubs.forEach((u) => u());
+  });
+
+  /** The daemon's answer is used when it comes — and only then; the tests above never answer. */
+  async function answer(state: string, extra: Record<string, unknown> = {}) {
+    const { correlationId, executionId } = cancels()[0];
+    emit('sm:cancel:result', { correlationId, executionId, cancelled: state !== 'idle', state, ...extra });
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  it('a not-found cancel settles the block at once: nothing on the server will ever complete it', async () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1');
+    actions.stopExecution('x-1');
+    await answer('not-found');
+
+    expect(exec(ctx, 'x-1')!.endTime).toBeInstanceOf(Date);
+    expect(exec(ctx, 'x-1')!.dismissed).toBe('not-found');
+    expect(ctx.processStates.get(processId)!.activeExecutionIds).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a completed cancel settles the block with the exit code it finished with', async () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-1');
+    actions.stopExecution('x-1');
+    await answer('completed', { exitCode: 3 });
+
+    expect(exec(ctx, 'x-1')!.endTime).toBeInstanceOf(Date);
+    expect(exec(ctx, 'x-1')!.exitCode).toBe(3);
+    expect(exec(ctx, 'x-1')!.dismissed).toBeUndefined();
+    expect(ctx.processStates.get(processId)!.activeExecutionIds).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('an idle cancel offers Dismiss at once; a running one waits for its completion', async () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-idle');
+    actions.stopExecution('x-idle');
+    await answer('idle');
+    expect(exec(ctx, 'x-idle')!.stopEscalated).toBe(true);
+
+    mockSend.mockClear();
+    running(ctx, 'x-run');
+    actions.stopExecution('x-run');
+    await answer('running');
+    expect(exec(ctx, 'x-run')!.stopEscalated).toBeFalsy();
+    expect(exec(ctx, 'x-run')!.endTime).toBeUndefined();
+    unsubs.forEach((u) => u());
+  });
+
+  it('sm:complete tells a cancel that stopped from one the command ignored', () => {
+    const { ctx, actions, unsubs } = setup();
+    running(ctx, 'x-stopped');
+    running(ctx, 'x-stuck');
+    actions.stopExecution('x-stopped');
+    actions.stopExecution('x-stuck');
+
+    emit('sm:complete', { sessionId: 'sm-own', executionId: 'x-stopped', exitCode: -1, cancelled: true });
+    emit('sm:complete', { sessionId: 'sm-own', executionId: 'x-stuck', exitCode: -1, cancelled: true, abandoned: true });
+
+    expect(exec(ctx, 'x-stopped')).toMatchObject({ cancelled: true, exitCode: -1 });
+    expect(exec(ctx, 'x-stopped')!.abandoned).toBeFalsy();
+    expect(exec(ctx, 'x-stuck')).toMatchObject({ abandoned: true, exitCode: -1 });
     unsubs.forEach((u) => u());
   });
 });

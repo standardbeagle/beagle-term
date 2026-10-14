@@ -42,6 +42,13 @@ interface SmCompletePayload {
   executionId: string;
   exitCode: number;
   cwd?: string;
+  /** Ended by a cancel (exit code -1). */
+  cancelled?: boolean;
+  /**
+   * Ignored the cancel: the daemon stopped waiting for it, but the runspace stays busy until it
+   * really ends, and later commands queue behind it.
+   */
+  abandoned?: boolean;
 }
 
 interface SmExecStartedPayload {
@@ -1133,6 +1140,9 @@ export function createExecutionActions(ctx: DesktopContext) {
             if (exec) {
               exec.endTime = new Date();
               exec.exitCode = payload.exitCode;
+              // Distinct outcomes, rendered distinctly: a cancel that stopped it, and one it ignored.
+              if (payload.cancelled) exec.cancelled = true;
+              if (payload.abandoned) exec.abandoned = true;
             }
             state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== payload.executionId);
           });

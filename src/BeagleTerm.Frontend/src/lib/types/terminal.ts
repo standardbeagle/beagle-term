@@ -230,9 +230,16 @@ export interface Execution {
    */
   stopEscalated?: boolean;
   /**
-   * Ended HERE, by the user's Dismiss, without the server confirming: it was stuck running and
-   * the user gave up on it. Rendered as "Stopped — the server did not confirm"; anything that
-   * still arrives for it is ignored.
+   * Ended HERE, by the page, without a completion from the server; anything that still arrives
+   * for it is ignored. `user`: the user's Dismiss after a Stop the server did not confirm —
+   * "Stopped — the server did not confirm". `not-found`: the cancel was answered `not-found` (the
+   * daemon does not know the execution, or its manager is gone), so nothing will ever complete it.
+   */
+  dismissed?: 'user' | 'not-found';
+  /**
+   * The DAEMON gave up on it (`sm:complete { abandoned: true }`): it ignored the cancel, and the
+   * runspace stays busy until it really ends — later commands in the tab queue behind it until it
+   * ends or the session is stopped. Distinct from `cancelled`, which stopped.
    */
   abandoned?: boolean;
 }

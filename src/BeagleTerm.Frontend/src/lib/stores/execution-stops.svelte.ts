@@ -7,10 +7,13 @@
  * `DesktopContext`. The execution pipeline consults it (`isDismissed`, `onStarted`, `onSettled`)
  * and it hands back what the pipeline owns through `deps.forget`.
  *
- * The contract with the server is deliberately minimal: `sm:cancel { sessionManagerId,
- * executionId }`, addressed to the block's OWN session manager. Nothing waits on any particular
- * reply. A cancel that is lost, refused or never answered escalates the block's control to Dismiss
- * after {@link STOP_ESCALATION_MS}; a refusal or a dropped link escalates at once; a block with no
+ * The request is `sm:cancel { sessionManagerId, executionId }`, addressed to the block's OWN
+ * session manager, and answered `sm:cancel:result { cancelled, executionId, state, exitCode? }`
+ * (or `sm:cancel:error`) with the request's ids echoed. The reply is USED when it comes —
+ * `not-found` and `completed` settle the block at once, `idle` offers Dismiss at once, `queued` and
+ * `running` wait for the `sm:complete` that follows — but nothing WAITS on it: a cancel that is
+ * lost, refused or never answered escalates the block's control to Dismiss after
+ * {@link STOP_ESCALATION_MS}; a refusal or a dropped link escalates at once; a block with no
  * reachable session manager (or a terminal whose spawn was never answered) is dismissable at once.
  * Dismiss ends the block here, and whatever still arrives for it is dropped.
  */
@@ -32,6 +35,14 @@ export const STOP_ESCALATION_MS = 5_000;
 
 /** Dismissed execution ids remembered so late frames for them are dropped. Bounded. */
 const MAX_DISMISSED = 512;
+
+/** `sm:cancel:result` — see {@link applyCancelReply}. An older backend's `sm:cancelled` has no state. */
+interface CancelReply {
+  cancelled?: boolean;
+  executionId?: string;
+  state?: 'queued' | 'running' | 'completed' | 'not-found' | 'idle';
+  exitCode?: number;
+}
 
 export interface ExecutionStopDeps {
   /**
@@ -134,19 +145,70 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
 
   /**
    * Asks the daemon to cancel one execution, by its own id, on its own session manager — never
-   * the active one. Correlated so a refusal (`sm:error` echoing our id) or a dropped link escalates
-   * at once; silence is NOT a failure here, because `sm:cancelled` does not echo the request's ids
-   * yet, and the escalation timer owns that case.
+   * the active one. Correlated, so its answer settles what it can (see {@link applyCancelReply}),
+   * and a refusal (`sm:cancel:error` / `sm:error` echoing our id) or a dropped link escalates at
+   * once. Silence is NOT a failure here — an older backend answers with an id-less `sm:cancelled`
+   * — and the escalation timer owns that case.
    */
   function sendCancel(sessionManagerId: string, executionId: string, escalateId?: string) {
-    void tryRequest('sm:cancel', { sessionManagerId, executionId }, {
-      resultTypes: ['sm:cancelled', 'sm:cancel:result'],
-      errorTypes: ['sm:error', 'sm:cancel:error'],
+    void tryRequest<CancelReply>('sm:cancel', { sessionManagerId, executionId }, {
+      resultTypes: ['sm:cancel:result', 'sm:cancelled'],
+      errorTypes: ['sm:cancel:error', 'sm:error'],
       timeoutMs: STOP_ESCALATION_MS
     }).then((outcome) => {
-      if (outcome.ok || outcome.error.code === 'timeout' || !escalateId) return;
+      if (!escalateId) return;
+      if (outcome.ok) {
+        applyCancelReply(escalateId, outcome.value);
+        return;
+      }
+      if (outcome.error.code === 'timeout') return;
       escalateStop(escalateId);
     });
+  }
+
+  /**
+   * What the daemon said about the execution it was asked to cancel:
+   *   not-found  it does not know the execution (or the manager is gone): nothing will ever
+   *              complete it, so it is settled here, now.
+   *   completed  it had already finished: settled with its exit code (its `sm:complete` may have
+   *              crossed the cancel, or been lost).
+   *   idle       nothing was running for it — yet the block thinks it is: Dismiss is offered now.
+   *   queued / running  the `sm:complete` that settles it follows (queued: already sent).
+   */
+  function applyCancelReply(executionId: string, reply: CancelReply) {
+    const id = renamedWhileStopping.get(executionId) ?? executionId;
+    switch (reply?.state) {
+      case 'not-found':
+        dismissExecution(id, undefined, 'not-found');
+        return;
+      case 'completed':
+        settleCompleted(id, typeof reply.exitCode === 'number' ? reply.exitCode : undefined);
+        return;
+      case 'idle':
+        escalateStop(id);
+        return;
+      default:
+        return;
+    }
+  }
+
+  /** The daemon says it already finished: end the block as finished, not as dismissed. */
+  function settleCompleted(executionId: string, exitCode: number | undefined) {
+    const found = locateExecution(executionId);
+    if (!found || found.execution.endTime) return;
+    clearEscalation(executionId);
+    stopOnStart.delete(executionId);
+    ctx.updateProcessState(found.processId, (s) => {
+      s.activeExecutionIds = s.activeExecutionIds.filter((x) => x !== executionId);
+      s.pendingCommandQueue = s.pendingCommandQueue.filter((x) => x !== executionId);
+      const e = s.executions.find((x) => x.id === executionId);
+      if (e && !e.endTime) {
+        e.endTime = new Date();
+        if (exitCode !== undefined) e.exitCode = exitCode;
+      }
+    });
+    // A reply callback: paint now (flush-sync rule).
+    flushSync();
   }
 
   /** Marks the block stopping and sends whatever can stop it. Never ends the block itself. */
@@ -200,10 +262,15 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
    * Ends a block HERE, without the server: the user gave up on it. Everything the page holds for
    * it goes — its place in the running and pending lists (so the input stops saying "Running..."),
    * its retry request, early frames held for it, its inline PTY (killed, record retired) and any
-   * local work behind it — and it is marked abandoned, so it reads "Stopped — the server did not
-   * confirm" rather than as a command that finished. What still arrives for it is dropped.
+   * local work behind it — and it is marked dismissed, so it reads "Stopped — the server did not
+   * confirm" (or, for a `not-found` cancel, that the server no longer has it) rather than as a
+   * command that finished. What still arrives for it is dropped.
    */
-  function dismissExecution(executionId: string, processIdHint?: string) {
+  function dismissExecution(
+    executionId: string,
+    processIdHint?: string,
+    reason: 'user' | 'not-found' = 'user'
+  ) {
     const found = locateExecution(executionId);
     const id = found?.execution.id ?? executionId;
     if (found?.execution.endTime) return;
@@ -223,7 +290,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
         const e = s.executions.find((x) => x.id === id);
         if (e && !e.endTime) {
           e.endTime = new Date();
-          e.abandoned = true;
+          e.dismissed = reason;
           e.stopRequested = true;
         }
       });
