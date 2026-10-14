@@ -150,6 +150,10 @@ internal sealed class ConnectionHandler : IMessageHandler
         {
             DiagnosticLog.Log($"[ConnectionHandler] connection:reconnect: no manager restarted key '{connectionKey}'");
         }
+        // Answered either way: the connection controls are how a user gets out of a stuck
+        // connect, and a control that cannot say whether it did anything reads as one that hung.
+        _sender.Reply("connection:reconnect", RequestIds.From(payload),
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["triggered"] = triggered });
     }
 
     private void HandleConnectionCancelReconnect(JsonElement payload)
@@ -162,6 +166,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         }
 
         _transportResolver?.CancelReconnect(connectionKey);
+        _sender.Reply("connection:cancelReconnect", RequestIds.From(payload),
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey });
     }
 
     private void HandleWorkspaceCancel(JsonElement payload)
@@ -176,6 +182,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         var cancelled = _transportResolver?.CancelConnect(connectionKey) ?? false;
 
         DiagnosticLog.Log($"[ConnectionHandler] workspace:cancel key={connectionKey} cancelled={cancelled}");
+        _sender.Reply("workspace:cancel", RequestIds.From(payload),
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["cancelled"] = cancelled });
     }
 
     private void HandleConnectionDetach(JsonElement payload)
@@ -192,6 +200,8 @@ internal sealed class ConnectionHandler : IMessageHandler
         // Graceful disconnect: closes the connection, removes it from the cache, cancels reconnect,
         // fires the Disconnected state. Does NOT trigger auto-reconnect.
         _transportResolver?.Disconnect(connectionKey);
+        _sender.Reply("connection:detach", RequestIds.From(payload),
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey });
     }
 
     private async Task HandleConnectionListSessions(JsonElement payload)
