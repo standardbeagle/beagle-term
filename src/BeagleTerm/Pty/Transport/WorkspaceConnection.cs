@@ -82,6 +82,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>Name prefix of the payload upload inside the server directory.</summary>
     internal const string UploadNamePrefix = ".workspace-server-deploy";
 
+    /// <summary>
+    /// The payload upload's file name, unique to one lock owner. It was one fixed name for every
+    /// deployer: a contender that judged a slow upload's lock stale wrote its own payload into the
+    /// very file the first was still uploading and about to unpack.
+    /// </summary>
+    internal static string UploadFileName(DeployLockOwner owner) =>
+        $"{UploadNamePrefix}.{DeployLockOwner.Sanitize(owner.Token)}.tar.gz";
+
     // Per-stage timeouts replace the former single outer deadline as the primary
     // timeout mechanism. The outer ConnectTimeout in WorkspaceConnectionManager is
     // now 120s and acts only as a safety ceiling; these per-stage values sum to
@@ -641,15 +649,34 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             var needsDeploy = lockedDecision.NeedsDeploy;
             var needsDaemonStart = lockedDecision.NeedsDaemonStart;
 
-            // Upload pre-built tar via SFTP if deploying
+            // The upload can outlast the stale bound on a slow link; renewed, it is never judged
+            // abandoned and stolen while it is still being written.
+            await using var renewal = StartDeployLockRenewal(deployLock, RunDeployLockCleanupAsync,
+                message => Log($"{Host}: {message}"));
+
+            // Upload pre-built tar via SFTP if deploying. Named for this lock's owner, so even a
+            // deployer that did steal the lock could never write into the file being unpacked here.
             string? remoteTar = null;
             if (needsDeploy)
             {
+                remoteTar = $"{remoteDir}/{UploadFileName(deployLock)}";
                 progress?.Report(new ConnectionProgress("bootstrap:upload", "Uploading session server..."));
                 var uploadInactivityTimeoutMs = ComputeUploadTimeoutMs();
-                remoteTar = await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
-                    c => UploadTarAsync(embeddedDir!, remoteDir, c.Progress, c.CancellationToken),
-                    progress);
+                try
+                {
+                    await RunUploadWithInactivityTimeoutAsync(ct, uploadInactivityTimeoutMs,
+                        c => UploadTarAsync(embeddedDir!, remoteDir, remoteTar, c.Progress, c.CancellationToken),
+                        progress);
+                }
+                catch
+                {
+                    // A cancelled or failed upload leaves a partial payload of up to ~100 MB; remove
+                    // it on the cleanup budget, which still works once the connect is cancelled.
+                    // (The next deploy also sweeps any upload left untouched for ten minutes.)
+                    try { await RunDeployLockCleanupAsync($"rm -f {PosixShell.Quote(remoteTar)}; exit 0").ConfigureAwait(false); }
+                    catch (Exception cleanupEx) { Log($"{Host}: could not remove a partial upload: {cleanupEx.Message}"); }
+                    throw;
+                }
             }
 
             // Deploy + Start daemon in a single SSH call
@@ -821,12 +848,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// Falls back to runtime tar creation in dev mode.
     /// Returns the remote path of the uploaded tar.
     /// </summary>
-    private async Task<string> UploadTarAsync(string embeddedDir, string remoteDir,
+    private async Task<string> UploadTarAsync(string embeddedDir, string remoteDir, string remoteTar,
         IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
-        var tarName = UploadNamePrefix + ".tar.gz";
-        var remoteTar = $"{remoteDir}/{tarName}";
-
         // Prefer pre-built tar, fall back to runtime creation
         var localTar = Utilities.ServerDeployment.FindEmbeddedServerTar(_remoteRid!, _useFd);
         string? tempTar = null;

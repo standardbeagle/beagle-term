@@ -504,6 +504,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
                 }
             }
 
+            // Renewed while it runs, as on SSH: a stage that outlasts the stale bound must not have
+            // its lock judged abandoned under it.
+            await using var renewal = StartDeployLockRenewal(deployLock, RunDeployLockCleanupAsync,
+                message => DiagnosticLog.Log($"{Host}: {message}"));
             await DeployAndStartDaemonAsync(lockedDecision.NeedsDeploy, lockedDecision.NeedsDaemonStart,
                 tarPath, localHash, useFd, ct);
         }
