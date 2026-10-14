@@ -142,15 +142,18 @@ test('a command that ignores the cancel is reported abandoned and the session re
   // A blocking .NET call cannot be interrupted by StopPipeline: the daemon gives up waiting
   // after its grace period and completes the block as abandoned.
   const index = await activeBlocks(page).count();
-  // The marker proves the command is RUNNING before Stop is pressed. Under a loaded batch the
-  // click could land while the command was still queued on the host, and a queued command is
-  // (correctly) cancelled outright, never abandoned — which failed this test for the wrong reason.
+  // The Stop must land INSIDE the blocking call. A Stop that arrives between the two statements is
+  // honoured — StopPipeline stops cleanly before the Sleep starts — and the block is (correctly)
+  // cancelled, not abandoned. That happened under load when the click followed the marker by
+  // ~80ms (the daemon log showed no abandon: the command had settled as cancelled). So: the marker
+  // proves the command started, and the pause puts the pipeline well into the Sleep.
   await textarea(page).fill('Write-Output "abandon-started"; [System.Threading.Thread]::Sleep(12000)');
   await textarea(page).press('Enter');
   const block = activeBlocks(page).nth(index);
   const stop = block.getByTestId('execution-stop');
   await expect(block).toContainText('abandon-started', { timeout: 15_000 });
   await expect(stop).toHaveAttribute('data-state', 'stop', { timeout: 10_000 });
+  await page.waitForTimeout(1_000);
   await stop.click();
 
   await expect(block.getByTestId('execution-abandoned')).toBeVisible({ timeout: 15_000 });
