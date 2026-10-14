@@ -351,6 +351,7 @@
         // prompt stayed in the composer and the ring stayed on needs-input for a session that
         // was merely idle (`blockedOnUser` reads this).
         sess.pendingInputRequest = null;
+        answeredInput = null;
         reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m =>
@@ -502,12 +503,25 @@
         }
       }
 
+      // The answer to an input request did not land: the agent is still waiting on the question,
+      // so put it back where the user can answer it again.
+      const failedAnswer = payload.correlationId && answeredInput?.correlationId === payload.correlationId
+        ? answeredInput.request : null;
+      if (failedAnswer) answeredInput = null;
+
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
-        sess.isProcessing = false;
         isAborting = false;
         helpers.setActiveTool(null);
-        sess.updateStatus('Error', sess.lastResponse);
+        if (failedAnswer) {
+          sess.pendingInputRequest = failedAnswer;
+          // Still mid-turn, blocked on the user: Stop stays available as the other way out.
+          sess.isProcessing = true;
+          sess.updateStatus('Waiting for input...', sess.lastResponse);
+        } else {
+          sess.isProcessing = false;
+          sess.updateStatus('Error', sess.lastResponse);
+        }
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
           role: 'system' as const,
@@ -673,12 +687,24 @@
     };
   }
 
+  /**
+   * The input request the user just answered, and the correlation id of the `copilot:input` that
+   * carried the answer. The question is cleared on send; if the backend reports that very input
+   * failed (a `copilot:error` echoing its correlation id), this puts the question back so the user
+   * can answer again — it used to vanish while the agent stayed blocked on it. Plain: handlers only.
+   */
+  let answeredInput: { request: { question: string }; correlationId: string } | null = null;
+
   function handleSendMessage(sess: AiChatSession, content: string) {
-    const hadPendingInput = sess.pendingInputRequest !== null;
-    if (hadPendingInput) {
+    const correlationId = crypto.randomUUID();
+    if (sess.pendingInputRequest !== null) {
+      answeredInput = { request: sess.pendingInputRequest, correlationId };
       sess.pendingInputRequest = null;
+    } else {
+      answeredInput = null;
     }
-    send('copilot:input', { sessionId: sess.sessionId, content });
+    // The correlation id is echoed on a failure, which is how that failure is tied to THIS send.
+    send('copilot:input', { sessionId: sess.sessionId, content, correlationId });
   }
 
   function handleAbort() {

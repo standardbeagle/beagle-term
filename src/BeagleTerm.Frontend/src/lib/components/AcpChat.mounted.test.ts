@@ -82,6 +82,74 @@ afterEach(async () => {
   toasts.length = 0;
 });
 
+/** Creates, and answers the create: a live chat bound to `sessionId`. */
+async function liveChat(sessionId = 'acp-1', props: Record<string, unknown> = {}) {
+  const session = openSession();
+  const el = mountChat(session, props);
+  await settle();
+  deliver('acp:created', { sessionId, correlationId: sent('acp:create')[0].correlationId });
+  await settle();
+  return { session, el };
+}
+
+function button(el: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
+}
+
+describe('AcpChat permission prompt', () => {
+  async function prompted() {
+    const chat = await liveChat('acp-1');
+    deliver('acp:permissionRequest', {
+      sessionId: 'acp-1',
+      request: JSON.stringify({ requestId: 'req-1', toolCall: { title: 'Run rm' }, options: [{ optionId: 'allow', name: 'Allow' }] })
+    });
+    await settle();
+    return chat;
+  }
+
+  it('puts the question back when its answer was not delivered', async () => {
+    const { el, session } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse')[0]).toMatchObject({ requestId: 'req-1', optionId: 'allow' });
+    expect(el.querySelector('.acp-permission')).toBeNull();
+
+    deliver('acp:error', { sessionId: 'acp-1', requestId: 'req-1', error: 'The permission answer was not delivered: bridge down' });
+    await settle();
+
+    // Back, saying why, still answerable — and the chat knows it is blocked on the user.
+    expect(el.querySelector('.acp-permission')).not.toBeNull();
+    expect(el.querySelector('[data-testid="acp-permission-failure"]')?.textContent).toContain('bridge down');
+    expect(button(el, 'Allow')).toBeTruthy();
+    expect(session.blockedOnUser).toBe(true);
+  });
+
+  it('a restored prompt can be dismissed without sending anything', async () => {
+    const { el, session } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    deliver('acp:error', { sessionId: 'acp-1', requestId: 'req-1', error: 'no longer waiting' });
+    await settle();
+    mockSend.mockClear();
+
+    (el.querySelector('[data-testid="acp-permission-dismiss"]') as HTMLButtonElement).click();
+    await settle();
+
+    expect(el.querySelector('.acp-permission')).toBeNull();
+    expect(session.blockedOnUser).toBe(false);
+    expect(sent('acp:permissionResponse')).toEqual([]);
+  });
+
+  it('an error about some other request does not resurrect the prompt', async () => {
+    const { el } = await prompted();
+    button(el, 'Allow')!.click();
+    await settle();
+    deliver('acp:error', { sessionId: 'acp-1', requestId: 'req-OTHER', error: 'x' });
+    await settle();
+    expect(el.querySelector('.acp-permission')).toBeNull();
+  });
+});
+
 describe('AcpChat working directory', () => {
   it('starts the agent where the host said it ran, when a restart carries that', async () => {
     mountChat(openSession(), { cwd: '/srv/app', command: 'opencode' });

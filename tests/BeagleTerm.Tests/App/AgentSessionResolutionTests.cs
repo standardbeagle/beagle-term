@@ -490,6 +490,22 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal("corr-n1", payload.GetProperty("correlationId").GetString());
     }
 
+    /// <summary>
+    /// A permission answer the GUI cannot route is reported WITH its requestId: the chat dismissed
+    /// the prompt on the click, and the requestId is how it knows which question to put back.
+    /// </summary>
+    [Fact]
+    public async Task AcpPermissionResponse_UnboundSession_CarriesTheRequestId()
+    {
+        var (type, payload) = await SingleReplyFor("acp:permissionResponse",
+            """{ "sessionId": "never-bound", "requestId": "req-7", "optionId": "allow" }""");
+
+        Assert.Equal("acp:error", type);
+        Assert.Equal("req-7", payload.GetProperty("requestId").GetString());
+        Assert.Equal("never-bound", payload.GetProperty("sessionId").GetString());
+        Assert.Equal(AcpMessageHandler.UnboundSessionError, payload.GetProperty("error").GetString());
+    }
+
     [Fact]
     public void BothHandlers_UseTheSameUnboundText()
         => Assert.Equal(AcpMessageHandler.UnboundSessionError, AiChatMessageHandler.UnboundSessionError);

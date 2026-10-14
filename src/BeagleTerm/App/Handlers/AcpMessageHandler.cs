@@ -534,7 +534,19 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var optionId = GetString(payload, "optionId");
         var cancelled = payload.TryGetProperty("cancelled", out var c) && c.ValueKind == JsonValueKind.True;
 
-        if (ChannelFor(sessionId) is not { } channel) { ReportUnbound(payload, sessionId); return; }
+        if (ChannelFor(sessionId) is not { } channel)
+        {
+            // With the requestId, like every other failed answer: the chat dismissed the prompt on
+            // the click, and the requestId is how it knows which question to put back.
+            _sender.Send("acp:error", new
+            {
+                sessionId,
+                requestId,
+                correlationId = GetString(payload, "correlationId"),
+                error = UnboundSessionError
+            });
+            return;
+        }
 
         try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled); }
         catch (Exception ex)
