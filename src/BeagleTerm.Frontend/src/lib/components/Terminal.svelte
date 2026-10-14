@@ -7,7 +7,6 @@
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getHostname } from '$lib/utils/source';
-  import { send, on } from '$lib/stores/messages';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import CommandInput from './CommandInput.svelte';
   import ExecutionBlock from './ExecutionBlock.svelte';
@@ -19,6 +18,7 @@
   import { resolveHostPath } from '$lib/utils/host-path';
   import { getDropEligibilityError, validateDropFiles, getDropZoneLabel } from '$lib/utils/drop-upload';
   import { parseAiCommand, classifyUnknownSlashCommand } from '$lib/utils/ai-commands';
+  import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
@@ -590,71 +590,21 @@
     // Combine system prompt and user message into a single initial prompt
     // since the copilot:create API doesn't accept a custom system prompt.
     const fullPrompt = aiCmd.buildSystemPrompt() + '\n\n' + aiCmd.buildUserMessage(text);
-    const aiCorrelationId = crypto.randomUUID();
-    let responseContent = '';
-    let aiSessionId: string | null = null;
-    let cleaned = false;
 
-    const unsubCreated = on<{ sessionId: string; correlationId?: string }>('copilot:created', (payload) => {
-      if (payload.correlationId !== aiCorrelationId) return;
-      aiSessionId = payload.sessionId;
-    });
-
-    const unsubDelta = on<{ sessionId: string; content: string }>('copilot:delta', (payload) => {
-      if (payload.sessionId !== aiSessionId) return;
-      responseContent += payload.content;
-      flushSync(() => {
-        desktopStore.updateAiExecution(executionId, responseContent, false);
-      });
-    });
-
-    const unsubIdle = on<{ sessionId: string }>('copilot:idle', (payload) => {
-      if (payload.sessionId !== aiSessionId) return;
-      flushSync(() => {
-        desktopStore.updateAiExecution(executionId, responseContent, true);
-      });
-      cleanup();
-    });
-
-    const unsubError = on<{ sessionId: string; error: string }>('copilot:error', (payload) => {
-      if (aiSessionId !== null && payload.sessionId !== aiSessionId) return;
-      const errorMsg = responseContent
-        ? responseContent + '\n\n[Error: ' + payload.error + ']'
-        : 'Error: ' + payload.error;
-      flushSync(() => {
-        desktopStore.updateAiExecution(executionId, errorMsg, true);
-      });
-      cleanup();
-    });
-
-    const unsubExited = on<{ sessionId: string }>('copilot:exited', (payload) => {
-      if (payload.sessionId !== aiSessionId) return;
-      if (!responseContent) {
-        flushSync(() => {
-          desktopStore.updateAiExecution(executionId, '(no response)', true);
-        });
-      }
-      cleanup();
-    });
-
-    function cleanup() {
-      if (cleaned) return;
-      cleaned = true;
-      unsubCreated();
-      unsubDelta();
-      unsubIdle();
-      unsubError();
-      unsubExited();
-      if (aiSessionId) {
-        send('copilot:close', { sessionId: aiSessionId });
-      }
-    }
-
-    send('copilot:create', {
-      initialPrompt: fullPrompt,
-      correlationId: aiCorrelationId,
+    // The run owns the matching, the deadline and the close (lib/terminal/ai-command.ts); this
+    // only paints it. The block's Stop control ends it through the registered stopper.
+    let unregisterStop = () => {};
+    const run = runAiCommand({
+      prompt: fullPrompt,
       sessionManagerId: getActiveContext().sessionManagerId,
+      onUpdate: (content, done) => {
+        desktopStore.updateAiExecution(executionId, content, done);
+        // From bus callbacks: paint now (flush-sync rule — mutate first, then flush).
+        flushSync();
+        if (done) unregisterStop();
+      }
     });
+    unregisterStop = desktopStore.registerLocalStop(executionId, () => run.stop());
   }
 
   /**

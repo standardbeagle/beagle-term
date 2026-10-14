@@ -61,7 +61,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
   const escalationTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /**
    * Blocks the page itself runs, ended by local means rather than `sm:cancel` — an `/ai` command
-   * owns a Copilot session and closes it (see Terminal.svelte / lib/terminal/ai-command.ts).
+   * owns a Copilot session and closes it (lib/terminal/ai-command.ts, registered by Terminal.svelte).
    */
   const localStoppers = new Map<string, () => void>();
 
