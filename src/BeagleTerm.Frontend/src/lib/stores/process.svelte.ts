@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { silenceDeadline } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { isRemoteSessionManager } from '$lib/utils/source';
 import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/session-models';
@@ -50,6 +51,18 @@ interface PendingSpawn {
 }
 
 type OutputCallback = (data: Uint8Array) => void;
+
+/** How a {@link processStore.killProcess} ended. Never a silent no-op. */
+export type KillOutcome =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: 'unknown-process' | 'no-session-manager' | 'backend' | 'timeout' | 'disconnected';
+      message: string;
+    };
+
+/** Silence budget for a kill; the backend's `rpc:progress` heartbeat restarts it. */
+const KILL_SILENCE_MS = 10_000;
 
 /**
  * Base64-encode bytes without spreading them into one `String.fromCharCode(...bytes)` call.
@@ -295,12 +308,71 @@ function createProcessStore() {
     flushSync(() => { foregroundProcessId = processId; });
   }
 
-  function killProcess(processId: string): void {
+  /**
+   * Kills a process and resolves with what actually happened — never silently.
+   *
+   * It used to return void and do nothing for an id this store did not know, so a caller could
+   * not tell "killed" from "never asked" from "the host refused", and a chat closed on that
+   * silence forgot the record of a CLI that was still running. Now every route ends in a
+   * {@link KillOutcome}:
+   *
+   * - an unknown process with no session manager to address is refused up front
+   *   (`unknown-process`) — routing it to the DEFAULT manager would kill on the wrong host;
+   * - a process this store already saw exit is `ok` with nothing sent;
+   * - otherwise the kill is confirmed by `process:killed` or `process:exited` for this id,
+   *   refused by a `process:error` echoing this request's correlation id, and bounded by a
+   *   deadline on silence (the backend's `rpc:progress` heartbeat restarts it) and by the link
+   *   dropping.
+   *
+   * `sessionManagerId` names the owner when the caller knows it and this store may not — a
+   * process killed the moment its spawn is answered, before this store's own handler has run.
+   */
+  function killProcess(
+    processId: string,
+    opts: { sessionManagerId?: string; timeoutMs?: number } = {}
+  ): Promise<KillOutcome> {
     const proc = processes.get(processId);
-    if (!proc) return;
+    if (proc?.state === 'exited') return Promise.resolve({ ok: true });
 
-    const smId = proc.sessionManagerId;
-    send('process:kill', smId ? { processId, sessionManagerId: smId } : { processId });
+    const smId = opts.sessionManagerId ?? proc?.sessionManagerId;
+    if (!smId) {
+      return Promise.resolve({
+        ok: false,
+        reason: proc ? 'no-session-manager' : 'unknown-process',
+        message: proc
+          ? 'The process has no session manager to address, so it could not be stopped.'
+          : 'This window does not know that process, so it could not be stopped.'
+      });
+    }
+
+    const correlationId = crypto.randomUUID();
+    return new Promise<KillOutcome>((resolve) => {
+      let done = false;
+      const disposers: Array<() => void> = [];
+      const settle = (outcome: KillOutcome) => {
+        if (done) return;
+        done = true;
+        for (const dispose of disposers.splice(0)) dispose();
+        resolve(outcome);
+      };
+      const gone = (payload: { processId?: string }) => {
+        if (payload?.processId === processId) settle({ ok: true });
+      };
+      disposers.push(on<{ processId?: string }>('process:killed', gone));
+      disposers.push(on<{ processId?: string }>('process:exited', gone));
+      disposers.push(on<ProcessErrorPayload>('process:error', (payload) => {
+        if (payload?.correlationId !== correlationId) return;
+        settle({ ok: false, reason: 'backend', message: payload.error || 'The host refused to stop the process.' });
+      }));
+      disposers.push(silenceDeadline(correlationId, opts.timeoutMs ?? KILL_SILENCE_MS, () =>
+        settle({ ok: false, reason: 'timeout', message: 'The host did not confirm the process was stopped.' })));
+      disposers.push(onConnectionChange((change) => {
+        if (change.status === 'disconnected') {
+          settle({ ok: false, reason: 'disconnected', message: 'The connection to the backend dropped before the stop was confirmed.' });
+        }
+      }));
+      send('process:kill', { processId, sessionManagerId: smId, correlationId });
+    });
   }
 
   function sendInput(processId: string, data: string, sessionManagerId?: string): void {
