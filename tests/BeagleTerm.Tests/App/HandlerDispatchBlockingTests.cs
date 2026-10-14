@@ -41,7 +41,6 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
     private readonly SessionManager _sessionManager;
     private readonly FakeBridgeManager _bridgeManager;
     private readonly SessionContextManager _contextManager;
-    private readonly string _storeDir;
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
 
     public HandlerDispatchBlockingTests()
@@ -58,13 +57,7 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         new EnvironmentHandler(_dispatcher.Sender, _contextManager, _dispatcher.JsonOptions)
             .Register((type, h) => _routes[type] = h);
 
-        // Explicit temp db: SessionStore's parameterless ctor points at the developer's real
-        // ~/.config/beagleterm/sessions.db, which a test must never touch.
-        _storeDir = Path.Combine(Path.GetTempPath(), $"beagle-dispatch-test-{Guid.NewGuid():N}");
-        new HistoryHandler(
-                _dispatcher.Sender,
-                _contextManager,
-                new BeagleTerm.Store.SessionStore(Path.Combine(_storeDir, "sessions.db")))
+        new HistoryHandler(_dispatcher.Sender, _contextManager)
             .Register((type, h) => _routes[type] = h);
     }
 
@@ -75,7 +68,6 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         _contextManager.Dispose();
         _sessionManager.Dispose();
         _dispatcher.Dispose();
-        try { Directory.Delete(_storeDir, recursive: true); } catch { /* best effort */ }
     }
 
     /// <summary>

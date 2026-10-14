@@ -58,6 +58,21 @@ public sealed class ProcessWatchHandlerTests : IDisposable
         Assert.NotEmpty(remote.Requests);
     }
 
+    /// <summary>
+    /// A watch that names its session as <c>sessionId</c> samples that session's host. Only
+    /// <c>sessionManagerId</c> was read, so it sampled the LOCAL host's process table instead.
+    /// </summary>
+    [Fact]
+    public async Task AWatchNamingItsSessionAsSessionId_SamplesThatHost()
+    {
+        _hosts["sm-ssh"] = new FakeHost("remote-proc");
+
+        await Send("process:watch", """{ "watchId": "w", "pids": [100], "sessionId": "sm-ssh" }""");
+
+        var update = await _transport.WaitForAsync("process:updated", p => Text(p, "watchId") == "w", Bound);
+        Assert.Equal("remote-proc", Text(update, "processName"));
+    }
+
     [Fact]
     public async Task UnwatchingOneTable_LeavesTheOthersWatchRunning()
     {

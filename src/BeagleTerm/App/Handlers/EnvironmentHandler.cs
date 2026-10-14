@@ -53,7 +53,9 @@ internal sealed class EnvironmentHandler : IMessageHandler
     {
         try
         {
-            return _sessionContextManager.GetContextForSession(ids.SessionId);
+            // Either spelling (RoutingSessionId): a request naming its session as
+            // `sessionManagerId` used to read and edit the LOCAL session's environment.
+            return _sessionContextManager.GetContextForSession(ids.RoutingSessionId);
         }
         catch (UnknownSessionException ex)
         {
@@ -76,7 +78,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
     {
         var ids = RequestIds.From(payload);
         if (ResolveOrReply("getEnvironment", ids) is not { } context) return;
-        SendEnvironment(context, ids.SessionId, ids);
+        SendEnvironment(context, ids.RoutingSessionId, ids);
     }
 
     /// <summary>
@@ -132,7 +134,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
 
         if (success)
         {
-            SendEnvironment(context, ids.SessionId, default);
+            SendEnvironment(context, ids.RoutingSessionId, default);
         }
     }
 
@@ -151,7 +153,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
 
         if (success)
         {
-            SendEnvironment(context, ids.SessionId, default);
+            SendEnvironment(context, ids.RoutingSessionId, default);
         }
     }
 }

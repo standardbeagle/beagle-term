@@ -16,15 +16,7 @@ internal sealed class DbMessageHandler : IMessageHandler
     private readonly Func<string?, Task<ISessionBridge?>> _resolveSession;
 
     public DbMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
-        : this(sender, async sessionId =>
-        {
-            var resolved = sessionId is null
-                ? sessionContextManager.GetLocalContext()
-                : sessionContextManager.TryGetContext(sessionId);
-            return resolved is BridgeSessionContext context
-                ? await context.GetSessionBridgeAsync().ConfigureAwait(false)
-                : null;
-        })
+        : this(sender, id => SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id))
     {
     }
 

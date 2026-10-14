@@ -206,7 +206,7 @@ public sealed class MessageRouter : IDisposable
                 _dispatcher.Sender, _services.BackgroundManager, _services.SessionContextManager,
                 _sessionManager, _dispatcher.JsonOptions, _backgroundedExecutions),
 
-            new HistoryHandler(_dispatcher.Sender, _services.SessionContextManager, _services.SessionStore),
+            new HistoryHandler(_dispatcher.Sender, _services.SessionContextManager),
 
             _environmentHandler,
 

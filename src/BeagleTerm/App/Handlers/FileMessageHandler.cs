@@ -50,10 +50,10 @@ internal sealed class FileMessageHandler : IMessageHandler
     private async Task HandleFileRead(JsonElement payload)
     {
         var path = payload.GetProperty("path").GetString()!;
-        var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
-            ? reqIdElement.GetString() ?? ""
-            : "";
-        var sessionId = RequestIds.From(payload).RoutingSessionId;
+        // Every reply echoes every id the request carried (RequestIds.MergeInto): it used to echo
+        // `requestId` alone, as "" when absent — an empty id that matches any other empty id.
+        var ids = RequestIds.From(payload);
+        var sessionId = ids.RoutingSessionId;
 
         try
         {
@@ -61,14 +61,14 @@ internal sealed class FileMessageHandler : IMessageHandler
             var (content, isNew, error) = await context.ReadFileAsync(path, await ResolveCwdAsync(context, path));
 
             if (error != null)
-                _sender.Send("file:read:result", new { requestId, error });
+                Reply("file:read:result", ids, new() { ["error"] = error });
             else
-                _sender.Send("file:read:result", new { requestId, content, isNew });
+                Reply("file:read:result", ids, new() { ["content"] = content, ["isNew"] = isNew });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[FileMessageHandler] HandleFileRead failed: {ex}");
-            _sender.Send("file:read:result", new { requestId, error = ErrorSanitizer.ForClient(ex) });
+            Reply("file:read:result", ids, new() { ["error"] = ErrorSanitizer.ForClient(ex) });
         }
     }
 
@@ -76,10 +76,10 @@ internal sealed class FileMessageHandler : IMessageHandler
     {
         var path = payload.GetProperty("path").GetString()!;
         var content = payload.GetProperty("content").GetString() ?? "";
-        var requestId = payload.TryGetProperty("requestId", out var reqIdElement)
-            ? reqIdElement.GetString() ?? ""
-            : "";
-        var sessionId = RequestIds.From(payload).RoutingSessionId;
+        // Every reply echoes every id the request carried (RequestIds.MergeInto): it used to echo
+        // `requestId` alone, as "" when absent — an empty id that matches any other empty id.
+        var ids = RequestIds.From(payload);
+        var sessionId = ids.RoutingSessionId;
 
         try
         {
@@ -88,16 +88,19 @@ internal sealed class FileMessageHandler : IMessageHandler
                 await context.WriteFileAsync(path, await ResolveCwdAsync(context, path), content);
 
             if (error != null)
-                _sender.Send("file:write:result", new { requestId, error });
+                Reply("file:write:result", ids, new() { ["error"] = error });
             else
-                _sender.Send("file:write:result", new { requestId, success, path = resolvedPath });
+                Reply("file:write:result", ids, new() { ["success"] = success, ["path"] = resolvedPath });
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[FileMessageHandler] HandleFileWrite failed: {ex}");
-            _sender.Send("file:write:result", new { requestId, error = ErrorSanitizer.ForClient(ex) });
+            Reply("file:write:result", ids, new() { ["error"] = ErrorSanitizer.ForClient(ex) });
         }
     }
+
+    private void Reply(string type, RequestIds ids, Dictionary<string, object?> fields)
+        => _sender.ReplyAs(type, ids, fields);
 
     /// <summary>
     /// Working directory a RELATIVE path should resolve against, asked of the session itself.
