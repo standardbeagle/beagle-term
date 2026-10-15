@@ -550,6 +550,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         Console.Error.WriteLine($"[WorkspaceConnection] {message}");
     }
 
+    /// <summary>Test seam: an SSH client built exactly as a connect builds one (no prompter).</summary>
+    internal Task<SshClient> CreateSshClientForTestAsync(CancellationToken ct) => CreateSshClientAsync(null, ct);
+
     private async Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct)
     {
         var destination = SshDestinationBuilder.Build(_config);

@@ -466,6 +466,25 @@ test('a page reloaded mid-answer leaves no /ai session behind', async ({ localPa
     .toEqual(baseline);
 });
 
+test('an abandoned /ai answer whose agent never finishes is ended by its lifetime cap', async ({ localPage: page }) => {
+  test.setTimeout(150_000);
+  await registerPageSession(page);
+  const baseline = await liveCopilotSessions(page);
+  // "[hang]": the agent never finishes its turn, so no idle ever ends the one-shot — and the
+  // reload takes away the page that would have pressed Stop. Only the cap is left (20s in the
+  // E2E backend, BEAGLE_COPILOT_ONESHOT_MAX_SECONDS; 15 min otherwise).
+  await textarea(page).fill('/explain [hang] e2e-ai-cap');
+  await textarea(page).press('Enter');
+  const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  await expect(block).toContainText('Echo:', { timeout: 60_000 });
+  await expect.poll(() => liveCopilotSessions(page), { timeout: 10_000 }).not.toEqual(baseline);
+
+  await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  await expect.poll(() => liveCopilotSessions(page), { timeout: 60_000, message: 'a hung, abandoned one-shot was never ended' })
+    .toEqual(baseline);
+});
+
 test('viewing a named pipe on a remote host is refused, and file viewing still works after', async ({ browser }) => {
   test.setTimeout(240_000);
   test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');

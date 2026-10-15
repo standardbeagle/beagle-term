@@ -92,6 +92,9 @@ if ($CopilotMock) {
     # The Copilot SDK runs a .js CliPath through node itself, so unlike the other mocks this is
     # a bare path, not a "node <path>" command line (CopilotRpcHandler.ResolveCopilotCliPath).
     $env:BEAGLE_COPILOT_PATH = $copilotMockPath
+    # The one-shot (/ai) lifetime cap, short enough for stalled-requests.spec to watch a hung
+    # one-shot be ended by it (default 15 min). The mock answers at once, so nothing else meets it.
+    $env:BEAGLE_COPILOT_ONESHOT_MAX_SECONDS = '20'
     Write-Host "Copilot mock: $env:BEAGLE_COPILOT_PATH" -ForegroundColor Gray
 }
 

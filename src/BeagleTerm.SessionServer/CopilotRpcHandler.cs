@@ -542,9 +542,15 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>
     /// The longest a one-shot (<c>/ai</c>) may live. Generous — an answer streams well inside it —
-    /// and only reached by one nobody will ever close. Settable for tests.
+    /// and only reached by one nobody will ever close. Settable for tests, and by
+    /// <c>BEAGLE_COPILOT_ONESHOT_MAX_SECONDS</c> so an end-to-end run can watch it happen.
     /// </summary>
-    internal TimeSpan OneShotMaxLifetime { get; init; } = TimeSpan.FromMinutes(15);
+    internal TimeSpan OneShotMaxLifetime { get; init; } = DefaultOneShotMaxLifetime();
+
+    private static TimeSpan DefaultOneShotMaxLifetime() =>
+        int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_COPILOT_ONESHOT_MAX_SECONDS"), out var seconds) && seconds > 0
+            ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// Ends a one-shot session whose turn is over. Whoever removes the wrapper first ends it: the
