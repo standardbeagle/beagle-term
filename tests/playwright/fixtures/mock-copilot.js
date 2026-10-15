@@ -113,6 +113,11 @@ function respondToPrompt(send, sessionId, prompt, messageId) {
   // "[hang]" in a prompt: an agent that never finishes its turn (no idle), for tests of what
   // ends a session nobody will close.
   if (String(prompt).includes('[hang]')) return;
+  // "[slow]": the turn ends, but only after a while — long enough for a test to reload mid-answer.
+  if (String(prompt).includes('[slow]')) {
+    setTimeout(() => emitEvent(send, sessionId, { type: 'session.idle', data: {} }), 8000);
+    return;
+  }
   emitEvent(send, sessionId, { type: 'session.idle', data: {} });
 }
 

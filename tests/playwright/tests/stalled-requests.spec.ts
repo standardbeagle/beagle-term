@@ -360,6 +360,166 @@ test('a real row download completes, and a real one cancelled mid-flight leaves 
   }
 });
 
+/**
+ * Makes sure this worker page's session is registered with the GUI backend, as restore registers
+ * it (createSession). The page outlives earlier specs, whose closeAllSessions (a test-only message)
+ * clears the GUI's registry while the daemon keeps the page's manager — so anything resolved by
+ * that id (background records, `/ai`'s bridge to the daemon, `copilot:list`) is refused or falls
+ * back to the GUI. A command first rebinds the page if its manager is gone.
+ */
+async function registerPageSession(page: Page): Promise<void> {
+  await runCommand(page, 'Write-Output ready');
+  await page.evaluate(async () => {
+    const ds = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    const fg = (ds as { desktopStore: { activeForegroundProcess?: { id: string; sessionManagerId?: string } } })
+      .desktopStore.activeForegroundProcess;
+    const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
+    // The backend dispatches messages concurrently: wait for the registration to land.
+    await new Promise<void>((done) => {
+      const onCreated = (e: MessageEvent) => {
+        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { processId?: string } };
+        if (msg.type === 'session:created' && msg.payload?.processId === fg?.id) { socket.removeEventListener('message', onCreated); done(); }
+      };
+      socket.addEventListener('message', onCreated);
+      socket.send(JSON.stringify({ type: 'createSession', payload: { name: 'PowerShell', processId: fg?.id, sessionManagerId: fg?.sessionManagerId } }));
+      setTimeout(() => { socket.removeEventListener('message', onCreated); done(); }, 5_000);
+    });
+  });
+}
+
+/** Copilot sessions the daemon holds live (not exited), by id — through the app's own socket. */async function liveCopilotSessions(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const ds = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    const smId = (ds as { desktopStore: { activeForegroundProcess?: { sessionManagerId?: string } } })
+      .desktopStore.activeForegroundProcess?.sessionManagerId;
+    const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
+    const correlationId = crypto.randomUUID();
+    return new Promise<string[]>((resolve, reject) => {
+      const onMessage = (e: MessageEvent) => {
+        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { correlationId?: string; error?: string; sessions?: Array<{ sessionId: string; exited?: boolean }> } };
+        if (msg.payload?.correlationId !== correlationId) return;
+        if (msg.type === 'copilot:error') { socket.removeEventListener('message', onMessage); reject(new Error(`copilot:list refused: ${msg.payload.error}`)); return; }
+        if (msg.type !== 'copilot:sessions') return;
+        socket.removeEventListener('message', onMessage);
+        resolve((msg.payload.sessions ?? []).filter((s) => !s.exited).map((s) => s.sessionId).sort());
+      };
+      socket.addEventListener('message', onMessage);
+      socket.send(JSON.stringify({ type: 'copilot:list', payload: { correlationId, sessionManagerId: smId } }));
+      setTimeout(() => reject(new Error('copilot:list got no answer')), 10_000);
+    });
+  });
+}
+
+test('a terminal whose start gets no answer ends in an error instead of running for good', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  const before = await blocks.count();
+  // The spawn never reaches the backend, so nothing will ever answer it or heartbeat for it.
+  await dropOutbound(page, ['process:spawn']);
+  try {
+    await textarea(page).fill('/x cmd');
+    await textarea(page).press('Enter');
+    await expect(blocks).toHaveCount(before + 1, { timeout: 10_000 });
+    const block = blocks.last();
+    // Its 30s silence budget ends it — it used to sit "running" with an empty terminal for good.
+    await expect(block.locator('.error-message'), 'an unanswered terminal start never ended')
+      .toBeVisible({ timeout: 60_000 });
+    await expect(block.getByTestId('execution-stop')).toHaveCount(0);
+  } finally {
+    await dropOutbound(page, []);
+  }
+});
+
+test('/ai Stop ends an answer whose agent never finishes, and its session is gone', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  await registerPageSession(page);
+  const baseline = await liveCopilotSessions(page);
+  // "[hang]": the mock agent answers and never finishes its turn.
+  await textarea(page).fill('/explain [hang] e2e-ai-stop');
+  await textarea(page).press('Enter');
+  const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  await expect(block, 'the /ai answer never streamed').toContainText('Echo:', { timeout: 60_000 });
+  await expect.poll(() => liveCopilotSessions(page), { timeout: 10_000 }).not.toEqual(baseline);
+
+  await block.getByTestId('execution-stop').click();
+  await expect(block).toContainText('[Stopped]', { timeout: 10_000 });
+  // Stop closes the agent's session on the daemon, not just the block.
+  await expect.poll(() => liveCopilotSessions(page), { timeout: 20_000, message: 'Stop left the agent session running' })
+    .toEqual(baseline);
+});
+
+test('a page reloaded mid-answer leaves no /ai session behind', async ({ localPage: page }) => {
+  test.setTimeout(150_000);
+  await registerPageSession(page);
+  const baseline = await liveCopilotSessions(page);
+  // "[slow]": the turn ends 8s after it starts — after this page has gone.
+  await textarea(page).fill('/explain [slow] e2e-ai-reload');
+  await textarea(page).press('Enter');
+  const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+  await expect(block).toContainText('Echo:', { timeout: 60_000 });
+
+  // The reload drops the only reader. The GUI's bridge to the daemon survives it, so the daemon
+  // never sees a disconnect; the one-shot used to run on, unseen, until the daemon restarted.
+  await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  await expect.poll(() => liveCopilotSessions(page), { timeout: 45_000, message: 'the interrupted one-shot was left running' })
+    .toEqual(baseline);
+});
+
+test('viewing a named pipe on a remote host is refused, and file viewing still works after', async ({ browser }) => {
+  test.setTimeout(240_000);
+  test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');
+  await closeAllSessions();
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await installGitSocketCapture(page);
+  const viewer = page.locator('.desktop-content:not(.hidden) .overlay-layer.viewer-layer');
+  const openViewer = async (path: string) => {
+    await textarea(page).fill(`/view ${path}`);
+    await textarea(page).press('Enter');
+    await expect(viewer).toBeVisible({ timeout: 10_000 });
+  };
+  try {
+    const step = (m: string) => console.log(`[fifo-e2e] ${new Date().toISOString()} ${m}`);
+    step('connect');
+    await gotoAppWithConnection(page, SSH_URI);
+    step('mkfifo');
+    await runCommand(page, 'mkfifo /tmp/beagle-e2e-fifo.json');
+    await runCommand(page, `Set-Content -NoNewline -Path /tmp/beagle-e2e-ok.json -Value '{"e2e":"after-fifo-ok"}'`);
+    // Both must exist, the pipe AS a pipe — or the refusal below proves nothing.
+    await runCommand(page, "Get-Item /tmp/beagle-e2e-fifo.json, /tmp/beagle-e2e-ok.json | ForEach-Object { 'e2e-kind ' + $_.Name + ' ' + $_.UnixMode }");
+    const listing = await page.locator('.desktop-content:not(.hidden) .execution-block').last().innerText();
+    step('files: ' + listing.replace(/\s+/g, ' ').slice(0, 300));
+    expect(listing, 'the named pipe was not created on the host').toMatch(/beagle-e2e-fifo\.json p/);
+    expect(listing).toContain('beagle-e2e-ok.json');
+
+    // Named .json so the viewer reads it in-app (an extensionless file is handed to an external app).
+    // Opening a FIFO blocked the daemon in open() forever while it held the file-serving budget:
+    // every later file view on the host then answered "busy". It is refused up front now.
+    step('view fifo');
+    await openViewer('/tmp/beagle-e2e-fifo.json');
+    const viewerText = async () => (await viewer.innerText({ timeout: 5_000 }).catch(() => '?')).replace(/\s+/g, ' ').slice(0, 300);
+    await expect(viewer.getByText('Not a regular file'), 'viewing a named pipe did not end in its refusal')
+      .toBeVisible({ timeout: 30_000 }).catch(async (e) => { step('viewer: ' + await viewerText()); throw e; });
+    step('fifo refused: ' + await viewerText());
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0, { timeout: 5_000 });
+
+    step('view ok.json');
+    await openViewer('/tmp/beagle-e2e-ok.json');
+    await expect(viewer.locator('.tree-viewer'), 'file viewing was wedged after the named pipe')
+      .toBeVisible({ timeout: 30_000 }).catch(async (e) => { step('viewer: ' + await viewerText()); throw e; });
+    step('ok.json shown');
+    await page.keyboard.press('Escape');
+  } finally {
+    await page.keyboard.press('Escape').catch(() => {});
+    await runCommand(page, 'Remove-Item /tmp/beagle-e2e-fifo.json, /tmp/beagle-e2e-ok.json -ErrorAction SilentlyContinue')
+      .catch(() => {});
+    await context.close();
+    await closeAllSessions();
+  }
+});
+
 test('the attach dialog ends an unanswered session list in an error, and Retry recovers it', async ({ browser }) => {
   test.setTimeout(240_000);
   test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');
