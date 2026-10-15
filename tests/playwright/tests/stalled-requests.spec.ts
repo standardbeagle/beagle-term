@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, readXtermContent } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -449,7 +449,8 @@ test('stopping a terminal ends what was running in it, not just its shell (Windo
   const block = blocks.last();
   await expect(block.locator('.xterm')).toBeVisible({ timeout: 20_000 });
   await block.locator('.xterm').click();
-  await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toMatch(/>\s*$/m);
+  // This block's own terminal: the worker page holds earlier tests' terminals too.
+  await expect.poll(() => block.locator('.xterm-rows').innerText(), { timeout: 15_000 }).toMatch(/>\s*$/m);
   await page.keyboard.type(`ping -t ${target}\n`);
   await expect.poll(pings, { timeout: 15_000, message: 'the ping never started' }).toBe(1);
 
