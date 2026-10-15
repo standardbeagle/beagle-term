@@ -37,6 +37,12 @@ internal static class PtyTermination
     public static Outcome Terminate(IPtyConnection connection, TimeSpan softGrace, TimeSpan hardWait,
         Func<int, bool>? hardKill = null, bool rethrowRefusedKill = false)
     {
+        // Windows: the provider's Kill ends the shell and nothing under it — measured, a `ping -t`
+        // started from the shell outlived it — so closing a terminal orphaned whatever ran in it.
+        // Its kill is already a hard one, so ending the tree first is no harsher; it has to come
+        // first, while the shell is alive and its descendants can still be found.
+        if (OperatingSystem.IsWindows()) KillTreeOnWindows(connection);
+
         // Kill first even if it may have exited: a provider whose exit is not yet observed still
         // needs the signal, and killing an exited child is answered by the catch below.
         try { connection.Kill(); }
@@ -64,6 +70,58 @@ internal static class PtyTermination
     }
 
     private static int ToMs(TimeSpan t) => (int)Math.Clamp(t.TotalMilliseconds, 0, int.MaxValue);
+
+    /// <summary>
+    /// Ends the shell's descendants, then the shell — only when the pid is still THIS process's
+    /// child, the same guard <see cref="HardKillOwnChild"/> keeps on Linux. The connection has not
+    /// reported the exit, so its own pid cannot have been reused; the parent check is what keeps
+    /// anything else (a test double's made-up pid) from ever reaching a real process tree. Best
+    /// effort: whatever this misses, the provider's Kill below still ends the shell.
+    /// </summary>
+    private static void KillTreeOnWindows(IPtyConnection connection)
+    {
+        int pid;
+        try { pid = connection.Pid; }
+        catch (Exception) { return; }
+        if (pid <= 0 || WindowsParentOf(pid) != Environment.ProcessId) return;
+        try
+        {
+            using var shell = Process.GetProcessById(pid);
+            shell.Kill(entireProcessTree: true);
+        }
+        catch (ArgumentException) { /* already gone */ }
+        catch (Exception ex) { ServerLog.Log($"pty terminate: tree kill of {pid} failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>The parent pid of <paramref name="pid"/> on Windows, or -1.</summary>
+    internal static int WindowsParentOf(int pid)
+    {
+        if (!OperatingSystem.IsWindows()) return -1;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            var info = new ProcessBasicInformation();
+            var status = NtQueryInformationProcess(process.Handle, 0, ref info,
+                System.Runtime.InteropServices.Marshal.SizeOf<ProcessBasicInformation>(), out _);
+            return status == 0 ? (int)info.InheritedFromUniqueProcessId : -1;
+        }
+        catch (Exception) { return -1; }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct ProcessBasicInformation
+    {
+        public IntPtr ExitStatus;
+        public IntPtr PebBaseAddress;
+        public IntPtr AffinityMask;
+        public IntPtr BasePriority;
+        public IntPtr UniqueProcessId;
+        public IntPtr InheritedFromUniqueProcessId;
+    }
+
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(IntPtr processHandle, int processInformationClass,
+        ref ProcessBasicInformation processInformation, int processInformationLength, out int returnLength);
 
     /// <summary>
     /// SIGKILLs <paramref name="pid"/> and its descendants — on Linux only, and only when it is

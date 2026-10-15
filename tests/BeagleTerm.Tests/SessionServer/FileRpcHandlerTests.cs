@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Terminal;
 using Xunit;
 
@@ -227,12 +229,94 @@ public sealed class FileRpcHandlerTests : IDisposable
     }
 
     [SkippableFact]
-    public async Task FileServe_DevZero_IsRejectedByActualReadCap()
+    public async Task FileServe_DevZero_IsRefusedAsNotARegularFile()
     {
+        // Was refused by the read cap after reading 50 MB of zeros; a device is now refused before
+        // it is opened or charged (the FIFO case below is why).
         Skip.IfNot(OperatingSystem.IsLinux(), "/dev/zero requires Linux");
-        var response = await DispatchAsync("file.serve", new { path = "/dev/zero" });
+        var budget = new ByteBudget(FileRpcHandler.DefaultInFlightBudgetBytes);
+        var response = await DispatchAsync("file.serve", new { path = "/dev/zero" },
+            new FileRpcHandler(budget, null));
         Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
-        Assert.Contains("limit", response.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(FileRpcHandler.NotRegularFileMessage, response.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(0, budget.InUse);
+    }
+
+    /// <summary>
+    /// A FIFO: <c>File.Exists</c> is true, <c>open(2)</c> blocks until a writer appears, and its zero
+    /// length was charged the whole cap. One <c>mkfifo</c>'d path therefore parked the call forever
+    /// with its lease held, and every later file.read/serve from every client answered busy until
+    /// the daemon restarted. Each method must answer at once, charge nothing, and leave the pipe be.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("file.serve")]
+    [InlineData("file.read")]
+    [InlineData("file.write")]
+    public async Task Fifo_IsRefusedWithoutOpeningOrCharging(string method)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "Filesystem FIFOs are a Unix construct (mkfifo)");
+        var fifo = Path.Combine(_root, "pipe");
+        using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [fifo]) { UseShellExecute = false })!)
+            await mkfifo.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(File.Exists(fifo), "mkfifo did not create the FIFO");
+
+        var budget = new ByteBudget(FileRpcHandler.DefaultInFlightBudgetBytes);
+        var handler = new FileRpcHandler(budget, TimeSpan.FromMilliseconds(200));
+        object parameters = method == "file.write" ? new { path = fifo, content = "x" } : new { path = fifo };
+
+        // Bounded: the bug is a call that never returns.
+        var response = await DispatchAsync(method, parameters, handler).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(FileRpcHandler.NotRegularFileMessage, response.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(0, budget.InUse);
+        Assert.Equal(DbFileKind.Other, DbFileClassifier.Classify(fifo)); // still a pipe: not replaced
+    }
+
+    /// <summary>
+    /// The budget lease is released whatever ends the call — here an open that fails after the
+    /// charge (a file another holder has locked exclusively). A lease that leaked on a failure path
+    /// would starve every later file.read/serve the same way the FIFO did.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("file.serve")]
+    [InlineData("file.read")]
+    public async Task FailedOpen_AfterTheCharge_ReleasesTheLease(string method)
+    {
+        var path = Path.Combine(_root, "locked.bin");
+        await File.WriteAllBytesAsync(path, new byte[64]);
+        var budget = new ByteBudget(1024);
+        var handler = new FileRpcHandler(budget, TimeSpan.FromMilliseconds(200));
+
+        await using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var failed = await DispatchAsync(method, new { path }, handler).WaitAsync(TimeSpan.FromSeconds(10));
+            // Windows always refuses the open; Unix does when .NET's advisory flock is enabled.
+            Skip.IfNot(failed.TryGetProperty("error", out _),
+                "this platform did not refuse opening an exclusively held file");
+            Assert.Equal(RpcErrorScrub.PublicInternalError,
+                failed.GetProperty("error").GetProperty("message").GetString());
+            Assert.Equal(0, budget.InUse);
+        }
+
+        // And the next call is served, not answered busy.
+        var ok = await DispatchAsync(method, new { path }, handler).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(ok.TryGetProperty("error", out _), ok.GetRawText());
+        Assert.Equal(0, budget.InUse);
+    }
+
+    [Fact]
+    public async Task Write_OverADirectory_IsRefusedAsNotARegularFile()
+    {
+        // It used to try to rename a file over it and fail as an internal error.
+        var dir = Path.Combine(_root, "a-directory");
+        Directory.CreateDirectory(dir);
+        var budget = new ByteBudget(1024);
+        var handler = new FileRpcHandler(budget, null);
+
+        var write = await DispatchAsync("file.write", new { path = dir, content = "x" }, handler);
+        Assert.Equal(FileRpcHandler.NotRegularFileMessage, write.GetProperty("error").GetProperty("message").GetString());
+        Assert.True(Directory.Exists(dir));
+        Assert.Equal(0, budget.InUse);
     }
 
     [Fact]

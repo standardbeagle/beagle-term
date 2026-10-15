@@ -364,6 +364,37 @@ public sealed class CopilotOwnershipTests
         Assert.Equal(second.Id, told.GetProperty("params").GetProperty("byClientId").GetString());
     }
 
+    /// <summary>
+    /// A client disconnect releases a chat panel's session (it is restored later by attach) but
+    /// ENDS an ephemeral one: nothing records or restores an <c>/ai</c> one-shot, so detached it
+    /// ran on unseen until the daemon restarted — one leaked SDK session per interrupted /ai.
+    /// </summary>
+    [Fact]
+    public async Task ClientDisconnect_EndsAnEphemeralSession_AndOnlyDetachesAChatSession()
+    {
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedOwnedNullSessionForTest("ai-oneshot", "window-a", ephemeral: true);
+        handler.SeedOwnedNullSessionForTest("chat-panel", "window-a");
+        handler.SeedOwnedNullSessionForTest("other-window-oneshot", "window-b", ephemeral: true);
+
+        await handler.CleanupClient("window-a").WaitAsync(TimeSpan.FromSeconds(30));
+
+        var oneShot = handler.SessionStateForTest("ai-oneshot");
+        Assert.False(oneShot.Live, "the one-shot's live handle survived its client");
+        Assert.False(oneShot.Journaled, "the one-shot is still listed, so it can never be swept");
+
+        // Ownership is not lifetime for the chat: released, not ended.
+        var chat = handler.SessionStateForTest("chat-panel");
+        Assert.True(chat.Live);
+        Assert.True(chat.Journaled);
+        Assert.Null(chat.Owner);
+
+        // Another client's one-shot is not this disconnect's business.
+        var other = handler.SessionStateForTest("other-window-oneshot");
+        Assert.True(other.Live);
+        Assert.Equal("window-b", other.Owner);
+    }
+
     [Fact]
     public async Task ADetachedSessionIsKillableByAnyone()
     {

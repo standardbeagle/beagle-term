@@ -199,6 +199,78 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         Assert.Single(wire.Notifications("sm.complete"), n => n.GetProperty("executionId").GetString() == stuck);
     }
 
+    /// <summary>
+    /// The abandoned message tells the user to stop the session — and stopping it used to fail
+    /// forever: StopAsync waited a bounded time for the exec gate, threw, and never escalated, so
+    /// sm.stop, desktop:shutdown and every command queued behind the stuck one stayed stuck. The
+    /// stop now gives the runspace up: it answers, the queued command fails with a reason, and the
+    /// next connect under the same key gets a fresh, working runspace.
+    /// </summary>
+    [Fact]
+    public async Task Stop_AfterACommandThatWillNotStop_GivesTheRunspaceUp_AndTheKeyGetsAFreshOne()
+    {
+        _handler.CancelGrace = TimeSpan.FromMilliseconds(300);
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "stop-abandoned");
+        _managers[id].StopExecGateTimeout = TimeSpan.FromSeconds(1);
+        // Uninterruptible by PowerShell's Stop; finite so the leaked thread ends after the test.
+        var stuck = await ExecAsync(client, wire,
+            new { sessionId = id, command = "[System.Threading.Thread]::Sleep(20000)", bashMode = false });
+        await WaitUntilRunningAsync(id);
+        var queued = await ExecAsync(client, wire,
+            new { sessionId = id, command = "Write-Output 'must-not-run'", bashMode = false });
+
+        await Call(client, wire, "sm.cancel", new { sessionId = id, executionId = stuck });
+        var abandoned = await wire.NotificationAsync("sm.complete", stuck, Bound);
+        Assert.True(abandoned.GetProperty("abandoned").GetBoolean());
+
+        // Bounded by Call: the stop answers instead of failing "Timed out" forever.
+        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id });
+        Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
+        Assert.False(_managers.ContainsKey(id));
+        Assert.False(_index.ContainsKey("key:stop-abandoned"));
+
+        // The command queued behind the stuck one is failed with a reason, not left waiting.
+        var queuedComplete = await wire.NotificationAsync("sm.complete", queued, Bound);
+        Assert.Equal(1, queuedComplete.GetProperty("exitCode").GetInt32());
+        var queuedError = await wire.NotificationAsync("sm.error", queued, Bound);
+        Assert.Equal(SessionManagerInstance.RunspaceAbandonedMessage, queuedError.GetProperty("error").GetString());
+        Assert.DoesNotContain(wire.Notifications("sm.output"),
+            n => n.GetProperty("executionId").GetString() == queued);
+        Assert.Single(wire.Notifications("sm.complete"), n => n.GetProperty("executionId").GetString() == stuck);
+
+        // Same key, fresh runspace, and it works.
+        var freshId = await ConnectAsync(client, wire, "stop-abandoned");
+        Assert.NotEqual(id, freshId);
+        var next = await ExecAsync(client, wire,
+            new { sessionId = freshId, command = "Write-Output 'fresh'", bashMode = false });
+        var nextComplete = await wire.NotificationAsync("sm.complete", next, Bound);
+        Assert.Equal(0, nextComplete.GetProperty("exitCode").GetInt32());
+    }
+
+    /// <summary>
+    /// sm.stop with no prior sm.cancel: the stuck execution itself must still get its one terminal
+    /// report, or its pane sits at "Running..." after the session is gone.
+    /// </summary>
+    [Fact]
+    public async Task Stop_WithoutACancel_SettlesTheStuckExecution()
+    {
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "stop-uncancelled");
+        _managers[id].StopExecGateTimeout = TimeSpan.FromSeconds(1);
+        var stuck = await ExecAsync(client, wire,
+            new { sessionId = id, command = "[System.Threading.Thread]::Sleep(20000)", bashMode = false });
+        await WaitUntilRunningAsync(id);
+
+        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id });
+        Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
+
+        var complete = await wire.NotificationAsync("sm.complete", stuck, Bound);
+        Assert.True(complete.GetProperty("abandoned").GetBoolean());
+        var error = await wire.NotificationAsync("sm.error", stuck, Bound);
+        Assert.Equal(SmRpcHandler.StoppedWhileStuckMessage, error.GetProperty("error").GetString());
+    }
+
     [Fact]
     public async Task Cancel_OfAnUnknownOrFinishedExecution_SaysSo()
     {

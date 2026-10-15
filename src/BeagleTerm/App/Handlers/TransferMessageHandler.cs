@@ -125,17 +125,30 @@ internal sealed class TransferMessageHandler : IMessageHandler
         try
         {
             var context = _contextResolver(sessionKey);
-            var (files, totalBytes, _) = Pty.Transport.LocalTreeInventory.Measure(localPaths, cts.Token);
 
+            // Started BEFORE the tree is measured. Measuring walks the whole drop, and a large one
+            // (a repo with node_modules) takes long enough that a user reaches for Cancel — which
+            // needs this transfer id. Announced after the walk, the frontend had nothing to cancel
+            // with until the walk was over. The total is unknown here; it follows as progress.
             // Dictionaries, not anonymous objects: the payload carries both spellings the two
             // sides use (`fileName`/`operation` here, `filename`/`direction` in the store), and
             // System.Text.Json refuses an anonymous type whose members differ only by case.
             _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
             {
                 ["transferId"] = transferId, ["operation"] = "upload", ["direction"] = "upload",
-                ["fileName"] = label, ["filename"] = label, ["totalBytes"] = totalBytes,
-                ["files"] = files, ["targetDir"] = targetDir, ["host"] = context.Host,
+                ["fileName"] = label, ["filename"] = label, ["totalBytes"] = null,
+                ["files"] = null, ["targetDir"] = targetDir, ["host"] = context.Host,
                 ["retry"] = retry
+            });
+
+            // Off the dispatch path and under the transfer's own token, so transfer:cancel stops
+            // the walk instead of queueing behind it.
+            var (files, totalBytes, _) = await Task.Run(
+                () => Pty.Transport.LocalTreeInventory.Measure(localPaths, cts.Token), cts.Token);
+            _sender.Send("transfer:progress", new Dictionary<string, object?>
+            {
+                ["transferId"] = transferId, ["bytesTransferred"] = 0L, ["totalBytes"] = totalBytes,
+                ["files"] = files, ["fileName"] = label, ["filename"] = label
             });
 
             var sw = Stopwatch.StartNew();

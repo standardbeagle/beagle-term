@@ -35,18 +35,32 @@ internal sealed class SessionManagerInstance : IDisposable
     private readonly List<IPtyConnection> _unpublishedConnections = new();
     /// <summary>Fixed, allowlisted text for work refused by a stopping manager (see PsRpcHandler.DescribeExecFault).</summary>
     internal const string StoppingMessage = "The session manager is stopping";
-    /// <summary>Fixed text for a stop that could not reach the runspace in time.</summary>
-    internal const string StopTimeoutMessage =
-        "Timed out waiting for the session's running command to stop";
+    /// <summary>
+    /// Fixed, allowlisted text for a command that was still queued when its manager's runspace was
+    /// given up (see <see cref="StopAsync"/>): it never ran.
+    /// </summary>
+    internal const string RunspaceAbandonedMessage =
+        "The session was stopped while a command that would not stop held it; this command never ran";
     private bool _stopping;
     private bool _workStopped;
+    // Set once, when a stop could not take the runspace back from a pipeline that ignores
+    // cancellation and gave the runspace up instead. Volatile: ExecuteAsync reads it unlocked.
+    private volatile bool _runspaceAbandoned;
     /// <summary>
     /// Upper bound on waiting for the runspace exec gate during stop. A command that ignores
     /// <see cref="PowerShellHost.Cancel"/> must not hold <c>sm.stop</c> — and, through it, the
-    /// key's connect gate — forever. Matches the child-stop budget in
-    /// <see cref="ManagedProcess.StopConnectionAsync"/>.
+    /// key's connect gate — forever; past it the stop gives the runspace up (see
+    /// <see cref="StopAsync"/>). Matches the child-stop budget in
+    /// <see cref="ManagedProcess.StopConnectionAsync"/>. Settable so a test need not wait 10s.
     /// </summary>
-    private static readonly TimeSpan StopExecGateTimeout = TimeSpan.FromSeconds(10);
+    internal TimeSpan StopExecGateTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// True once a stop gave this manager's runspace up because a pipeline would not release it.
+    /// The manager is then finished: its children are stopped, its queued commands failed, and the
+    /// caller forgets it so the next connect under its key builds a fresh runspace.
+    /// </summary>
+    public bool RunspaceAbandoned => _runspaceAbandoned;
     public bool IsStopping { get { lock (_processAdmission) return _stopping; } }
     internal Func<PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
         = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
@@ -283,6 +297,10 @@ internal sealed class SessionManagerInstance : IDisposable
                 "Execution must be routed through the remote session bridge.");
         }
 
+        // A given-up runspace is still held by the pipeline that would not stop; waiting for the
+        // gate would wait for that pipeline, possibly forever. Fail at once instead.
+        if (_runspaceAbandoned) throw new InvalidOperationException(RunspaceAbandonedMessage);
+
         // Serialize: only one command runs on the runspace at a time. Queued callers wait
         // here (FIFO is not guaranteed by SemaphoreSlim, but mutual exclusion is).
         await _execGate.WaitAsync(cancellationToken);
@@ -407,6 +425,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 $"Cannot execute PowerShell commands on a {ConnectionKind} session.");
         }
 
+        if (_runspaceAbandoned) throw new InvalidOperationException(RunspaceAbandonedMessage);
         if (!await _execGate.WaitAsync(wait, cancellationToken).ConfigureAwait(false))
             throw new RunspaceBusyException();
         try
@@ -938,7 +957,22 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>Test seam: children a failed spawn left behind, awaiting a later kill.</summary>
     internal int OrphanCountForTest => _unpublishedProcesses.Count + _unpublishedConnections.Count;
 
-    /// <summary>Closes admission and stops work, retaining all lookup state until deletion is accepted.</summary>
+    /// <summary>
+    /// Closes admission and stops work, retaining all lookup state until deletion is accepted.
+    ///
+    /// <para>
+    /// A pipeline blocked where PowerShell's Stop cannot reach (<c>[Threading.Thread]::Sleep(-1)</c>,
+    /// a native read that ignores the signal) never releases the exec gate. This used to throw a
+    /// <see cref="TimeoutException"/> after <see cref="StopExecGateTimeout"/> and never
+    /// escalate, so <c>sm.stop</c> failed forever, <c>desktop:shutdown</c> kept the desktop, and
+    /// the commands queued behind the stuck one waited forever. Past the bound the stop now GIVES
+    /// THE RUNSPACE UP (<see cref="AbandonStuckRunspaceAsync"/>): children are stopped, queued
+    /// commands fail with <see cref="RunspaceAbandonedMessage"/>, the host is disposed on a thread
+    /// nobody waits for, and the stop completes so the caller forgets the manager — the next
+    /// connect under its key builds a fresh runspace. The stuck call keeps its thread until it
+    /// returns; there is no safe way to take it back.
+    /// </para>
+    /// </summary>
     public async Task StopAsync(CancellationToken ct)
     {
         lock (_processAdmission) _stopping = true;
@@ -948,23 +982,32 @@ internal sealed class SessionManagerInstance : IDisposable
             try
             {
                 if (_workStopped) return;
-                _host.Cancel();
-                // Bound the wait: a pipeline that ignores _host.Cancel() used to pin the stop
-                // forever, and with it the key's connect gate. Failing here lets the caller retry
-                // (StopAndForgetAsync runs teardown again) without wedging every sm.connect.
-                if (!await _execGate.WaitAsync(StopExecGateTimeout, ct))
-                    throw new TimeoutException(StopTimeoutMessage);
-                try
+                if (!_runspaceAbandoned)
                 {
-                    foreach (var child in _processes.Values.Concat(_unpublishedProcesses))
-                        await child.StopAsync(ct);
-                    foreach (var connection in _unpublishedConnections)
-                        await ManagedProcess.StopConnectionAsync(connection, ct);
-                    _host.Dispose();
-                    _jobManager.Dispose();
-                    _workStopped = true;
+                    _host.Cancel();
+                    if (await _execGate.WaitAsync(StopExecGateTimeout, ct))
+                    {
+                        try
+                        {
+                            foreach (var child in _processes.Values.Concat(_unpublishedProcesses))
+                                await child.StopAsync(ct);
+                            foreach (var connection in _unpublishedConnections)
+                                await ManagedProcess.StopConnectionAsync(connection, ct);
+                            _host.Dispose();
+                            _jobManager.Dispose();
+                            _workStopped = true;
+                        }
+                        finally { _execGate.Release(); }
+                        return;
+                    }
+                    // Set before anything that can fail, so a retry (a child kill that threw)
+                    // goes straight to teardown instead of waiting out the bound again.
+                    _runspaceAbandoned = true;
+                    Log($"stop: the running command did not release the runspace within " +
+                        $"{StopExecGateTimeout.TotalSeconds:0.#}s of a cancel; giving the runspace up. " +
+                        "The thread running that command stays blocked until it returns (leaked)");
                 }
-                finally { _execGate.Release(); }
+                await AbandonStuckRunspaceAsync(ct);
             }
             finally { _processGate.Release(); }
         }
@@ -977,10 +1020,53 @@ internal sealed class SessionManagerInstance : IDisposable
             // no stored failure to block a retry, which re-runs the whole teardown.
             lock (_processAdmission)
             {
-                if (!_workStopped) _stopping = false;
+                // A given-up runspace is not reopened: nothing can run on it again.
+                if (!_workStopped && !_runspaceAbandoned) _stopping = false;
             }
             throw;
         }
+    }
+
+    /// <summary>
+    /// The escalation of a stop that could not take the exec gate (see <see cref="StopAsync"/>).
+    /// Called under <see cref="_processGate"/> with <see cref="_runspaceAbandoned"/> set. Waits on
+    /// nothing the stuck pipeline holds: children are PTYs/pipes and stop on their own, queued
+    /// commands fail before the gate (ExecuteAsync checks the flag first), and disposing the host
+    /// — whose <c>Runspace.Close</c> stops pipelines synchronously, i.e. waits for the stuck one —
+    /// runs on a dedicated thread nobody joins.
+    /// </summary>
+    private async Task AbandonStuckRunspaceAsync(CancellationToken ct)
+    {
+        foreach (var child in _processes.Values.Concat(_unpublishedProcesses))
+            await child.StopAsync(ct);
+        foreach (var connection in _unpublishedConnections)
+            await ManagedProcess.StopConnectionAsync(connection, ct);
+
+        // Fail what is still queued behind the stuck command NOW, while the caller still holds
+        // the manager (its notifications stop once it is disposed). Each item reports itself: it
+        // reaches ExecuteAsync, which refuses with RunspaceAbandonedMessage.
+        var failed = await ExecQueue.AbandonWaitingAsync(StopExecGateTimeout);
+        if (failed > 0) Log($"stop: failed {failed} command(s) queued behind the stuck one");
+
+        if (!_workStopped)
+        {
+            DisposeAbandonedHostInBackground();
+            _workStopped = true;
+        }
+    }
+
+    /// <summary>
+    /// Disposes a given-up runspace's host and job manager on a dedicated thread nobody joins:
+    /// <c>Runspace.Close</c> waits for the stuck pipeline, which may never return.
+    /// </summary>
+    private void DisposeAbandonedHostInBackground()
+    {
+        _ = Task.Factory.StartNew(() =>
+        {
+            DisposeStep("abandoned host", _host.Dispose);
+            DisposeStep("abandoned jobs", _jobManager.Dispose);
+            Log("the abandoned runspace has finally been disposed");
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     internal async Task DeleteProcessTranscriptsAsync(CancellationToken ct)
@@ -1160,8 +1246,17 @@ internal sealed class SessionManagerInstance : IDisposable
             DisposeStep("job events", _jobEventSubscriptions.Dispose);
             if (!_workStopped)
             {
-                DisposeStep("host", _host.Dispose);
-                DisposeStep("jobs", _jobManager.Dispose);
+                if (_runspaceAbandoned)
+                {
+                    // A stop gave it up but did not finish (a child kill threw): disposing it here
+                    // would wait for the stuck pipeline.
+                    DisposeAbandonedHostInBackground();
+                }
+                else
+                {
+                    DisposeStep("host", _host.Dispose);
+                    DisposeStep("jobs", _jobManager.Dispose);
+                }
             }
             // _execGate is NOT disposed. A command still on the runspace holds it and releases it
             // when the disposed host ends its pipeline; on a disposed semaphore that Release threw,

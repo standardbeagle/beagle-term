@@ -598,8 +598,13 @@ public class TransferMessageHandlerTests
 
             var started = msgs.First(m => m.Type == "transfer:started");
             Assert.Equal("upload", started.Payload.GetProperty("direction").GetString());
-            Assert.Equal(3, started.Payload.GetProperty("files").GetInt32());
             Assert.Equal("drop-1", started.Payload.GetProperty("correlationId").GetString());
+            // Announced before the walk, so the total is not known yet; it follows as progress.
+            Assert.Equal(JsonValueKind.Null, started.Payload.GetProperty("totalBytes").ValueKind);
+            var measured = msgs.First(m => m.Type == "transfer:progress");
+            Assert.Equal(3, measured.Payload.GetProperty("files").GetInt32());
+            Assert.Equal(4, measured.Payload.GetProperty("totalBytes").GetInt64());
+            Assert.Equal(0, measured.Payload.GetProperty("bytesTransferred").GetInt64());
 
             var complete = msgs.First(m => m.Type == "transfer:complete");
             Assert.Equal(3, complete.Payload.GetProperty("filesTransferred").GetInt32());
@@ -613,6 +618,52 @@ public class TransferMessageHandlerTests
         }
         finally
         {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The drop is announced before its tree is walked, and the walk honours the transfer's own
+    /// token. The walk used to run first — on a large drop the frontend had no transfer id to
+    /// cancel with until it was over.
+    /// </summary>
+    [Fact]
+    public async Task UploadTree_IsCancellableFromItsStartedMessage_BeforeTheTreeIsMeasured()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"beagle-tree-cancel-{Guid.NewGuid():N}");
+        var src = Path.Combine(root, "proj");
+        var dst = Path.Combine(root, "dest");
+        Directory.CreateDirectory(src);
+        File.WriteAllText(Path.Combine(src, "a.txt"), "A");
+        try
+        {
+            // Cancel the moment the started message carries an id — i.e. before any measuring.
+            _transport.OnSend = raw =>
+            {
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.GetProperty("type").GetString() != "transfer:started") return;
+                var id = doc.RootElement.GetProperty("payload").GetProperty("transferId").GetString();
+                _routes["transfer:cancel"](JsonDocument.Parse(
+                    JsonSerializer.Serialize(new { transferId = id })).RootElement.Clone());
+            };
+
+            await Dispatch("transfer:uploadTree", new { localPaths = new[] { src }, targetDir = dst })
+                .WaitAsync(TimeSpan.FromSeconds(30));
+
+            var msgs = GetMessages();
+            Assert.Equal("transfer:started", msgs[0].Type);
+            var error = Assert.Single(msgs, m => m.Type == "transfer:error");
+            Assert.Equal("Transfer cancelled", error.Payload.GetProperty("error").GetString());
+            Assert.Equal(msgs[0].Payload.GetProperty("transferId").GetString(),
+                error.Payload.GetProperty("transferId").GetString());
+            // Nothing past the cancel: no measured total, no completion, nothing written.
+            Assert.DoesNotContain(msgs, m => m.Type == "transfer:progress");
+            Assert.DoesNotContain(msgs, m => m.Type == "transfer:complete");
+            Assert.False(Directory.Exists(dst));
+        }
+        finally
+        {
+            _transport.OnSend = null;
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }

@@ -170,6 +170,40 @@ internal sealed class ExecQueue
         return true;
     }
 
+    /// <summary>
+    /// Retires the queue and runs every still-WAITING item now, out of turn, instead of behind the
+    /// running one. For a manager whose runspace was given up because its running command would
+    /// not stop (<c>SessionManagerInstance.StopAsync</c>): the drain loop is parked on that command
+    /// forever, so the items behind it would otherwise never report. Each item owns its own error
+    /// reporting and is expected to fail fast (the manager refuses it before touching the
+    /// runspace); each is still bounded by <paramref name="perItemBound"/> so a stuck one cannot
+    /// hold the caller. Returns how many items were taken.
+    /// </summary>
+    public async Task<int> AbandonWaitingAsync(TimeSpan perItemBound)
+    {
+        List<(Func<Task> Work, long Bytes, string? Tag)> items;
+        lock (_lock)
+        {
+            _retired = true;
+            items = [.. _waiting];
+            _waiting.Clear();
+        }
+        foreach (var item in items)
+        {
+            try { await item.Work().WaitAsync(perItemBound).ConfigureAwait(false); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"exec queue: abandoned work-item faulted: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                lock (_lock) _chargedBytes -= item.Bytes;
+                _shared.Release(item.Bytes);
+            }
+        }
+        return items.Count;
+    }
+
     private async Task DrainAsync()
     {
         while (true)

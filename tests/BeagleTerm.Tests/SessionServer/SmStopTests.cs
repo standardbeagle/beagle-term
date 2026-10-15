@@ -288,34 +288,41 @@ public sealed class SmStopTests : IAsyncLifetime
 
     [Fact]
     [Trait("Category", "Integration")]
-    public async Task StopHeldByAPipelineThatIgnoresCancel_FailsWithinABound_AndAnotherKeyStillConnects()
+    public async Task StopHeldByAPipelineThatIgnoresCancel_GivesTheRunspaceUp_AndTheKeyConnectsFresh()
     {
         var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "stuck-key-a" });
         var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
         var manager = _managers[id];
+        manager.StopExecGateTimeout = TimeSpan.FromMilliseconds(500);
 
         // A pipeline that ignores _host.Cancel() keeps the runspace exec gate forever.
         var execGate = Field<SemaphoreSlim>(manager, "_execGate");
         Assert.True(await execGate.WaitAsync(TimeSpan.FromSeconds(5)));
+        try
+        {
+            // It used to throw "Timed out" here on every attempt, forever: sm.stop could never
+            // succeed while the pipeline lived. Past the bound the runspace is now given up.
+            var stop = Call("sm.stop", new { sessionKey = "stuck-key-a" });
+            var completed = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(20)));
+            Assert.True(ReferenceEquals(completed, stop), "sm.stop must answer within the exec-gate bound");
+            Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
+            Assert.True(manager.RunspaceAbandoned);
+            Assert.False(_managers.ContainsKey(id));
+            Assert.False(_index.ContainsKey("key:stuck-key-a"));
 
-        var stop = Call("sm.stop", new { sessionKey = "stuck-key-a" });
-        var completed = await Task.WhenAny(stop, Task.Delay(TimeSpan.FromSeconds(20)));
-        var answered = ReferenceEquals(completed, stop);
-        execGate.Release();
-        if (!answered) await stop; // now unblocked; let teardown finish before asserting
-        Assert.True(answered, "sm.stop must answer within the exec-gate bound, not hang forever");
+            // The given-up manager refuses work at once rather than waiting on the stuck gate.
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                manager.ExecuteAsync("1", _ => { }, _ => { }, _ => { }).WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(SessionManagerInstance.RunspaceAbandonedMessage, refused.Message);
 
-        var error = await Assert.ThrowsAnyAsync<Exception>(() => stop);
-        Assert.Contains("Timed out", error.Message, StringComparison.OrdinalIgnoreCase);
-
-        // Another key is unaffected: its connect gate was never held by this stop.
-        var other = await Call("sm.connect", new { connectionKind = "local", sessionKey = "stuck-key-b" });
-        Assert.True(other.TryGetProperty("result", out _));
-
-        // Retry now that the pipeline released the gate succeeds and forgets the manager.
-        var retry = await Call("sm.stop", new { sessionKey = "stuck-key-a" });
-        Assert.True(retry.GetProperty("result").GetProperty("stopped").GetBoolean());
-        Assert.False(_managers.ContainsKey(id));
+            // The same key connects to a FRESH runspace while the stuck one still holds its gate.
+            var again = await Call("sm.connect", new { connectionKind = "local", sessionKey = "stuck-key-a" });
+            var freshId = again.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            Assert.NotEqual(id, freshId);
+            await _managers[freshId].ExecuteAsync("1", _ => { }, _ => { }, _ => { })
+                .WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally { execGate.Release(); }
     }
 
     private static T Field<T>(object value, string name) =>

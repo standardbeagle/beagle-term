@@ -129,6 +129,23 @@ public class BridgeSessionContextTests : IDisposable
         Assert.Equal("test-session", _context.Id);
     }
 
+    /// <summary>
+    /// An <c>/ai</c> one-shot crosses the bridge marked ephemeral, so the daemon ends it on a client
+    /// disconnect; a chat panel's create does not carry the mark and keeps detach-and-survive.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateCopilotSession_CarriesTheEphemeralMark(bool ephemeral)
+    {
+        await _context.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain", ephemeral: ephemeral);
+
+        var (_, sent) = Assert.Single(_manager.Bridge.SentRequests, r => r.Method == "copilot.create");
+        var json = JsonSerializer.SerializeToElement(sent);
+        Assert.Equal(ephemeral, json.GetProperty("ephemeral").GetBoolean());
+        Assert.Equal("cp-1", json.GetProperty("sessionId").GetString());
+    }
+
     [Fact]
     public void Host_ReturnsDistroForWsl()
     {

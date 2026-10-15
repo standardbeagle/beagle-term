@@ -38,7 +38,7 @@ function start() {
     lateCreatedGraceMs: 5_000
   });
   const create = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'copilot:create')![1] as {
-    correlationId: string; sessionManagerId: string;
+    correlationId: string; sessionManagerId: string; ephemeral?: boolean;
   };
   return { run, updates, correlationId: create.correlationId, create };
 }
@@ -58,6 +58,50 @@ describe('runAiCommand', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('an answer that goes silent ends on its own, keeps what arrived, and closes the session', () => {
+    const updates: Array<{ content: string; done: boolean }> = [];
+    runAiCommand({
+      prompt: 'explain this', sessionManagerId: 'sm-1',
+      onUpdate: (content, done) => updates.push({ content, done }),
+      createSilenceMs: 1_000, streamSilenceMs: 3_000, lateCreatedGraceMs: 5_000
+    });
+    const { correlationId } = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'copilot:create')![1] as { correlationId: string };
+    emit('copilot:created', { sessionId: 'cp-s', correlationId });
+    vi.advanceTimersByTime(2_000);
+    emit('copilot:delta', { sessionId: 'cp-s', content: 'part' });
+    // Output restarts the budget: 2s after the delta is still inside it.
+    vi.advanceTimersByTime(2_000);
+    expect(updates.at(-1)!.done).toBe(false);
+
+    vi.advanceTimersByTime(1_500);
+    expect(updates.at(-1)).toEqual({ content: 'part\n\n[No output for 3s — stopped]', done: true });
+    expect(closes()).toEqual(['cp-s']);
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('an answer that finishes leaves no silence timer behind', () => {
+    const updates: Array<{ content: string; done: boolean }> = [];
+    runAiCommand({
+      prompt: 'p', onUpdate: (content, done) => updates.push({ content, done }),
+      createSilenceMs: 1_000, streamSilenceMs: 3_000
+    });
+    const { correlationId } = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'copilot:create')![1] as { correlationId: string };
+    emit('copilot:created', { sessionId: 'cp-f', correlationId });
+    emit('copilot:delta', { sessionId: 'cp-f', content: 'done' });
+    emit('copilot:idle', { sessionId: 'cp-f' });
+    const count = updates.length;
+    vi.advanceTimersByTime(10_000);
+    expect(updates.length).toBe(count);
+    expect(updates.at(-1)).toEqual({ content: 'done', done: true });
+  });
+
+  it('creates an ephemeral session, so a reload mid-answer kills it instead of leaking it', () => {
+    const { create } = start();
+    // Nothing records or restores an /ai session: without this the daemon only DETACHED it on a
+    // client disconnect, and every interrupted /ai leaked one SDK session until it restarted.
+    expect(create.ephemeral).toBe(true);
   });
 
   it('creates on the given session manager and streams the answer by session id', () => {

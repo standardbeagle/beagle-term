@@ -80,11 +80,15 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// Test seam: a session HELD by <paramref name="ownerClientId"/>, with a live-handle wrapper
     /// but no SDK session — enough for the ownership checks on send/abort/kill to be exercised.
     /// </summary>
-    internal void SeedOwnedNullSessionForTest(string sessionId, string ownerClientId)
+    internal void SeedOwnedNullSessionForTest(string sessionId, string ownerClientId, bool ephemeral = false)
     {
         _journal.Register(sessionId, ownerClientId, "gpt-4.1", cwd: null);
-        _sessions[sessionId] = new SessionWrapper(sessionId);
+        _sessions[sessionId] = new SessionWrapper(sessionId) { Ephemeral = ephemeral };
     }
+
+    /// <summary>Test seam: whether a live handle and a journal entry exist for the session.</summary>
+    internal (bool Live, bool Journaled, string? Owner) SessionStateForTest(string sessionId)
+        => (_sessions.ContainsKey(sessionId), _journal.TryGet(sessionId, out _), _journal.OwnerOf(sessionId));
 
     /// <summary>
     /// Test seam: runs after the create has reserved its journal slot and before the Copilot
@@ -110,6 +114,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         var model = request.GetStringParam("model");
         var systemPrompt = request.GetStringParam("systemPrompt");
         var initialPrompt = request.GetStringParam("initialPrompt");
+        // A one-shot (/ai): nothing records or restores it, so a client disconnect ends it rather
+        // than detaching it (see CleanupClient). A chat panel's session never sets this.
+        var ephemeral = request.GetParam("ephemeral") is { ValueKind: JsonValueKind.True };
 
         // Reserve, then commit on success — the ACP shape (AgentSessionJournal.ReserveCreate). A
         // live journal entry is a collision even when the SDK map does not hold the id (a
@@ -140,7 +147,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             if (CreateReservedForTest is { } reserved) await reserved();
             await EnsureClientStartedAsync();
 
-            var wrapper = new SessionWrapper(sessionId);
+            var wrapper = new SessionWrapper(sessionId) { Ephemeral = ephemeral };
 
             // The SDK requires a permission handler; auto-approve to match the
             // non-interactive OnUserInputRequest posture on the server side.
@@ -257,6 +264,14 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             RpcErrorScrub.LogFault("copilot.create response", ex);
         }
         if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
+        if (ephemeral && (client.IsFaulted || client.DisconnectCleanupStarted))
+        {
+            // Committed after its client's cleanup walked the journal: nobody will ever read or
+            // close this one-shot, so end it now as that cleanup would have.
+            _journal.Detach(sessionId, client.Id);
+            await EndEphemeralSessionsAsync([sessionId]);
+            return;
+        }
 
         SendToOwner(sessionId, "copilot.created", new { sessionId, correlationId });
 
@@ -465,29 +480,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        // A question the SDK is still awaiting an answer to would otherwise hold its handler
-        // (and whatever the turn captured) for the life of the daemon — as OnSessionShutdown.
-        Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
-
         try
         {
-            if (wrapper.Session is { } session)
-            {
-                try { await session.AbortAsync().ConfigureAwait(false); }
-                catch { /* best-effort abort before dispose */ }
-                await session.DisposeAsync().ConfigureAwait(false);
-            }
-
-            // Send BEFORE forgetting: dropping the journal entry first would discard the exit
-            // notification, which is exactly what the old owner-map ordering did. Marked exited
-            // before the forget, because that deletes the transcript and the delete can be
-            // rejected (a full store queue) or fail on disk: the entry must then say "exited", not "running" —
-            // the SDK session is already disposed, and a running entry with no handle behind it
-            // keeps the daemon alive (HasRunningAgents) and lists as live forever.
-            SendToOwner(sessionId, "copilot.exited", new { sessionId });
-            _journal.MarkExited(sessionId);
-            await _journal.ForgetAsync(sessionId, cancellationToken);
-            ServerLog.Log($"Copilot session killed: id={sessionId}");
+            await EndSessionAsync(sessionId, wrapper, cancellationToken);
             await client.WriteResponseAsync(request.Id, new { ok = true }, cancellationToken);
         }
         catch (Exception ex)
@@ -497,6 +492,100 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             _journal.MarkExited(sessionId);
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.kill", ex,
                 cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Ends a live session whose wrapper the caller has already taken out of <see cref="_sessions"/>:
+    /// the one teardown <c>copilot.kill</c> and the ephemeral cleanup share. Throws on a failed
+    /// dispose or transcript delete; the caller marks the entry exited.
+    /// </summary>
+    private async Task EndSessionAsync(string sessionId, SessionWrapper wrapper, CancellationToken ct)
+    {
+        // A question the SDK is still awaiting an answer to would otherwise hold its handler
+        // (and whatever the turn captured) for the life of the daemon — as OnSessionShutdown.
+        Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+
+        if (wrapper.Session is { } session)
+        {
+            try { await session.AbortAsync().ConfigureAwait(false); }
+            catch { /* best-effort abort before dispose */ }
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+
+        // Send BEFORE forgetting: dropping the journal entry first would discard the exit
+        // notification, which is exactly what the old owner-map ordering did. Marked exited
+        // before the forget, because that deletes the transcript and the delete can be
+        // rejected (a full store queue) or fail on disk: the entry must then say "exited", not "running" —
+        // the SDK session is already disposed, and a running entry with no handle behind it
+        // keeps the daemon alive (HasRunningAgents) and lists as live forever.
+        SendToOwner(sessionId, "copilot.exited", new { sessionId });
+        _journal.MarkExited(sessionId);
+        await _journal.ForgetAsync(sessionId, ct);
+        ServerLog.Log($"Copilot session killed: id={sessionId}");
+    }
+
+    /// <summary>
+    /// Ends a one-shot session whose turn is over. Whoever removes the wrapper first ends it: the
+    /// page's own <c>copilot.kill</c> (sent on the same idle) or this; the other finds nothing.
+    /// </summary>
+    private async Task EndFinishedOneShotAsync(string sessionId, SessionWrapper wrapper)
+    {
+        if (!_sessions.TryRemove(new KeyValuePair<string, SessionWrapper>(sessionId, wrapper))) return;
+        try
+        {
+            await EndSessionAsync(sessionId, wrapper, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _journal.MarkExited(sessionId);
+            RpcErrorScrub.LogFault("copilot one-shot end", ex);
+        }
+    }
+
+    /// <summary>Bound on ending a disconnecting client's one-shot sessions, so cleanup never hangs on the SDK.</summary>
+    private static readonly TimeSpan EphemeralCleanupBound = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Ends the given sessions that are EPHEMERAL (<c>copilot.create {ephemeral: true}</c> — the
+    /// one-shot <c>/ai</c>) and held by nobody, exactly as <c>copilot.kill</c> would. Anything else
+    /// in the list is left alone. Returns how many were ended.
+    /// </summary>
+    private async Task<int> EndEphemeralSessionsAsync(IEnumerable<string> sessionIds)
+    {
+        var ending = new List<Task<bool>>();
+        foreach (var sessionId in sessionIds)
+        {
+            if (!_sessions.TryGetValue(sessionId, out var wrapper) || !wrapper.Ephemeral) continue;
+            if (_journal.OwnerOf(sessionId) is not null) continue; // reclaimed meanwhile
+            if (!_sessions.TryRemove(new KeyValuePair<string, SessionWrapper>(sessionId, wrapper))) continue;
+            ending.Add(EndOne(sessionId, wrapper));
+        }
+        if (ending.Count == 0) return 0;
+        try
+        {
+            await Task.WhenAll(ending).WaitAsync(EphemeralCleanupBound).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            ServerLog.Log($"Copilot: ending {ending.Count} one-shot session(s) is taking longer than " +
+                $"{EphemeralCleanupBound.TotalSeconds:0}s; continuing cleanup without waiting");
+        }
+        return ending.Count(t => t.IsCompletedSuccessfully && t.Result);
+
+        async Task<bool> EndOne(string sessionId, SessionWrapper wrapper)
+        {
+            try
+            {
+                await EndSessionAsync(sessionId, wrapper, CancellationToken.None).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _journal.MarkExited(sessionId);
+                RpcErrorScrub.LogFault("copilot ephemeral cleanup", ex);
+                return false;
+            }
         }
     }
 
@@ -609,6 +698,12 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                     case SessionIdleEvent:
                         wrapper.TurnInFlight = false;
                         SendToOwner(sessionId, "copilot.idle", new { sessionId });
+                        // A one-shot has had its one turn. Its page closes it on this idle — unless
+                        // the page reloaded mid-answer: the GUI's bridge survives a reload, so no
+                        // disconnect ever reaches CleanupClient, and the session would run on unseen.
+                        // Off this callback: disposing the session from inside its own event
+                        // dispatch would re-enter the SDK.
+                        if (wrapper.Ephemeral) _ = Task.Run(() => EndFinishedOneShotAsync(sessionId, wrapper));
                         break;
 
                     case SessionErrorEvent err:
@@ -771,13 +866,21 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// Releases the Copilot sessions a disconnecting client owned, leaving them ALIVE — the tmux
     /// contract (<c>.claude/rules/tmux-architecture.md</c>). This used to dispose them, so a GUI
     /// reload discarded an in-flight Copilot conversation.
+    ///
+    /// <para>
+    /// The exception is an EPHEMERAL session (the one-shot <c>/ai</c>): nothing records it on a
+    /// desktop or restores it, so detached it could only run on unseen until the daemon restarted
+    /// — one leaked SDK session per interrupted <c>/ai</c>. Those are ended, as <c>copilot.kill</c>
+    /// ends them. Ownership is not lifetime only where something can come back for the session.
+    /// </para>
     /// </summary>
-    public Task CleanupClient(string clientId)
+    public async Task CleanupClient(string clientId)
     {
         var released = _journal.DetachClient(clientId);
-        if (released.Count > 0)
-            ServerLog.Log($"Copilot: detached {released.Count} session(s) from a disconnecting client; the sessions stay alive");
-        return Task.CompletedTask;
+        if (released.Count == 0) return;
+        var ended = await EndEphemeralSessionsAsync(released);
+        ServerLog.Log($"Copilot: detached {released.Count - ended} session(s) from a disconnecting client " +
+            $"(they stay alive) and ended {ended} one-shot session(s)");
     }
 
     /// <summary>Drops sessions whose agent exited longer ago than <paramref name="cutoff"/>.</summary>
@@ -894,6 +997,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     {
         public string Id { get; } = id;
         public CopilotSession? Session { get; set; }
+        /// <summary>A one-shot (<c>/ai</c>): ended, not detached, when its client disconnects.</summary>
+        public bool Ephemeral { get; init; }
         public TaskCompletionSource<UserInputResponse>? PendingInputRequest;
         /// <summary>A prompt has been sent and the SDK has not reported idle since.</summary>
         public volatile bool TurnInFlight;

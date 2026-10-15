@@ -45,34 +45,71 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// cancelled upload or a lost connection never leaves a half-written file where a whole one
     /// was. Disposing the stdin stream sends EOF, which is what ends the remote tar.
     /// </summary>
+    /// <remarks>
+    /// Runs under a <see cref="SilenceDeadline"/>, as the bootstrap upload does: every write the
+    /// host accepts restarts it, so a large tree that keeps moving is never cut off, while a host
+    /// that stops reading fails the upload after <see cref="TreeUploadSilenceTimeout"/> instead of
+    /// parking it forever on the channel's flow-control window. The deadline also closes the
+    /// channel — a parked write need not observe its token, and closing is what releases it (and
+    /// what makes the remote script's trap discard the staging directory).
+    /// </remarks>
     public async Task<TreeUploadResult> UploadTreeAsync(
         IReadOnlyList<string> localPaths, string remoteDir,
         IProgress<TreeUploadProgress>? progress, CancellationToken ct)
     {
         var client = _client ?? throw new InvalidOperationException(NotConnectedMessage);
-        var process = await client.ExecuteAsync(SshTreeUploadCommand.Build(remoteDir), ct);
-        using (process)
+        using var deadline = new SilenceDeadline(TreeUploadSilenceTimeout, ct);
+        try
         {
-            // Drain stdout/stderr concurrently with the upload: a tar that complains enough to
-            // fill its stderr pipe would otherwise stall, and the upload with it.
-            var drain = process.ReadToEndAsStringAsync(readStdout: true, readStderr: true, ct);
-
-            TreeUploadResult result;
-            await using (var stdin = process.StandardInputStream)
+            var process = await client.ExecuteAsync(SshTreeUploadCommand.Build(remoteDir), deadline.Token);
+            using (process)
+            using (deadline.Token.Register(static p => ((RemoteProcess)p!).Dispose(), process))
             {
-                result = await TarTreeStreamer.WriteAsync(localPaths, stdin, progress, ct);
-            }
+                // Drain stdout/stderr concurrently with the upload: a tar that complains enough to
+                // fill its stderr pipe would otherwise stall, and the upload with it.
+                var drain = process.ReadToEndAsStringAsync(readStdout: true, readStderr: true, deadline.Token);
 
-            var (_, stderr) = await drain;
-            var exitCode = await process.GetExitCodeAsync(ct);
-            if (exitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"upload to {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
+                TreeUploadResult result;
+                await using (var stdin = process.StandardInputStream)
+                {
+                    result = await TarTreeStreamer.WriteAsync(localPaths, stdin, progress, deadline.Token,
+                        onBytesWritten: deadline.Touch);
+                }
+
+                // Everything is sent. What remains is the host unpacking the tail and placing the
+                // tree, which sends nothing back to measure activity by: a budget for that phase.
+                deadline.Rearm(TreeUploadPlacementTimeout);
+                var (_, stderr) = await drain;
+                var exitCode = await process.GetExitCodeAsync(deadline.Token);
+                if (exitCode != 0)
+                {
+                    throw new InvalidOperationException(
+                        $"upload to {Host} exited {exitCode}" + (string.IsNullOrWhiteSpace(stderr) ? "" : $": {stderr.Trim()}"));
+                }
+                return result;
             }
-            return result;
+        }
+        catch (Exception ex) when (deadline.Expired)
+        {
+            Log($"{Host}: tree upload made no progress for {deadline.Silence.TotalSeconds:0}s; channel closed");
+            throw new ConnectionFailedException(ConnectionFailureReason.Timeout,
+                detail: $"tree upload to {Host} made no progress for {deadline.Silence.TotalSeconds:0}s",
+                inner: ex, stage: "upload", host: Host);
         }
     }
+
+    /// <summary>
+    /// How long the tree upload may go without the host accepting a byte. Generous because the
+    /// streamer walks the local tree before its first write (warm by then: the transfer handler
+    /// has just measured it), and gzip of a very compressible file emits sparsely.
+    /// </summary>
+    internal static readonly TimeSpan TreeUploadSilenceTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// After the last byte is sent: the host finishes unpacking and renames every entry into
+    /// place, one <c>mv</c> per file, with nothing coming back to restart a silence clock.
+    /// </summary>
+    internal static readonly TimeSpan TreeUploadPlacementTimeout = TimeSpan.FromMinutes(10);
 
     private const string RemoteServerDir = ".beagle-term";
     private const string RemoteServerBinary = "workspace-server";
@@ -1028,6 +1065,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         {
             var tarName = System.IO.Path.GetFileName(remoteTar);
 
+            // So a cancelled deploy can be ended by the lock's release (see RecordDeployerScript).
+            parts.Add(RecordDeployerScript);
+
             // Kill existing daemon via PID file
             parts.Add(
                 KillDaemonByPidFileScript);
@@ -1039,6 +1079,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             // ships embedded in the session server and is imported by path at runspace
             // init. A leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
             parts.Add(Utilities.PsBashDeployment.GetCleanupScript());
+
+            // The writing is done; nothing past here needs ending by a release.
+            parts.Add(ClearDeployerScript);
         }
 
         if (startDaemon)
@@ -1309,20 +1352,18 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         Func<UploadTimeoutContext, Task<T>> operation,
         IProgress<ConnectionProgress>? progress)
     {
-        using var inactivityCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        inactivityCts.CancelAfter(inactivityTimeoutMs);
+        using var deadline = new SilenceDeadline(TimeSpan.FromMilliseconds(inactivityTimeoutMs), ct);
 
         var progressWithTimeoutReset = new InlineProgress(update =>
         {
-            if (!inactivityCts.IsCancellationRequested)
-                inactivityCts.CancelAfter(inactivityTimeoutMs);
+            deadline.Touch();
             progress?.Report(update);
         });
 
         try
         {
             return await operation(new UploadTimeoutContext(
-                progressWithTimeoutReset, inactivityCts.Token)).ConfigureAwait(false);
+                progressWithTimeoutReset, deadline.Token)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

@@ -284,12 +284,17 @@ public static class LocalTreeCopy
 /// </summary>
 public static class TarTreeStreamer
 {
+    /// <param name="onBytesWritten">
+    /// Called after EVERY write the destination accepts (progress is reported only per 256 KB) —
+    /// the activity signal for a <see cref="SilenceDeadline"/> on the channel behind it.
+    /// </param>
     public static async Task<TreeUploadResult> WriteAsync(
         IReadOnlyList<string> localPaths, Stream destination,
-        IProgress<TreeUploadProgress>? progress, CancellationToken ct)
+        IProgress<TreeUploadProgress>? progress, CancellationToken ct,
+        Action? onBytesWritten = null)
     {
         var (_, total, _) = LocalTreeInventory.Measure(localPaths, ct);
-        var counting = new CountingStream(destination, total, progress);
+        var counting = new CountingStream(destination, total, progress, onBytesWritten);
         var files = 0;
         var skippedLinks = new List<string>();
 
@@ -351,13 +356,15 @@ public static class TarTreeStreamer
         private readonly Stream _inner;
         private readonly long _total;
         private readonly IProgress<TreeUploadProgress>? _progress;
+        private readonly Action? _onBytesWritten;
         private long _written;
         private long _lastReported;
         public string? CurrentItem { get; set; }
 
-        public CountingStream(Stream inner, long total, IProgress<TreeUploadProgress>? progress)
+        public CountingStream(Stream inner, long total, IProgress<TreeUploadProgress>? progress,
+            Action? onBytesWritten)
         {
-            _inner = inner; _total = total; _progress = progress;
+            _inner = inner; _total = total; _progress = progress; _onBytesWritten = onBytesWritten;
         }
 
         public override bool CanRead => false;
@@ -386,6 +393,7 @@ public static class TarTreeStreamer
         private void Count(int n)
         {
             _written += n;
+            _onBytesWritten?.Invoke();
             // Report per 256 KB rather than per write: a tree of small files would otherwise
             // send a progress message per header.
             if (_written - _lastReported >= 256 * 1024)

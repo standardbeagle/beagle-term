@@ -46,6 +46,23 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// <summary>Public (allowlisted) message when a call could not get budget in time.</summary>
     internal const string BusyMessage = "File transfer capacity reached; try again";
 
+    /// <summary>
+    /// Public (allowlisted) message for a path that names a FIFO, socket, device or directory.
+    /// </summary>
+    internal const string NotRegularFileMessage = "Not a regular file";
+
+    /// <summary>
+    /// Whether <paramref name="resolved"/> is something read/serve/write may open. Checked by
+    /// <c>stat</c> WITHOUT opening (see <see cref="Capabilities.DbFileClassifier"/>), before any
+    /// budget is charged: <c>File.Exists</c> is true for a FIFO, <c>open(2)</c> on one blocks until
+    /// a writer appears, and its zero length was charged the full cap — so one <c>mkfifo</c>'d path
+    /// parked a call forever with the lease held, and every later file.read/serve from every client
+    /// answered busy until the daemon restarted. A character device (<c>/dev/zero</c>) is refused
+    /// for the same reason: some block on open, and none is a file anyone is viewing.
+    /// </summary>
+    private static bool IsRegularFile(string resolved)
+        => Capabilities.DbFileClassifier.Classify(resolved) == Capabilities.DbFileKind.Regular;
+
     internal static readonly TimeSpan DefaultBudgetWait = TimeSpan.FromSeconds(30);
 
     private readonly ByteBudget _budget;
@@ -153,6 +170,13 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 return;
             }
 
+            if (!IsRegularFile(resolved))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    NotRegularFileMessage, cancellationToken);
+                return;
+            }
+
             var size = new FileInfo(resolved).Length;
 
             // No caller ceiling and the file is over the hard cap: refuse outright rather than
@@ -246,6 +270,16 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             }
             var resolved = ResolveRemotePath(path, cwd);
 
+            // Something already there that is not a regular file (a FIFO, a device, a directory)
+            // is refused rather than replaced: the atomic rename would swap a regular file in for
+            // it. Nothing there at all is a new file, as before.
+            if (Capabilities.DbFileClassifier.Classify(resolved) == Capabilities.DbFileKind.Other)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    NotRegularFileMessage, cancellationToken);
+                return;
+            }
+
             var directory = Path.GetDirectoryName(resolved);
             if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                 Directory.CreateDirectory(directory);
@@ -287,6 +321,13 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 // request that would disclose the session's cwd / $HOME layout.
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"File not found: {path}", cancellationToken);
+                return;
+            }
+
+            if (!IsRegularFile(resolved))
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    NotRegularFileMessage, cancellationToken);
                 return;
             }
 

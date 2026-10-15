@@ -197,6 +197,50 @@ public sealed class DeployLockOwnershipTests
     }
 
     [SkippableFact]
+    public void ReleasingTheLock_EndsADeployThatWasCancelledMidway_AndOnlyThatOne()
+    {
+        // A cancelled SSH exec is not ended by its channel closing (no SIGHUP without a PTY), so
+        // the extract went on writing after the lock was released. The deploy records its group;
+        // the release ends it. Process groups and `ps -o pgid=` are POSIX: Linux only.
+        Skip.IfNot(OperatingSystem.IsLinux(), "process groups: Linux");
+        var home = Directory.CreateTempSubdirectory("beagle-deploy-group-").FullName;
+        System.Diagnostics.Process? deployer = null;
+        try
+        {
+            var owner = Owner(token: "deployer-token", pid: 33);
+            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
+                RunSh("/bin/sh", home, RemoteConnectionBase.AcquireDeployLockScript(owner, waitSeconds: 0))));
+
+            // The deploy exec: its own group (as sshd gives each exec), records it, then "extracts".
+            var start = new System.Diagnostics.ProcessStartInfo("setsid")
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            foreach (var a in new[] { "/bin/sh", "-c", RemoteConnectionBase.RecordDeployerScript + "; sleep 300" })
+                start.ArgumentList.Add(a);
+            start.Environment["HOME"] = home;
+            deployer = System.Diagnostics.Process.Start(start)!;
+            var groupFile = Path.Combine(home, ".beagle-term.deploy.lock", RemoteConnectionBase.DeployerGroupFile);
+            var until = DateTime.UtcNow.AddSeconds(10);
+            while (!(File.Exists(groupFile) && File.ReadAllText(groupFile).Trim().Length > 0) && DateTime.UtcNow < until)
+                Thread.Sleep(50);
+            Assert.True(File.Exists(groupFile), "the deploy did not record its group");
+
+            RunSh("/bin/sh", home, RemoteConnectionBase.RemoveDeployLockScript(owner.Token));
+
+            Assert.True(deployer.WaitForExit(10_000), "releasing the lock left the cancelled deploy running");
+            Assert.False(Directory.Exists(Path.Combine(home, ".beagle-term.deploy.lock")));
+        }
+        finally
+        {
+            if (deployer is { HasExited: false }) deployer.Kill(entireProcessTree: true);
+            deployer?.Dispose();
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [SkippableFact]
     public void TheScripts_HoldReportAndReleaseByName_InARealShell()
     {
         var sh = FindSh();

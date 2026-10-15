@@ -333,6 +333,120 @@ public sealed class TreeUploadTests : IDisposable
         Assert.Equal("12345", contents["lone.txt"]);
     }
 
+    // --- silence deadline (SSH tree upload) ---------------------------------
+
+    [Fact]
+    public async Task TarStream_ReportsEveryAcceptedWrite_ToItsActivitySignal()
+    {
+        var src = MakeTree();
+        using var buffer = new MemoryStream();
+        var writes = 0;
+
+        await TarTreeStreamer.WriteAsync([src], buffer, null, CancellationToken.None,
+            onBytesWritten: () => writes++);
+
+        Assert.True(writes > 0, "the streamer never signalled activity");
+    }
+
+    /// <summary>
+    /// What <c>WorkspaceConnection.UploadTreeAsync</c> does, against a channel whose host stops
+    /// reading: the write parks on flow control and ignores its token. It used to wait forever;
+    /// silence now ends it with the deadline (not the caller) as the cause, and the channel closed.
+    /// </summary>
+    [Fact]
+    public async Task TarStream_ToAHostThatStopsReading_EndsOnSilence_AndClosesTheChannel()
+    {
+        var src = Path.Combine(_root, "big");
+        Directory.CreateDirectory(src);
+        var noise = new byte[2 * 1024 * 1024];
+        new Random(7).NextBytes(noise); // incompressible: many writes reach the channel
+        File.WriteAllBytes(Path.Combine(src, "noise.bin"), noise);
+
+        using var caller = new CancellationTokenSource();
+        await using var channel = new StallingStream(acceptBytes: 64 * 1024);
+        using var deadline = new SilenceDeadline(TimeSpan.FromMilliseconds(300), caller.Token);
+        using (deadline.Token.Register(static c => ((Stream)c!).Dispose(), channel))
+        {
+            var ex = await Record.ExceptionAsync(() => TarTreeStreamer.WriteAsync([src], channel, null,
+                deadline.Token, onBytesWritten: deadline.Touch).WaitAsync(TimeSpan.FromSeconds(30)));
+
+            Assert.NotNull(ex);
+            Assert.IsNotType<TimeoutException>(ex); // WaitAsync's own bound: the upload hung
+            Assert.True(deadline.Expired, $"ended by something other than the silence deadline: {ex}");
+            Assert.True(channel.Closed);
+            Assert.False(caller.IsCancellationRequested);
+        }
+    }
+
+    [Fact]
+    public async Task SilenceDeadline_ActivityRestartsIt_AndACallerCancelIsNotExpiry()
+    {
+        using (var touched = new SilenceDeadline(TimeSpan.FromMilliseconds(500), CancellationToken.None))
+        {
+            touched.Rearm(TimeSpan.FromHours(1));
+            await Task.Delay(1000);
+            Assert.False(touched.Token.IsCancellationRequested, "a restarted deadline fired on its old budget");
+        }
+
+        using (var silent = new SilenceDeadline(TimeSpan.FromMilliseconds(50), CancellationToken.None))
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                Task.Delay(Timeout.Infinite, silent.Token).WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.True(silent.Expired);
+        }
+
+        using var caller = new CancellationTokenSource();
+        using var cancelled = new SilenceDeadline(TimeSpan.FromHours(1), caller.Token);
+        caller.Cancel();
+        Assert.True(cancelled.Token.IsCancellationRequested);
+        Assert.False(cancelled.Expired, "the caller's own cancel must not read as a stall");
+    }
+
+    /// <summary>A channel that takes <c>acceptBytes</c> and then parks every write until closed.</summary>
+    private sealed class StallingStream(int acceptBytes) : Stream
+    {
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _accepted;
+
+        public bool Closed => _closed.Task.IsCompleted;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _accepted; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+            => WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            ObjectDisposedException.ThrowIf(Closed, this);
+            if (_accepted + buffer.Length <= acceptBytes)
+            {
+                _accepted += buffer.Length;
+                return;
+            }
+            // Flow control: the peer stopped reading. The token is ignored, as a parked channel
+            // write may; only closing the channel releases it.
+            await _closed.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            throw new ObjectDisposedException(nameof(StallingStream));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            _closed.TrySetResult();
+            base.Dispose(disposing);
+        }
+    }
+
     [SkippableFact]
     public async Task TarStream_SkipsSymlinkedEntries_NeverFollowingThem_AndReportsThem()
     {

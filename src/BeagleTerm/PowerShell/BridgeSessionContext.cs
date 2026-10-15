@@ -714,8 +714,10 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     public Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
-        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null)
-        => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct, resumeSessionId);
+        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
+        bool ephemeral = false)
+        => _aiContext.CreateCopilotSessionAsync(sessionId, correlationId, model, systemPrompt, initialPrompt, ct,
+            resumeSessionId, ephemeral);
 
     /// <summary>
     /// Sends a message to a Copilot session on the remote host.

@@ -14,6 +14,59 @@ public sealed class PtyTerminationTests
 {
     private static readonly TimeSpan Short = TimeSpan.FromMilliseconds(50);
 
+    [SkippableFact]
+    public async Task OnWindows_ClosingATerminal_EndsWhatRanInIt_NotJustTheShell()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows PTY behaviour");
+        // Measured before the fix: the provider's Kill ended the shell and a `ping -t` it had
+        // started kept running, owned by nothing.
+        using var pty = await PtyProvider.SpawnAsync(new PtyOptions
+        {
+            Name = "tree-kill", Cols = 80, Rows = 24, Cwd = Environment.CurrentDirectory,
+            App = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            CommandLine = ["-NoProfile", "-Command", "& ping.exe -t 127.0.0.1"],
+            Environment = new Dictionary<string, string>(),
+        }, CancellationToken.None);
+        _ = Task.Run(async () => { var buf = new byte[4096]; try { while (await pty.ReaderStream.ReadAsync(buf) > 0) { } } catch { } });
+
+        System.Diagnostics.Process? child = null;
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (child is null && DateTime.UtcNow < deadline)
+        {
+            child = System.Diagnostics.Process.GetProcessesByName("PING")
+                .FirstOrDefault(p => PtyTermination.WindowsParentOf(p.Id) == pty.Pid);
+            if (child is null) await Task.Delay(200);
+        }
+        Skip.If(child is null, "the shell never started its child (cannot exercise the kill)");
+
+        PtyTermination.Terminate(pty, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5));
+
+        Assert.True(child!.WaitForExit(5_000), "the shell's child outlived the terminal");
+    }
+
+    [SkippableFact]
+    public void OnWindows_TheParentCheckNamesOnlyThisProcessesOwnChildren()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows parent lookup");
+        using var own = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.SystemDirectory, "ping.exe"),
+            Arguments = "-n 30 127.0.0.1", UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true,
+        })!;
+        try
+        {
+            Assert.Equal(Environment.ProcessId, PtyTermination.WindowsParentOf(own.Id));
+            // This process is not its own parent's child: a pid that is not ours is never claimed.
+            Assert.NotEqual(Environment.ProcessId, PtyTermination.WindowsParentOf(Environment.ProcessId));
+        }
+        finally
+        {
+            own.Kill();
+            own.WaitForExit(5_000);
+        }
+    }
+
     [Fact]
     public void AChildThatHonoursThePoliteKill_IsNeverKilledHard()
     {

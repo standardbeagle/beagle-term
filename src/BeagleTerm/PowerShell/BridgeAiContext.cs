@@ -77,7 +77,8 @@ internal sealed class BridgeAiContext
 
     public async Task<string> CreateCopilotSessionAsync(
         string sessionId, string? correlationId, string? model, string? systemPrompt,
-        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null)
+        string? initialPrompt, CancellationToken ct = default, string? resumeSessionId = null,
+        bool ephemeral = false)
     {
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("copilot.create", new
@@ -87,7 +88,9 @@ internal sealed class BridgeAiContext
             model,
             systemPrompt,
             initialPrompt,
-            resumeSessionId
+            resumeSessionId,
+            // A one-shot (/ai): the daemon ends it, rather than detaching it, when this client goes.
+            ephemeral
         }, ct);
 
         if (response.IsError)

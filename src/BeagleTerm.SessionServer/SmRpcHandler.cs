@@ -676,7 +676,16 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     /// </summary>
     internal const string AbandonedMessage =
         "The command did not stop when cancelled. It is no longer tracked here, but the session " +
-        "stays busy until it ends; commands sent meanwhile wait behind it. Stop the session to end it.";
+        "stays busy until it ends; commands sent meanwhile wait behind it. Stopping the session " +
+        "gives it up: queued commands fail, and the next connect starts a fresh session.";
+
+    /// <summary>
+    /// Public text for a running execution that was still unsettled when <c>sm.stop</c> /
+    /// <c>sm.disconnect</c> gave its runspace up (it would not stop). Fixed (security rule 3).
+    /// </summary>
+    internal const string StoppedWhileStuckMessage =
+        "The session was stopped while this command would not stop; it was left behind and the " +
+        "session's runspace was given up.";
 
     /// <summary>
     /// The ONE terminal report of an execution: the transcript's Complete entry (with an error
@@ -1260,6 +1269,19 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         var stopTask = sm.StopAsync(ct);
         releaseConnectGate?.Invoke();
         await stopTask;
+        // The stop gave the runspace up because a pipeline would not release it. Queued commands
+        // have already failed themselves; the stuck one is still "running" here unless an
+        // sm.cancel already reported it abandoned. Settle it now, while the manager can still
+        // notify, or its pane stays at "Running..." after the session is gone.
+        if (sm.RunspaceAbandoned)
+        {
+            foreach (var (executionId, record) in _runningExecutions)
+            {
+                if (string.Equals(record.SessionId, sm.Id, StringComparison.Ordinal) && !record.IsSettled)
+                    await SettleAsync(sm, record, executionId, -1, error: StoppedWhileStuckMessage,
+                        cancelled: true, abandoned: true);
+            }
+        }
         // Stopped-but-delete-pending stays indexed and rejects new work. A rejected OR failed
         // delete (awaited, so a locked file is an error and not a log line) therefore leaves the
         // manager indexed for a retry, instead of forgetting it while its files stay on disk.

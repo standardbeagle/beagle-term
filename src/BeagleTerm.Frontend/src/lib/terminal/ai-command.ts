@@ -27,6 +27,13 @@ import { matchesCorrelation, silenceDeadline } from '$lib/stores/rpc';
  */
 export const AI_CREATE_SILENCE_MS = 45_000;
 
+/**
+ * Silence budget for the answer once the session is named. A stalled agent used to leave the block
+ * streaming for as long as the page lived, with Stop as the only way out; now silence this long ends
+ * it with what arrived so far, and closes the session. Generous: a model can think quietly.
+ */
+export const AI_STREAM_SILENCE_MS = 120_000;
+
 /** How long a run that ended before its session was named keeps listening, to close it. */
 export const AI_LATE_CREATED_GRACE_MS = 120_000;
 
@@ -43,6 +50,7 @@ export interface AiCommandOptions {
   /** The block's content so far, and whether the run has ended. Called from bus callbacks. */
   onUpdate(content: string, done: boolean): void;
   createSilenceMs?: number;
+  streamSilenceMs?: number;
   lateCreatedGraceMs?: number;
 }
 
@@ -58,11 +66,22 @@ export function runAiCommand(options: AiCommandOptions): AiCommandRun {
   const correlationId = crypto.randomUUID();
   const createSilenceMs = options.createSilenceMs ?? AI_CREATE_SILENCE_MS;
   const graceMs = options.lateCreatedGraceMs ?? AI_LATE_CREATED_GRACE_MS;
+  const streamSilenceMs = options.streamSilenceMs ?? AI_STREAM_SILENCE_MS;
 
   let sessionId: string | null = null;
   let content = '';
   let ended = false;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** (Re)starts the answer's silence budget; any output restarts it. */
+  function armStream() {
+    clearTimeout(streamTimer);
+    streamTimer = setTimeout(() => {
+      const note = `No output for ${Math.round(streamSilenceMs / 1000)}s — stopped`;
+      finish(content ? `${content}\n\n[${note}]` : `Error: ${note}`, true);
+    }, streamSilenceMs);
+  }
 
   /** Ours: before the session is named, only by correlation; after, by session id too. */
   const isOurs = (p: CopilotPayload) =>
@@ -72,6 +91,7 @@ export function runAiCommand(options: AiCommandOptions): AiCommandRun {
     if (sessionId !== null || !matchesCorrelation(p, correlationId) || !p.sessionId) return;
     sessionId = p.sessionId;
     stopDeadline();
+    if (!ended) armStream();
     if (ended) {
       // The run ended before the agent was named — an error, the deadline or the user's Stop.
       // Nothing will ever read this session, so it is closed rather than left running detached.
@@ -84,6 +104,7 @@ export function runAiCommand(options: AiCommandOptions): AiCommandRun {
     on<CopilotPayload>('copilot:delta', (p) => {
       if (ended || sessionId === null || p.sessionId !== sessionId) return;
       content += p.content ?? '';
+      armStream();
       options.onUpdate(content, false);
     }),
     on<CopilotPayload>('copilot:idle', (p) => {
@@ -123,6 +144,8 @@ export function runAiCommand(options: AiCommandOptions): AiCommandRun {
   function finish(text: string, close: boolean) {
     if (ended) return;
     ended = true;
+    clearTimeout(streamTimer);
+    streamTimer = undefined;
     stopDeadline();
     stopDeadline = () => {};
     for (const unsub of streamUnsubs.splice(0)) unsub();
@@ -139,7 +162,10 @@ export function runAiCommand(options: AiCommandOptions): AiCommandRun {
   send('copilot:create', {
     initialPrompt: options.prompt,
     correlationId,
-    sessionManagerId: options.sessionManagerId
+    sessionManagerId: options.sessionManagerId,
+    // One prompt, one answer, nothing records or restores it: when this page goes away the daemon
+    // kills the session instead of detaching it. A chat panel's session (not ephemeral) survives.
+    ephemeral: true
   });
 
   return {

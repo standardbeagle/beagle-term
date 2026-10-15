@@ -865,7 +865,42 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     internal static string RemoveDeployLockScript(string token) =>
         DeployLockPathScript +
-        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then rm -rf \"$_LOCK\" 2>/dev/null; fi; exit 0";
+        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then " +
+        EndRecordedDeployerScript +
+        "rm -rf \"$_LOCK\" 2>/dev/null; fi; exit 0";
+
+    /// <summary>The file in the held lock naming the deploying shell's process group.</summary>
+    internal const string DeployerGroupFile = "deployer.pgid";
+
+    /// <summary>
+    /// First step of a deploy exec: records its own process group in the held lock. An SSH exec
+    /// that is cancelled — the connect cancelled, the GUI gone — is not ended by the channel
+    /// closing (a non-PTY command gets no SIGHUP), so the extract went on writing the server
+    /// directory after the lock was released, under whatever deploy took the lock next. The
+    /// release ends the recorded group first (<see cref="EndRecordedDeployerScript"/>).
+    /// </summary>
+    internal const string RecordDeployerScript =
+        DeployLockPathScript + "; [ -d \"$_LOCK\" ] && ps -o pgid= -p $$ 2>/dev/null | tr -d \" \" > \"$_LOCK/" +
+        DeployerGroupFile + "\" 2>/dev/null";
+
+    /// <summary>
+    /// The deploy's writing is done: nothing is left to end, so the record goes. Only a deploy
+    /// interrupted before this point leaves one — and its release, seconds later, ends it.
+    /// </summary>
+    internal const string ClearDeployerScript =
+        DeployLockPathScript + "; rm -f \"$_LOCK/" + DeployerGroupFile + "\" 2>/dev/null";
+
+    /// <summary>
+    /// Ends the deploy group recorded in the lock, if any — never this shell's own group, never
+    /// a pid under 2. The daemon is started under setsid, in a session of its own, so it is never
+    /// in the group. Runs only inside the release's token check: a lock this caller does not hold
+    /// is never reached. `kill -s TERM -- -g`, the POSIX spelling: dash (`/bin/sh` on Debian and
+    /// Ubuntu) rejects `kill -TERM -- -g` as an illegal number and, with stderr dropped, said nothing.
+    /// </summary>
+    private const string EndRecordedDeployerScript =
+        "_g=$(cat \"$_LOCK/" + DeployerGroupFile + "\" 2>/dev/null); " +
+        "if [ -n \"$_g\" ] && [ \"$_g\" -gt 1 ] 2>/dev/null && [ \"$_g\" != \"$(ps -o pgid= -p $$ 2>/dev/null | tr -d \" \")\" ]; " +
+        "then kill -s TERM -- -\"$_g\" 2>/dev/null; fi; ";
 
     /// <summary>
     /// Refreshes the lock's age IF the named token still holds it. Never takes a lock and never

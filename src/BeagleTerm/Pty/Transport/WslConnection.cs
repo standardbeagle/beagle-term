@@ -42,7 +42,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // needs to skip one. Measure's SkippedLinks (which never descends into a symlinked
         // directory either) is still reported so the count reaching the frontend is uniform
         // across transports, even though the WSL script itself still transfers the link entry.
-        var (files, bytes, skippedLinks) = LocalTreeInventory.Measure(localPaths);
+        var (files, bytes, skippedLinks) = LocalTreeInventory.Measure(localPaths, ct);
         progress?.Report(new TreeUploadProgress(0, bytes, null));
 
         // Budget scales with the payload: a floor for wsl.exe startup and rsync's scan, then

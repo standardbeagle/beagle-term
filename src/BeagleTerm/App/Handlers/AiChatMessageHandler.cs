@@ -357,8 +357,13 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                 // names its Copilot sessions by the GUI's id, so the recovered id is the SDK's).
                 var resumeSessionId = payload.TryGetProperty("resumeSessionId", out var resumeEl)
                     && resumeEl.ValueKind == JsonValueKind.String ? resumeEl.GetString() : null;
+                // `/ai` one-shots: nothing records or restores them, so the daemon ends them on a
+                // client disconnect instead of detaching them. (The in-GUI fallback below needs no
+                // flag: it dies with the GUI.)
+                var ephemeral = payload.TryGetProperty("ephemeral", out var ephemeralEl)
+                    && ephemeralEl.ValueKind == JsonValueKind.True;
                 await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
-                    resumeSessionId: resumeSessionId);
+                    resumeSessionId: resumeSessionId, ephemeral: ephemeral);
             }
             catch (Exception ex)
             {
