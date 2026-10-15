@@ -413,19 +413,40 @@ function Initialize-Fixtures([bool]$Fresh) {
         return $false
     }
 
-    $ssh = Join-Path $playwrightDir 'fixtures\ssh'
-    $docker = Join-Path $playwrightDir 'fixtures\docker'
+    $script:fixturesManaged = $true
     if (-not $Fresh) {
         # A resume only repairs: containers that are all up are left alone.
-        $sshOk = $true
-        foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229) {
-            & wsl.exe bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port' 2>/dev/null"
-            if ($LASTEXITCODE -ne 0) { $sshOk = $false; break }
-        }
-        $ptyOk = ((& wsl.exe docker inspect beagleterm-docker-fixture --format '{{.State.Running}}' 2>$null) -join '').Trim() -eq 'true'
-        if ($sshOk -and $ptyOk) { Write-Host '[e2e] fixtures are up; not rebuilding them for a resume'; return $false }
+        if (Test-FixturesUp) { Write-Host '[e2e] fixtures are up; not rebuilding them for a resume'; return $false }
     }
+    Invoke-FixtureSetup
+    # Setup restarted the containers under any connection the backend was holding.
+    return $true
+}
 
+# Whether every fixture container is answering. Each SSH port, and the PTY container running.
+function Test-FixturesUp {
+    foreach ($port in 2232, 2223, 2224, 2225, 2226, 2227, 2228, 2229) {
+        & wsl.exe bash -c "timeout 2 bash -c 'echo > /dev/tcp/localhost/$port' 2>/dev/null"
+        if ($LASTEXITCODE -ne 0) { return $false }
+    }
+    return ((& wsl.exe docker inspect beagleterm-docker-fixture --format '{{.State.Running}}' 2>$null) -join '').Trim() -eq 'true'
+}
+
+# Checked before EVERY batch, not just once. A run whose fixtures went down between batches (the
+# WSL VM had just booted and Docker restarted under the containers it had started) skipped every
+# SSH and PTY spec after that point — visibly, but the run still ended "finished, 0 failed", with
+# 34 tests it never ran. Down fixtures are set up again; a setup that fails stops the run.
+function Repair-FixturesIfDown {
+    if (-not $script:fixturesManaged) { return $false }
+    if (Test-FixturesUp) { return $false }
+    Write-Host '[e2e] fixtures are down before this batch; setting them up again' -ForegroundColor Yellow
+    Invoke-FixtureSetup
+    return $true
+}
+
+function Invoke-FixtureSetup {
+    $ssh = Join-Path $playwrightDir 'fixtures\ssh'
+    $docker = Join-Path $playwrightDir 'fixtures\docker'
     foreach ($fixture in @(@{ Name = 'SSH Docker'; Dir = $ssh }, @{ Name = 'Docker PTY'; Dir = $docker })) {
         Write-Host "[e2e] setting up the $($fixture.Name) fixture (once for this run)" -ForegroundColor Cyan
         $wslDir = ((& wsl.exe wslpath -a ($fixture.Dir -replace '\\', '/')) -join '').Trim()
@@ -438,8 +459,6 @@ function Initialize-Fixtures([bool]$Fresh) {
             }
         }
     }
-    # Setup restarted the containers under any connection the backend was holding.
-    return $true
 }
 
 function Get-FailedTests($Suite, [string]$File) {
@@ -487,6 +506,9 @@ for ($n = 1; $n -le $totalBatches; $n++) {
 
     $freeStart = Wait-ForMemory
     if (-not (Start-FrontendIfDown)) { Stop-Run "frontend (:5273) went down before batch $n and could not be restarted. Log: .tman\frontend.log" }
+    # Before the backend restart below: setup restarts the containers under any connection a
+    # backend holds, and the backend this batch gets must come up against fixtures that are up.
+    [void](Repair-FixturesIfDown)
 
     # Every batch starts on a fresh backend — the first one too: it follows fixture setup,
     # and whatever the backend was doing before this run is not this run's to inherit.
