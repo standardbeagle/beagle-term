@@ -117,16 +117,27 @@ test('background output ends an unanswered load in an error, and Refresh recover
   // A background record, made the way backgrounding a running command makes one — in this page's
   // own session. This page is the worker's, and outlives earlier specs: their closeAllSessions
   // (a test-only message) clears the GUI's session registry while the daemon keeps this page's
-  // manager, so its id is registered nowhere and the request is refused. A reload restores the
-  // page, which registers its session again (createSession) the way the app always does.
-  await page.reload();
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  // manager, so its id is registered nowhere and the request is refused. A command first (which
+  // rebinds the page if its manager is gone), then the registration restore always sends
+  // (createSession). A reload instead raced the restore: a command typed as the prompt appeared
+  // was refused as "not run" before the session was bound.
   await runCommand(page, 'Write-Output ready');
   const refused = await page.evaluate(async (cmd) => {
     const ds = await import('/src/lib/stores/desktop.svelte.ts' as string);
-    const sessionId = (ds as { desktopStore: { activeForegroundProcess?: { sessionManagerId?: string } } })
-      .desktopStore.activeForegroundProcess?.sessionManagerId;
+    const fg = (ds as { desktopStore: { activeForegroundProcess?: { id: string; sessionManagerId?: string } } })
+      .desktopStore.activeForegroundProcess;
+    const sessionId = fg?.sessionManagerId;
     const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
+    // The backend dispatches messages concurrently: let the registration land before the request.
+    await new Promise<void>((done) => {
+      const onCreated = (e: MessageEvent) => {
+        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { processId?: string } };
+        if (msg.type === 'session:created' && msg.payload?.processId === fg?.id) { socket.removeEventListener('message', onCreated); done(); }
+      };
+      socket.addEventListener('message', onCreated);
+      socket.send(JSON.stringify({ type: 'createSession', payload: { name: 'PowerShell', processId: fg?.id, sessionManagerId: sessionId } }));
+      setTimeout(() => { socket.removeEventListener('message', onCreated); done(); }, 5_000);
+    });
     return new Promise<string | null>((resolve) => {
       const onMessage = (e: MessageEvent) => {
         const msg = JSON.parse(String(e.data)) as { type: string; payload?: { error?: string } };

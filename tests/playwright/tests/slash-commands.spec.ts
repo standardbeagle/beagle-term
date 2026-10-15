@@ -109,6 +109,9 @@ test.describe('/edit command', () => {
     // Save via keyboard shortcut
     await page.keyboard.press('Control+S');
     await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
+    // Disabled is also how Save looks WHILE saving; Close then still sees unsaved changes and asks
+    // to confirm (a dialog Playwright dismisses). Wait for the save to have landed.
+    await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
 
     await editorCloseBtn(page).click();
     await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
@@ -140,6 +143,9 @@ test.describe('/edit command', () => {
     await page.keyboard.type('Round 1 content');
     await editorSaveBtn(page).click();
     await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
+    // Disabled is also how Save looks WHILE saving; Close then still sees unsaved changes and asks
+    // to confirm (a dialog Playwright dismisses). Wait for the save to have landed.
+    await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
     await editorCloseBtn(page).click();
     await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
 
@@ -156,6 +162,9 @@ test.describe('/edit command', () => {
     await page.keyboard.type('Round 2 content');
     await editorSaveBtn(page).click();
     await expect(editorSaveBtn(page)).toBeDisabled({ timeout: 5000 });
+    // Disabled is also how Save looks WHILE saving; Close then still sees unsaved changes and asks
+    // to confirm (a dialog Playwright dismisses). Wait for the save to have landed.
+    await expect(page.locator('.file-editor .modified-indicator')).toHaveCount(0, { timeout: 10_000 });
     await editorCloseBtn(page).click();
     await expect(fileEditor(page)).not.toBeVisible({ timeout: 5000 });
 
