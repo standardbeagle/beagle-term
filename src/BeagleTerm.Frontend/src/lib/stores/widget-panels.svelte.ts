@@ -111,6 +111,12 @@ export interface WidgetPanel {
   /** True when a refresh arrived for a frozen panel and was not applied. */
   stale: boolean;
   /**
+   * Why the panel's own fetch of its contents failed, or null. A restored panel starts empty and
+   * refills itself; a failed refill used to leave it blank and silent, indistinguishable from a
+   * clean repository. Cleared when data arrives. Reconnect is the retry.
+   */
+  loadError: string | null;
+  /**
    * Bound to `target`, shared with the widget so its own calls are frozen too. Replaced (not
    * mutated) when a restored panel is re-bound to a new session — the client captures its target.
    */
@@ -244,6 +250,7 @@ function createWidgetPanelStore() {
       connected: true,
       wantsConnection: true,
       stale: false,
+      loadError: null,
       client: createGitClient(target)
     });
 
@@ -304,6 +311,7 @@ function createWidgetPanelStore() {
         wantsConnection,
         // Nothing on screen yet, so there is nothing to have gone stale.
         stale: false,
+        loadError: null,
         client
       });
       restored.push(panel);
@@ -324,15 +332,26 @@ function createWidgetPanelStore() {
   }
 
   /**
-   * Fetch a restored panel's contents. Failure leaves it empty rather than closing it: the panel
+   * Fetch a restored panel's contents. Failure keeps the panel rather than closing it: the panel
    * is a binding the user asked for, and one failed read does not mean the repository is gone.
+   * But it is RECORDED (`loadError`), so the panel says it could not load instead of sitting
+   * there blank, and Reconnect retries it.
    */
   async function refill(desktopId: string, panel: WidgetPanel): Promise<void> {
     const method = SELF_REFRESHING[panel.kind];
     if (!method) return;
-    const outcome = await panel.client.call<Record<string, unknown>>(method);
-    if (!outcome.ok) return;
-    applyData(desktopId, panel.id, normalizeRefill(panel.kind, outcome.value));
+    const client = panel.client;
+    const outcome = await client.call<Record<string, unknown>>(method);
+    if (outcome.ok) {
+      applyData(desktopId, panel.id, normalizeRefill(panel.kind, outcome.value));
+      return;
+    }
+    // Aborted means the panel was frozen, re-bound or closed under the call — that act explains
+    // the missing contents, and a re-bound panel has already started its own refill.
+    if (outcome.error.code === 'aborted' || panel.client !== client || !panel.connected) return;
+    if (!find(desktopId, panel.id)) return;
+    panel.loadError = outcome.error.message;
+    flushSync();
   }
 
   /**
@@ -390,6 +409,7 @@ function createWidgetPanelStore() {
       if (panel.connected) {
         panel.data = data;
         panel.stale = false;
+        panel.loadError = null;
       } else {
         panel.stale = true;
       }
@@ -408,10 +428,13 @@ function createWidgetPanelStore() {
     persist(desktopId, panel);
   }
 
-  /** Resume against the same target. Staleness clears when fresh data actually arrives. */
+  /**
+   * Resume against the same target, or retry a connected panel whose load failed. Staleness and
+   * the load error clear when fresh data actually arrives.
+   */
   function reconnect(desktopId: string, panelId: string): void {
     const panel = find(desktopId, panelId);
-    if (!panel || panel.connected) return;
+    if (!panel || (panel.connected && !panel.loadError)) return;
     panel.client.connect();
     flushSync(() => {
       panel.connected = true;

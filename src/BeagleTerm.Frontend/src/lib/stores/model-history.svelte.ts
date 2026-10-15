@@ -15,7 +15,8 @@
  * belongs to its session — this store never decides what a session is running, only what to
  * offer first.
  */
-import { send, on } from '$lib/stores/messages';
+import { send } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
 
 /** How many entries a provider remembers. Long enough to cover a rotation, short enough to scan. */
@@ -37,8 +38,10 @@ export interface ModelHistoryEntry {
 
 function createModelHistoryStore() {
   let byProvider = $state<Map<string, ModelHistoryEntry[]>>(new Map());
-  let unsubscribe: (() => void) | null = null;
+  /** Providers whose load is in flight or done. A failed load leaves, so the next `get` retries. */
   const requested = new Set<string>();
+  /** Aborts every in-flight load on cleanup, so a late reply cannot land in a reset store. */
+  let lifetime = new AbortController();
 
   function keyFor(provider: string): string {
     return KEY_PREFIX + provider;
@@ -51,9 +54,49 @@ function createModelHistoryStore() {
     // providers up front: an ACP agent's key is only known once that agent is running.
     if (!requested.has(provider)) {
       requested.add(provider);
-      send('ui:pref:get', { key: keyFor(provider) });
+      void load(provider, lifetime.signal);
     }
     return byProvider.get(provider) ?? [];
+  }
+
+  /**
+   * One correlated read of a provider's history. A lost or failed reply settles on the rpc.ts
+   * silence deadline and un-marks the provider, so the next `get` asks again — it used to stay
+   * "requested" forever, and the picker never offered that provider's history for the session.
+   * Nothing reactive changes on failure, so the retry waits for a real next use rather than
+   * looping.
+   */
+  async function load(provider: string, signal: AbortSignal): Promise<void> {
+    const outcome = await tryRequest<{ key: string; value: string | null }>(
+      'ui:pref:get',
+      { key: keyFor(provider) },
+      { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal }
+    );
+    if (signal.aborted) return;
+    if (!outcome.ok) {
+      requested.delete(provider);
+      return;
+    }
+    const entries = parseEntries(outcome.value.value);
+    if (!entries) return;
+    byProvider = new Map(byProvider).set(provider, entries);
+    flushSync();
+  }
+
+  /** A stored history, or null for absent/corrupt — which reads as "no history", never a crash. */
+  function parseEntries(value: string | null | undefined): ModelHistoryEntry[] | null {
+    if (!value) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(parsed)) return null;
+    return parsed
+      .filter((e): e is ModelHistoryEntry =>
+        !!e && typeof e === 'object' && typeof (e as ModelHistoryEntry).id === 'string')
+      .slice(0, MAX_PER_PROVIDER);
   }
 
   /**
@@ -82,33 +125,11 @@ function createModelHistoryStore() {
 
   function initialize(): void {
     cleanup();
-    unsubscribe = on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
-      if (!p.key?.startsWith(KEY_PREFIX)) return;
-      const provider = p.key.slice(KEY_PREFIX.length);
-      if (!p.value) return;
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(p.value);
-      } catch {
-        return; // A corrupt entry reads as "no history", never as a crash on startup.
-      }
-      if (!Array.isArray(parsed)) return;
-
-      const entries = parsed
-        .filter((e): e is ModelHistoryEntry =>
-          !!e && typeof e === 'object' && typeof (e as ModelHistoryEntry).id === 'string')
-        .slice(0, MAX_PER_PROVIDER);
-
-      flushSync(() => {
-        byProvider = new Map(byProvider).set(provider, entries);
-      });
-    });
   }
 
   function cleanup(): void {
-    unsubscribe?.();
-    unsubscribe = null;
+    lifetime.abort();
+    lifetime = new AbortController();
     requested.clear();
     byProvider = new Map();
   }

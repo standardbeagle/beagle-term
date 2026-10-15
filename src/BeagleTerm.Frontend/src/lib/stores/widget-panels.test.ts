@@ -361,6 +361,63 @@ describe('restore', () => {
     expect(mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh')).toHaveLength(0);
   });
 
+  it('records a failed refill on the panel, and Reconnect retries it without a Disconnect first', async () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-new');
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    expect(panel.loadError).toBeNull();
+
+    emit('git:statusRefresh:result', {
+      correlationId: lastSent('git:statusRefresh').correlationId,
+      error: 'not a git repository'
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Kept, still connected, and saying why it is empty — not a silent blank panel.
+    expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(1);
+    expect(panel.connected).toBe(true);
+    expect(panel.loadError).toBe('not a git repository');
+
+    const before = mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh').length;
+    widgetPanelStore.reconnect(DESKTOP, panel.id);
+    const retries = mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh');
+    expect(retries).toHaveLength(before + 1);
+
+    emit('git:statusRefresh:result', {
+      correlationId: lastSent('git:statusRefresh').correlationId,
+      branch: 'main',
+      staged: [],
+      unstaged: [],
+      untracked: []
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(panel.data.Branch).toBe('main');
+    expect(panel.loadError).toBeNull();
+  });
+
+  it('does not report a refill the user cut short by disconnecting as a load error', async () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-new');
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+
+    widgetPanelStore.disconnect(DESKTOP, panel.id);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(panel.connected).toBe(false);
+    expect(panel.loadError).toBeNull();
+  });
+
+  it('leaves a healthy connected panel alone on reconnect', () => {
+    widgetPanelStore.restore(DESKTOP, [attachment()], () => 'sm-new');
+    const panel = widgetPanelStore.panelsFor(DESKTOP)[0];
+    const before = mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh').length;
+
+    widgetPanelStore.reconnect(DESKTOP, panel.id);
+
+    expect(mockSend.mock.calls.filter(([t]) => t === 'git:statusRefresh')).toHaveLength(before);
+  });
+
   /**
    * A binding we cannot resolve right now is not proof the repository is gone. Deleting layout
    * state on a failed restore is what eroded desktops to nothing before.

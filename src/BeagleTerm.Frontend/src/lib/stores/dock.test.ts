@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
@@ -24,16 +24,31 @@ vi.mock('svelte', async () => {
 });
 
 import { dockStore, DOCK_DEFAULT_WIDTH, DOCK_MIN_WIDTH, DOCK_MAX_WIDTH } from './dock.svelte';
+import { DEFAULT_RPC_TIMEOUT_MS } from './rpc';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
 }
 
+/** The correlation id of the most recent `ui:pref:get` for a key. */
+function getId(key: string): string {
+  const call = mockSend.mock.calls.findLast(
+    ([type, p]) => type === 'ui:pref:get' && (p as { key: string }).key === key
+  );
+  return (call![1] as { correlationId: string }).correlationId;
+}
+
+/** Answer one pref get, correlated, and let the reply settle. */
+async function reply(key: string, value: string | null) {
+  emit('ui:pref:value', { key, value, correlationId: getId(key) });
+  await vi.advanceTimersByTimeAsync(0);
+}
+
 /** Reply to all three pref gets, which is what flips the store into "loaded". */
-function completeLoad(docked: Record<string, string[]> | null = null) {
-  emit('ui:pref:value', { key: 'dock.docked', value: docked ? JSON.stringify(docked) : null });
-  emit('ui:pref:value', { key: 'dock.width', value: null });
-  emit('ui:pref:value', { key: 'dock.collapsed', value: null });
+async function completeLoad(docked: Record<string, string[]> | null = null) {
+  await reply('dock.docked', docked ? JSON.stringify(docked) : null);
+  await reply('dock.width', null);
+  await reply('dock.collapsed', null);
 }
 
 function setCalls(key: string) {
@@ -43,15 +58,21 @@ function setCalls(key: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   dockStore.cleanup();
   handlers.clear();
   mockSend.mockClear();
 });
 
+afterEach(() => {
+  dockStore.cleanup();
+  vi.useRealTimers();
+});
+
 describe('dockStore', () => {
-  it('docks and undocks a process, scoped to its desktop', () => {
+  it('docks and undocks a process, scoped to its desktop', async () => {
     dockStore.initialize();
-    completeLoad();
+    await completeLoad();
 
     dockStore.dock('d1', 'p1');
     dockStore.dock('d2', 'p2');
@@ -66,9 +87,9 @@ describe('dockStore', () => {
     expect(dockStore.dockedFor('d2')).toEqual(['p2']);
   });
 
-  it('keeps dock order and ignores a duplicate dock', () => {
+  it('keeps dock order and ignores a duplicate dock', async () => {
     dockStore.initialize();
-    completeLoad();
+    await completeLoad();
 
     dockStore.dock('d1', 'a');
     dockStore.dock('d1', 'b');
@@ -77,7 +98,7 @@ describe('dockStore', () => {
     expect(dockStore.dockedFor('d1')).toEqual(['a', 'b']);
   });
 
-  it('does not persist before the stored values have arrived', () => {
+  it('does not persist before the stored values have arrived', async () => {
     dockStore.initialize();
 
     // A dock BEFORE the load completes must not write — that would race the in-flight
@@ -85,41 +106,41 @@ describe('dockStore', () => {
     dockStore.dock('d1', 'p1');
     expect(setCalls('dock.docked')).toHaveLength(0);
 
-    completeLoad();
+    await completeLoad();
     dockStore.dock('d1', 'p2');
     expect(setCalls('dock.docked').length).toBeGreaterThan(0);
   });
 
-  it('restores a persisted rail', () => {
+  it('restores a persisted rail', async () => {
     dockStore.initialize();
-    completeLoad({ d1: ['p1', 'p2'] });
+    await completeLoad({ d1: ['p1', 'p2'] });
 
     expect(dockStore.dockedFor('d1')).toEqual(['p1', 'p2']);
   });
 
-  it('treats a corrupt stored value as an empty rail rather than throwing', () => {
+  it('treats a corrupt stored value as an empty rail rather than throwing', async () => {
     dockStore.initialize();
-    expect(() => {
-      emit('ui:pref:value', { key: 'dock.docked', value: '{not json' });
-      emit('ui:pref:value', { key: 'dock.width', value: null });
-      emit('ui:pref:value', { key: 'dock.collapsed', value: null });
-    }).not.toThrow();
+    await expect((async () => {
+      await reply('dock.docked', '{not json');
+      await reply('dock.width', null);
+      await reply('dock.collapsed', null);
+    })()).resolves.toBeUndefined();
 
     expect(dockStore.dockedFor('d1')).toEqual([]);
   });
 
-  it('reconcile drops ids whose process is gone but keeps the rest', () => {
+  it('reconcile drops ids whose process is gone but keeps the rest', async () => {
     dockStore.initialize();
-    completeLoad({ d1: ['gone', 'alive'] });
+    await completeLoad({ d1: ['gone', 'alive'] });
 
     dockStore.reconcile('d1', ['alive']);
 
     expect(dockStore.dockedFor('d1')).toEqual(['alive']);
   });
 
-  it('reconcile keeps an exited-but-still-present process docked', () => {
+  it('reconcile keeps an exited-but-still-present process docked', async () => {
     dockStore.initialize();
-    completeLoad({ d1: ['exited-but-listed'] });
+    await completeLoad({ d1: ['exited-but-listed'] });
 
     // Exited processes remain in the desktop's process list; the rail is where the user
     // notices the outcome, so reconcile must not treat "exited" as "gone".
@@ -128,9 +149,9 @@ describe('dockStore', () => {
     expect(dockStore.dockedFor('d1')).toEqual(['exited-but-listed']);
   });
 
-  it('reconcile does not write when nothing changed', () => {
+  it('reconcile does not write when nothing changed', async () => {
     dockStore.initialize();
-    completeLoad({ d1: ['a'] });
+    await completeLoad({ d1: ['a'] });
     mockSend.mockClear();
 
     dockStore.reconcile('d1', ['a']);
@@ -138,9 +159,9 @@ describe('dockStore', () => {
     expect(setCalls('dock.docked')).toHaveLength(0);
   });
 
-  it('clamps width and resets to the default', () => {
+  it('clamps width and resets to the default', async () => {
     dockStore.initialize();
-    completeLoad();
+    await completeLoad();
 
     dockStore.setWidth(10_000);
     expect(dockStore.width).toBe(DOCK_MAX_WIDTH);
@@ -152,9 +173,9 @@ describe('dockStore', () => {
     expect(dockStore.width).toBe(DOCK_DEFAULT_WIDTH);
   });
 
-  it('forgetDesktop clears only that desktop', () => {
+  it('forgetDesktop clears only that desktop', async () => {
     dockStore.initialize();
-    completeLoad({ d1: ['p1'], d2: ['p2'] });
+    await completeLoad({ d1: ['p1'], d2: ['p2'] });
 
     dockStore.forgetDesktop('d1');
 
@@ -162,14 +183,54 @@ describe('dockStore', () => {
     expect(dockStore.dockedFor('d2')).toEqual(['p2']);
   });
 
-  it('toggle flips both ways', () => {
+  it('toggle flips both ways', async () => {
     dockStore.initialize();
-    completeLoad();
+    await completeLoad();
 
     dockStore.toggle('d1', 'p1');
     expect(dockStore.isDocked('d1', 'p1')).toBe(true);
 
     dockStore.toggle('d1', 'p1');
     expect(dockStore.isDocked('d1', 'p1')).toBe(false);
+  });
+
+  it('still saves after a pref reply is lost — the missing key keeps its default', async () => {
+    dockStore.initialize();
+    await reply('dock.docked', JSON.stringify({ d1: ['p1'] }));
+    await reply('dock.width', '300');
+    // dock.collapsed never answers.
+
+    dockStore.dock('d1', 'p2');
+    expect(setCalls('dock.docked')).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_RPC_TIMEOUT_MS + 1);
+
+    expect(dockStore.collapsed).toBe(false);
+    expect(dockStore.width).toBe(300);
+    dockStore.dock('d1', 'p3');
+    const writes = setCalls('dock.docked');
+    expect(writes.length).toBeGreaterThan(0);
+    expect(JSON.parse((writes.at(-1)![1] as { value: string }).value)).toEqual({ d1: ['p1', 'p2', 'p3'] });
+  });
+
+  it('still saves after a pref read fails', async () => {
+    dockStore.initialize();
+    emit('ui:pref:error', { error: 'db locked', correlationId: getId('dock.docked') });
+    await reply('dock.width', null);
+    await reply('dock.collapsed', null);
+
+    dockStore.setCollapsed(true);
+    expect(setCalls('dock.collapsed').length).toBeGreaterThan(0);
+  });
+
+  it('ignores replies that land after cleanup', async () => {
+    dockStore.initialize();
+    const id = getId('dock.docked');
+    dockStore.cleanup();
+
+    emit('ui:pref:value', { key: 'dock.docked', value: JSON.stringify({ d1: ['late'] }), correlationId: id });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(dockStore.dockedFor('d1')).toEqual([]);
   });
 });

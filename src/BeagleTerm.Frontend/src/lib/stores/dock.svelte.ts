@@ -18,7 +18,8 @@
  * displayed, which is exactly the kind of per-kind state `payload_json` exists to avoid
  * spreading into columns.
  */
-import { send, on } from '$lib/stores/messages';
+import { send } from '$lib/stores/messages';
+import { tryRequest } from '$lib/stores/rpc';
 import { flushSync } from 'svelte';
 
 const KEY_DOCKED = 'dock.docked';
@@ -36,7 +37,8 @@ function createDockStore() {
   let width = $state(DOCK_DEFAULT_WIDTH);
   let collapsed = $state(false);
 
-  let unsubscribe: (() => void) | null = null;
+  /** Aborts the in-flight pref reads on cleanup, so a late reply cannot land in a reset store. */
+  let lifetime: AbortController | null = null;
   /** Suppress persistence until the stored values have arrived, so we never write defaults over them. */
   let loaded = false;
 
@@ -136,63 +138,70 @@ function createDockStore() {
     setCollapsed(!collapsed);
   }
 
-  function initialize(): void {
-    cleanup();
-
-    // Only flip `loaded` once every key has replied. Persisting after the FIRST reply would
-    // write this store's defaults over the keys whose values are still in flight — the same
-    // trap the sidebar's width/collapsed pair documents.
-    const expected = new Set([KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED]);
-    const received = new Set<string>();
-
-    unsubscribe = on<{ key: string; value: string | null }>('ui:pref:value', (p) => {
-      if (!p.key || !expected.has(p.key)) return;
-
-      if (p.value != null) {
-        if (p.key === KEY_DOCKED) {
-          try {
-            const parsed: unknown = JSON.parse(p.value);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              const next = new Map<string, string[]>();
-              for (const [desktopId, ids] of Object.entries(parsed as Record<string, unknown>)) {
-                if (Array.isArray(ids)) {
-                  const clean = ids.filter((id): id is string => typeof id === 'string');
-                  if (clean.length > 0) next.set(desktopId, clean);
-                }
-              }
-              flushSync(() => {
-                byDesktop = next;
-              });
+  /** Applies one stored value. Absent, corrupt or out-of-range values leave the default. */
+  function applyStored(key: string, value: string | null): void {
+    if (value == null) return;
+    if (key === KEY_DOCKED) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const next = new Map<string, string[]>();
+          for (const [desktopId, ids] of Object.entries(parsed as Record<string, unknown>)) {
+            if (Array.isArray(ids)) {
+              const clean = ids.filter((id): id is string => typeof id === 'string');
+              if (clean.length > 0) next.set(desktopId, clean);
             }
-          } catch {
-            // A corrupt entry reads as "nothing docked", never as a crash on startup.
           }
-        } else if (p.key === KEY_WIDTH) {
-          const w = parseInt(p.value, 10);
-          if (Number.isFinite(w) && w >= DOCK_MIN_WIDTH && w <= DOCK_MAX_WIDTH) {
-            flushSync(() => {
-              width = w;
-            });
-          }
-        } else if (p.key === KEY_COLLAPSED) {
           flushSync(() => {
-            collapsed = p.value === 'true';
+            byDesktop = next;
           });
         }
+      } catch {
+        // A corrupt entry reads as "nothing docked", never as a crash on startup.
       }
+    } else if (key === KEY_WIDTH) {
+      const w = parseInt(value, 10);
+      if (Number.isFinite(w) && w >= DOCK_MIN_WIDTH && w <= DOCK_MAX_WIDTH) {
+        flushSync(() => {
+          width = w;
+        });
+      }
+    } else if (key === KEY_COLLAPSED) {
+      flushSync(() => {
+        collapsed = value === 'true';
+      });
+    }
+  }
 
-      received.add(p.key);
-      if (received.size >= expected.size) loaded = true;
-    });
+  function initialize(): void {
+    cleanup();
+    const controller = new AbortController();
+    lifetime = controller;
 
-    send('ui:pref:get', { key: KEY_DOCKED });
-    send('ui:pref:get', { key: KEY_WIDTH });
-    send('ui:pref:get', { key: KEY_COLLAPSED });
+    // Only flip `loaded` once every key has SETTLED. Persisting after the first reply would write
+    // this store's defaults over the keys whose values are still in flight — the same trap the
+    // sidebar's width/collapsed pair documents. Settled, not replied: a key whose reply is lost or
+    // fails keeps its default once rpc.ts's silence deadline ends it. Gating on replies alone
+    // meant one dropped `ui:pref:value` left `loaded` false, and the rail was never saved again.
+    const keys = [KEY_DOCKED, KEY_WIDTH, KEY_COLLAPSED];
+    let settled = 0;
+    for (const key of keys) {
+      void tryRequest<{ key: string; value: string | null }>(
+        'ui:pref:get', { key },
+        { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal: controller.signal }
+      ).then((outcome) => {
+        if (controller.signal.aborted) return;
+        if (outcome.ok) applyStored(key, outcome.value.value ?? null);
+        else console.warn(`[dock] could not load ${key}, using the default: ${outcome.error.message}`);
+        settled += 1;
+        if (settled >= keys.length) loaded = true;
+      });
+    }
   }
 
   function cleanup(): void {
-    unsubscribe?.();
-    unsubscribe = null;
+    lifetime?.abort();
+    lifetime = null;
     loaded = false;
     byDesktop = new Map();
     width = DOCK_DEFAULT_WIDTH;

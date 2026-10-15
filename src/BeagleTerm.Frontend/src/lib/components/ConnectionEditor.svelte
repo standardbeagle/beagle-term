@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
-  import type { ConnectionProfile, TransportKind, AuthMethod } from '$lib/types';
+  import { tryRequest } from '$lib/stores/rpc';
+  import type { ConnectionProfile, TransportKind, AuthMethod, ProfileListResultPayload } from '$lib/types';
 
   interface Props {
     onClose: () => void;
@@ -18,6 +19,9 @@
   let detectingWsl = $state(false);
   let detectingDocker = $state(false);
   let importing = $state(false);
+  let importError = $state<string | null>(null);
+  /** Ends an in-flight import's wait when the editor closes. */
+  const lifetime = new AbortController();
 
   // Form fields
   let formName = $state('');
@@ -197,11 +201,29 @@
     }
   }
 
+  /**
+   * "Importing..." follows the request itself. It used to clear on a fixed 2s timer, so a slow
+   * import read as done before it was and a failed one read as nothing at all. The store's
+   * `importSshConfig` swallows the outcome, so the request is made here (same reply types) and
+   * the store's list is refreshed on success.
+   */
   async function handleImportSsh() {
     importing = true;
-    sessionStore.importSshConfig();
-    // The import triggers profile:list:result which updates sessionStore.profiles
-    setTimeout(() => { importing = false; }, 2000);
+    importError = null;
+    try {
+      const outcome = await tryRequest<ProfileListResultPayload>('profile:import-ssh', {}, {
+        resultTypes: ['profile:list:result'],
+        errorTypes: ['profile:error'],
+        signal: lifetime.signal
+      });
+      if (!outcome.ok) {
+        if (outcome.error.code !== 'aborted') importError = `SSH import failed: ${outcome.error.message}`;
+        return;
+      }
+      await sessionStore.loadProfiles();
+    } finally {
+      importing = false;
+    }
   }
 
   async function handleDetectWsl() {
@@ -233,6 +255,7 @@
     if (sessionStore.profiles.length > 0) {
       selectProfile(sessionStore.profiles[0].id);
     }
+    return () => lifetime.abort();
   });
 </script>
 
@@ -262,6 +285,9 @@
             {detectingDocker ? '...' : 'Detect Docker'}
           </button>
         </div>
+        {#if importError}
+          <div class="test-result err import-error" role="alert">{importError}</div>
+        {/if}
 
         <div class="profile-list">
           {#each profilesByKind() as group}
@@ -716,6 +742,12 @@
   .test-result.err {
     background-color: color-mix(in srgb, var(--intent-error) 15%, var(--surface-base));
     color: var(--intent-error);
+  }
+
+  .test-result.import-error {
+    margin: 0 8px 8px;
+    flex-shrink: 0;
+    overflow-wrap: anywhere;
   }
 
   .form-actions {

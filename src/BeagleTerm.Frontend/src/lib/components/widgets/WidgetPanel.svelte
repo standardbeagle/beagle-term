@@ -48,6 +48,8 @@
         <span class="badge frozen-badge">
           {panel.stale ? 'frozen · repo changed' : 'frozen'}
         </span>
+      {:else if panel.loadError}
+        <span class="badge error-badge" title={panel.loadError}>could not load</span>
       {/if}
     </div>
 
@@ -57,6 +59,15 @@
         repository but keeps what it last showed; Close removes the panel. Folding them together
         would mean the only way to stop the traffic is to lose the view.
       -->
+      {#if panel.connected && panel.loadError}
+        <button
+          type="button"
+          class="panel-btn reconnect"
+          title="Retry loading {panel.target.repoPath}"
+          aria-label="Retry panel"
+          onclick={() => onReconnect(panel.id)}
+        >↻</button>
+      {/if}
       {#if panel.connected}
         <button
           type="button"
@@ -162,6 +173,11 @@
     padding: 1px 6px;
     border-radius: 999px;
     white-space: nowrap;
+  }
+
+  .error-badge {
+    background: color-mix(in srgb, var(--intent-error, #e06c6c) 15%, transparent);
+    color: var(--intent-error, #e06c6c);
   }
 
   .frozen-badge {
