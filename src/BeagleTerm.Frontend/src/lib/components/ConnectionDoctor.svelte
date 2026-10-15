@@ -1,6 +1,16 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { send, on } from '$lib/stores/messages';
+  import { startPendingAttempt } from '$lib/stores/agent-attempt';
+
+  /**
+   * Silence budget for a diagnostics run or a fix. Restarted by every check the run reports and by
+   * the backend's heartbeat, so a slow probe is never cut off — only silence ends it. Both were bare
+   * sends ended only by their final message, so a host that stopped answering left "Running
+   * diagnostics..." (or every Fix button disabled on "Fixing...") until the panel was closed.
+   * Generous because one probe can legitimately wait out a whole connect timeout.
+   */
+  const DOCTOR_SILENCE_MS = 200_000;
 
   interface DiagnosticCheck {
     stage: string;
@@ -48,6 +58,39 @@
 
   let unsubscribes: (() => void)[] = [];
 
+  let disposeWait: (() => void) | null = null;
+  let waitCorrelationId: string | null = null;
+
+  function settleWait() {
+    disposeWait?.();
+    disposeWait = null;
+  }
+
+  /** (Re)arms the silence deadline for the run or fix in flight, under its correlation id. */
+  function armWait(onSilence: () => void) {
+    settleWait();
+    disposeWait = startPendingAttempt({
+      correlationId: waitCorrelationId ?? crypto.randomUUID(),
+      timeoutMs: DOCTOR_SILENCE_MS,
+      onSilence: () => { settleWait(); onSilence(); }
+    });
+  }
+
+  function diagnosticsWentSilent() {
+    if (done) return;
+    error = 'The diagnostics stopped reporting. The host may be unreachable; run them again.';
+    done = true;
+  }
+
+  function startDiagnostics() {
+    checks = [];
+    done = false;
+    error = null;
+    waitCorrelationId = crypto.randomUUID();
+    armWait(diagnosticsWentSilent);
+    send('workspace:doctor', { host, correlationId: waitCorrelationId });
+  }
+
   onMount(() => {
     unsubscribes.push(
       on<{
@@ -59,6 +102,8 @@
         fixAction?: string;
       }>('workspace:doctor:check', (payload) => {
         if (payload.host !== host) return;
+        // Progress: the run is alive, so its silence budget starts again.
+        if (!done && fixingAction === null) armWait(diagnosticsWentSilent);
         const existing = checks.findIndex((c) => c.stage === payload.stage);
         const check: DiagnosticCheck = {
           stage: payload.stage,
@@ -78,6 +123,7 @@
     unsubscribes.push(
       on<{ host: string }>('workspace:doctor:done', (payload) => {
         if (payload.host !== host) return;
+        settleWait();
         done = true;
       })
     );
@@ -85,6 +131,9 @@
     unsubscribes.push(
       on<{ host: string; error: string }>('workspace:doctor:error', (payload) => {
         if (payload.host !== host) return;
+        settleWait();
+        // A fix that failed must give its buttons back too.
+        fixingAction = null;
         error = payload.error;
         done = true;
       })
@@ -100,31 +149,33 @@
         if (payload.host !== host) return;
         fixingAction = null;
         // Re-run doctor to refresh all checks
-        checks = [];
-        done = false;
-        error = null;
-        send('workspace:doctor', { host });
+        startDiagnostics();
       })
     );
 
     // Start diagnostics
-    send('workspace:doctor', { host });
+    startDiagnostics();
   });
 
   onDestroy(() => {
+    settleWait();
     unsubscribes.forEach((fn) => fn());
   });
 
   function handleFix(fixAction: string) {
     fixingAction = fixAction;
-    send('workspace:doctor:fix', { host, fixAction });
+    waitCorrelationId = crypto.randomUUID();
+    armWait(() => {
+      if (fixingAction === null) return;
+      fixingAction = null;
+      error = 'The fix did not report back. Run the diagnostics again to see where things stand.';
+      done = true;
+    });
+    send('workspace:doctor:fix', { host, fixAction, correlationId: waitCorrelationId });
   }
 
   function handleRerun() {
-    checks = [];
-    done = false;
-    error = null;
-    send('workspace:doctor', { host });
+    startDiagnostics();
   }
 </script>
 

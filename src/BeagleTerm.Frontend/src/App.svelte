@@ -610,6 +610,13 @@
                      one selector across the session-still-connecting window. -->
                 <div class="filetree">
                   <div class="status">Waiting for session…</div>
+                  <!-- The session exists but its environment (the tree's root) never arrived: ask
+                       for it again rather than wait on a report that may not come. A session that
+                       is still connecting is governed by its tab's own connect deadline. -->
+                  {#if fgProc?.sessionId}
+                    <button type="button" class="filetree-ask-again" data-testid="filetree-ask-again"
+                      onclick={() => environmentStore.refresh(fgProc?.sessionId)}>Ask again</button>
+                  {/if}
                 </div>
               {/if}
             </div>
@@ -891,6 +898,18 @@
     flex-direction: column;
     border-right: 1px solid var(--border);
     background: var(--surface-base);
+  }
+
+  .filetree-ask-again {
+    margin: 0 12px;
+    align-self: flex-start;
+    padding: 2px 10px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.85em;
   }
 
   /* Placeholder shown while the desktop's session/cwd is still resolving; mirrors the

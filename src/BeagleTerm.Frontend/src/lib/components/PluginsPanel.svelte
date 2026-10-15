@@ -3,6 +3,14 @@
   import { send, on } from '$lib/stores/messages';
   import type { PluginWidgetEntry } from '$lib/plugins/types';
   import { pluginRegistry } from '$lib/stores/plugins.svelte';
+  import { startPendingAttempt } from '$lib/stores/agent-attempt';
+
+  /**
+   * Silence budget for the list and refresh requests (the backend's heartbeat restarts it). They
+   * were bare sends ended only by their reply, so a backend that did not answer left "Loading
+   * plugins..." on screen for as long as the panel stayed open.
+   */
+  const LIST_SILENCE_MS = 20_000;
 
   interface Props {
     onClose: () => void;
@@ -28,6 +36,31 @@
   let searchQuery = $state('');
   let expandedPlugin = $state<string | null>(null);
   let operationStatus = $state<{ type: 'success' | 'error'; message: string } | null>(null);
+  /** Set when the list never arrived; rendered in place of "Loading..." with a Retry. */
+  let loadError = $state<string | null>(null);
+  let disposeWait: (() => void) | null = null;
+
+  function settleWait() {
+    disposeWait?.();
+    disposeWait = null;
+  }
+
+  /** Sends a list/refresh request with a deadline on its silence. */
+  function sendWatched(type: 'plugins:list' | 'plugins:refresh') {
+    settleWait();
+    loadError = null;
+    const correlationId = crypto.randomUUID();
+    disposeWait = startPendingAttempt({
+      correlationId,
+      timeoutMs: LIST_SILENCE_MS,
+      onSilence: () => {
+        settleWait();
+        loading = false;
+        loadError = 'The backend did not answer with the plugin list.';
+      }
+    });
+    send(type, { correlationId });
+  }
 
   // Derived filtered plugins
   const filtered = $derived(
@@ -44,6 +77,8 @@
 
   onMount(() => {
     const unsubList = on<{ plugins: PluginInfo[] }>('plugins:list:result', (payload) => {
+      settleWait();
+      loadError = null;
       plugins = payload.plugins.sort((a, b) =>
         a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
       );
@@ -88,8 +123,9 @@
       'plugins:refresh:result',
       (payload) => {
         if (payload.success) {
-          send('plugins:list', {});
+          sendWatched('plugins:list');
         } else {
+          settleWait();
           showStatus('error', `Refresh failed: ${payload.error}`);
           loading = false;
         }
@@ -97,9 +133,10 @@
     );
 
     // Request initial plugin list
-    send('plugins:list', {});
+    sendWatched('plugins:list');
 
     return () => {
+      settleWait();
       unsubList();
       unsubEnable();
       unsubDisable();
@@ -128,7 +165,7 @@
 
   function refreshPlugins() {
     loading = true;
-    send('plugins:refresh', {});
+    sendWatched('plugins:refresh');
   }
 
   function widgetCount(plugin: PluginInfo): number {
@@ -183,6 +220,11 @@
   <div class="plugins-list">
     {#if loading}
       <div class="loading">Loading plugins...</div>
+    {:else if loadError}
+      <div class="empty" data-testid="plugins-load-error">
+        {loadError}
+        <button type="button" class="btn-icon" onclick={refreshPlugins} title="Retry">Retry</button>
+      </div>
     {:else if filtered.length === 0}
       <div class="empty">
         {searchQuery ? 'No plugins match your filter' : 'No plugins installed'}

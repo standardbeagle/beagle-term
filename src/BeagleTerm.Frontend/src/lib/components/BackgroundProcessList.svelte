@@ -9,6 +9,7 @@
     RichTerminalOutput
   } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
+  import { startPendingAttempt } from '$lib/stores/agent-attempt';
   import OutputBlock from './OutputBlock.svelte';
   import ObjectTable from './ObjectTable.svelte';
   import WidgetRenderer from './widgets/WidgetRenderer.svelte';
@@ -25,6 +26,37 @@
   let expandedProcessId = $state<string | null>(null);
   let processOutputs = $state<Map<string, RichTerminalOutput[]>>(new Map());
   let loadingOutputs = $state<Set<string>>(new Set());
+  /**
+   * Output fetches that never got an answer, by process id. The fetch was a bare send ended only
+   * by `background:output`, so a backend that did not answer left "Loading output..." up for good;
+   * it now ends in this message, and the toolbar's Refresh asks again.
+   */
+  let outputErrors = $state<Map<string, string>>(new Map());
+  const outputWaits = new Map<string, () => void>();
+  const OUTPUT_SILENCE_MS = 20_000;
+
+  function settleOutputWait(id: string) {
+    outputWaits.get(id)?.();
+    outputWaits.delete(id);
+  }
+
+  function fetchOutput(id: string) {
+    settleOutputWait(id);
+    loadingOutputs = new Set([...loadingOutputs, id]);
+    if (outputErrors.has(id)) outputErrors = new Map([...outputErrors].filter(([k]) => k !== id));
+    const correlationId = crypto.randomUUID();
+    outputWaits.set(id, startPendingAttempt({
+      correlationId,
+      timeoutMs: OUTPUT_SILENCE_MS,
+      onSilence: () => {
+        settleOutputWait(id);
+        if (!loadingOutputs.has(id)) return;
+        loadingOutputs = new Set([...loadingOutputs].filter((x) => x !== id));
+        outputErrors = new Map(outputErrors).set(id, 'The backend did not answer with this process\'s output.');
+      }
+    }));
+    send('getBackgroundOutput', { processId: id, correlationId });
+  }
   // Per-process count of outputs the server discarded to stay within its retention cap.
   // Non-zero means the outputs we hold are a tail, not the whole run — say so rather than
   // presenting a truncated log as complete.
@@ -56,6 +88,7 @@
         );
       }),
       on<BackgroundOutputPayload>('background:output', (payload) => {
+        settleOutputWait(payload.processId);
         processOutputs = new Map(processOutputs).set(payload.processId, payload.outputs);
         processDropped = new Map(processDropped).set(
           payload.processId, payload.droppedOutputCount ?? 0);
@@ -76,7 +109,10 @@
 
     send('listBackgroundProcesses', {});
 
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      for (const id of [...outputWaits.keys()]) settleOutputWait(id);
+      unsubs.forEach((u) => u());
+    };
   });
 
   function toggleExpand(id: string) {
@@ -86,16 +122,12 @@
     } else {
       expandedProcessId = id;
       onExpandSection('process');
-      if (!processOutputs.has(id)) {
-        loadingOutputs = new Set([...loadingOutputs, id]);
-        send('getBackgroundOutput', { processId: id });
-      }
+      if (!processOutputs.has(id)) fetchOutput(id);
     }
   }
 
   function refreshOutput(id: string) {
-    loadingOutputs = new Set([...loadingOutputs, id]);
-    send('getBackgroundOutput', { processId: id });
+    fetchOutput(id);
   }
 
   function killProcess(id: string) {
@@ -212,6 +244,10 @@
         <div class="output-content">
           {#if isLoading}
             <div class="loading">Loading output...</div>
+          {:else if outputErrors.has(proc.id)}
+            <div class="no-output" data-testid="background-output-error">
+              {outputErrors.get(proc.id)} Use ↻ to try again.
+            </div>
           {:else if outputs.length === 0}
             <div class="no-output">No output yet</div>
           {:else}

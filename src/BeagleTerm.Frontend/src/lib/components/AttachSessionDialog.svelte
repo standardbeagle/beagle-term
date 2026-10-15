@@ -4,6 +4,14 @@
   import { remoteConnectionKey } from '$lib/stores/connection.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { send, on } from '$lib/stores/messages';
+  import { startPendingAttempt } from '$lib/stores/agent-attempt';
+
+  /**
+   * Silence budget for listing a host's sessions; the backend's heartbeat restarts it. The list
+   * was a bare send whose only end was its reply, so a host that stopped answering left
+   * "Fetching sessions..." spinning for as long as the dialog stayed open.
+   */
+  const LIST_SILENCE_MS = 30_000;
 
   interface Props {
     onClose: () => void;
@@ -69,7 +77,16 @@
     }
   }
 
+  let selectedRemote: { id: string; connectionKey: string } | null = null;
+  let disposeListWait: (() => void) | null = null;
+
+  function settleListWait() {
+    disposeListWait?.();
+    disposeListWait = null;
+  }
+
   function selectConnection(remote: { id: string; connectionKey: string }) {
+    selectedRemote = remote;
     selectedSessionManagerId = remote.id;
     selectedConnectionKey = remote.connectionKey;
     step = 'select-session';
@@ -77,7 +94,24 @@
     error = null;
     sessions = [];
 
-    send('connection:listSessions', { connectionKey: remote.connectionKey });
+    settleListWait();
+    const correlationId = crypto.randomUUID();
+    disposeListWait = startPendingAttempt({
+      correlationId,
+      timeoutMs: LIST_SILENCE_MS,
+      onSilence: () => {
+        settleListWait();
+        if (!loading) return;
+        loading = false;
+        error = 'The host did not answer with its session list.';
+        flushSync();
+      }
+    });
+    send('connection:listSessions', { connectionKey: remote.connectionKey, correlationId });
+  }
+
+  function retryList() {
+    if (selectedRemote) selectConnection(selectedRemote);
   }
 
   function selectSession(session: RemoteSession) {
@@ -114,6 +148,7 @@
       'connection:sessions',
       (payload) => {
         if (!selectedConnectionKey || payload.connectionKey !== selectedConnectionKey) return;
+        settleListWait();
         sessions = payload.sessions;
         loading = false;
         flushSync();
@@ -124,6 +159,7 @@
       'connection:sessions:error',
       (payload) => {
         if (!selectedConnectionKey || payload.connectionKey !== selectedConnectionKey) return;
+        settleListWait();
         error = payload.error;
         loading = false;
         flushSync();
@@ -131,6 +167,7 @@
     );
 
     return () => {
+      settleListWait();
       unsubSessions();
       unsubError();
     };
@@ -191,6 +228,7 @@
         <div class="error-state">
           <span class="error-icon">!</span>
           <span>{error}</span>
+          <button type="button" class="back-btn" data-testid="attach-list-retry" onclick={retryList}>Retry</button>
         </div>
       {:else if sessions.length === 0}
         <p class="empty-state">No sessions available on this host.</p>
