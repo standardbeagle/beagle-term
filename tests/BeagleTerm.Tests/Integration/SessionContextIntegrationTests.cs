@@ -177,7 +177,7 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
             Assert.Empty(result.Completions);
     }
 
-    // --- ShouldUsePty ---
+    // --- ResolvePtyAsync ---
 
     [Theory]
     [MemberData(nameof(ContextTypes))]
@@ -193,7 +193,7 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
 
         // git is an external application -- should use PTY
         // (ls is aliased to Get-ChildItem in PowerShell, so it resolves as a cmdlet)
-        var result = ctx.ShouldUsePty("git status");
+        var (result, _) = await ctx.ResolvePtyAsync("git status");
         Assert.True(result);
     }
 
@@ -209,7 +209,7 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
             await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
         }
 
-        var result = ctx.ShouldUsePty("Get-ChildItem");
+        var (result, _) = await ctx.ResolvePtyAsync("Get-ChildItem");
         Assert.False(result);
     }
 
@@ -223,7 +223,7 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
         // For Remote context this exercises the fast path in HandlePsResolveCommand that avoids
         // cold-start delays when the PS host isn't yet initialized.
         // NOTE: no prior Execute needed — the fast path bypasses PS initialization entirely.
-        var result = ctx.ShouldUsePty("ls");
+        var (result, _) = await ctx.ResolvePtyAsync("ls");
         Assert.False(result, "ls must use PowerShell (Get-ChildItem), never PTY");
     }
 
@@ -250,26 +250,24 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
 
     [Theory]
     [MemberData(nameof(ContextTypes))]
-    public Task GetHistory_ReturnsListWithoutError(string contextType)
+    public async Task GetHistory_ReturnsListWithoutError(string contextType)
     {
         var ctx = GetContext(contextType);
-        var history = ctx.GetHistory();
+        var history = await ctx.GetHistoryAsync();
         Assert.NotNull(history);
 
         // Both local and remote now return real history from the PSReadLine file
         // (may be empty on a fresh machine, but should not throw)
-
-        return Task.CompletedTask;
     }
 
     // --- GetEnvironmentInfo ---
 
     [Theory]
     [MemberData(nameof(ContextTypes))]
-    public Task GetEnvironmentInfo_ReturnsPopulatedInfo(string contextType)
+    public async Task GetEnvironmentInfo_ReturnsPopulatedInfo(string contextType)
     {
         var ctx = GetContext(contextType);
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         Assert.False(string.IsNullOrEmpty(info.User));
         Assert.False(string.IsNullOrEmpty(info.Hostname));
@@ -283,8 +281,6 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
         // server returns the same user/hostname since it runs on the same machine.
         Assert.Equal(Environment.UserName, info.User);
         Assert.Equal(Environment.MachineName, info.Hostname);
-
-        return Task.CompletedTask;
     }
 
     [Theory]
@@ -300,7 +296,7 @@ public class SessionContextIntegrationTests(SharedSessionServerFixture fixture)
             _ => { },
             _ => { });
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
         Assert.Equal(expectedPath, info.Cwd);
     }
 

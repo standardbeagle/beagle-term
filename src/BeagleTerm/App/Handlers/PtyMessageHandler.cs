@@ -43,7 +43,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
         register("pty:foreground", p => { HandlePtyForeground(p); return Task.CompletedTask; });
         register("pty:close", p => { HandlePtyClose(p); return Task.CompletedTask; });
         register("pty:detach", p => { HandlePtyDetach(p); return Task.CompletedTask; });
-        register("pty:resolveCommand", p => { HandlePtyResolveCommand(p); return Task.CompletedTask; });
+        register("pty:resolveCommand", HandlePtyResolveCommandAsync);
         register("pty:iframe:postMessage", HandlePtyIframePostMessageAsync);
         register("pty:iframe:release", p => { HandlePtyIframeRelease(p); return Task.CompletedTask; });
         register("session:rename", p => { HandleSessionRename(p); return Task.CompletedTask; });
@@ -175,7 +175,16 @@ internal sealed class PtyMessageHandler : IMessageHandler
     /// </summary>
     private static readonly TimeSpan ResolveProgressInterval = TimeSpan.FromSeconds(2);
 
-    private void HandlePtyResolveCommand(JsonElement payload)
+    /// <remarks>
+    /// The resolve is awaited, never waited on. It used to run a synchronous
+    /// <c>ResolvePty</c> (sync-over-async over the bridge) inside a <c>Task.Run</c>, which parked a
+    /// pool thread for as long as the bridge took — through a reconnect, the whole reconnect (46s
+    /// observed). Enough of those starved the pool, and the read loop and the very heartbeats below
+    /// then queued behind them: "pty:resolveCommand: no reply and no progress". The fast path and
+    /// session lookup still answer inline; everything that can wait on the bridge runs after
+    /// <see cref="HandlerYield.OffReadThread"/>, so the read thread never touches it either.
+    /// </remarks>
+    private async Task HandlePtyResolveCommandAsync(JsonElement payload)
     {
         var command = payload.GetProperty("command").GetString() ?? "";
         // Every answer — result, progress, failure — echoes the request's ids through RequestIds
@@ -193,6 +202,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
             _sender.ReplyAs(type, ids, fields);
         }
 
+        ISessionContext context;
         try
         {
             // Fast path: static alias/keyword maps need no runspace or network RPC.
@@ -206,64 +216,64 @@ internal sealed class PtyMessageHandler : IMessageHandler
 
             // Null resolves to the local session; an unknown id throws and lands in the catch
             // below, which reports it on the result rather than resolving in the wrong runspace.
-            var context = _sessionContextManager.GetContextForSession(sessionId);
-
-            // Heartbeat the frontend for the duration of the resolve, mirroring the daemon's
-            // $/progress on the bridge below us. Both hops need it: the bridge heartbeat keeps
-            // SessionBridge from giving up on a slow-but-alive daemon, but the frontend runs its
-            // own deadline over the WebSocket and would still fail the command underneath us.
-            // A resolve that fails is not cosmetic — routing is decided here, so the command
-            // never runs at all.
-            var resolveDone = new CancellationTokenSource();
-            var heartbeat = Task.Run(async () =>
-            {
-                try
-                {
-                    while (!resolveDone.IsCancellationRequested)
-                    {
-                        await Task.Delay(ResolveProgressInterval, resolveDone.Token);
-                        Reply("pty:resolveCommand:progress", new());
-                    }
-                }
-                catch (OperationCanceledException) { /* resolve finished */ }
-            });
-
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    // resolvedCommand is set only when the typed command was an alias/wrapper.
-                    // The PTY spawns an executable directly, so the frontend must launch the
-                    // expansion rather than the alias name — otherwise routing an alias to a
-                    // PTY only swaps "ran without a TTY" for "could not start terminal process".
-                    var (usePty, resolvedCommand) = context.ResolvePty(command, sessionManagerId);
-                    Reply("pty:resolveCommand:result",
-                        new() { ["recommendPty"] = usePty, ["resolvedCommand"] = resolvedCommand });
-                }
-                catch (Exception ex)
-                {
-                    DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyResolveCommand failed: {ex}");
-                    // Last-resort PTY default ONLY because the command type is genuinely
-                    // undeterminable here (e.g. runspace not ready). Carry the error so the
-                    // frontend surfaces it instead of silently misrouting (masked the ls bug).
-                    Reply("pty:resolveCommand:result",
-                        new() { ["recommendPty"] = true, ["error"] = ErrorSanitizer.ForClient(ex) });
-                }
-                finally
-                {
-                    // Stop the heartbeat, then dispose only once it has actually observed the
-                    // cancellation — disposing while it is still inside Task.Delay(token) would
-                    // race an ObjectDisposedException onto a healthy resolve.
-                    resolveDone.Cancel();
-                    _ = heartbeat.ContinueWith(_ => resolveDone.Dispose(), TaskScheduler.Default);
-                }
-            });
+            context = _sessionContextManager.GetContextForSession(sessionId);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyResolveCommand failed: {ex}");
             Reply("pty:resolveCommand:result",
                 new() { ["recommendPty"] = true, ["error"] = ErrorSanitizer.ForClient(ex) });
+            return;
+        }
+
+        // Heartbeat the frontend for the duration of the resolve, mirroring the daemon's
+        // $/progress on the bridge below us. Both hops need it: the bridge heartbeat keeps
+        // SessionBridge from giving up on a slow-but-alive daemon, but the frontend runs its
+        // own deadline over the WebSocket and would still fail the command underneath us.
+        // A resolve that fails is not cosmetic — routing is decided here, so the command
+        // never runs at all. Started BEFORE anything that can wait on the bridge.
+        var resolveDone = new CancellationTokenSource();
+        var heartbeat = Task.Run(async () =>
+        {
+            try
+            {
+                while (!resolveDone.IsCancellationRequested)
+                {
+                    await Task.Delay(ResolveProgressInterval, resolveDone.Token);
+                    Reply("pty:resolveCommand:progress", new());
+                }
+            }
+            catch (OperationCanceledException) { /* resolve finished */ }
+        });
+
+        try
+        {
+            await HandlerYield.OffReadThread();
+
+            // resolvedCommand is set only when the typed command was an alias/wrapper.
+            // The PTY spawns an executable directly, so the frontend must launch the
+            // expansion rather than the alias name — otherwise routing an alias to a
+            // PTY only swaps "ran without a TTY" for "could not start terminal process".
+            var (usePty, resolvedCommand) = await context.ResolvePtyAsync(command, sessionManagerId);
+            Reply("pty:resolveCommand:result",
+                new() { ["recommendPty"] = usePty, ["resolvedCommand"] = resolvedCommand });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[PtyMessageHandler] HandlePtyResolveCommand failed: {ex}");
+            // Last-resort PTY default ONLY because the command type is genuinely
+            // undeterminable here (e.g. runspace not ready). Carry the error so the
+            // frontend surfaces it instead of silently misrouting (masked the ls bug).
+            Reply("pty:resolveCommand:result",
+                new() { ["recommendPty"] = true, ["error"] = ErrorSanitizer.ForClient(ex) });
+        }
+        finally
+        {
+            // Stop the heartbeat, then dispose only once it has actually observed the
+            // cancellation — disposing while it is still inside Task.Delay(token) would
+            // race an ObjectDisposedException onto a healthy resolve.
+            resolveDone.Cancel();
+            _ = heartbeat.ContinueWith(_ => resolveDone.Dispose(), TaskScheduler.Default);
         }
     }
 

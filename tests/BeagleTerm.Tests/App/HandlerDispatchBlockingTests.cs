@@ -20,12 +20,15 @@ namespace BeagleTerm.Tests.App;
 /// every queued keystroke) can even be READ until it finishes.
 ///
 /// This is not hypothetical: profiling caught <c>getEnvironment</c> holding that thread for
-/// 1.18s against a local session, because <c>ISessionContext.GetEnvironmentInfo()</c> is
-/// synchronous over a bridge RPC (<c>...Async().GetAwaiter().GetResult()</c>).
+/// 1.18s against a local session, because <c>ISessionContext.GetEnvironmentInfo()</c> was
+/// synchronous over a bridge RPC (<c>...Async().GetAwaiter().GetResult()</c>). The fix that
+/// followed (<c>Task.Run</c>) moved the wait onto a pool thread and parked it there instead —
+/// through a reconnect, for the whole reconnect — so the context is async now and the handlers
+/// await it.
 ///
 /// The property under test is narrow and behavioural: invoking the route must RETURN
 /// promptly, leaving the work outstanding on the returned Task. It deliberately does not
-/// assert how that is achieved (Task.Run today, a genuinely async ISessionContext later).
+/// assert how that is achieved.
 /// </summary>
 public sealed class HandlerDispatchBlockingTests : IDisposable
 {
@@ -58,6 +61,11 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
             .Register((type, h) => _routes[type] = h);
 
         new HistoryHandler(_dispatcher.Sender, _contextManager)
+            .Register((type, h) => _routes[type] = h);
+
+        // pty:resolveCommand touches no PTY session, so the PTY manager is not needed here.
+        new PtyMessageHandler(_dispatcher.Sender, null!, _contextManager,
+                new System.Collections.Concurrent.ConcurrentDictionary<string, bool>())
             .Register((type, h) => _routes[type] = h);
     }
 
@@ -145,10 +153,47 @@ public sealed class HandlerDispatchBlockingTests : IDisposable
         await route;
     }
 
-    // env:list is deliberately NOT covered: GetEnvironmentVariables() delegates to the
-    // local env context rather than the bridge, so it cannot block on the gate and the
-    // assertion could never fail. It is offloaded in EnvironmentHandler for consistency,
-    // not because it is currently a blocking path.
+    /// <summary>
+    /// The route that starved the pool: a resolve issued during a reconnect waited on the bridge
+    /// for the whole reconnect. The route must hand control back while the bridge has not
+    /// answered, and the answer — on the request's own correlation id — must still arrive once it
+    /// does.
+    /// </summary>
+    [Fact]
+    public async Task PtyResolveCommand_DoesNotBlockCallerWhileBridgeRpcIsOutstanding()
+    {
+        _bridgeManager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L,
+            JsonDocument.Parse("""{"recommendPty": true, "resolvedCommand": "git status"}""").RootElement, null));
+
+        // `git status` is not on the static fast path, so it must cross the bridge.
+        var (returned, callerTime, route) = InvokeAndWaitForReturn("pty:resolveCommand",
+            new { command = "git status", sessionId = "default", correlationId = "corr-resolve" });
+
+        Assert.True(returned,
+            $"pty:resolveCommand did not return within {MaxSynchronousMs}ms while its bridge RPC " +
+            "was outstanding — it is blocking its caller on the bridge.");
+
+        Assert.True(callerTime.TotalMilliseconds < MaxSynchronousMs);
+        Assert.NotNull(route);
+        Assert.False(route!.IsCompleted);
+
+        _bridgeManager.Bridge.RequestGate!.TrySetResult();
+        await route.WaitAsync(TimeSpan.FromSeconds(10));
+
+        string[] messages;
+        lock (_transport.Messages) messages = [.. _transport.Messages];
+        var result = messages
+            .Select(m => JsonDocument.Parse(m).RootElement)
+            .Single(m => m.GetProperty("type").GetString() == "pty:resolveCommand:result");
+        var payload = result.GetProperty("payload");
+        Assert.Equal("corr-resolve", payload.GetProperty("correlationId").GetString());
+        Assert.True(payload.GetProperty("recommendPty").GetBoolean());
+        Assert.Equal("git status", payload.GetProperty("resolvedCommand").GetString());
+        Assert.False(payload.TryGetProperty("error", out _));
+    }
+
+    // env:list is not covered separately: it takes the same path as getEnvironment (yield off
+    // the read thread, then await the bridge), so the getEnvironment case already pins it.
 
     private sealed class RecordingTransport : IMessageTransport
     {

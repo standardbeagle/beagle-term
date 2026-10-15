@@ -49,15 +49,17 @@ public interface ISessionContext : IDisposable
     // replaced handed callers a raw string that could be empty, or the alias "~", and several of
     // them passed it straight to a process start.
 
+    // The bridge-backed reads below are asynchronous and must stay so. Each one acquires the
+    // session's bridge (serialised, and slow for the whole of a reconnect) and then waits on a
+    // daemon round trip. Their synchronous predecessors blocked on that with
+    // GetAwaiter().GetResult(), so every message handler that reached one parked a pool thread for
+    // the full wait — 46s observed during a reconnect — and enough of them starved the pool that
+    // the transport read loop and the request heartbeats stalled behind them.
+
     /// <summary>
     /// Get command history entries.
     /// </summary>
-    IReadOnlyList<HistoryEntry> GetHistory();
-
-    /// <summary>
-    /// Determine whether a command should run in PTY mode or through the PowerShell SDK.
-    /// </summary>
-    bool ShouldUsePty(string command);
+    Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default);
 
     /// <summary>
     /// PTY routing decision plus, when the typed command was an alias or thin wrapper
@@ -72,7 +74,8 @@ public interface ISessionContext : IDisposable
     /// different runspace holds none of the user's profile aliases or functions, so every one
     /// of them resolves as "unknown".
     /// </summary>
-    (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null);
+    Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(
+        string command, string? sessionManagerId = null, CancellationToken ct = default);
 
     /// <summary>
     /// Resolve the editor to use for /edit commands.
@@ -83,7 +86,7 @@ public interface ISessionContext : IDisposable
     /// <summary>
     /// Gather environment info (user, hostname, cwd, git branch, etc.) for this session.
     /// </summary>
-    EnvironmentInfo GetEnvironmentInfo();
+    Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Get children of a directory path (for tree expansion).
@@ -93,17 +96,17 @@ public interface ISessionContext : IDisposable
     /// <summary>
     /// Get all environment variables from the session.
     /// </summary>
-    Dictionary<string, string> GetEnvironmentVariables();
+    Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Set an environment variable in the session.
     /// </summary>
-    bool SetEnvironmentVariable(string name, string value);
+    Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default);
 
     /// <summary>
     /// Delete an environment variable from the session.
     /// </summary>
-    bool DeleteEnvironmentVariable(string name);
+    Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default);
 
     /// <summary>
     /// Attempt to transpile a bash command to PowerShell.

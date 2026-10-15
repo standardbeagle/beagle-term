@@ -182,9 +182,9 @@ public class BridgeSessionContextTests : IDisposable
     }
 
     [Fact]
-    public void GetHistory_ReturnsEmptyList()
+    public async Task GetHistory_ReturnsEmptyList()
     {
-        var history = _context.GetHistory();
+        var history = await _context.GetHistoryAsync();
         Assert.Empty(history);
     }
 
@@ -436,20 +436,20 @@ public class BridgeSessionContextTests : IDisposable
     }
 
     [Fact]
-    public void ShouldUsePty_SendsPsResolveCommandRpc()
+    public async Task ResolvePty_SendsPsResolveCommandRpc()
     {
         var resultJson = """{"recommendPty": true}""";
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
-        var result = _context.ShouldUsePty("git status");
+        var (result, _) = await _context.ResolvePtyAsync("git status");
 
         Assert.True(result);
         Assert.Contains(_manager.Bridge.SentRequests, r => r.Method == "ps.resolveCommand");
     }
 
     [Fact]
-    public void ResolvePty_PutsNoTotalDeadlineAboveTheBridgesSilenceDeadline()
+    public async Task ResolvePty_PutsNoTotalDeadlineAboveTheBridgesSilenceDeadline()
     {
         // A fixed 8s here cut short both a cold bridge acquisition and the daemon's deliberate
         // wait (up to 30s) for a running command, so routing fell through to "use a PTY" while the
@@ -458,14 +458,14 @@ public class BridgeSessionContextTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse("""{"recommendPty": false}""").RootElement, null));
 
-        Assert.False(_context.ShouldUsePty("some-function"));
+        Assert.False((await _context.ResolvePtyAsync("some-function")).UsePty);
 
         var sent = Assert.Single(_manager.Bridge.SentTokens);
         Assert.False(sent.CanBeCanceled);
     }
 
     [Fact]
-    public void ShouldUsePty_ThrowsOnError_NoSilentPtyFallback()
+    public async Task ResolvePty_ThrowsOnError_NoSilentPtyFallback()
     {
         // LYoRyeFvvAOI: a silent PTY default on bridge error masked the ls misroute bug.
         // The bridge context must now PROPAGATE the error; only HandlePtyResolveCommand
@@ -473,19 +473,66 @@ public class BridgeSessionContextTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, null, new JsonRpcError(-32603, "error")));
 
-        var ex = Assert.Throws<InvalidOperationException>(() => _context.ShouldUsePty("unknown"));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _context.ResolvePtyAsync("unknown"));
         Assert.Contains("ps.resolveCommand failed", ex.Message);
     }
 
     [Fact]
-    public void ShouldUsePty_ThrowsWhenResponseMissingRecommendPty()
+    public async Task ResolvePty_ThrowsWhenResponseMissingRecommendPty()
     {
         // A malformed response (no recommendPty) must not silently route to PTY either.
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement, null));
 
-        var ex = Assert.Throws<InvalidOperationException>(() => _context.ShouldUsePty("unknown"));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _context.ResolvePtyAsync("unknown"));
         Assert.Contains("recommendPty", ex.Message);
+    }
+
+    /// <summary>
+    /// A resolve waiting on a slow bridge holds no thread. The synchronous <c>ResolvePty</c> this
+    /// replaced blocked its caller on the bridge (<c>GetAwaiter().GetResult()</c>), so each resolve
+    /// in flight during a reconnect parked a pool thread for the whole reconnect, and a few of them
+    /// starved the pool the read loop and heartbeats run on.
+    ///
+    /// <para>
+    /// ONE thread starts both resolves while the bridge is held open. If a resolve blocked, that
+    /// thread would never get past the first one — the second request would never be sent and the
+    /// bounded wait below fails the test instead of hanging it. Both outstanding at once, then both
+    /// answered once the bridge is released, is only possible if neither held the thread.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task ResolvePty_OnASlowBridge_ReturnsToTheCaller_AndConcurrentResolvesHoldNoThread()
+    {
+        // Continuations run inline on release, in the order the requests were sent, so the queued
+        // answers below are dequeued deterministically (FakeBridge's queue is not thread-safe).
+        var gate = new TaskCompletionSource();
+        _manager.Bridge.RequestGate = gate;
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(1L, JsonDocument.Parse("""{"recommendPty": true}""").RootElement, null));
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(2L, JsonDocument.Parse("""{"recommendPty": false}""").RootElement, null));
+
+        try
+        {
+            // Neither command is on the static fast path, so both must cross the bridge.
+            var (first, second) = await Task.Run(() =>
+                    (_context.ResolvePtyAsync("git status"), _context.ResolvePtyAsync("some-function")))
+                .WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.False(first.IsCompleted);
+            Assert.False(second.IsCompleted);
+            Assert.Equal(2, _manager.Bridge.SentRequests.Count(r => r.Method == "ps.resolveCommand"));
+
+            gate.SetResult();
+
+            var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal([true, false], results.Select(r => r.UsePty));
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     [Fact]
@@ -514,9 +561,9 @@ public class BridgeSessionContextTests : IDisposable
     }
 
     [Fact]
-    public void GetEnvironmentInfo_ReturnsWslInfo()
+    public async Task GetEnvironmentInfo_ReturnsWslInfo()
     {
-        var info = _context.GetEnvironmentInfo();
+        var info = await _context.GetEnvironmentInfoAsync();
 
         Assert.Equal(Environment.UserName, info.User);
         Assert.Equal("Ubuntu", info.Hostname);
@@ -527,7 +574,7 @@ public class BridgeSessionContextTests : IDisposable
     }
 
     [Fact]
-    public void GetEnvironmentInfo_ReturnsWorkspaceInfo()
+    public async Task GetEnvironmentInfo_ReturnsWorkspaceInfo()
     {
         var wsConfig = new WorkspaceTransportConfig
         {
@@ -536,7 +583,7 @@ public class BridgeSessionContextTests : IDisposable
         };
         using var ctx = new BridgeSessionContext(_manager, wsConfig, "ws-session");
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         Assert.Equal("deploy", info.User);
         Assert.Equal("devbox.example.com", info.Hostname);
@@ -547,7 +594,7 @@ public class BridgeSessionContextTests : IDisposable
     public async Task GetEnvironmentInfo_ReflectsUpdatedCwd()
     {
         // Initially CWD is "~"
-        Assert.Equal("~", _context.GetEnvironmentInfo().Cwd);
+        Assert.Equal("~", (await _context.GetEnvironmentInfoAsync()).Cwd);
 
         // Execute a command that updates CWD via ps.complete
         _manager.Bridge.ResponseQueue.Enqueue(
@@ -566,7 +613,7 @@ public class BridgeSessionContextTests : IDisposable
 
         await task;
 
-        Assert.Equal("/opt", _context.GetEnvironmentInfo().Cwd);
+        Assert.Equal("/opt", (await _context.GetEnvironmentInfoAsync()).Cwd);
     }
 
     [Fact]

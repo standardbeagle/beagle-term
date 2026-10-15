@@ -25,18 +25,13 @@ internal sealed class BridgeEnvContext
         _sessionId = sessionId;
     }
 
-    public Dictionary<string, string> GetEnvironmentVariables()
-    {
-        return GetEnvironmentVariablesInternalAsync().GetAwaiter().GetResult();
-    }
-
-    private async Task<Dictionary<string, string>> GetEnvironmentVariablesInternalAsync()
+    public async Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default)
     {
         try
         {
-            var bridge = await _getBridge(default);
+            var bridge = await _getBridge(ct);
             var response = await bridge.SendRequestAsync("ps.getEnvVars",
-                new { sessionId = _sessionId() });
+                new { sessionId = _sessionId() }, ct);
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("variables", out var varsEl)
@@ -58,18 +53,13 @@ internal sealed class BridgeEnvContext
         return new Dictionary<string, string>();
     }
 
-    public bool SetEnvironmentVariable(string name, string value)
-    {
-        return SetEnvironmentVariableInternalAsync(name, value).GetAwaiter().GetResult();
-    }
-
-    private async Task<bool> SetEnvironmentVariableInternalAsync(string name, string value)
+    public async Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default)
     {
         try
         {
-            var bridge = await _getBridge(default);
+            var bridge = await _getBridge(ct);
             var response = await bridge.SendRequestAsync("ps.setEnvVar",
-                new { sessionId = _sessionId(), name, value });
+                new { sessionId = _sessionId(), name, value }, ct);
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("success", out var successEl))
@@ -85,18 +75,13 @@ internal sealed class BridgeEnvContext
         return false;
     }
 
-    public bool DeleteEnvironmentVariable(string name)
-    {
-        return DeleteEnvironmentVariableInternalAsync(name).GetAwaiter().GetResult();
-    }
-
-    private async Task<bool> DeleteEnvironmentVariableInternalAsync(string name)
+    public async Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default)
     {
         try
         {
-            var bridge = await _getBridge(default);
+            var bridge = await _getBridge(ct);
             var response = await bridge.SendRequestAsync("ps.deleteEnvVar",
-                new { sessionId = _sessionId(), name });
+                new { sessionId = _sessionId(), name }, ct);
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("success", out var successEl))

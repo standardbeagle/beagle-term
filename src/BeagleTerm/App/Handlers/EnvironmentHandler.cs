@@ -17,29 +17,28 @@ internal sealed class EnvironmentHandler : IMessageHandler
     }
 
     /// <remarks>
-    /// These handlers are dispatched with <c>Task.Run</c> rather than executed inline.
+    /// Every one of these ends in a bridge RPC, and each one awaits it. They used to call
+    /// synchronous <c>ISessionContext</c> methods whose bridge implementation was sync-over-async
+    /// (<c>...Async().GetAwaiter().GetResult()</c>): run inline that held the transport READ
+    /// thread for the whole round trip (profiling measured <c>getEnvironment</c> at 1.18s against
+    /// a local session), and offloaded with <c>Task.Run</c> it parked a pool thread instead — for
+    /// the whole of a reconnect (46s observed), long enough that a handful of them starved the
+    /// pool and the read loop and request heartbeats stalled behind them.
     ///
-    /// Every one of them ends in a blocking bridge RPC — <c>ISessionContext</c> exposes
-    /// synchronous methods whose bridge implementation is sync-over-async
-    /// (<c>...Async().GetAwaiter().GetResult()</c>). An async method runs on its CALLER's
-    /// thread until the first genuine await, and returning <c>Task.CompletedTask</c> means
-    /// there never is one — so running these inline blocked the transport READ thread for
-    /// the full duration of the round trip. Profiling measured <c>getEnvironment</c>
-    /// holding that thread for 1.18s against a local session, during which no other
-    /// frontend message — including keystrokes — could even be read.
-    ///
-    /// Offloading to the pool returns to the read loop immediately. The blocking call still
-    /// happens, just not where it stalls every other message. The real fix is an async
-    /// <c>ISessionContext</c>; this removes the head-of-line blocking without that refactor.
-    /// Exception behaviour is unchanged: a throw surfaces through the returned Task into
-    /// the dispatcher's existing catch.
+    /// <para>
+    /// Each handler still begins with <see cref="HandlerYield.OffReadThread"/>, so nothing it does —
+    /// session resolution, bridge acquisition, the RPC's synchronous prefix — runs on the read
+    /// thread. That is the guarantee <c>Task.Run</c> gave, without holding a thread while the
+    /// bridge answers. Exception behaviour is unchanged: a throw surfaces through the returned
+    /// Task into the dispatcher's existing catch.
+    /// </para>
     /// </remarks>
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("getEnvironment", p => Task.Run(() => HandleGetEnvironment(p)));
-        register("env:list", p => Task.Run(() => HandleEnvList(p)));
-        register("env:set", p => Task.Run(() => HandleEnvSet(p)));
-        register("env:delete", p => Task.Run(() => HandleEnvDelete(p)));
+        register("getEnvironment", HandleGetEnvironmentAsync);
+        register("env:list", HandleEnvListAsync);
+        register("env:set", HandleEnvSetAsync);
+        register("env:delete", HandleEnvDeleteAsync);
     }
 
     /// <summary>
@@ -74,20 +73,21 @@ internal sealed class EnvironmentHandler : IMessageHandler
         }
     }
 
-    private void HandleGetEnvironment(JsonElement payload)
+    private async Task HandleGetEnvironmentAsync(JsonElement payload)
     {
+        await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         if (ResolveOrReply("getEnvironment", ids) is not { } context) return;
-        SendEnvironment(context, ids.RoutingSessionId, ids);
+        await SendEnvironmentAsync(context, ids.RoutingSessionId, ids);
     }
 
     /// <summary>
     /// Emits <c>environment:info</c> for <paramref name="sessionId"/>. A request passes its ids
     /// so the reply is routable; the unsolicited refresh after an env mutation passes none.
     /// </summary>
-    private void SendEnvironment(ISessionContext context, string? sessionId, RequestIds ids)
+    private async Task SendEnvironmentAsync(ISessionContext context, string? sessionId, RequestIds ids)
     {
-        var env = context.GetEnvironmentInfo();
+        var env = await context.GetEnvironmentInfoAsync();
 
         // Serialize env to JsonElement, then merge with sessionId to avoid manual property list.
         // Use the shared camelCase options so keys match the message contract (cwd, home,
@@ -104,11 +104,12 @@ internal sealed class EnvironmentHandler : IMessageHandler
         _sender.ReplyAs("environment:info", ids, fields);
     }
 
-    private void HandleEnvList(JsonElement payload)
+    private async Task HandleEnvListAsync(JsonElement payload)
     {
+        await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         if (ResolveOrReply("env:list", ids) is not { } context) return;
-        var envVars = context.GetEnvironmentVariables();
+        var envVars = await context.GetEnvironmentVariablesAsync();
 
         var sortedVars = envVars
             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
@@ -118,14 +119,15 @@ internal sealed class EnvironmentHandler : IMessageHandler
         _sender.Reply("env:list", ids, new Dictionary<string, object?> { ["variables"] = sortedVars });
     }
 
-    private void HandleEnvSet(JsonElement payload)
+    private async Task HandleEnvSetAsync(JsonElement payload)
     {
+        await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         var name = payload.GetProperty("name").GetString()!;
         var value = payload.GetProperty("value").GetString() ?? "";
 
         if (ResolveOrReply("env:set", ids) is not { } context) return;
-        var success = context.SetEnvironmentVariable(name, value);
+        var success = await context.SetEnvironmentVariableAsync(name, value);
 
         _sender.Reply("env:set", ids, new Dictionary<string, object?>
         {
@@ -134,17 +136,18 @@ internal sealed class EnvironmentHandler : IMessageHandler
 
         if (success)
         {
-            SendEnvironment(context, ids.RoutingSessionId, default);
+            await SendEnvironmentAsync(context, ids.RoutingSessionId, default);
         }
     }
 
-    private void HandleEnvDelete(JsonElement payload)
+    private async Task HandleEnvDeleteAsync(JsonElement payload)
     {
+        await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         var name = payload.GetProperty("name").GetString()!;
 
         if (ResolveOrReply("env:delete", ids) is not { } context) return;
-        var success = context.DeleteEnvironmentVariable(name);
+        var success = await context.DeleteEnvironmentVariableAsync(name);
 
         _sender.Reply("env:delete", ids, new Dictionary<string, object?>
         {
@@ -153,7 +156,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
 
         if (success)
         {
-            SendEnvironment(context, ids.RoutingSessionId, default);
+            await SendEnvironmentAsync(context, ids.RoutingSessionId, default);
         }
     }
 }

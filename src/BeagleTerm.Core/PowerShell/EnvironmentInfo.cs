@@ -1,7 +1,7 @@
 namespace BeagleTerm.PowerShell;
 
 /// <summary>
-/// Shared session environment DTO returned by <c>ISessionContext.GetEnvironmentInfo()</c>.
+/// Shared session environment DTO returned by <c>ISessionContext.GetEnvironmentInfoAsync()</c>.
 /// Lives in BeagleTerm.Core so the session abstractions don't depend on BeagleTerm.App
 /// just for this contract.
 /// </summary>

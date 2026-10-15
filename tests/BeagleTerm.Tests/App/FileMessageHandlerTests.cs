@@ -323,15 +323,14 @@ public class FileMessageHandlerTests : IDisposable
         public TabCompletionResult? GetCompletions(string input, int cursorPosition,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
-        public IReadOnlyList<HistoryEntry> GetHistory() => throw new NotSupportedException();
-        public bool ShouldUsePty(string command) => throw new NotSupportedException();
-        public (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null) => throw new NotSupportedException();
+        public Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(string command, string? sessionManagerId = null, CancellationToken ct = default) => throw new NotSupportedException();
         public (string editor, string[] args) ResolveEditor() => throw new NotSupportedException();
-        public EnvironmentInfo GetEnvironmentInfo() => throw new NotSupportedException();
+        public Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public List<ObjectData> GetChildren(string directoryPath) => throw new NotSupportedException();
-        public Dictionary<string, string> GetEnvironmentVariables() => throw new NotSupportedException();
-        public bool SetEnvironmentVariable(string name, string value) => throw new NotSupportedException();
-        public bool DeleteEnvironmentVariable(string name) => throw new NotSupportedException();
+        public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default) => throw new NotSupportedException();
         public string? TranspileBash(string command) => throw new NotSupportedException();
         public void ClearScreen() => throw new NotSupportedException();
         public Task<(string Stdout, string Stderr, int ExitCode)> RunProcessAsync(

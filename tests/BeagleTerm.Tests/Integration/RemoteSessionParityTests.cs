@@ -30,7 +30,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         // Ensure PS host is initialized
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         Assert.False(string.IsNullOrEmpty(info.Home), "Home should not be empty");
         Assert.NotEqual("~", info.Home);
@@ -45,7 +45,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var ctx = fixture.RemoteContext;
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         // The in-process server runs on the same machine, so platform should match
         var expectedPlatform = Environment.OSVersion.Platform.ToString();
@@ -65,7 +65,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
             $"Set-Location '{repoRoot}'",
             _ => { }, _ => { }, _ => { });
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         Assert.False(string.IsNullOrEmpty(info.GitBranch),
             $"GitBranch should be detected in {repoRoot}, got null/empty");
@@ -81,7 +81,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var ctx = fixture.RemoteContext;
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         // In-process server runs on same machine, so user should match
         Assert.Equal(Environment.UserName, info.User);
@@ -95,7 +95,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var ctx = fixture.RemoteContext;
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
-        var info = ctx.GetEnvironmentInfo();
+        var info = await ctx.GetEnvironmentInfoAsync();
 
         Assert.False(string.IsNullOrEmpty(info.PowerShellVersion));
         // Should be a real version number (not just "7.4" hardcoded)
@@ -268,7 +268,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         await ctx.ExecuteAsync("Write-Output 'hist-a'", _ => { }, _ => { }, _ => { });
         await ctx.ExecuteAsync("Write-Output 'hist-b'", _ => { }, _ => { }, _ => { });
 
-        var history = ctx.GetHistory();
+        var history = await ctx.GetHistoryAsync();
 
         Assert.NotEmpty(history);
     }
@@ -334,7 +334,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var ctx = fixture.RemoteContext;
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
-        var envVars = ctx.GetEnvironmentVariables();
+        var envVars = await ctx.GetEnvironmentVariablesAsync();
 
         Assert.NotNull(envVars);
         Assert.NotEmpty(envVars);
@@ -353,16 +353,16 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var testName = $"BEAGLE_CTX_{Guid.NewGuid():N}".Substring(0, 30);
         var testValue = "round-trip-value";
 
-        var setResult = ctx.SetEnvironmentVariable(testName, testValue);
+        var setResult = await ctx.SetEnvironmentVariableAsync(testName, testValue);
         Assert.True(setResult, "SetEnvironmentVariable should return true");
 
-        var envVars = ctx.GetEnvironmentVariables();
+        var envVars = await ctx.GetEnvironmentVariablesAsync();
         Assert.True(envVars.ContainsKey(testName),
             $"Expected {testName} in environment after setting it");
         Assert.Equal(testValue, envVars[testName]);
 
         // Cleanup
-        ctx.DeleteEnvironmentVariable(testName);
+        await ctx.DeleteEnvironmentVariableAsync(testName);
     }
 
     [Fact]
@@ -372,12 +372,12 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
         var testName = $"BEAGLE_DEL_{Guid.NewGuid():N}".Substring(0, 30);
-        ctx.SetEnvironmentVariable(testName, "to-delete");
+        await ctx.SetEnvironmentVariableAsync(testName, "to-delete");
 
-        var deleteResult = ctx.DeleteEnvironmentVariable(testName);
+        var deleteResult = await ctx.DeleteEnvironmentVariableAsync(testName);
         Assert.True(deleteResult, "DeleteEnvironmentVariable should return true");
 
-        var envVars = ctx.GetEnvironmentVariables();
+        var envVars = await ctx.GetEnvironmentVariablesAsync();
         Assert.False(envVars.ContainsKey(testName),
             $"Expected {testName} to be removed after deletion");
     }

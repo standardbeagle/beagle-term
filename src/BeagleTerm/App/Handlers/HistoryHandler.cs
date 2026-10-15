@@ -15,11 +15,12 @@ internal sealed class HistoryHandler : IMessageHandler
     }
 
     /// <remarks>
-    /// <c>getHistory</c> is offloaded to the pool for the same reason as the environment
-    /// handlers: <c>context.GetHistory()</c> is a blocking bridge RPC behind a synchronous
-    /// interface, and a handler returning <c>Task.CompletedTask</c> never yields — so
-    /// running it inline held the transport read thread for the whole round trip (measured
-    /// p95 41ms locally, and it scales with link latency on WSL/SSH).
+    /// <c>getHistory</c> awaits its bridge RPC, and starts by leaving the read thread
+    /// (<see cref="HandlerYield.OffReadThread"/>) for the same reason as the environment handlers.
+    /// It used to call a synchronous <c>context.GetHistory()</c> that was sync-over-async: inline it
+    /// held the transport read thread for the whole round trip (measured p95 41ms locally, and it
+    /// scales with link latency on WSL/SSH); under <c>Task.Run</c> it parked a pool thread for it
+    /// instead, which during a reconnect was the whole reconnect.
     ///
     /// <para>
     /// <c>history:recent:list</c> / <c>history:recent:add</c> are gone: nothing sent either
@@ -29,11 +30,12 @@ internal sealed class HistoryHandler : IMessageHandler
     /// </remarks>
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
-        register("getHistory", p => Task.Run(() => HandleGetHistory(p)));
+        register("getHistory", HandleGetHistoryAsync);
     }
 
-    private void HandleGetHistory(JsonElement payload)
+    private async Task HandleGetHistoryAsync(JsonElement payload)
     {
+        await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
 
         ISessionContext context;
@@ -57,7 +59,7 @@ internal sealed class HistoryHandler : IMessageHandler
             return;
         }
 
-        var history = context.GetHistory();
+        var history = await context.GetHistoryAsync();
         // sessionId is the resolved context's id (the local session's when none was named),
         // which is why it is set explicitly rather than left to the id echo.
         _sender.ReplyAs("history:list", ids, new Dictionary<string, object?>

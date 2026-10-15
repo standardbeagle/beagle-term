@@ -378,18 +378,13 @@ public sealed class BridgeSessionContext : ISessionContext
     /// </summary>
     internal SessionLocation CachedLocation => _location;
 
-    public IReadOnlyList<HistoryEntry> GetHistory()
-    {
-        return GetHistoryInternalAsync().GetAwaiter().GetResult();
-    }
-
-    private async Task<IReadOnlyList<HistoryEntry>> GetHistoryInternalAsync()
+    public async Task<IReadOnlyList<HistoryEntry>> GetHistoryAsync(CancellationToken ct = default)
     {
         try
         {
-            var bridge = await GetBridgeAsync();
+            var bridge = await GetBridgeAsync(ct);
             var response = await bridge.SendRequestAsync("ps.getHistory",
-                new { sessionId = WireSessionId });
+                new { sessionId = WireSessionId }, ct);
 
             if (!response.IsError && response.Result is { } resultEl
                 && resultEl.TryGetProperty("entries", out var entriesEl)
@@ -413,19 +408,8 @@ public sealed class BridgeSessionContext : ISessionContext
         return [];
     }
 
-    public bool ShouldUsePty(string command)
-    {
-        // Bridge operations are async; block here to match the synchronous interface
-        return ResolvePty(command).UsePty;
-    }
-
-    public (bool UsePty, string? ResolvedCommand) ResolvePty(string command, string? sessionManagerId = null)
-    {
-        return ResolvePtyInternalAsync(command, sessionManagerId).GetAwaiter().GetResult();
-    }
-
-    private async Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyInternalAsync(
-        string command, string? sessionManagerId)
+    public async Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(
+        string command, string? sessionManagerId = null, CancellationToken ct = default)
     {
         // Fast path: avoid RPC round-trip for commands statically known to be PS-native.
         // This prevents cold-start timeouts (PS runspace init can take several seconds)
@@ -447,12 +431,12 @@ public sealed class BridgeSessionContext : ISessionContext
         // reported as a dead one — was defeated by a total-duration clock above it. What bounds
         // this now is what bounds every other bridge call: the connect deadline for acquiring the
         // bridge, and the bridge's silence deadline (restarted by each heartbeat) for the answer.
-        var bridge = await GetBridgeAsync();
+        var bridge = await GetBridgeAsync(ct);
         // A caller-supplied sessionManagerId still wins (some callers know a manager this context
         // was not registered for); otherwise WireSessionId is already the canonical one. The
         // former local workaround here is gone: every ps.* call now addresses the same runspace.
         var resolveSessionId = string.IsNullOrEmpty(sessionManagerId) ? WireSessionId : sessionManagerId;
-        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command });
+        var response = await bridge.SendRequestAsync("ps.resolveCommand", new { sessionId = resolveSessionId, command }, ct);
 
         if (response.IsError)
             throw new InvalidOperationException(
@@ -518,18 +502,13 @@ public sealed class BridgeSessionContext : ISessionContext
         return ("nano", Array.Empty<string>());
     }
 
-    public EnvironmentInfo GetEnvironmentInfo()
-    {
-        return GetEnvironmentInfoInternalAsync().GetAwaiter().GetResult();
-    }
-
-    private async Task<EnvironmentInfo> GetEnvironmentInfoInternalAsync()
+    public async Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default)
     {
         try
         {
-            var bridge = await GetBridgeAsync();
+            var bridge = await GetBridgeAsync(ct);
             var response = await bridge.SendRequestAsync("ps.getEnvironment",
-                new { sessionId = WireSessionId });
+                new { sessionId = WireSessionId }, ct);
 
             if (!response.IsError && response.Result is { } r)
             {
@@ -673,14 +652,14 @@ public sealed class BridgeSessionContext : ISessionContext
 
     // --- Environment variable operations (delegated to BridgeEnvContext) ---
 
-    public Dictionary<string, string> GetEnvironmentVariables()
-        => _envContext.GetEnvironmentVariables();
+    public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default)
+        => _envContext.GetEnvironmentVariablesAsync(ct);
 
-    public bool SetEnvironmentVariable(string name, string value)
-        => _envContext.SetEnvironmentVariable(name, value);
+    public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default)
+        => _envContext.SetEnvironmentVariableAsync(name, value, ct);
 
-    public bool DeleteEnvironmentVariable(string name)
-        => _envContext.DeleteEnvironmentVariable(name);
+    public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default)
+        => _envContext.DeleteEnvironmentVariableAsync(name, ct);
 
     public void ClearScreen()
     {
