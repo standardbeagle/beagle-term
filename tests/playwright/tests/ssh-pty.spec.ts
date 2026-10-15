@@ -56,7 +56,11 @@ async function checkSshPort(port: number): Promise<boolean> {
 async function connectWorkspace(
   browser: import('@playwright/test').Browser,
   uri: string,
-  timeoutMs = 30_000
+  // The cold-connect budget waitForSession gives every remote URI. A connect here shares the backend
+  // with whatever earlier specs left reconnecting (the worker page rebinds its WSL desktops after a
+  // closeAllSessions), and measured 6s alone but ran past a private 30s cap under that load — which
+  // failed the group's beforeAll and skipped the rest of the file.
+  timeoutMs = 150_000
 ): Promise<{ context: BrowserContext; page: Page }> {
   // From an empty layout. Otherwise the page restores every remote desktop an earlier group or spec
   // left in the E2E instance and reconnects them all beside this connect, which then loses the race.
@@ -87,7 +91,8 @@ async function connectWorkspaceWithAuth(
   browser: import('@playwright/test').Browser,
   uri: string,
   credential: string,
-  timeoutMs = 30_000
+  // See connectWorkspace.
+  timeoutMs = 150_000
 ): Promise<{ context: BrowserContext; page: Page }> {
   // From an empty layout. Otherwise the page restores every remote desktop an earlier group or spec
   // left in the E2E instance and reconnects them all beside this connect, which then loses the race.
@@ -147,7 +152,6 @@ test.describe('PTY via ED25519 key (beagle-test-ssh-ed25519)', () => {
     conn = await connectWorkspace(
       browser,
       'workspace://testuser@beagle-test-ssh-ed25519',
-      30_000
     );
   });
 
@@ -240,7 +244,6 @@ test.describe('PTY via ECDSA key (beagle-test-ssh-ecdsa)', () => {
     conn = await connectWorkspace(
       browser,
       'workspace://testuser@beagle-test-ssh-ecdsa',
-      30_000
     );
   });
 
@@ -314,7 +317,6 @@ test.describe('PTY via password auth (beagle-test-ssh-password)', () => {
       browser,
       'workspace://testuser@beagle-test-ssh-password',
       'testpass',
-      60_000
     );
   });
 
@@ -400,7 +402,6 @@ test.describe('PTY via passphrase-protected key (beagle-test-ssh-passphrase)', (
       browser,
       'workspace://testuser@beagle-test-ssh-passphrase',
       'testphrase',
-      120_000
     );
   });
 
@@ -486,7 +487,6 @@ test.describe('SC binary deployment (beagle-test-ssh-nodotnet)', () => {
     conn = await connectWorkspace(
       browser,
       'workspace://testuser@beagle-test-ssh-nodotnet',
-      90_000
     );
   });
 
