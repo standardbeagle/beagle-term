@@ -78,6 +78,8 @@ assert_fresh() {
     local label="$1" dir="$2" marker="$3"
     [ -n "$dir" ] || return 0
     local newest_src artifact_mtime newest_src_file
+    # sed, not head: under pipefail a head that exits after one line SIGPIPEs sort once its output
+    # passes the pipe buffer, and set -e then ended the whole setup with 141 — on source-tree size.
     newest_src_file=$(find \
         "$REPO_ROOT/src/BeagleTerm.SessionServer" \
         "$REPO_ROOT/src/BeagleTerm.Capabilities" \
@@ -85,7 +87,7 @@ assert_fresh() {
         "$REPO_ROOT/src/BeagleTerm.Services" \
         \( -name bin -o -name obj \) -prune -o \
         \( -name '*.cs' -o -name '*.csproj' \) -print 2>/dev/null \
-        | xargs -r stat -c '%Y %n' 2>/dev/null | sort -rn | head -1)
+        | xargs -r stat -c '%Y %n' 2>/dev/null | sort -rn | sed -n 1p)
     newest_src=${newest_src_file%% *}
     : "${newest_src:=0}"
     # The NEWEST file in the payload, not the marker alone. A publish leaves an unchanged
@@ -94,7 +96,7 @@ assert_fresh() {
     # judging by the marker called every such payload STALE, for the one kind of change (a shared
     # library) most likely to matter on the remote side.
     artifact_mtime=$(find "$dir" -maxdepth 1 -type f -print0 2>/dev/null \
-        | xargs -0 -r stat -c %Y 2>/dev/null | sort -rn | head -1)
+        | xargs -0 -r stat -c %Y 2>/dev/null | sort -rn | sed -n 1p)
     : "${artifact_mtime:=$(stat -f %m "$dir/$marker" 2>/dev/null || echo 0)}"
     if [ "$newest_src" -gt 0 ] && [ "$artifact_mtime" -lt "$newest_src" ]; then
         echo "    ERROR: $label build is STALE." >&2
