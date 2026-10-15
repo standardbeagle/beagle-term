@@ -284,6 +284,45 @@ describe('against real opencode payloads', () => {
       expect(a.toolCalls[0].status).toBe('completed');
     });
 
+    it('ends calls the turn left open as interrupted, with a stopped clock', () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(1_000);
+        const a = createAcpActivity();
+        a.apply('tool_call', { toolCallId: 'run', title: 'build', kind: 'execute', status: 'in_progress' });
+        a.apply('tool_call', { toolCallId: 'queued', title: 'test', kind: 'execute', status: 'pending' });
+        a.apply('tool_call', { toolCallId: 'done', title: 'read', kind: 'read', status: 'in_progress' });
+        a.apply('tool_call_update', { toolCallId: 'done', status: 'completed' });
+        vi.setSystemTime(5_000);
+
+        a.noteTurnEnded();
+
+        const byId = Object.fromEntries(a.toolCalls.map((c) => [c.id, c]));
+        expect(byId.run).toMatchObject({ status: 'interrupted', endedAt: 5_000 });
+        expect(byId.queued).toMatchObject({ status: 'interrupted', endedAt: 5_000 });
+        // An outcome the agent reported is never overwritten.
+        expect(byId.done).toMatchObject({ status: 'completed', endedAt: 1_000 });
+        expect(a.activeCall).toBeNull();
+
+        // The agent finishing it afterwards is believed.
+        a.apply('tool_call_update', { toolCallId: 'run', status: 'completed' });
+        expect(a.toolCalls.find((c) => c.id === 'run')!.status).toBe('completed');
+        // Running again after all: its clock runs again.
+        a.apply('tool_call_update', { toolCallId: 'queued', status: 'in_progress' });
+        expect(a.toolCalls.find((c) => c.id === 'queued')!.endedAt).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a turn ending with nothing open changes nothing', () => {
+      const a = createAcpActivity();
+      a.apply('tool_call', { toolCallId: 't1', title: 'read', kind: 'read', status: 'completed' });
+      const before = a.toolCalls;
+      a.noteTurnEnded();
+      expect(a.toolCalls).toBe(before);
+    });
+
     it('forgets batches on reset', () => {
       const a = createAcpActivity();
       a.apply('tool_call', { toolCallId: 't1', title: 'read', kind: 'read' });

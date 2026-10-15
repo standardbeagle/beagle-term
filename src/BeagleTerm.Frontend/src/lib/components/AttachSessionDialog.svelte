@@ -5,6 +5,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { send, on } from '$lib/stores/messages';
   import { startPendingAttempt } from '$lib/stores/agent-attempt';
+  import { tryRequest } from '$lib/stores/rpc';
 
   /**
    * Silence budget for listing a host's sessions; the backend's heartbeat restarts it. The list
@@ -12,6 +13,8 @@
    * "Fetching sessions..." spinning for as long as the dialog stayed open.
    */
   const LIST_SILENCE_MS = 30_000;
+  /** Silence budget for an attach; the backend's `rpc:progress` heartbeat restarts it. */
+  const ATTACH_SILENCE_MS = 30_000;
 
   interface Props {
     onClose: () => void;
@@ -65,6 +68,7 @@
         selectedConnectionKey = null;
         sessions = [];
         error = null;
+        resetAttach();
       } else {
         onClose();
       }
@@ -114,20 +118,68 @@
     if (selectedRemote) selectConnection(selectedRemote);
   }
 
-  function selectSession(session: RemoteSession) {
+  /**
+   * The session being attached, and why it failed. The dialog stays open until the attach is
+   * answered: it used to close on send, and a failed attach (`connection:attach:error`) had no
+   * listener at all — the user picked a session and nothing happened, with no way to know why.
+   */
+  let attaching = $state<RemoteSession | null>(null);
+  let attachError = $state<string | null>(null);
+  let attachFailedFor: RemoteSession | null = null;
+  let attachAbort: AbortController | null = null;
+
+  async function selectSession(session: RemoteSession) {
     const connectionKey = selectedConnectionKey;
-    if (!connectionKey) return;
+    if (!connectionKey || attaching) return;
     const desktopId = desktopStore.activeDesktopId;
     if (!desktopId) return;
 
-    send('connection:attach', {
+    attaching = session;
+    attachError = null;
+    attachFailedFor = null;
+    attachAbort?.abort();
+    const abort = (attachAbort = new AbortController());
+
+    // A PS session is answered with `session:created`, a PTY with `pty:created`; both carry the
+    // request's correlation id (ConnectionHandler replies via ReplyAs).
+    const outcome = await tryRequest('connection:attach', {
       connectionKey,
       sessionId: session.sessionId,
       desktopId,
       sessionType: session.type
+    }, {
+      resultTypes: ['session:created', 'pty:created'],
+      errorTypes: ['connection:attach:error'],
+      timeoutMs: ATTACH_SILENCE_MS,
+      signal: abort.signal
     });
+    if (abort.signal.aborted) return;
+    attachAbort = null;
 
-    onClose();
+    if (outcome.ok) {
+      attaching = null;
+      onClose();
+      return;
+    }
+    attaching = null;
+    attachFailedFor = session;
+    attachError = outcome.error.code === 'timeout'
+      ? 'The host did not answer the attach.'
+      : outcome.error.message;
+    flushSync();
+  }
+
+  function resetAttach() {
+    attachAbort?.abort();
+    attachAbort = null;
+    attaching = null;
+    attachError = null;
+    attachFailedFor = null;
+  }
+
+  function retryAttach() {
+    const session = attachFailedFor;
+    if (session) void selectSession(session);
   }
 
   function formatTime(iso?: string): string {
@@ -168,6 +220,7 @@
 
     return () => {
       settleListWait();
+      attachAbort?.abort();
       unsubSessions();
       unsubError();
     };
@@ -193,6 +246,7 @@
           selectedConnectionKey = null;
           sessions = [];
           error = null;
+          resetAttach();
         }}>Back</button>
       {/if}
     </div>
@@ -219,6 +273,18 @@
         </ul>
       {/if}
     {:else if step === 'select-session'}
+      {#if attaching}
+        <div class="loading-state" data-testid="attach-pending">
+          <span class="spinner"></span>
+          <span>Attaching to {attaching.name || attaching.sessionId.slice(0, 8)}...</span>
+        </div>
+      {:else if attachError}
+        <div class="error-state" role="alert" data-testid="attach-error">
+          <span class="error-icon">!</span>
+          <span>{attachError}</span>
+          <button type="button" class="back-btn" data-testid="attach-retry" onclick={retryAttach}>Retry</button>
+        </div>
+      {/if}
       {#if loading}
         <div class="loading-state">
           <span class="spinner"></span>
@@ -239,6 +305,7 @@
               <button
                 type="button"
                 class="item-btn"
+                disabled={attaching !== null}
                 onclick={() => selectSession(session)}
                 role="option"
                 aria-selected="false"

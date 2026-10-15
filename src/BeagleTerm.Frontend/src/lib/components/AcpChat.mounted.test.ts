@@ -239,6 +239,60 @@ describe('AcpChat Stop', () => {
   });
 });
 
+describe('AcpChat tool calls left open when the turn ends', () => {
+  const callTime = (el: HTMLElement) => el.querySelector('.call .call-time')?.textContent?.trim() ?? '';
+
+  async function runningTool() {
+    const chat = await liveChat('acp-1');
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'tool_call',
+      update: { toolCallId: 't1', title: 'build', kind: 'execute', status: 'in_progress' }
+    });
+    await settle();
+    expect(chat.el.querySelector('.call-in_progress')).not.toBeNull();
+    return chat;
+  }
+
+  it('the agent going idle stops the clock and says the call was interrupted', async () => {
+    vi.useFakeTimers();
+    try {
+      const { el } = await runningTool();
+      deliver('acp:idle', { sessionId: 'acp-1' });
+      await settle();
+      expect(el.querySelector('.call-in_progress')).toBeNull();
+
+      // Finished calls fold into the done bar; open it to read the row.
+      (el.querySelector('.done-bar') as HTMLButtonElement).click();
+      await settle();
+      const frozen = callTime(el);
+      expect(frozen).toContain('interrupted after');
+
+      vi.advanceTimersByTime(30_000);
+      await settle();
+      expect(callTime(el)).toBe(frozen);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a Stop the agent never confirms ends them the same way', async () => {
+    vi.useFakeTimers();
+    try {
+      const { el } = await runningTool();
+      deliver('acp:delta', { sessionId: 'acp-1', content: 'working' });
+      await settle();
+      (el.querySelector('[data-testid="chat-stop"]') as HTMLButtonElement).click();
+      await settle();
+      vi.advanceTimersByTime(5_001);
+      await settle();
+      expect(el.querySelector('.call-in_progress')).toBeNull();
+      expect(el.querySelector('.call-interrupted, .done-bar')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('AcpChat closed while starting', () => {
   it('says so when the create then goes silent, instead of leaking the agent quietly', async () => {
     vi.useFakeTimers();

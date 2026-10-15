@@ -276,9 +276,13 @@ function createFileTreeStore() {
         // VPN drop / detach: settle every in-flight list/stat for this session so nodes waiting on
         // them clear their loading state instead of spinning forever (the reply will never come on
         // this bridge). Watch state is intentionally preserved — capabilities:listed re-issues the
-        // watches on reconnect (tmux model).
-        for (const p of [...pendingLists.values()])
-          if (p.smId === smId) p.settle({ entries: [], truncated: false, error: 'session disconnected' });
+        // watches on reconnect (tmux model). A list that dies this way is a FAILED listing, recorded
+        // like a server error, so the tree shows it (with a retry) instead of a blank panel.
+        for (const p of [...pendingLists.values()]) {
+          if (p.smId !== smId) continue;
+          recordListError(smId, p.path, 'session disconnected');
+          p.settle({ entries: [], truncated: false, error: 'session disconnected' });
+        }
         for (const p of [...pendingStats.values()])
           if (p.smId === smId) p.settle({ entry: null, found: false, error: 'session disconnected' });
       })
@@ -300,12 +304,15 @@ function createFileTreeStore() {
     correlationId: string,
     smId: string,
     path: string,
-    timeoutResult: T
+    timeoutResult: T,
+    onSilence?: () => void
   ): Promise<T> {
     return new Promise<T>((resolve) => {
-      const disposeDeadline = silenceDeadline(correlationId, REQUEST_TIMEOUT_MS, () =>
-        settle(timeoutResult)
-      );
+      const disposeDeadline = silenceDeadline(correlationId, REQUEST_TIMEOUT_MS, () => {
+        if (!map.has(correlationId)) return; // already settled
+        onSilence?.();
+        settle(timeoutResult);
+      });
       function settle(result: T): void {
         if (!map.has(correlationId)) return; // already settled
         map.delete(correlationId);
@@ -329,10 +336,28 @@ function createFileTreeStore() {
   /** Enumerate immediate children of `path` (depth defaults to 1). Result also updates the cache. */
   function list(sessionManagerId: string, path: string, depth = 1): Promise<FileTreeListResult> {
     const correlationId = crypto.randomUUID();
+    const timedOut = 'filetree.list timed out';
+    // A silent server is a failed listing, recorded like an error reply (only the reply handler
+    // used to record errors, so a timed-out root left the tree blank with nothing to retry).
     const promise = trackPending<FileTreeListResult>(pendingLists, correlationId, sessionManagerId, path,
-      { entries: [], truncated: false, error: 'filetree.list timed out' });
+      { entries: [], truncated: false, error: timedOut },
+      () => recordListError(sessionManagerId, path, timedOut));
     send('filetree:list', { correlationId, sessionManagerId, path, depth });
     return promise;
+  }
+
+  /**
+   * Record a listing that failed without a server reply (silence, disconnect). Cached entries are
+   * left alone, exactly as for an error reply. 'cancelled' is never recorded: that is the caller
+   * walking away (collapse, unmount), which prunes the key instead.
+   */
+  function recordListError(sessionManagerId: string, path: string, error: string): void {
+    const next = new Map(errorsByKey);
+    next.set(keyOf(sessionManagerId, path), error);
+    errorsByKey = next;
+    // Called from on() / timer callbacks, outside Svelte's event loop. Mutate first, then a bare
+    // flushSync(): under vitest flushSync(fn) is a no-op (flush-sync rule).
+    flushSync();
   }
 
   /** Describe a single entry. Returns found=false when the path does not exist (not an error). */

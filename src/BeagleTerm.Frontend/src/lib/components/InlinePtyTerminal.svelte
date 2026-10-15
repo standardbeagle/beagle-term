@@ -437,6 +437,14 @@
       handleExit(-1);
     });
 
+    // The store ended this block's spawn — the link dropped, or the backend went silent past the
+    // spawn's deadline. The error is on the block already; stop waiting and close the pane.
+    const unsubSpawnFailed = desktopStore.onInlineSpawnFailed(_executionId, () => {
+      if (ourSessionCreated || !spawnCorrelationId || exited) return;
+      spawnCorrelationId = null;
+      handleExit(-1);
+    });
+
     pty.terminal.onData((data: string) => {
       if (exited) return;
       if (processId) {
@@ -464,6 +472,7 @@
       unsubProcessSpawned();
       unsubProcessExited();
       unsubProcessError();
+      unsubSpawnFailed();
       unsubProcessOutput?.();
       resizeObserver?.disconnect();
       // Deliberately no kill here: an unmount is a detach, never a close. See the header —

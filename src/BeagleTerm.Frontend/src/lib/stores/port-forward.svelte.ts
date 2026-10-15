@@ -1,5 +1,6 @@
 import { flushSync } from 'svelte';
 import { send, on } from '$lib/stores/messages';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 
 export type ForwardPolicy = 'ask' | 'always' | 'never';
 
@@ -200,8 +201,13 @@ function createPortForwardStore() {
     );
 
     unsubscribes.push(
-      on<{ sessionManagerId: string; error: string }>('forward:error', (p) => {
-        console.warn(`[port-forward] ${p.sessionManagerId}: ${p.error}`);
+      // A refused forward (the local port would not bind, the connection cannot forward) used to
+      // reach the console only, so the user saw a port they had allowed simply never open.
+      on<{ sessionManagerId: string; remotePort?: number; error: string }>('forward:error', (p) => {
+        const what = p.remotePort !== undefined ? `Port ${p.remotePort} could not be forwarded` : 'Port forwarding is unavailable';
+        notificationStore.showToast('Port forward refused', `${what}: ${p.error}`, 'warning', {
+          groupKey: `forward:error:${p.sessionManagerId}:${p.remotePort ?? ''}`
+        });
       })
     );
 

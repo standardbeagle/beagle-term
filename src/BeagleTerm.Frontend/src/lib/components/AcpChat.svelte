@@ -180,6 +180,8 @@
     answeredPermission = null;
     reasoningContent = '';
     activity.noteUserResponded();
+    // Settled without the agent: what it left running will not report again.
+    activity.noteTurnEnded();
   }
 
   /**
@@ -520,6 +522,8 @@
         // The turn is over, so any outstanding block is over with it. A stale flag would
         // otherwise suppress the silence warning for the whole of the NEXT turn.
         activity.noteUserResponded();
+        // Tool calls the finished turn left open stop their clocks (and the 1s tick) here.
+        activity.noteTurnEnded();
         reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
@@ -550,6 +554,8 @@
       // Nothing can answer it now; leaving it up invited a click into a dead session.
       pendingPermission = null;
       answeredPermission = null;
+      // No agent left to finish what it was running.
+      activity.noteTurnEnded();
       sess.updateStatus('Exited', sess.lastResponse);
       if (duringStart) {
         reattachFailure = null;
@@ -609,6 +615,8 @@
         }
         sess.isProcessing = !!payload.busy;
         sess.messages = sess.messages.map(m => m.isStreaming && !payload.busy ? { ...m, isStreaming: false } : m);
+        // No turn running NOW: a replayed call left open is history that will never close.
+        if (!payload.busy) activity.noteTurnEnded();
         if (live && payload.pendingPermissionIds?.includes(live.requestId)) {
           pendingPermission = live;
           sess.updateStatus('Permission requested...', sess.lastResponse);

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
+  import type { RpcOutcome } from '$lib/stores/rpc';
   import {
     extractGitStatusData,
     formatRelativeTime,
@@ -82,8 +83,10 @@
    * the state from before the change.
    */
   async function refreshStatus(): Promise<void> {
+    // Never touches `committing`: every mutation (stage, push, pull, fetch) refreshes through here,
+    // and clearing it here re-enabled Commit while a commit was still in flight. Each operation
+    // owns its own flag and clears it in its own finally.
     const outcome = await client.call<GitStatusReply>('git:statusRefresh');
-    committing = false;
     if (!outcome.ok) {
       // An aborted call is the panel being frozen or closed, which is not a failure to report.
       if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
@@ -215,8 +218,12 @@
     setBusy: (busy: boolean) => void
   ): Promise<void> {
     setBusy(true);
-    const outcome = await client.call<{ success: boolean; error?: string }>(method, params);
-    setBusy(false);
+    let outcome: RpcOutcome<{ success: boolean; error?: string }>;
+    try {
+      outcome = await client.call<{ success: boolean; error?: string }>(method, params);
+    } finally {
+      setBusy(false);
+    }
     if (!outcome.ok) {
       if (outcome.error.code !== 'aborted') showFeedback(outcome.error.message, 'error');
       return;

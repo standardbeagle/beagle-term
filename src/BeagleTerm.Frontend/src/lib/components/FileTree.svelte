@@ -35,10 +35,15 @@
   // an error instead of a fabricated empty tree.
   const rootError = $derived(fileTreeStore.getError(sessionManagerId, rootPath));
 
+  // The last root listing failed (error reply, silence, disconnect). Stops the lazy-load effect
+  // below from re-issuing a failing listing in a loop; the Retry button is the way back.
+  let failed = $state(false);
+
   async function loadRoot() {
     if (!available || destroyed) return;
     loading = true;
-    await fileTreeStore.list(sessionManagerId, rootPath, 1);
+    failed = false;
+    const result = await fileTreeStore.list(sessionManagerId, rootPath, 1);
     // Unmounted during the await (e.g. desktop switch)? The onMount cleanup already unwatched, so
     // starting a watch now would leak a server-side watch the store's reconnect handler resurrects
     // forever. Bail before watching.
@@ -46,10 +51,24 @@
       loading = false;
       return;
     }
-    fileTreeStore.watch(sessionManagerId, rootPath);
-    watched = true;
+    if (result.error) {
+      // Not loaded and not watched: a directory that never listed is not one we are showing. The
+      // store recorded the error (rootError), which renders with a Retry.
+      failed = true;
+      loading = false;
+      return;
+    }
+    if (!watched) {
+      fileTreeStore.watch(sessionManagerId, rootPath);
+      watched = true;
+    }
     loading = false;
     loaded = true;
+  }
+
+  function retryRoot() {
+    if (loading) return;
+    void loadRoot();
   }
 
   onMount(() => {
@@ -70,7 +89,7 @@
 
   // Load lazily once the capability becomes available (e.g. negotiation finishes after mount).
   $effect(() => {
-    if (available && !loaded && !loading) void loadRoot();
+    if (available && !loaded && !loading && !failed) void loadRoot();
   });
 </script>
 
@@ -84,7 +103,11 @@
 
   {#if available}
     {#if rootError}
-      <div class="status error" role="alert" title={rootError}>⚠ {rootError}</div>
+      <div class="status error" role="alert" title={rootError}>
+        <span class="error-text">⚠ {rootError}</span>
+        <button type="button" class="retry" data-testid="filetree-root-retry" onclick={retryRoot}
+          disabled={loading}>{loading ? 'Retrying…' : 'Retry'}</button>
+      </div>
     {/if}
     {#if loading && !rootEntries && !rootError}
       <div class="status">Loading…</div>
@@ -167,10 +190,30 @@
   }
 
   .status.error {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     color: var(--intent-error);
     background: var(--intent-error-bg);
+  }
+
+  .error-text {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Same shape as App.svelte's .filetree-ask-again. */
+  .retry {
+    flex-shrink: 0;
+    padding: 2px 10px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.85em;
   }
 </style>

@@ -18,6 +18,9 @@ vi.mock('svelte', async (original) => ({
   flushSync: (fn?: () => void) => { fn?.(); },
 }));
 
+const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
+vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast } }));
+
 const { portForwardStore } = await import('./port-forward.svelte');
 
 function emit(type: string, payload: unknown) {
@@ -63,5 +66,34 @@ describe('portForwardStore watch lifetime', () => {
   it('a disconnect for a session never watched sends nothing', () => {
     emit('sm:disconnected', { sessionManagerId: 'sm-unknown' });
     expect(sent).toEqual([]);
+  });
+});
+
+describe('portForwardStore refused forwards', () => {
+  beforeEach(() => {
+    portForwardStore.initialize();
+    showToast.mockClear();
+  });
+
+  it('tells the user when a forward is refused, instead of only the console', () => {
+    emit('forward:error', { sessionManagerId: 'sm-a', remotePort: 3000, error: 'address already in use' });
+
+    expect(showToast).toHaveBeenCalledWith(
+      'Port forward refused',
+      'Port 3000 could not be forwarded: address already in use',
+      'warning',
+      { groupKey: 'forward:error:sm-a:3000' }
+    );
+  });
+
+  it('names the connection when forwarding is unavailable altogether', () => {
+    emit('forward:error', { sessionManagerId: 'sm-a', error: 'connection not ready for port forwarding' });
+
+    expect(showToast).toHaveBeenCalledWith(
+      'Port forward refused',
+      'Port forwarding is unavailable: connection not ready for port forwarding',
+      'warning',
+      { groupKey: 'forward:error:sm-a:' }
+    );
   });
 });

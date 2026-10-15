@@ -10,7 +10,7 @@
  */
 import { flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
-import { send, on } from '$lib/stores/messages';
+import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { processConnectionKey, remoteConnectionKey } from '$lib/stores/connection.svelte';
@@ -30,7 +30,7 @@ import { createDesktopRestore, insertBySortOrder } from './desktop-restore';
 import { createPtyUnverified } from './pty-unverified';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
-import { tryRequest } from './rpc';
+import { tryRequest, silenceDeadline } from './rpc';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -706,23 +706,108 @@ function createDesktopStore() {
    * process to the execution itself when the reply arrives, mounted component or not.
    */
   const pendingInlineSpawns = new Map<string, string>();
+  /** The silence deadline of each pending inline spawn, by execution id. */
+  const inlineSpawnDeadlines = new Map<string, () => void>();
+  /**
+   * Spawns this page gave up on, correlation id → execution id. A reply that still lands for one
+   * is a process nothing on screen holds, so it is killed rather than bound. Bounded: only the
+   * most recent are kept, which is all a late reply can belong to.
+   */
+  const abandonedInlineSpawns = new Map<string, string>();
+  const ABANDONED_INLINE_SPAWNS_MAX = 64;
+  /** Mounted terminals waiting on a spawn, told when the store ends it. */
+  const inlineSpawnFailureListeners = new Map<string, Set<(message: string) => void>>();
+
+  /**
+   * Silence budget for an inline spawn. `rpc:progress` heartbeats restart it, so a slow spawn (a
+   * cold session resolving its command) is never mistaken for a dead one.
+   */
+  const INLINE_SPAWN_SILENCE_MS = 30_000;
 
   function registerInlineSpawn(executionId: string, correlationId: string) {
+    clearInlineSpawn(executionId);
     pendingInlineSpawns.set(executionId, correlationId);
+    inlineSpawnDeadlines.set(executionId, silenceDeadline(correlationId, INLINE_SPAWN_SILENCE_MS, () =>
+      failInlineSpawn(executionId, 'The terminal did not start — the backend stopped answering the spawn.')));
   }
 
   function getPendingInlineSpawn(executionId: string): string | undefined {
     return pendingInlineSpawns.get(executionId);
   }
 
+  /** Forgets a pending spawn and its deadline. */
+  function clearInlineSpawn(executionId: string) {
+    pendingInlineSpawns.delete(executionId);
+    inlineSpawnDeadlines.get(executionId)?.();
+    inlineSpawnDeadlines.delete(executionId);
+  }
+
+  /**
+   * Ends a pending inline spawn that will never be answered — the link dropped, or the backend
+   * went silent. The block ends with the error ON it (so a remount shows the failure instead of
+   * reusing a dead request or spawning again), its Stop goes straight to Dismiss, and a mounted
+   * terminal is told so it stops waiting.
+   */
+  function failInlineSpawn(executionId: string, message: string) {
+    const correlationId = pendingInlineSpawns.get(executionId);
+    if (correlationId === undefined) return;
+    clearInlineSpawn(executionId);
+    abandonedInlineSpawns.set(correlationId, executionId);
+    if (abandonedInlineSpawns.size > ABANDONED_INLINE_SPAWNS_MAX) {
+      abandonedInlineSpawns.delete(abandonedInlineSpawns.keys().next().value!);
+    }
+
+    const processId = ctx.getExecutionProcess(executionId);
+    if (processId) {
+      updateProcessStateFn(processId, (s) => {
+        const e = s.executions.find((x) => x.id === executionId);
+        if (!e || e.endTime) return;
+        e.outputs = [...e.outputs, { type: 'error', message }];
+        e.endTime = new Date();
+        e.exitCode = -1;
+      });
+    }
+    for (const listener of [...(inlineSpawnFailureListeners.get(executionId) ?? [])]) listener(message);
+    flushSync();
+  }
+
+  /** A mounted terminal's subscription to its spawn being ended by the store. */
+  function onInlineSpawnFailed(executionId: string, listener: (message: string) => void): () => void {
+    let set = inlineSpawnFailureListeners.get(executionId);
+    if (!set) inlineSpawnFailureListeners.set(executionId, set = new Set());
+    set.add(listener);
+    return () => {
+      set!.delete(listener);
+      if (set!.size === 0 && inlineSpawnFailureListeners.get(executionId) === set) {
+        inlineSpawnFailureListeners.delete(executionId);
+      }
+    };
+  }
+
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
+      // Nothing answers a spawn this page sent once the link is down: the backend that held the
+      // request is gone. Waiting on it is what left a block "running" with nothing behind it.
+      onConnectionChange((change) => {
+        if (change.status !== 'disconnected') return;
+        for (const executionId of [...pendingInlineSpawns.keys()]) {
+          failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
+        }
+      }),
       on<{ correlationId?: string; processId: string; sessionManagerId?: string }>('process:spawned', (payload) => {
         if (!payload.correlationId) return;
+        const abandoned = abandonedInlineSpawns.get(payload.correlationId);
+        if (abandoned !== undefined) {
+          abandonedInlineSpawns.delete(payload.correlationId);
+          send('process:kill', payload.sessionManagerId
+            ? { processId: payload.processId, sessionManagerId: payload.sessionManagerId }
+            : { processId: payload.processId });
+          return;
+        }
         for (const [executionId, correlationId] of pendingInlineSpawns) {
           if (correlationId !== payload.correlationId) continue;
-          pendingInlineSpawns.delete(executionId);
+          clearInlineSpawn(executionId);
           // A desktop-level PTY tile's terminal is one of these blocks too (createPtyProcess →
           // createDesktopPtyTerminal), so this is also how a new tile learns its daemon process:
           // recordInlinePtySession binds it onto the tile's desktop process record.
@@ -733,8 +818,8 @@ function createDesktopStore() {
       }),
       on<{ correlationId?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
-        for (const [executionId, correlationId] of pendingInlineSpawns) {
-          if (correlationId === payload.correlationId) pendingInlineSpawns.delete(executionId);
+        for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
+          if (correlationId === payload.correlationId) clearInlineSpawn(executionId);
         }
       })
     ];
@@ -1340,7 +1425,8 @@ function createDesktopStore() {
     createdThisPage.clear();
     failedConnects.clear();
     liveInlinePtySessions.clear();
-    pendingInlineSpawns.clear();
+    for (const executionId of [...pendingInlineSpawns.keys()]) clearInlineSpawn(executionId);
+    abandonedInlineSpawns.clear();
     processStates = new Map();
     desktops = [];
     activeDesktopId = null;
@@ -1455,6 +1541,7 @@ function createDesktopStore() {
     /** An inline PTY spawn in flight, so a remount adopts it rather than spawning twice. */
     registerInlineSpawn,
     getPendingInlineSpawn,
+    onInlineSpawnFailed,
     /** The server-side process an execution block is still running, if any — see DesktopContext. */
     getLiveInlinePtySession: ctx.getLiveInlinePtySession,
     forgetAgentSession,

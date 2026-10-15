@@ -36,6 +36,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
+import { onConnectionChange } from '$lib/stores/messages';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -238,6 +239,86 @@ describe('an inline PTY spawn in flight', () => {
     emit('process:spawned', { correlationId: 'corr-1', processId: 'process:htop', pid: 1, sessionManagerId: 'sm-1' });
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+  });
+
+  function dropLink() {
+    for (const [listener] of vi.mocked(onConnectionChange).mock.calls as unknown as Array<[(c: unknown) => void]>) {
+      listener({ status: 'disconnected' });
+    }
+  }
+
+  function block(executionId: string) {
+    return desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+  }
+
+  it('ends with an error when the link drops, so a remount neither reuses nor repeats it', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+    const told = vi.fn();
+    const unsubscribe = desktopStore.onInlineSpawnFailed(executionId, told);
+
+    dropLink();
+
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    expect(told).toHaveBeenCalledOnce();
+    const ended = block(executionId);
+    expect(ended.endTime).toBeDefined();
+    expect(ended.exitCode).toBe(-1);
+    expect(ended.outputs).toContainEqual({ type: 'error', message: expect.stringContaining('link to the backend dropped') });
+    unsubscribe();
+  });
+
+  it('kills a process whose spawn reply lands after the block gave up on it', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+    dropLink();
+    mockSend.mockClear();
+
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([{ processId: 'process:late', sessionManagerId: 'sm-1' }]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    expect(sent('desktop:recordAttachment')).toEqual([]);
+  });
+
+  it('ends after 30s of silence, and a progress heartbeat restarts the deadline', () => {
+    vi.useFakeTimers();
+    try {
+      restoreTwoDesktops();
+      const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+      desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+      vi.advanceTimersByTime(25_000);
+      emit('rpc:progress', { correlationId: 'corr-1' });
+      vi.advanceTimersByTime(25_000);
+      expect(desktopStore.getPendingInlineSpawn(executionId)).toBe('corr-1');
+      expect(block(executionId).endTime).toBeUndefined();
+
+      vi.advanceTimersByTime(6_000);
+      expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+      expect(block(executionId).outputs).toContainEqual({ type: 'error', message: expect.stringContaining('stopped answering') });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a spawn that is answered has no deadline left to fire', () => {
+    vi.useFakeTimers();
+    try {
+      restoreTwoDesktops();
+      const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+      desktopStore.registerInlineSpawn(executionId, 'corr-1');
+      emit('process:spawned', { correlationId: 'corr-1', processId: 'process:htop', pid: 1, sessionManagerId: 'sm-1' });
+
+      vi.advanceTimersByTime(60_000);
+
+      expect(block(executionId).endTime).toBeUndefined();
+      expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ignores a reply that belongs to another block', () => {

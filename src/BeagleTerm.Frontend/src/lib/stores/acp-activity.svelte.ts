@@ -13,7 +13,12 @@
  *    merging plans instead of replacing them leaves completed work on screen forever.
  */
 
-export type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+/**
+ * The protocol's four, plus `interrupted` — ours, never the agent's: a call still open when its
+ * turn ended (idle, a local Stop, the agent exiting). It is over, so its clock stops; it did not
+ * report an outcome, so it is neither completed nor failed.
+ */
+export type ToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed' | 'interrupted';
 export type ToolKind =
   | 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'other';
 
@@ -190,7 +195,10 @@ export function createAcpActivity() {
         : existing.locations,
       rawInput: update.rawInput ?? existing.rawInput,
       updatedAt: now,
-      endedAt: status === 'completed' || status === 'failed' ? now : existing.endedAt
+      endedAt: status === 'completed' || status === 'failed' ? now
+        // Running again after we marked it interrupted: its clock runs again too.
+        : status === 'in_progress' || status === 'pending' ? undefined
+        : existing.endedAt
     };
     toolCalls = toolCalls.map((c) => (c.id === id ? merged : c));
   }
@@ -271,6 +279,20 @@ export function createAcpActivity() {
     toolCalls = toolCalls.map((c) => (c.status === 'in_progress' ? { ...c, updatedAt: now } : c));
   }
 
+  /**
+   * The turn is over — the agent went idle, the user's Stop was settled, or the agent exited. A
+   * call it left `pending`/`in_progress` will never report again, and left open it kept its
+   * elapsed clock (and the component's 1s tick) running forever. A later update for the same id
+   * still merges over this, so an agent that does finish the call afterwards is believed.
+   */
+  function noteTurnEnded() {
+    if (!toolCalls.some((c) => c.status === 'in_progress' || c.status === 'pending')) return;
+    const now = Date.now();
+    toolCalls = toolCalls.map((c) => (c.status === 'in_progress' || c.status === 'pending'
+      ? { ...c, status: 'interrupted' as const, endedAt: now, updatedAt: now }
+      : c));
+  }
+
   return {
     get toolCalls() { return toolCalls; },
     get plan() { return plan; },
@@ -287,6 +309,7 @@ export function createAcpActivity() {
     noteActivity,
     noteAwaitingUser,
     noteUserResponded,
+    noteTurnEnded,
     apply,
     setModes,
     reset

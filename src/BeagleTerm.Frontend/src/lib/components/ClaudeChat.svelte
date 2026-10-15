@@ -279,6 +279,20 @@
   /** Silence budget for a spawn. Heartbeat ticks restart it, so only genuine silence expires it. */
   const SPAWN_SILENCE_MS = 30_000;
 
+  /**
+   * Silence budget from the CLI's process being bound until its `system/init`. Any output from the
+   * process restarts it. `process:spawned` only says the process exists, not that the CLI is
+   * ready: one stuck on a prompt of its own left "Starting…" with the input disabled forever.
+   */
+  const READY_SILENCE_MS = 45_000;
+
+  /**
+   * True from a spawned process being bound until its CLI announces itself (`system/init`), exits,
+   * or the ready budget runs out. Component-level and plain: a setup re-run must re-arm the wait,
+   * and nothing renders it.
+   */
+  let awaitingReady = false;
+
   /** Set when an attach was neither confirmed nor refused — rendered by AiChat with a Retry. */
   let reattachFailure = $state<{ message: string; onRetry: () => void } | null>(null);
   let clearAttachDeadline: (() => void) | null = null;
@@ -583,6 +597,8 @@
         // `process:attached` — is what flips the panel to connected.
         confirmAttached();
         noteReplayActivity();
+        // Output is life: a CLI still starting up restarts its ready budget.
+        armReady();
         // flushSync: streamed Claude tokens arrive off a WS-driven output callback, so every
         // session.messages/status mutation in parseOutputLines must paint live, not on next click.
         flushSync(() => {
@@ -601,6 +617,10 @@
       // The CLI is up — resumed, or fresh after a refused resume. Only now is the recovered
       // transcript this chat replaced no longer the one copy of the conversation.
       resumeUnconfirmed = false;
+      awaitingReady = false;
+      settleReady();
+      // A CLI that announced itself after its ready budget ran out is ready after all.
+      reattachFailure = null;
       forgetSuperseded();
     };
 
@@ -676,6 +696,61 @@
         }];
       });
     }
+
+    let readyTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubReadyLink: (() => void) | null = null;
+
+    /** The CLI announced itself, exited, or the wait was abandoned: stop budgeting it. */
+    function settleReady() {
+      if (readyTimer !== null) clearTimeout(readyTimer);
+      readyTimer = null;
+      unsubReadyLink?.();
+      unsubReadyLink = null;
+    }
+
+    /** (Re)starts the wait for the CLI's init — on bind, and on every chunk until it arrives. */
+    function armReady() {
+      if (!awaitingReady) return;
+      if (readyTimer !== null) clearTimeout(readyTimer);
+      readyTimer = setTimeout(() => failReady('Claude started but never reported ready.'), READY_SILENCE_MS);
+      unsubReadyLink ??= onConnectionChange((change) => {
+        if (change.status === 'disconnected') {
+          failReady('Claude started but never reported ready — the connection to the backend dropped.');
+        }
+      });
+    }
+
+    /** The process is up and its CLI never said so: offer a respawn instead of "Starting…" forever. */
+    function failReady(message: string) {
+      if (!awaitingReady) return;
+      awaitingReady = false;
+      settleReady();
+      const stuck = processId;
+      sess.isConnected = false;
+      sess.isProcessing = false;
+      sess.updateStatus('Not ready', sess.lastResponse);
+      reattachFailure = { message, onRetry: () => respawn(stuck) };
+      flushSync();
+    }
+
+    /** Retry for a CLI that never reported ready: kill it FIRST (no orphan), then spawn afresh. */
+    function respawn(stuck: string | null) {
+      reattachFailure = null;
+      if (stuck && processId === stuck) {
+        unsubProcessOutput?.();
+        unsubProcessOutput = null;
+        processId = null;
+        // Already gone (it exited after the budget ran out): there is nothing left to kill.
+        if (!processGone) void closeClaudeProcess(stuck, sessionManagerId);
+        processGone = false;
+      }
+      sess.sessionId = null;
+      sess.isConnected = false;
+      sess.updateStatus('Starting...', sess.lastResponse);
+      flushSync();
+      spawn(resumeSessionId);
+    }
+
     if (attachProcessId && recovered) {
       // Not adopted, not attached: there is no process. The id is bound only so the close path
       // knows which stream and which record to forget; the session stays disconnected.
@@ -696,6 +771,8 @@
       // A replay this chat was still in when it re-ran: restart its quiet window (the teardown
       // cleared the timer), or it would stay "history" until the user typed.
       noteReplayActivity();
+      // Likewise a CLI still owing its init: the teardown cleared that budget too.
+      armReady();
     } else if (attachProcessId) {
       // Reattach: the CLI is already running on its host. Adopt first — this page never spawned
       // the process, so without an entry input/kill would route to the default session manager —
@@ -738,10 +815,16 @@
       flushSync(() => {
         sess.sessionId = payload.processId;
       });
+      // The process exists; the CLI in it has not yet said it is ready. Budget that too.
+      awaitingReady = true;
+      armReady();
     });
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
       if (payload.processId !== processId) return;
+      // An exit ends the wait for its init; the exit itself is what gets reported.
+      awaitingReady = false;
+      settleReady();
       // The CLI is gone, so there is nothing left to restore. Drop the desktop linkage now
       // rather than leaving a record a future reload would try (and fail) to reattach.
       send('desktop:forgetAttachment', { id: payload.processId });
@@ -853,6 +936,7 @@
     return () => {
       settleAttach();
       settleSpawn();
+      settleReady();
       // The replay window's timer only; whether the stream is history stays as it was, since a
       // remount re-binds the same stream.
       if (replayQuietTimer !== null) clearTimeout(replayQuietTimer);

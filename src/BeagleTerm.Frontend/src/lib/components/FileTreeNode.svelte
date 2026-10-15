@@ -46,19 +46,35 @@
     expanded = true;
     // Lazy-load only the next level; deeper levels load when their nodes expand.
     if (fileTreeStore.getEntries(sessionManagerId, entry.path) === undefined) {
-      loading = true;
-      await fileTreeStore.list(sessionManagerId, entry.path, 1);
-      loading = false;
+      await listThenWatch();
+      return;
     }
+    // Live-update this directory while it is open.
+    fileTreeStore.watch(sessionManagerId, entry.path);
+    watched = true;
+  }
+
+  async function listThenWatch() {
+    loading = true;
+    const result = await fileTreeStore.list(sessionManagerId, entry.path, 1);
+    loading = false;
     // The node may have been torn down OR collapsed during the await above. In either case the
     // teardown path already released/abandoned this node's interest in the directory, so starting
     // a watch now would leak a server-side watch that nothing ever tears down — and the store's
     // reconnect handler would re-issue that orphaned watch on every reconnect for the app's
     // lifetime. Only start the watch if this node is still mounted AND still expanded.
-    if (destroyed || !expanded) return;
+    if (destroyed || !expanded || watched) return;
+    // A listing that failed (error reply, silence, disconnect) is not a directory we are showing:
+    // no watch. The store recorded the error; the error row offers Retry.
+    if (result.error) return;
     // Live-update this directory while it is open.
     fileTreeStore.watch(sessionManagerId, entry.path);
     watched = true;
+  }
+
+  function retry() {
+    if (loading || !expanded) return;
+    void listThenWatch();
   }
 
   onMount(() => {
@@ -94,7 +110,9 @@
     <!-- Additive, like FileTree.svelte's root banner: surface the error but keep any previously
          listed children visible (the store preserves them on a failed re-list). -->
     <div class="error-row" style="padding-left: {(level + 1) * 14}px" role="alert" title={error}>
-      ⚠ {error}
+      <span class="error-text">⚠ {error}</span>
+      <button type="button" class="retry" data-testid="filetree-node-retry" onclick={retry}
+        disabled={loading}>{loading ? 'Retrying…' : 'Retry'}</button>
     </div>
   {/if}
   {#if children && children.length > 0}
@@ -177,11 +195,31 @@
   }
 
   .error-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     color: var(--intent-error);
     font-size: 12px;
     padding: 2px 6px;
+  }
+
+  .error-text {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* Same shape as FileTree.svelte's root Retry and App.svelte's .filetree-ask-again. */
+  .retry {
+    flex-shrink: 0;
+    padding: 0 8px;
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 11px;
   }
 </style>

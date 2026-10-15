@@ -273,11 +273,16 @@
       return;
     }
 
-    if (outcome.value.success) {
-      buffer.saved(content);
-      onBufferChange?.(buffer.content!, buffer.dirty);
-      onSave?.(filePath);
+    // Only an explicit `success: true` is a save. The RPC layer already turns `success: false`
+    // into a failure, but a reply that does not say it succeeded used to fall through here with
+    // no error, no save and Save still lit — the user could not tell the write had not happened.
+    if (outcome.value.success !== true) {
+      error = 'The file was not saved — the host did not confirm the write. Your changes are kept.';
+      return;
     }
+    buffer.saved(content);
+    onBufferChange?.(buffer.content!, buffer.dirty);
+    onSave?.(filePath);
   }
 
   function closeEditor() {

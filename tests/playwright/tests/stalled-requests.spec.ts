@@ -1,4 +1,7 @@
 import type { Page } from '@playwright/test';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
@@ -157,6 +160,29 @@ test('background output ends an unanswered load in an error, and Refresh recover
   await expect(card).not.toContainText('Loading output', { timeout: 15_000 });
 });
 
+test('a file tree whose listing gets no answer says so, and Retry lists it', async ({ localPage: page }) => {
+  test.setTimeout(90_000);
+  // A fresh page: the tree caches what it has listed, and this must be its first listing.
+  await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const tree = page.locator('.filetree');
+  const toggle = page.locator('.status-bar').getByRole('button', { name: 'Toggle file tree' });
+  await dropOutbound(page, ['filetree:list']);
+  try {
+    await toggle.click();
+    // The list's own silence budget (15s) ends it. The tree used to go from "Loading…" to a blank
+    // panel — no error, no "empty", nothing to press — and never ask again.
+    await expect(tree.getByTestId('filetree-root-retry'), 'an unanswered listing left the tree blank with no way to retry')
+      .toBeVisible({ timeout: 30_000 });
+  } finally {
+    await dropOutbound(page, []);
+  }
+  await tree.getByTestId('filetree-root-retry').click();
+  await expect(tree.locator('.node').first(), 'Retry did not list the directory').toBeVisible({ timeout: 15_000 });
+  await expect(tree.getByTestId('filetree-root-retry')).toHaveCount(0);
+  await toggle.click();
+});
+
 test('a git commit that gets no answer gives the commit form back', async ({ localPage: page }) => {
   test.setTimeout(120_000);
   const dir = `beagle-git-e2e-${Date.now()}`;
@@ -235,6 +261,90 @@ test('a row download whose host goes silent can be cancelled, and a dropped link
   } finally {
     await context.close();
     // Leave no SSH desktop in the E2E instance: a later page would restore and reconnect it.
+    await closeAllSessions();
+  }
+});
+
+test('a real row download completes, and a real one cancelled mid-flight leaves no file behind', async ({ browser }) => {
+  test.setTimeout(240_000);
+  test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');
+  await closeAllSessions();
+  // Everything this test downloads lands here, never in the user's Downloads folder: the row's
+  // request is real, with `localPath` (which the backend honours) added on its way out.
+  const localDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beagle-e2e-dl-'));
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await installGitSocketCapture(page);
+  try {
+    await gotoAppWithConnection(page, SSH_URI);
+    // A small file, and one large enough (48 MB of the 50 MB cap) that its read over the bridge
+    // is still running when Cancel is pressed.
+    await runCommand(page,
+      "[IO.File]::WriteAllText('/tmp/beagle-e2e-small.txt', 'e2e-download-ok'); " +
+      "[IO.File]::WriteAllBytes('/tmp/beagle-e2e-big.bin', [byte[]]::new(48000000))");
+    await runCommand(page, 'Get-ChildItem /tmp/beagle-e2e-* -File | Sort-Object Name');
+    const rowFor = (name: string) => page.locator('.desktop-content:not(.hidden) [role="treeitem"]', { hasText: name });
+    await expect(rowFor('beagle-e2e-small.txt').locator('button[title="Download from remote"]')).toBeVisible({ timeout: 30_000 });
+
+    await page.evaluate((dir) => {
+      const w = window as unknown as { __beagleBackendSocket: WebSocket; __beagleOrigSend?: WebSocket['send'] };
+      const socket = w.__beagleBackendSocket;
+      w.__beagleOrigSend ??= socket.send.bind(socket);
+      const orig = w.__beagleOrigSend;
+      socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView) => {
+        if (typeof data === 'string' && data.includes('"type":"transfer:download"')) {
+          const msg = JSON.parse(data) as { payload: Record<string, unknown> };
+          msg.payload.localPath = dir;
+          return orig(JSON.stringify(msg));
+        }
+        orig(data);
+      };
+    }, localDir);
+
+    // 1. Completes for real: the row binds to the backend's own transfer and says so.
+    await rowFor('beagle-e2e-small.txt').locator('button[title="Download from remote"]').click();
+    await expect(page.locator('.transfer-row-progress', { hasText: 'Downloaded' }),
+      'a real download never showed as finished').toBeVisible({ timeout: 30_000 });
+    expect(fs.readFileSync(path.join(localDir, 'beagle-e2e-small.txt'), 'utf8')).toBe('e2e-download-ok');
+
+    // 2. Cancelled while the backend is still reading it: the row ends at once, and nothing is
+    //    ever written (the backend checks its cancellation before it writes).
+    await rowFor('beagle-e2e-big.bin').locator('button[title="Download from remote"]').click();
+    const cancel = page.getByTestId('transfer-row-cancel');
+    await expect(cancel, 'the running download showed no Cancel').toBeVisible({ timeout: 10_000 });
+    await cancel.click();
+    await expect(page.locator('.transfer-row-progress', { hasText: /cancelled/i }),
+      'Cancel did not end the running download').toBeVisible({ timeout: 5_000 });
+    await expect(cancel).toHaveCount(0);
+    // Long enough for the bridge read to have finished had the cancel not reached the backend.
+    await page.waitForTimeout(15_000);
+    expect(fs.readdirSync(localDir).filter((f) => f.startsWith('beagle-e2e-big')),
+      'a cancelled download still wrote its file').toEqual([]);
+
+    // 3. A transfer started from the terminal has no row to cancel it from — only "Downloading..."
+    //    under the command. The transfers tray gives it one.
+    const tray = page.getByTestId('transfers-tray');
+    for (const done of await tray.getByTestId('transfers-tray-dismiss').all()) await done.click();
+    await textarea(page).fill(`/download /tmp/beagle-e2e-big.bin "${localDir.replace(/\\/g, '/')}"`);
+    await textarea(page).press('Enter');
+    const running = tray.locator('[data-testid="transfers-tray-item"][data-status="active"]');
+    await expect(running, 'a terminal /download did not appear in the transfers tray').toHaveCount(1, { timeout: 10_000 });
+    await running.locator('.transfer-cancel').click();
+    await expect(tray.locator('[data-testid="transfers-tray-item"][data-status="active"]')).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.locator('.desktop-content:not(.hidden)').getByText('Download cancelled'),
+      'the command that started the download never said it was cancelled').toBeVisible({ timeout: 5_000 });
+    await page.waitForTimeout(15_000);
+    expect(fs.readdirSync(localDir).filter((f) => f.startsWith('beagle-e2e-big')),
+      'a download cancelled from the tray still wrote its file').toEqual([]);
+  } finally {
+    await page.evaluate(() => {
+      const w = window as unknown as { __beagleBackendSocket: WebSocket; __beagleOrigSend?: WebSocket['send'] };
+      if (w.__beagleOrigSend) { w.__beagleBackendSocket.send = w.__beagleOrigSend; delete w.__beagleOrigSend; }
+    }).catch(() => {});
+    await runCommand(page, 'Remove-Item /tmp/beagle-e2e-small.txt, /tmp/beagle-e2e-big.bin -ErrorAction SilentlyContinue')
+      .catch(() => {});
+    await context.close();
+    fs.rmSync(localDir, { recursive: true, force: true });
     await closeAllSessions();
   }
 });

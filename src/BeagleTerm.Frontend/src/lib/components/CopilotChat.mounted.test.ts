@@ -14,10 +14,11 @@ vi.mock('svelte', async () => {
 
 import { mount, unmount, tick } from 'svelte';
 
-const { handlers, mockSend, toasts } = vi.hoisted(() => ({
+const { handlers, mockSend, toasts, linkListeners } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  toasts: [] as string[][]
+  toasts: [] as string[][],
+  linkListeners: new Set<(change: { status: string }) => void>()
 }));
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
@@ -26,7 +27,10 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => handlers.get(type)?.delete(handler);
   },
-  onConnectionChange: () => () => {},
+  onConnectionChange: (listener: (change: { status: string }) => void) => {
+    linkListeners.add(listener);
+    return () => linkListeners.delete(listener);
+  },
   discardQueued: () => {}
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
@@ -87,8 +91,64 @@ afterEach(async () => {
   host?.remove();
   host = null;
   handlers.clear();
+  linkListeners.clear();
   mockSend.mockReset();
   toasts.length = 0;
+});
+
+describe('CopilotChat "Run locally instead"', () => {
+  async function failedOverToLocal() {
+    const session = createAiChatSession();
+    session.open({});
+    const el = mountChat(session);
+    await settle();
+    deliver('copilot:bridgeFailed', {
+      correlationId: sent('copilot:create')[0].correlationId, provider: 'copilot', reason: 'no bridge'
+    });
+    await settle();
+    (el.querySelector('.local-fallback-btn') as HTMLButtonElement).click();
+    await settle();
+    return { session, el };
+  }
+
+  it('a fallback nobody answers ends in a stated failure with a Retry, not "Starting…" forever', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, el } = await failedOverToLocal();
+      const [first] = sent('ai:localFallback');
+      expect(first).toMatchObject({ provider: 'copilot', correlationId: session.correlationId });
+      expect(el.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+
+      vi.advanceTimersByTime(60_001);
+      await settle();
+      const failure = el.querySelector('[data-testid="reattach-failure"]');
+      expect(failure?.textContent).toContain('did not start');
+
+      (failure!.querySelector('.reattach-retry') as HTMLButtonElement).click();
+      await settle();
+      const fallbacks = sent('ai:localFallback');
+      expect(fallbacks).toHaveLength(2);
+      // A fresh id: the abandoned fallback's late `created` must not bind this chat.
+      expect(fallbacks[1].correlationId).not.toBe(first.correlationId);
+      expect(el.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+
+      // Answered this time: no failure follows.
+      deliver('copilot:created', { sessionId: 'cp-local', correlationId: fallbacks[1].correlationId });
+      vi.advanceTimersByTime(60_001);
+      await settle();
+      expect(session.isConnected).toBe(true);
+      expect(el.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a link drop while the fallback is pending ends it the same way', async () => {
+    const { el } = await failedOverToLocal();
+    for (const l of [...linkListeners]) l({ status: 'disconnected' });
+    await settle();
+    expect(el.querySelector('[data-testid="reattach-failure"]')?.textContent).toContain('did not start');
+  });
 });
 
 describe('CopilotChat Stop', () => {

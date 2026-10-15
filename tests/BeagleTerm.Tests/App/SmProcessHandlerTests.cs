@@ -1067,6 +1067,13 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.DoesNotContain(msgs, m =>
             m.Type == "sm:state-changed" &&
             m.Payload.GetProperty("state").GetString() == "failed");
+        // ...and the `reconnecting` this handler announced is ended by the cancel itself. Nothing
+        // used to end it: the cancelled attempt swallows its cancellation, so the banner stayed on
+        // "Reconnecting..." after the user's Cancel.
+        Assert.Contains(msgs, m =>
+            m.Type == "sm:state-changed" &&
+            m.Payload.GetProperty("state").GetString() == "disconnected" &&
+            m.Payload.GetProperty("failureReason").GetString() == "cancelled");
     }
 
     /// <summary>

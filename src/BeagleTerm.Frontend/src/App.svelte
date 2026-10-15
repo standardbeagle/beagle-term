@@ -5,6 +5,7 @@
   import { attentionStore } from '$lib/stores/attention.svelte';
   import OverlayStack from '$lib/components/OverlayStack.svelte';
   import StatusBar from '$lib/components/StatusBar.svelte';
+  import TransfersTray from '$lib/components/TransfersTray.svelte';
   import BackgroundSidebar from '$lib/components/BackgroundSidebar.svelte';
   import EnvVarsPanel from '$lib/components/EnvVarsPanel.svelte';
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
@@ -685,6 +686,8 @@
       onNewProcess={() => { showConnectionPopup = true; }}
     />
   {/if}
+  <!-- Every running transfer, whatever started it, with its progress and a Cancel. -->
+  <TransfersTray />
   <StatusBar
     onOpenConnectionPicker={() => { showConnectionPopup = true; }}
     onOpenProcessPicker={() => { showProcessPicker = true; }}

@@ -1107,6 +1107,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             CancelQuietly(cts);
             cancelled = true;
+            // This handler announced that attempt as `reconnecting`, and the attempt's own catch
+            // swallows the cancellation, so nothing else will ever say it ended: the banner sat on
+            // "Reconnecting..." after Cancel until the frontend gave up on a confirmation. Say it
+            // here, where a cancel is known to be the user's (a superseding sm:reconnect removes
+            // the entry itself and never reaches this).
+            _sender.Send("sm:state-changed", new
+            {
+                sessionManagerId,
+                state = "disconnected",
+                failureReason = "cancelled"
+            });
         }
 
         // Also cancel the underlying manager's bootstrap AND its reconnect loop. The comment said

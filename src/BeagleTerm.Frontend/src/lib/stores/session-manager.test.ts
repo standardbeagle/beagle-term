@@ -474,7 +474,78 @@ describe('sessionManagerStore', () => {
   describe('cancelReconnect', () => {
     it('sends sm:cancel-reconnect message', () => {
       sessionManagerStore.cancelReconnect('sm-1');
-      expect(mockSend).toHaveBeenCalledWith('sm:cancel-reconnect', { sessionManagerId: 'sm-1' });
+      expect(mockSend).toHaveBeenCalledWith('sm:cancel-reconnect', expect.objectContaining({
+        sessionManagerId: 'sm-1',
+        correlationId: expect.any(String)
+      }));
+    });
+
+    async function reconnectingManager(id: string): Promise<void> {
+      const promise = sessionManagerStore.createSessionManager('ssh', `ssh://${id}`, undefined, EPHEMERAL_SESSION);
+      const correlationId = mockSend.mock.calls.at(-1)![1].correlationId;
+      emit('sm:connected', { correlationId, sessionManagerId: id, cwd: '/', env: {}, shell: '/bin/sh' });
+      await promise;
+      emit('sm:state-changed', { sessionManagerId: id, state: 'reconnecting', attempt: 1 });
+    }
+
+    function cancelCorrelationId(): string {
+      const call = mockSend.mock.calls.find(([type]) => type === 'sm:cancel-reconnect');
+      return call![1].correlationId;
+    }
+
+    it('ends a reconnect locally when the backend has not confirmed within 10s', async () => {
+      await reconnectingManager('sm-1');
+      vi.useFakeTimers();
+      try {
+        sessionManagerStore.cancelReconnect('sm-1');
+        // The backend acknowledges the cancel but publishes no state (a swallowed cancel).
+        emit('sm:cancel-reconnect:result', { correlationId: cancelCorrelationId(), sessionManagerId: 'sm-1', cancelled: true });
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('reconnecting');
+
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('disconnected');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('never overwrites a state the backend already settled', async () => {
+      await reconnectingManager('sm-1');
+      vi.useFakeTimers();
+      try {
+        sessionManagerStore.cancelReconnect('sm-1');
+        emit('sm:state-changed', { sessionManagerId: 'sm-1', state: 'failed' });
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('failed');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ends the reconnect at once when the cancel itself fails', async () => {
+      await reconnectingManager('sm-1');
+      sessionManagerStore.cancelReconnect('sm-1');
+      emit('sm:cancel-reconnect:error', { correlationId: cancelCorrelationId(), error: 'nope' });
+      await vi.waitFor(() =>
+        expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('disconnected'));
+    });
+
+    it('ends every reconnecting manager when the backend link drops, and only those', async () => {
+      await reconnectingManager('sm-a');
+      await reconnectingManager('sm-b');
+      emit('sm:state-changed', { sessionManagerId: 'sm-b', state: 'failed' });
+      const p = sessionManagerStore.createSessionManager('ssh', 'ssh://c', undefined, EPHEMERAL_SESSION);
+      emit('sm:connected', { correlationId: mockSend.mock.calls.at(-1)![1].correlationId, sessionManagerId: 'sm-c', cwd: '/', env: {}, shell: '/bin/sh' });
+      await p;
+
+      // The store's own listener (the latest registered). rpc.ts's module listener would also
+      // reject the connects earlier tests left in flight, which is not what this test is about.
+      [...connectionListeners].at(-1)!({ status: 'disconnected' });
+
+      expect(sessionManagerStore.getSessionManager('sm-a')!.state).toBe('disconnected');
+      expect(sessionManagerStore.getSessionManager('sm-b')!.state).toBe('failed');
+      expect(sessionManagerStore.getSessionManager('sm-c')!.state).toBe('connected');
     });
   });
 

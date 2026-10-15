@@ -16,10 +16,11 @@ import { mount, unmount, tick } from 'svelte';
 
 // The bus is stubbed; the process store, rpc layer and agent-close are real, so the close is
 // exercised down to the wire.
-const { handlers, mockSend, toasts } = vi.hoisted(() => ({
+const { handlers, mockSend, toasts, linkListeners } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  toasts: [] as string[][]
+  toasts: [] as string[][],
+  linkListeners: new Set<(change: { status: string }) => void>()
 }));
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
@@ -28,7 +29,10 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => handlers.get(type)?.delete(handler);
   },
-  onConnectionChange: () => () => {},
+  onConnectionChange: (listener: (change: { status: string }) => void) => {
+    linkListeners.add(listener);
+    return () => linkListeners.delete(listener);
+  },
   discardQueued: () => {}
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
@@ -128,6 +132,7 @@ afterEach(async () => {
   host = null;
   processStore.cleanup();
   handlers.clear();
+  linkListeners.clear();
   mockSend.mockReset();
   toasts.length = 0;
 });
@@ -190,6 +195,94 @@ describe('ClaudeChat close', () => {
 
     expect(sent('process:kill')).toEqual([]);
     expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+});
+
+describe('ClaudeChat ready wait (spawned, no init yet)', () => {
+  const failure = () => host!.querySelector('[data-testid="reattach-failure"]');
+
+  /** Spawns and answers the spawn, but the CLI never sends its init. */
+  async function spawnedNotReady(processId = 'proc-1') {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const spawn = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId, pid: 1, sessionManagerId: 'sm-1' });
+    await settle();
+    return session;
+  }
+
+  it('a CLI that never reports ready ends in a stated failure; output restarts the budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await spawnedNotReady('proc-1');
+      vi.advanceTimersByTime(44_000);
+      // Alive and talking, just not ready yet: the budget is on silence, not on duration.
+      output('proc-1', { type: 'system', subtype: 'hook_started' });
+      vi.advanceTimersByTime(44_000);
+      await settle();
+      expect(failure()).toBeNull();
+
+      vi.advanceTimersByTime(2_000);
+      await settle();
+      expect(failure()?.textContent).toContain('never reported ready');
+      expect(session.isConnected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Retry kills the stuck CLI before spawning a new one, and the new one can come up', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await spawnedNotReady('proc-1');
+      vi.advanceTimersByTime(45_001);
+      await settle();
+      mockSend.mockClear();
+
+      (failure()!.querySelector('.reattach-retry') as HTMLButtonElement).click();
+      await settle();
+      const order = mockSend.mock.calls.map((c) => c[0]);
+      expect(order.indexOf('process:kill')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('process:kill')).toBeLessThan(order.indexOf('process:spawn'));
+      expect(sent('process:kill')[0]).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1' });
+      expect(failure()).toBeNull();
+
+      const respawn = sent('process:spawn')[0];
+      deliver('process:spawned', { correlationId: respawn.correlationId, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1' });
+      output('proc-2', { type: 'system', subtype: 'init', session_id: 'cli-2', model: 'm' });
+      vi.advanceTimersByTime(60_000);
+      await settle();
+      expect(session.sessionId).toBe('proc-2');
+      expect(session.isConnected).toBe(true);
+      expect(failure()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a link drop before the init ends the wait the same way', async () => {
+    await spawnedNotReady('proc-1');
+    for (const l of [...linkListeners]) l({ status: 'disconnected' });
+    await settle();
+    expect(failure()?.textContent).toContain('never reported ready');
+  });
+
+  it('an init in time arms nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await liveChat('proc-1');
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(session.isConnected).toBe(true);
+      expect(failure()).toBeNull();
+      // Nor does a later link drop: the wait ended with the init.
+      for (const l of [...linkListeners]) l({ status: 'disconnected' });
+      await settle();
+      expect(failure()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

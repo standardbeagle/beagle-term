@@ -416,11 +416,23 @@
     // must stop claiming it is loading.
     loadingRows = new Set([...loadingRows].filter(id => id !== obj.id));
     if (!outcome.ok) {
-      console.error(`[ObjectTable] sm:children("${path}") failed: ${outcome.error.message}`);
+      // On the row, not the console: an expand that failed used to look like an empty folder.
+      // Collapsed again, so the next click on the arrow is the retry.
+      childErrors = new Map(childErrors).set(obj.id, outcome.error.message);
+      treeExpandedRows = new Set([...treeExpandedRows].filter(r => r !== obj.id));
+      flushSync();
       return;
+    }
+    if (childErrors.has(obj.id)) {
+      const next = new Map(childErrors);
+      next.delete(obj.id);
+      childErrors = next;
     }
     childrenCache = new Map(childrenCache).set(outcome.value.path, outcome.value.children);
   }
+
+  /** The last failed `sm:children` per row, shown under it until an expand succeeds. */
+  let childErrors = $state<Map<string, string>>(new Map());
 
   function toggleInfoExpand(obj: ObjectData) {
     if (infoExpandedRows.has(obj.id)) {
@@ -822,6 +834,12 @@
     </div>
   {/if}
 
+  {#if childErrors.has(obj.id) && !isLoading}
+    <div class="children-error" role="alert" data-testid="children-error" style="margin-left: {depth * 16 + 32}px">
+      Could not list contents: {childErrors.get(obj.id)}
+    </div>
+  {/if}
+
   {#if isTreeExpanded && children.length > 0}
     {#each children as child (child.id)}
       {@render objectRow(child, depth + 1)}
@@ -1187,6 +1205,13 @@
   .info-btn.active {
     opacity: 1;
     color: var(--accent-blue);
+  }
+
+  .children-error {
+    grid-column: 1 / -1;
+    color: var(--intent-error);
+    font-size: 0.85em;
+    padding: 2px var(--spacing-sm);
   }
 
   .info-panel {

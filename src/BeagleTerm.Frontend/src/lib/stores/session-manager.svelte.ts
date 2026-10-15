@@ -1,6 +1,6 @@
 import { flushSync } from 'svelte';
-import { request, RpcError } from '$lib/stores/rpc';
-import { send, on } from '$lib/stores/messages';
+import { request, tryRequest, RpcError } from '$lib/stores/rpc';
+import { send, on, onConnectionChange } from '$lib/stores/messages';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -192,8 +192,59 @@ function createSessionManagerStore() {
     send('sm:reconnect', { sessionManagerId });
   }
 
+  /**
+   * The user's way out of a reconnect. The banner is driven only by `sm:state-changed`, and the
+   * backend does not always publish one: a cancelled handler-level reconnect is swallowed as
+   * "nothing to report", and a host or bridge that has stopped answering reports nothing at all.
+   * So a Cancel the backend has not confirmed within {@link CANCEL_CONFIRM_MS} — or that fails
+   * outright — ends the reconnect here, the way `connectionStore.cancelConnect` ends a badge.
+   */
   function cancelReconnect(sessionManagerId: string): void {
-    send('sm:cancel-reconnect', { sessionManagerId });
+    clearCancelTimer(sessionManagerId);
+    const timer = setTimeout(() => {
+      cancelTimers.delete(sessionManagerId);
+      settleReconnecting(sessionManagerId);
+    }, CANCEL_CONFIRM_MS);
+    cancelTimers.set(sessionManagerId, timer);
+
+    void tryRequest('sm:cancel-reconnect', { sessionManagerId }).then((outcome) => {
+      // A reply proves only that the cancel was received; the state still comes from the
+      // backend, or from the timer above. A cancel that failed to arrive has nothing to wait for.
+      if (outcome.ok || cancelTimers.get(sessionManagerId) !== timer) return;
+      clearCancelTimer(sessionManagerId);
+      settleReconnecting(sessionManagerId);
+    });
+  }
+
+  /** How long a Cancel waits for the backend to settle a reconnect before ending it locally. */
+  const CANCEL_CONFIRM_MS = 10_000;
+  const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearCancelTimer(sessionManagerId: string): void {
+    const timer = cancelTimers.get(sessionManagerId);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    cancelTimers.delete(sessionManagerId);
+  }
+
+  /**
+   * Ends a `reconnecting` manager locally (`sessionManagerId`, or every one when null) as
+   * `disconnected` — which the banner renders as "Connection lost" with its Reconnect button.
+   * Only ever moves reconnecting to ended: a state the backend has already settled is left
+   * alone, and a later `sm:state-changed` still wins.
+   */
+  function settleReconnecting(sessionManagerId: string | null): void {
+    let next: Map<string, SessionManagerModel> | null = null;
+    for (const [id, model] of managers) {
+      if (sessionManagerId !== null && id !== sessionManagerId) continue;
+      if (model.state !== 'reconnecting') continue;
+      next ??= new Map(managers);
+      next.set(id, { ...model, state: 'disconnected' });
+      clearConnecting(undefined, id);
+    }
+    if (!next) return;
+    managers = next;
+    flushSync();
   }
 
   function disconnect(sessionManagerId: string): void {
@@ -231,12 +282,25 @@ function createSessionManagerStore() {
         const existing = managers.get(payload.sessionManagerId);
         if (!existing) return;
 
+        // The backend settled it: a pending Cancel has nothing left to end.
+        if (payload.state !== 'reconnecting') clearCancelTimer(payload.sessionManagerId);
+
         flushSync(() => {
           if (payload.state !== 'reconnecting') clearConnecting(undefined, payload.sessionManagerId);
           const next = new Map(managers);
           next.set(payload.sessionManagerId, { ...existing, state: payload.state });
           managers = next;
         });
+      })
+    );
+
+    // Nothing reports on a reconnect to this page once the link to the backend is down, so a
+    // "Reconnecting..." banner would spin until a state change that may never come.
+    unsubscribes.push(
+      onConnectionChange((change) => {
+        if (change.status !== 'disconnected') return;
+        for (const id of [...cancelTimers.keys()]) clearCancelTimer(id);
+        settleReconnecting(null);
       })
     );
 
@@ -252,6 +316,7 @@ function createSessionManagerStore() {
         next.delete(id);
         managers = next;
         clearConnecting(undefined, id);
+        clearCancelTimer(id);
         flushSync();
       })
     );
@@ -289,6 +354,7 @@ function createSessionManagerStore() {
       unsub();
     }
     unsubscribes = [];
+    for (const id of [...cancelTimers.keys()]) clearCancelTimer(id);
     managers = new Map();
     connectingByManager = new Map();
     connectingByCorrelation = new Map();

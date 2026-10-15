@@ -283,6 +283,40 @@ describe('fileTreeStore request lifecycle', () => {
     }
   });
 
+  it('a list that times out records the error, so the tree can show it (not a blank panel)', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = fileTreeStore.list(SM, DIR);
+      expect(fileTreeStore.getError(SM, DIR)).toBeNull();
+      vi.advanceTimersByTime(15_000);
+      await p;
+      expect(fileTreeStore.getError(SM, DIR)).toBe('filetree.list timed out');
+      expect(fileTreeStore.getEntries(SM, DIR)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a list settled by sm:disconnected records the error; a later success clears it', async () => {
+    const p = fileTreeStore.list(SM, DIR);
+    emit('sm:disconnected', { sessionManagerId: SM });
+    await p;
+    expect(fileTreeStore.getError(SM, DIR)).toBe('session disconnected');
+
+    await deliverListing(SM, DIR, {
+      entries: [{ name: 'a', path: `${DIR}/a`, kind: 'file', size: 0, mtime: '' }]
+    });
+    expect(fileTreeStore.getError(SM, DIR)).toBeNull();
+    expect(fileTreeStore.getEntries(SM, DIR)).toHaveLength(1);
+  });
+
+  it('a cancelled list (collapse / unmount) records no error', async () => {
+    const p = fileTreeStore.list(SM, DIR);
+    fileTreeStore.abandon(SM, DIR);
+    await expect(p).resolves.toMatchObject({ error: 'cancelled' });
+    expect(fileTreeStore.getError(SM, DIR)).toBeNull();
+  });
+
   it('unwatch prunes the cached listing (bounds cache; forces re-list on re-expand)', async () => {
     await deliverListing(SM, DIR, {
       entries: [{ name: 'a.txt', path: DIR + '/a.txt', kind: 'file', size: 1, mtime: '' }]

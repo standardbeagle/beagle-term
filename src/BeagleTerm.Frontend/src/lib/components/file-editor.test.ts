@@ -152,6 +152,27 @@ describe('mounted FileEditor draft recovery', () => {
     expect(onBufferChange).toHaveBeenLastCalledWith('draft after failure', true);
   });
 
+  it.each([
+    ['a reply that does not confirm the write', { ok: true, value: {} } as Reply, 'did not confirm the write'],
+    ['success: false', { ok: false, error: { message: 'file:write failed' } } as Reply, 'file:write failed']
+  ])('shows an error, keeps the draft and keeps Save enabled on %s', async (_label, outcome, shown) => {
+    request.mockResolvedValueOnce({ ok: true, value: { content: 'disk' } })
+      .mockResolvedValueOnce(outcome);
+    await render();
+    edit('unsaved');
+    button('.save-btn').click();
+    await tick();
+    flushSync();
+    await tick();
+    flushSync();
+
+    expect(target.querySelector('.error-message')?.textContent).toContain(shown);
+    expect(view().state.doc.toString()).toBe('unsaved');
+    expect(target.querySelector('.modified-indicator')).not.toBeNull();
+    expect(button('.save-btn').disabled).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it('keeps current edits and the same CodeMirror instance when a read retry succeeds', async () => {
     const retry = deferredReply();
     request.mockResolvedValueOnce({ ok: false, error: { message: 'Cannot read file' } })

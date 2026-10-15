@@ -63,4 +63,50 @@ describe('GitStatusWidget commit', () => {
     expect(button.textContent?.trim()).toBe('Commit');
     expect(input.disabled).toBe(false);
   });
+
+  it('a fetch that finishes while a commit is in flight does not re-enable Commit', async () => {
+    let finishCommit!: (v: unknown) => void;
+    const commitPending = new Promise((r) => { finishCommit = r; });
+    const call = vi.fn(async (method: string) => {
+      if (method === 'git:commit') return commitPending;
+      if (method === 'git:fetch') return { ok: true as const, value: { success: true } };
+      return { ok: false as const, error: { message: 'aborted', code: 'aborted' } };
+    });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(GitStatusWidget as never, {
+      target: host,
+      props: {
+        data: { Branch: 'main', Staged: [{ Path: 'a.txt', Status: 'Modified' }], Unstaged: [], Untracked: [] },
+        client: { call, abortAll: () => {} }
+      }
+    }) as Record<string, unknown>;
+    await settle();
+
+    const input = host.querySelector('.commit-input') as HTMLTextAreaElement;
+    input.value = 'message';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await settle();
+    const button = host.querySelector('.commit-btn') as HTMLButtonElement;
+    expect(button.textContent?.trim()).toBe('...');
+
+    // Fetch completes (and refreshes status) while the commit is still outstanding.
+    const fetchBtn = [...host.querySelectorAll('.action-btn')].find((b) => b.textContent?.includes('Fetch')) as HTMLButtonElement;
+    fetchBtn.click();
+    await settle();
+    expect(call).toHaveBeenCalledWith('git:fetch', { prune: true });
+    expect(call.mock.calls.some(([m]) => m === 'git:statusRefresh')).toBe(true);
+    expect(fetchBtn.disabled).toBe(false);
+    expect(button.textContent?.trim()).toBe('...');
+    expect(button.disabled).toBe(true);
+    expect(input.disabled).toBe(true);
+
+    // The commit itself settling is what gives the form back.
+    finishCommit({ ok: false as const, error: { message: 'git:commit: no reply', code: 'timeout' } });
+    await settle();
+    expect(button.textContent?.trim()).toBe('Commit');
+    expect(input.disabled).toBe(false);
+  });
 });

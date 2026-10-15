@@ -269,6 +269,45 @@
   }
 
   /**
+   * "Run locally instead" after the bridge failed. The bridge failure settled the create's
+   * attempt, so this is a create of its own and gets the same deadline: a fallback that is
+   * neither created nor refused must end in a stated failure with a Retry, not "Starting…".
+   */
+  function sendLocalFallback(sess: AiChatSession) {
+    reattachFailure = null;
+    sess.bridgeFailure = null;
+    // A create again: a close before its answer must still find it.
+    pendingCreateId = sess.correlationId;
+    // From here the chat runs on the in-GUI client, so its catalogue is this machine's.
+    modelsHost = undefined;
+    send('copilot:listModels', {});
+    send('ai:localFallback', {
+      provider: 'copilot',
+      correlationId: sess.correlationId,
+      initialPrompt,
+      model: selectedModel || model,
+      // The local agent belongs to the same session the remote one failed for; the
+      // backend resolves its working directory from this and has no other way to know it.
+      sessionManagerId,
+    });
+    attempts.begin({
+      correlationId: sess.correlationId,
+      timeoutMs: CREATE_SILENCE_MS,
+      onSilence: () => {
+        settleAttach();
+        flushSync(() => {
+          sess.updateStatus('Could not start', sess.lastResponse);
+          reattachFailure = {
+            message: 'Copilot did not start locally — no answer came back.',
+            // Fresh id, so the abandoned attempt's late `created` cannot bind this chat.
+            onRetry: () => { sess.renewCorrelationId(); sendLocalFallback(sess); }
+          };
+        });
+      }
+    });
+  }
+
+  /**
    * The session id this component bound, kept outside the store: `close()` clears the store's
    * id together with `init`, so the cleanup below could never see it — and never sent
    * `copilot:close`. Same fix as AcpChat.
@@ -810,23 +849,7 @@
       <div class="bridge-failure-bar">
         <button
           class="local-fallback-btn"
-          onclick={() => {
-            session.bridgeFailure = null;
-            // A create again, under the same id: a close before its answer must still find it.
-            pendingCreateId = session.correlationId;
-            // From here the chat runs on the in-GUI client, so its catalogue is this machine's.
-            modelsHost = undefined;
-            send('copilot:listModels', {});
-            send('ai:localFallback', {
-              provider: 'copilot',
-              correlationId: session.correlationId,
-              initialPrompt,
-              model: selectedModel || model,
-              // The local agent belongs to the same session the remote one failed for; the
-              // backend resolves its working directory from this and has no other way to know it.
-              sessionManagerId,
-            });
-          }}
+          onclick={() => sendLocalFallback(session)}
         >Run locally instead?</button>
       </div>
     {/if}

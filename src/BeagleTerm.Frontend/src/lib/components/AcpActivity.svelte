@@ -86,7 +86,7 @@
    */
   const batchCalls = $derived(batchId ? activity.callsInBatch(batchId) : []);
   const doneCalls = $derived(
-    batchCalls.filter((c) => c.status === 'completed' || c.status === 'failed')
+    batchCalls.filter((c) => c.status === 'completed' || c.status === 'failed' || c.status === 'interrupted')
   );
   const liveCalls = $derived(
     batchCalls.filter((c) => c.status === 'in_progress' || c.status === 'pending')
@@ -178,6 +178,9 @@
           {#if quiet > 15000}<span class="call-quiet">· quiet {duration(quiet)}</span>{/if}
         {:else if call.status === 'failed'}
           failed after {elapsed(call)}
+        {:else if call.status === 'interrupted'}
+          <!-- Still open when its turn ended: over, with no outcome reported. The clock stops. -->
+          interrupted after {elapsed(call)}
         {:else if call.status === 'completed'}
           {elapsed(call)}
         {:else}
@@ -317,6 +320,7 @@
   .call-in_progress { border-left-color: var(--accent, #4a9eff); }
   .call-failed { border-left-color: var(--error, #e05561); }
   .call-completed { border-left-color: var(--ok, #4a9); }
+  .call-interrupted { border-left-color: var(--warn, #d19a66); }
 
   .call-head {
     display: grid;

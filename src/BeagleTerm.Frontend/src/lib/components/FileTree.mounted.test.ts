@@ -1,0 +1,179 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// Mounts the REAL components; force Svelte's client build (see GitStatusWidget.mounted.test.ts) so
+// the store's flushSync and the components' reactivity actually run.
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+const { handlers, mockSend } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn()
+}));
+
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: (type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => { handlers.get(type)?.delete(handler); };
+  },
+  onConnectionChange: () => () => {},
+  discardQueued: () => {}
+}));
+
+vi.mock('$lib/stores/capabilities.svelte', () => ({
+  capabilityRegistry: { isAvailable: () => true }
+}));
+
+import { mount, unmount, tick } from 'svelte';
+import FileTree from './FileTree.svelte';
+import FileTreeNode from './FileTreeNode.svelte';
+import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
+
+const SM = 'sm-1';
+const ROOT = '/home/user/project';
+
+let host: HTMLElement | null = null;
+let mounted: Record<string, unknown> | null = null;
+
+function emit(type: string, payload: unknown) {
+  handlers.get(type)?.forEach((h) => h(payload));
+}
+
+function sends(type: string): Array<Record<string, unknown>> {
+  return mockSend.mock.calls.filter(([t]) => t === type).map(([, p]) => p as Record<string, unknown>);
+}
+
+/** Answer the most recent filetree:list request. */
+function answerLastList(opts: { entries?: FileTreeEntry[]; error?: string | null }) {
+  const req = sends('filetree:list').at(-1)!;
+  emit('filetree:listResult', {
+    correlationId: req.correlationId,
+    sessionManagerId: req.sessionManagerId,
+    path: req.path,
+    entries: opts.entries ?? [],
+    truncated: false,
+    error: opts.error ?? null
+  });
+}
+
+async function settle() {
+  for (let i = 0; i < 5; i++) { await tick(); await Promise.resolve(); }
+}
+
+function mountInto(component: unknown, props: Record<string, unknown>) {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  mounted = mount(component as never, { target: host, props }) as Record<string, unknown>;
+}
+
+beforeEach(() => {
+  handlers.clear();
+  mockSend.mockClear();
+  fileTreeStore.cleanup();
+  fileTreeStore.initialize();
+});
+
+afterEach(async () => {
+  if (mounted) { await unmount(mounted); mounted = null; }
+  host?.remove();
+  host = null;
+  fileTreeStore.cleanup();
+});
+
+const fileA: FileTreeEntry = { name: 'a.txt', path: `${ROOT}/a.txt`, kind: 'file', size: 1, mtime: '' };
+
+describe('FileTree root listing failures', () => {
+  it('a root listing lost to a disconnect shows the error and a Retry, and does not watch', async () => {
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    expect(sends('filetree:list')).toHaveLength(1);
+
+    emit('sm:disconnected', { sessionManagerId: SM });
+    await settle();
+
+    const alert = host!.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('session disconnected');
+    expect(host!.querySelector('[data-testid="filetree-root-retry"]')).toBeTruthy();
+    expect(host!.textContent).not.toContain('Loading');
+    // A directory that never listed is not watched, and the failure is not retried in a loop.
+    expect(sends('filetree:watch')).toHaveLength(0);
+    expect(sends('filetree:list')).toHaveLength(1);
+
+    // Retry lists again; a successful answer renders the tree and starts the watch.
+    (host!.querySelector('[data-testid="filetree-root-retry"]') as HTMLButtonElement).click();
+    await settle();
+    expect(sends('filetree:list')).toHaveLength(2);
+    answerLastList({ entries: [fileA] });
+    await settle();
+
+    expect(host!.textContent).toContain('a.txt');
+    expect(host!.querySelector('[data-testid="filetree-root-retry"]')).toBeNull();
+    expect(sends('filetree:watch')).toHaveLength(1);
+  });
+
+  it('an error reply for the root shows its message with a Retry', async () => {
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    answerLastList({ error: 'Access denied' });
+    await settle();
+
+    expect(host!.querySelector('[role="alert"]')?.textContent).toContain('Access denied');
+    expect(host!.querySelector('[data-testid="filetree-root-retry"]')).toBeTruthy();
+    expect(sends('filetree:watch')).toHaveLength(0);
+    expect(sends('filetree:list')).toHaveLength(1);
+  });
+});
+
+describe('FileTreeNode expand failures', () => {
+  const dir: FileTreeEntry = { name: 'src', path: `${ROOT}/src`, kind: 'dir', size: 0, mtime: '' };
+
+  it('a failed expand shows the error with a Retry and does not watch the directory', async () => {
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+    await settle();
+    (host!.querySelector('.row') as HTMLButtonElement).click();
+    await settle();
+    expect(sends('filetree:list')).toHaveLength(1);
+
+    answerLastList({ error: 'Permission denied' });
+    await settle();
+
+    expect(host!.querySelector('[role="alert"]')?.textContent).toContain('Permission denied');
+    expect(host!.querySelector('[data-testid="filetree-node-retry"]')).toBeTruthy();
+    expect(sends('filetree:watch')).toHaveLength(0);
+
+    (host!.querySelector('[data-testid="filetree-node-retry"]') as HTMLButtonElement).click();
+    await settle();
+    expect(sends('filetree:list')).toHaveLength(2);
+    answerLastList({ entries: [{ ...fileA, path: `${ROOT}/src/a.txt` }] });
+    await settle();
+
+    expect(host!.textContent).toContain('a.txt');
+    expect(host!.querySelector('[data-testid="filetree-node-retry"]')).toBeNull();
+    expect(sends('filetree:watch')).toHaveLength(1);
+  });
+
+  it('an expand that times out shows the error instead of an empty open folder', async () => {
+    vi.useFakeTimers();
+    try {
+      mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+      await settle();
+      (host!.querySelector('.row') as HTMLButtonElement).click();
+      await settle();
+      vi.advanceTimersByTime(15_000);
+      await settle();
+
+      expect(host!.querySelector('[role="alert"]')?.textContent).toContain('timed out');
+      expect(host!.querySelector('[data-testid="filetree-node-retry"]')).toBeTruthy();
+      expect(sends('filetree:watch')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
