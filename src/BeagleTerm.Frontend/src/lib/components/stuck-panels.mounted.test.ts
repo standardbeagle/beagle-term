@@ -141,14 +141,14 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
     expect(el.textContent).toContain('Running diagnostics');
 
     // A check restarts the budget: just short of it, then a check, then short again — still running.
-    vi.advanceTimersByTime(190_000);
+    vi.advanceTimersByTime(25_000);
     deliver('workspace:doctor:check', { host: 'box', stage: 'ssh', status: 'ok', message: 'reachable' });
     await settle();
-    vi.advanceTimersByTime(190_000);
+    vi.advanceTimersByTime(25_000);
     await settle();
     expect(el.textContent).toContain('Running diagnostics');
 
-    vi.advanceTimersByTime(20_000);
+    vi.advanceTimersByTime(10_000);
     await settle();
     expect(el.textContent).not.toContain('Running diagnostics');
     expect(el.textContent).toContain('stopped reporting');
@@ -165,7 +165,7 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
     await settle();
     expect(el.textContent).toContain('Fixing...');
 
-    vi.advanceTimersByTime(200_000);
+    vi.advanceTimersByTime(30_000);
     await settle();
     expect(el.textContent).not.toContain('Fixing...');
     expect((el.querySelector('.fix-btn') as HTMLButtonElement).disabled).toBe(false);

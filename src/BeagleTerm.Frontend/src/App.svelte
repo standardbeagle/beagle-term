@@ -29,6 +29,7 @@
   import FileTree from '$lib/components/FileTree.svelte';
   import PortsDrawer from '$lib/components/PortsDrawer.svelte';
   import { portForwardStore } from '$lib/stores/port-forward.svelte';
+  import { transferStore } from '$lib/stores/transfer.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
@@ -430,6 +431,10 @@
     portForwardStore.initialize();
     settingsStore.initialize();
     pluginRegistry.initialize();
+    // Every transfer's progress, its row and panel entries, its Cancel and its link-drop ending live
+    // here. Nothing initialized it, so a download showed nothing while it ran and `run()` reported
+    // a finished one as untracked.
+    transferStore.initialize();
 
     function globalKeyDown(event: KeyboardEvent) {
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
@@ -570,6 +575,7 @@
       pluginRegistry.cleanup();
       dockStore.cleanup();
       notificationStore.destroy();
+      transferStore.destroy();
     };
   });
 </script>

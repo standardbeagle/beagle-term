@@ -8,9 +8,11 @@
    * the backend's heartbeat, so a slow probe is never cut off — only silence ends it. Both were bare
    * sends ended only by their final message, so a host that stopped answering left "Running
    * diagnostics..." (or every Fix button disabled on "Fixing...") until the panel was closed.
-   * Generous because one probe can legitimately wait out a whole connect timeout.
+   * The handlers are awaited by the dispatcher, which heartbeats every correlated request every 2s
+   * while it runs, so a long probe keeps the budget alive; only a backend that stopped answering
+   * lets it lapse.
    */
-  const DOCTOR_SILENCE_MS = 200_000;
+  const DOCTOR_SILENCE_MS = 30_000;
 
   interface DiagnosticCheck {
     stage: string;

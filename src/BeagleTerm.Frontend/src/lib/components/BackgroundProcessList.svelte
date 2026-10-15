@@ -94,6 +94,15 @@
           payload.processId, payload.droppedOutputCount ?? 0);
         loadingOutputs = new Set([...loadingOutputs].filter((id) => id !== payload.processId));
       }),
+      // A refusal (the process is gone) is an answer too: end the wait with it, rather than leave
+      // "Loading output..." up until the silence deadline says less.
+      on<{ processId?: string; error?: string }>('getBackgroundOutput:error', (payload) => {
+        const id = payload.processId;
+        if (!id || !loadingOutputs.has(id)) return;
+        settleOutputWait(id);
+        loadingOutputs = new Set([...loadingOutputs].filter((x) => x !== id));
+        outputErrors = new Map(outputErrors).set(id, payload.error ?? 'The output could not be read.');
+      }),
       on<BackgroundOutputStreamPayload>('background:output:stream', (payload) => {
         const existing = processOutputs.get(payload.processId);
         if (existing) {
@@ -103,6 +112,11 @@
         }
       }),
       on('background:removed', () => {
+        send('listBackgroundProcesses', {});
+      }),
+      // A new background process is announced, not listed: without this it appeared only when the
+      // panel next mounted — a running process with no card to see, refresh, kill or remove it from.
+      on('background:created', () => {
         send('listBackgroundProcesses', {});
       })
     ];

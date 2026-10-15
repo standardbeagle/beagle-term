@@ -7,6 +7,40 @@ namespace BeagleTerm.Tests.Terminal;
 public class JsonRpcProtocolTests
 {
     [Fact]
+    public void SmObject_WritesItsEnumsByName_TheSpellingTheFrontendChecks()
+    {
+        // The daemon's own call shape (SmRpcHandler's sm.object). This wire has no enum converter
+        // in its options, so `kind` went out as 1 and no remote row was ever a file to download.
+        var obj = new BeagleTerm.PowerShell.Types.ObjectData
+        {
+            Id = "o1", TypeName = "System.IO.FileInfo", DisplayName = "a.txt",
+            Kind = BeagleTerm.PowerShell.Types.ObjectKind.FileInfo,
+            Columns = [new() { Name = "Length", Label = "Length", Align = BeagleTerm.PowerShell.Types.ColumnAlign.Right }]
+        };
+        var output = new BeagleTerm.PowerShell.Types.OutputBlock
+        {
+            Content = "x", Stream = BeagleTerm.PowerShell.Types.OutputStream.Stderr
+        };
+
+        using var objDoc = JsonDocument.Parse(JsonRpcProtocol.SerializeNotification("sm.object", new { data = obj }));
+        var data = objDoc.RootElement.GetProperty("params").GetProperty("data");
+        Assert.Equal("fileInfo", data.GetProperty("kind").GetString());
+        Assert.Equal("right", data.GetProperty("columns")[0].GetProperty("align").GetString());
+
+        using var outDoc = JsonDocument.Parse(JsonRpcProtocol.SerializeNotification("sm.output", new { output }));
+        Assert.Equal("stderr", outDoc.RootElement.GetProperty("params").GetProperty("output").GetProperty("stream").GetString());
+    }
+
+    [Fact]
+    public void ObjectData_StillReadsTheOrdinalAnOlderDaemonWrote()
+    {
+        var obj = JsonSerializer.Deserialize<BeagleTerm.PowerShell.Types.ObjectData>(
+            """{"id":"o","typeName":"t","displayName":"d","kind":2}""",
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.Equal(BeagleTerm.PowerShell.Types.ObjectKind.DirectoryInfo, obj!.Kind);
+    }
+
+    [Fact]
     public void TryParseRequest_ValidRequest_ReturnsRequest()
     {
         var json = """{"jsonrpc":"2.0","id":1,"method":"auth","params":{"key":"abc123"}}""";

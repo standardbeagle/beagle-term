@@ -97,7 +97,14 @@
     rowTransfers = new Map(rowTransfers).set(path, 'pending');
     // Followed to its end: a download refused before it starts has no transfer:started to
     // resolve the pending row, which then showed "pending" forever.
-    void transferStore.run('transfer:download', { path, sessionManagerId: smId }).then((outcome) => {
+    // Bound to its transfer by the request's own reply (onStarted), not by matching a filename on a
+    // broadcast: the matcher read `filename` where the backend sends `fileName`, never matched, and
+    // the row sat on "Starting download..." for good — even after the download had finished.
+    void transferStore.run('transfer:download', { path, sessionManagerId: smId }, {
+      onStarted: (transferId) => {
+        if (rowTransfers.get(path) === 'pending') rowTransfers = new Map(rowTransfers).set(path, transferId);
+      }
+    }).then((outcome) => {
       if (outcome.ok || rowTransfers.get(path) !== 'pending') return;
       const next = new Map(rowTransfers);
       // With an id the row shows the store's failed entry (reason + what to retry).
@@ -301,10 +308,13 @@
     const cleanupTimers = new Set<ReturnType<typeof setTimeout>>();
 
     // Track transfer:started to correlate file paths with transfer IDs
-    unsubs.push(on<{ transferId: string; filename: string; direction: string }>('transfer:started', (payload) => {
-      // Find the pending row transfer that matches this filename
+    unsubs.push(on<{ transferId: string; filename?: string; fileName?: string }>('transfer:started', (payload) => {
+      // Fallback for a start this table did not request itself (its own requests bind through
+      // run's onStarted). Both spellings: the backend sends `fileName`.
+      const name = payload.filename ?? payload.fileName;
+      if (!name) return;
       for (const [path, status] of rowTransfers.entries()) {
-        if (status === 'pending' && path.endsWith(payload.filename)) {
+        if (status === 'pending' && path.endsWith(name)) {
           rowTransfers = new Map(rowTransfers).set(path, payload.transferId);
           break;
         }

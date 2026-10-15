@@ -218,7 +218,12 @@ class TransferStore {
    * that came instead), then waits on that transfer's id. Resolves — never rejects — when the
    * transfer completes, fails, or the link drops.
    */
-  async run(type: string, payload: Record<string, unknown>): Promise<TransferOutcome> {
+  async run(
+    type: string,
+    payload: Record<string, unknown>,
+    /** Called once the backend has started the transfer, with its id — before it ends. */
+    opts: { onStarted?: (transferId: string) => void } = {}
+  ): Promise<TransferOutcome> {
     type FirstReply = Partial<TransferStartedPayload> & Partial<TransferErrorPayload>;
     // The error is listened for as a RESULT so its payload (transfer id, retry) is kept; as an
     // error type only its text would survive.
@@ -234,6 +239,7 @@ class TransferStore {
       return { ok: false, transferId, error: first.value.error };
     }
     if (!transferId) return { ok: false, error: `${type}: the backend started a transfer without an id` };
+    opts.onStarted?.(transferId);
 
     return new Promise<TransferOutcome>((resolve) => {
       const unsubs: (() => void)[] = [];

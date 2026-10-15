@@ -62,6 +62,17 @@ describe('transferStore wire contract', () => {
     expect(transferStore.get('tc')?.status).toBe('complete');
   });
 
+  it('run() reports the transfer id as soon as the backend starts it, before it ends', async () => {
+    const started: string[] = [];
+    const pending = transferStore.run('transfer:download', { path: '/z' }, { onStarted: (id) => started.push(id) });
+    const req = sent.find((s) => s.type === 'transfer:download')!;
+    emit('transfer:started', { transferId: 'ts', fileName: 'z', operation: 'download', totalBytes: 1, correlationId: req.payload.correlationId });
+    await Promise.resolve(); await Promise.resolve();
+    expect(started).toEqual(['ts']);
+    emit('transfer:complete', { transferId: 'ts', bytesTransferred: 1, duration: 1 });
+    expect((await pending).ok).toBe(true);
+  });
+
   it('the link dropping ends every active transfer with an unknown outcome, keeping its retry', () => {
     const retry = { type: 'transfer:download', payload: { path: '/y' } };
     emit('transfer:started', { transferId: 'ta', fileName: 'y', operation: 'download', totalBytes: 10, retry });

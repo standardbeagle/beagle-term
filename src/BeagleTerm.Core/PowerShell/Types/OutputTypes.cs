@@ -1,4 +1,24 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace BeagleTerm.PowerShell.Types;
+
+/// <summary>
+/// Writes an enum as its camelCase name — the spelling the frontend's string unions use — and
+/// still reads the ordinal an older daemon wrote.
+/// <para>
+/// On the type, not in an options list, because these types cross a wire whose options have no
+/// enum converter: the daemon's JSON-RPC (<c>JsonRpcProtocol</c>) sent <c>kind: 1</c> where the
+/// GUI's own sender and the transcript wrote <c>"fileInfo"</c>. Every check the frontend makes is
+/// against the name, so a live listing from any session silently lost its Download action, the
+/// process watch, column alignment and stderr styling — while the same listing replayed from a
+/// transcript had them.
+/// </para>
+/// </summary>
+public sealed class CamelCaseEnumConverter<TEnum> : JsonStringEnumConverter<TEnum> where TEnum : struct, Enum
+{
+    public CamelCaseEnumConverter() : base(JsonNamingPolicy.CamelCase) { }
+}
 
 /// <summary>
 /// Represents a text output from PowerShell execution
@@ -10,6 +30,7 @@ public record OutputBlock
     public DateTime Timestamp { get; init; } = DateTime.UtcNow;
 }
 
+[JsonConverter(typeof(CamelCaseEnumConverter<OutputStream>))]
 public enum OutputStream
 {
     Stdout,
@@ -74,6 +95,7 @@ public record ColumnDef
     public int? Width { get; init; }
 }
 
+[JsonConverter(typeof(CamelCaseEnumConverter<ColumnAlign>))]
 public enum ColumnAlign
 {
     Left,
@@ -81,6 +103,7 @@ public enum ColumnAlign
     Center
 }
 
+[JsonConverter(typeof(CamelCaseEnumConverter<ObjectKind>))]
 public enum ObjectKind
 {
     Generic,

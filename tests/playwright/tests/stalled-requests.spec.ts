@@ -1,6 +1,9 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
+import { installGitSocketCapture } from '../fixtures/git-capability';
+
+const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 
 // A panel waiting on a reply that never comes must end in a stated error with a way to try again
 // — never "Loading..." for as long as it stays open. The backend not answering is produced the
@@ -26,11 +29,33 @@ async function dropOutbound(page: Page, types: string[]): Promise<void> {
       delete w.__beagleOrigSend;
       return;
     }
+    const kept = ((window as unknown as { __droppedFrames?: unknown[] }).__droppedFrames ??= []);
     socket.send = (data: string | ArrayBufferLike | Blob | ArrayBufferView) => {
-      if (typeof data === 'string' && dropped.some((t) => data.includes(`"type":"${t}"`))) return;
+      if (typeof data === 'string' && dropped.some((t) => data.includes(`"type":"${t}"`))) {
+        kept.push(JSON.parse(data));
+        return;
+      }
       orig(data);
     };
   }, types);
+}
+
+/** Delivers a frame to the page as if the backend had sent it. */
+async function deliverInbound(page: Page, frame: { type: string; payload: unknown }): Promise<void> {
+  await page.evaluate((f) => {
+    const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
+    socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(f) }));
+  }, frame);
+}
+
+/** The correlation id of the most recent dropped frame of `type`. */
+async function droppedCorrelation(page: Page, type: string): Promise<string> {
+  const handle = await page.waitForFunction((t) => {
+    const frames = (window as unknown as { __droppedFrames?: Array<{ type: string; payload: { correlationId?: string } }> }).__droppedFrames ?? [];
+    const hit = [...frames].reverse().find((f) => f.type === t);
+    return hit?.payload.correlationId ?? false;
+  }, type, { timeout: 10_000 });
+  return (await handle.jsonValue()) as string;
 }
 
 test('the plugins panel ends an unanswered load in an error, and Retry recovers it', async ({ localPage: page }) => {
@@ -56,4 +81,170 @@ test('the plugins panel ends an unanswered load in an error, and Retry recovers 
   await panel.getByTestId('plugins-load-error').getByRole('button', { name: 'Retry' }).click();
   await expect(panel.getByTestId('plugins-load-error')).toHaveCount(0, { timeout: 15_000 });
   await expect(panel).not.toContainText('Loading plugins', { timeout: 15_000 });
+  await page.keyboard.press('Escape');
+});
+
+test('the connection doctor ends a silent run in an error, and Run Again runs it', async ({ localPage: page }) => {
+  test.setTimeout(180_000);
+  const doctor = page.locator('.doctor-panel');
+  await dropOutbound(page, ['workspace:doctor']);
+  try {
+    // RFC 5737 TEST-NET-2: no network routes it, so the real run below ends on the backend's own
+    // diagnosis; the dropped one can only end on the panel's deadline (30s of silence).
+    await textarea(page).fill('/doctor beagle@198.51.100.42');
+    await textarea(page).press('Enter');
+    await expect(doctor).toContainText('Running diagnostics', { timeout: 10_000 });
+    await expect(doctor, 'the doctor stayed on "Running diagnostics..." with no answer coming')
+      .toContainText('stopped reporting', { timeout: 45_000 });
+    await expect(doctor.getByRole('button', { name: 'Run Again' })).toBeVisible();
+  } finally {
+    await dropOutbound(page, []);
+  }
+
+  await doctor.getByRole('button', { name: 'Run Again' }).click();
+  await expect(doctor).not.toContainText('stopped reporting', { timeout: 5_000 });
+  // The real run reaches its own end (done, or the backend's error) — not a hang.
+  await expect(doctor.getByRole('button', { name: 'Run Again' })).toBeVisible({ timeout: 120_000 });
+  await doctor.locator('.close-btn').click();
+});
+
+test('background output ends an unanswered load in an error, and Refresh recovers it', async ({ localPage: page }) => {
+  test.setTimeout(90_000);
+  const command = `e2e-background-${Date.now()}`;
+  // A background record, made the way backgrounding a running command makes one.
+  await page.evaluate((cmd) => {
+    const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
+    socket.send(JSON.stringify({ type: 'backgroundExecution', payload: { executionId: `bg-${Date.now()}`, command: cmd } }));
+  }, command);
+  const card = page.locator('.process-card', { hasText: command });
+  // Opened the way a user does: the status bar's BG toggle (it may already be open).
+  const toggle = page.locator('.sidebar-toggle');
+  if (!(await toggle.evaluate((el) => el.classList.contains('active')))) await toggle.click();
+  await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
+
+  await dropOutbound(page, ['getBackgroundOutput']);
+  try {
+    await card.locator('.card-header').click();
+    await expect(card).toContainText('Loading output', { timeout: 5_000 });
+    await expect(card.getByTestId('background-output-error'), 'the card stayed on "Loading output..."')
+      .toBeVisible({ timeout: 30_000 });
+  } finally {
+    await dropOutbound(page, []);
+  }
+
+  await card.locator('.toolbar-btn').first().click(); // ↻ refresh
+  await expect(card.getByTestId('background-output-error')).toHaveCount(0, { timeout: 15_000 });
+  await expect(card).not.toContainText('Loading output', { timeout: 15_000 });
+});
+
+test('a git commit that gets no answer gives the commit form back', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const dir = `beagle-git-e2e-${Date.now()}`;
+  await runCommand(page,
+    `$d = Join-Path ([IO.Path]::GetTempPath()) '${dir}'; New-Item -ItemType Directory -Force $d | Out-Null; ` +
+    `Set-Location $d; git init -q; git config user.email e2e@example.invalid; git config user.name e2e; ` +
+    `'x' | Set-Content a.txt; git add a.txt`);
+  // The app's own git function (GitFunctions.ps1) emits the rich status object the panel binds
+  // to; the native `git status` prints text.
+  await runCommand(page, 'Get-GitStatus');
+  const input = page.locator('.commit-input').first();
+  const button = page.locator('.commit-btn').first();
+  await expect(input, 'the git status panel with its commit form never appeared').toBeVisible({ timeout: 30_000 });
+
+  await dropOutbound(page, ['git:commit']);
+  try {
+    await input.fill('e2e commit');
+    await input.press('Enter');
+    // The call's own deadline (10s) ends it; the button must come back, not stay on "...".
+    await expect(button, 'the Commit button stayed on "..." after an unanswered commit')
+      .toHaveText('Commit', { timeout: 25_000 });
+    await expect(input).toBeEnabled();
+  } finally {
+    await dropOutbound(page, []);
+  }
+  // The panel is part of the restored layout; leave none behind for the specs that follow.
+  await page.getByRole('button', { name: 'Close panel' }).first().click();
+});
+
+test('a row download whose host goes silent can be cancelled, and a dropped link ends one', async ({ browser }) => {
+  test.setTimeout(240_000);
+  test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');
+  // From an empty layout: the E2E instance keeps its desktops, and an earlier test's panel would
+  // sit over the terminal this test types into.
+  await closeAllSessions();
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await installGitSocketCapture(page);
+  try {
+    await gotoAppWithConnection(page, SSH_URI);
+    await runCommand(page, 'Get-ChildItem /etc -File | Select-Object -First 2');
+    const download = page.locator('.desktop-content:not(.hidden) button[title="Download from remote"]');
+    // A live listing's rows name their kind as the frontend spells it (`fileInfo`); the daemon's
+    // wire used to send the ordinal, and no remote row was ever offered for download.
+    await expect(download.first(), 'the remote listing offered no download').toBeVisible({ timeout: 30_000 });
+
+    // The request never reaches the backend; the test stands in for a host that started the
+    // transfer and then stopped answering (nothing else will ever report on it).
+    await dropOutbound(page, ['transfer:download']);
+    try {
+      await download.nth(0).click();
+      const first = await droppedCorrelation(page, 'transfer:download');
+      await deliverInbound(page, { type: 'transfer:started', payload: {
+        transferId: 'e2e-silent-1', fileName: 'one', operation: 'download', totalBytes: 1_000_000, correlationId: first } });
+      const cancel = page.getByTestId('transfer-row-cancel');
+      // The transfer store records `transfer:started`; nothing initialized it, so no started
+      // download ever showed its progress, or anything to cancel it with.
+      await expect(cancel, 'the started download showed no Cancel').toBeVisible({ timeout: 10_000 });
+      await cancel.click();
+      await expect(page.locator('.transfer-row-progress', { hasText: 'Download cancelled' })).toBeVisible({ timeout: 5_000 });
+
+      // A second one, and then the link to the backend drops under it.
+      await download.nth(1).click();
+      await expect.poll(async () => droppedCorrelation(page, 'transfer:download')).not.toBe(first);
+      const second = await droppedCorrelation(page, 'transfer:download');
+      await deliverInbound(page, { type: 'transfer:started', payload: {
+        transferId: 'e2e-silent-2', fileName: 'two', operation: 'download', totalBytes: 1_000_000, correlationId: second } });
+      await expect(page.getByTestId('transfer-row-cancel')).toBeVisible({ timeout: 10_000 });
+      await page.evaluate(() => (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket.close());
+      await expect(page.locator('.transfer-row-progress', { hasText: 'connection to the backend dropped' }),
+        'a transfer in flight when the link dropped stayed "active"').toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('transfer-row-cancel')).toHaveCount(0);
+    } finally {
+      await dropOutbound(page, []).catch(() => { /* the socket was replaced by the reconnect */ });
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test('the attach dialog ends an unanswered session list in an error, and Retry recovers it', async ({ browser }) => {
+  test.setTimeout(240_000);
+  test.skip(!(await checkSshFixture()), 'SSH fixture (beagle-test-ssh) unavailable');
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  // A fresh page: install the backend-socket seam the shared page gets from its fixture.
+  await installGitSocketCapture(page);
+  try {
+    await gotoAppWithConnection(page, SSH_URI);
+    await tabs(page).first().click({ button: 'right' });
+    await page.locator('.context-menu .context-menu-item', { hasText: 'Attach Session' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Attach remote session' });
+    await expect(dialog).toBeVisible({ timeout: 5_000 });
+
+    await dropOutbound(page, ['connection:listSessions']);
+    try {
+      await dialog.locator('.item-btn').first().click();
+      await expect(dialog).toContainText('Fetching sessions', { timeout: 5_000 });
+      await expect(dialog.getByTestId('attach-list-retry'), 'the dialog stayed on "Fetching sessions..."')
+        .toBeVisible({ timeout: 45_000 });
+    } finally {
+      await dropOutbound(page, []);
+    }
+
+    await dialog.getByTestId('attach-list-retry').click();
+    await expect(dialog).not.toContainText('Fetching sessions', { timeout: 30_000 });
+    await expect(dialog.getByTestId('attach-list-retry')).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
 });
