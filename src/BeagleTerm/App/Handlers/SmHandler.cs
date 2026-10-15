@@ -176,6 +176,22 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// </summary>
     internal static string NoResult(string rpcMethod) => $"The host returned no result for {rpcMethod}";
 
+    /// <summary>The <c>code</c> a refusal carries when the daemon no longer knows the manager.</summary>
+    internal const string SessionManagerGoneCode = "session-manager-gone";
+
+    /// <summary>
+    /// True when a daemon refusal is its structured "session manager not found": the manager it
+    /// does not know named together with its own instance id (<c>SmRpcHandler.HandleSmExec</c>,
+    /// <c>ProcessRpcHandler.HandleProcessSpawn</c>). That pair is what separates "the daemon
+    /// restarted under this page" from any other refusal, and it is the one case where the frontend
+    /// can recover by itself: rebind the process under its key and resend — nothing ran. Text is
+    /// never matched; a refusal without the data is not this case.
+    /// </summary>
+    internal static bool IsSessionManagerGone(JsonRpcError? error)
+        => error?.Data is { ValueKind: JsonValueKind.Object } data
+            && data.TryGetProperty("daemonInstanceId", out _)
+            && data.TryGetProperty("sessionManagerId", out _);
+
     private void SendMethodError(string method, RequestIds ids, string? sessionManagerId, string error)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
@@ -623,15 +639,9 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
                     errorMessage = response.Error?.Message,
                 });
             }
-            // The daemon names the manager it does not know together with its own instance id
-            // (SmRpcHandler.HandleSmExec). That pair is what separates "the daemon restarted under
-            // this page" from any other refusal, and it is the one case where the frontend can
-            // recover by itself: rebind the process under its key and resend — the command never ran.
-            var gone = response.Error?.Data is { ValueKind: JsonValueKind.Object } errorData
-                && errorData.TryGetProperty("daemonInstanceId", out _)
-                && errorData.TryGetProperty("sessionManagerId", out _);
+            // See IsSessionManagerGone: the one refusal the frontend recovers from by itself.
             SendExecError(ids, sessionManagerId, response.Error?.Message ?? "sm.exec failed",
-                gone ? "session-manager-gone" : null);
+                IsSessionManagerGone(response.Error) ? SessionManagerGoneCode : null);
             return;
         }
 

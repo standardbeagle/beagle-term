@@ -332,11 +332,16 @@ function createPtyStore() {
     // A failed resolve does not degrade the command, it cancels it — so every failure route
     // (silence, dropped link, backend error, store cleanup) has to reach the caller as `failure`
     // rather than as a rejection it might not be catching.
-    const outcome = await tryRequest<PtyResolveCommandResultPayload>(
+    const ask = () => tryRequest<PtyResolveCommandResultPayload>(
       'pty:resolveCommand',
       { command, sessionId, sessionManagerId },
       { timeoutMs, signal: lifetime.signal }
     );
+    let outcome = await ask();
+    // A resolve only asks; asking twice is harmless. A backend that was briefly unable to read
+    // its socket (a reconnect holding its threads) used to cost the command outright — the
+    // user's `ls` failed with "no reply" a moment before the backend would have answered.
+    if (!outcome.ok && outcome.error.code === 'timeout' && !lifetime.signal.aborted) outcome = await ask();
 
     if (!outcome.ok) return fail(outcome.error.message);
 

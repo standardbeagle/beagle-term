@@ -31,12 +31,24 @@ import { createPtyUnverified } from './pty-unverified';
 import { widgetPanelStore } from './widget-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
+import { processStore } from './process.svelte';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
 export { insertBySortOrder };
 
 const MAX_OUTPUTS = 10000;
+
+/** What an inline terminal spawned — enough to send the same spawn again (see registerInlineSpawn). */
+export interface InlineSpawnRequest {
+  command: string;
+  args?: string[];
+  cols: number;
+  rows: number;
+}
+
+/** The `code` the backend puts on a refusal from a daemon that no longer knows the manager. */
+const SESSION_MANAGER_GONE = 'session-manager-gone';
 
 const inlinePtyCorrelations = new Set<string>();
 
@@ -717,6 +729,13 @@ function createDesktopStore() {
   const ABANDONED_INLINE_SPAWNS_MAX = 64;
   /** Mounted terminals waiting on a spawn, told when the store ends it. */
   const inlineSpawnFailureListeners = new Map<string, Set<(message: string) => void>>();
+  /** Mounted terminals waiting on a spawn, told the correlation id the store resent it under. */
+  const inlineSpawnResendListeners = new Map<string, Set<(correlationId: string) => void>>();
+  /**
+   * What each pending inline spawn asked for, so a spawn the daemon refused because it no longer
+   * knows the session manager can be sent again after the rebind — once (`retried`).
+   */
+  const inlineSpawnRequests = new Map<string, InlineSpawnRequest & { retried: boolean }>();
 
   /**
    * Silence budget for an inline spawn. `rpc:progress` heartbeats restart it, so a slow spawn (a
@@ -724,9 +743,16 @@ function createDesktopStore() {
    */
   const INLINE_SPAWN_SILENCE_MS = 30_000;
 
-  function registerInlineSpawn(executionId: string, correlationId: string) {
+  /**
+   * @param request What was spawned. Given, a refusal coded `session-manager-gone` is recovered
+   *   (see {@link respawnAfterSessionManagerGone}); without it there is nothing to resend.
+   */
+  function registerInlineSpawn(executionId: string, correlationId: string, request?: InlineSpawnRequest) {
+    const previous = inlineSpawnRequests.get(executionId);
     clearInlineSpawn(executionId);
     pendingInlineSpawns.set(executionId, correlationId);
+    // A re-registration for the same block (the resend) keeps its retry spent.
+    if (request) inlineSpawnRequests.set(executionId, { ...request, retried: previous?.retried ?? false });
     inlineSpawnDeadlines.set(executionId, silenceDeadline(correlationId, INLINE_SPAWN_SILENCE_MS, () =>
       failInlineSpawn(executionId, 'The terminal did not start — the backend stopped answering the spawn.')));
   }
@@ -738,6 +764,7 @@ function createDesktopStore() {
   /** Forgets a pending spawn and its deadline. */
   function clearInlineSpawn(executionId: string) {
     pendingInlineSpawns.delete(executionId);
+    inlineSpawnRequests.delete(executionId);
     inlineSpawnDeadlines.get(executionId)?.();
     inlineSpawnDeadlines.delete(executionId);
   }
@@ -771,17 +798,85 @@ function createDesktopStore() {
     flushSync();
   }
 
-  /** A mounted terminal's subscription to its spawn being ended by the store. */
-  function onInlineSpawnFailed(executionId: string, listener: (message: string) => void): () => void {
-    let set = inlineSpawnFailureListeners.get(executionId);
-    if (!set) inlineSpawnFailureListeners.set(executionId, set = new Set());
+  function listen<T>(listeners: Map<string, Set<(value: T) => void>>, executionId: string,
+    listener: (value: T) => void): () => void {
+    let set = listeners.get(executionId);
+    if (!set) listeners.set(executionId, set = new Set());
     set.add(listener);
     return () => {
       set!.delete(listener);
-      if (set!.size === 0 && inlineSpawnFailureListeners.get(executionId) === set) {
-        inlineSpawnFailureListeners.delete(executionId);
-      }
+      if (set!.size === 0 && listeners.get(executionId) === set) listeners.delete(executionId);
     };
+  }
+
+  /** A mounted terminal's subscription to its spawn being ended by the store. */
+  function onInlineSpawnFailed(executionId: string, listener: (message: string) => void): () => void {
+    return listen(inlineSpawnFailureListeners, executionId, listener);
+  }
+
+  /**
+   * A mounted terminal's subscription to its spawn being sent again under a new correlation id
+   * (after a `session-manager-gone` refusal) — the id its `process:spawned` will now carry.
+   */
+  function onInlineSpawnResent(executionId: string, listener: (correlationId: string) => void): () => void {
+    return listen(inlineSpawnResendListeners, executionId, listener);
+  }
+
+  /**
+   * The daemon refused the spawn because it no longer knows the session manager: it restarted
+   * while this page stayed up. Nothing was started, so resending is safe — once, exactly as
+   * `sm:exec`'s retry (execution-actions `retryAfterSessionManagerGone`): rebind the owning
+   * process under its own key, then spawn again under the new id with a fresh correlation id. A
+   * second refusal, a failed rebind, or nothing to resend ends the block with the refusal.
+   *
+   * The spawn stays pending through the rebind, so a dropped link still ends it; its silence
+   * deadline is paused, because the rebind is a connect with its own deadline (a cold remote one
+   * runs well past 30s) and its heartbeats carry the connect's id, not the spawn's. The resend is
+   * registered afresh, so it has the full deadline again. A block the user stopped, dismissed or
+   * cleared while the rebind was out is not spawned again behind their back.
+   */
+  function respawnAfterSessionManagerGone(executionId: string, refusal: string) {
+    const refused = pendingInlineSpawns.get(executionId);
+    const request = inlineSpawnRequests.get(executionId);
+    const processId = ctx.getExecutionProcess(executionId);
+    if (refused === undefined || !request || request.retried || !processId || !ctx.rebindProcess) {
+      failInlineSpawn(executionId, refusal);
+      return;
+    }
+    request.retried = true;
+    inlineSpawnDeadlines.get(executionId)?.();
+    inlineSpawnDeadlines.delete(executionId);
+
+    void ctx.rebindProcess(processId).then((sessionManagerId) => {
+      // Ended while the rebind was out (link dropped, page cleaned up): nothing left to resend.
+      if (pendingInlineSpawns.get(executionId) !== refused) return;
+      const block = ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId);
+      if (exec.isDismissed(executionId) || !block || block.endTime) {
+        failInlineSpawn(executionId, refusal);
+        return;
+      }
+      if (block.stopRequested) {
+        failInlineSpawn(executionId, 'The terminal was stopped before it started.');
+        return;
+      }
+      if (!sessionManagerId) {
+        failInlineSpawn(executionId, refusal);
+        return;
+      }
+      // The block names its process's manager (kill, input and restore address it by that), so
+      // it moves to the new one before the spawn goes out.
+      updateProcessStateFn(processId, (s) => {
+        const e = s.executions.find((x) => x.id === executionId);
+        if (!e) return;
+        e.sessionManagerId = sessionManagerId;
+        for (const o of e.outputs) if (o.type === 'pty') o.sessionManagerId = sessionManagerId;
+      });
+      const correlationId = processStore.spawnProcess(
+        sessionManagerId, request.command, request.cols, request.rows, request.args);
+      registerInlineSpawn(executionId, correlationId, request);
+      for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
+      flushSync();
+    });
   }
 
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
@@ -816,10 +911,17 @@ function createDesktopStore() {
           return;
         }
       }),
-      on<{ correlationId?: string }>('process:error', (payload) => {
+      on<{ correlationId?: string; code?: string; error?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
-          if (correlationId === payload.correlationId) clearInlineSpawn(executionId);
+          if (correlationId !== payload.correlationId) continue;
+          // The store owns this refusal whatever the mounted terminal does (InlinePtyTerminal
+          // leaves it alone), so the outcome never depends on which listener runs first.
+          if (payload.code === SESSION_MANAGER_GONE) {
+            respawnAfterSessionManagerGone(executionId, payload.error ?? 'Session manager not found');
+          } else {
+            clearInlineSpawn(executionId);
+          }
         }
       })
     ];
@@ -1542,6 +1644,7 @@ function createDesktopStore() {
     registerInlineSpawn,
     getPendingInlineSpawn,
     onInlineSpawnFailed,
+    onInlineSpawnResent,
     /** The server-side process an execution block is still running, if any — see DesktopContext. */
     getLiveInlinePtySession: ctx.getLiveInlinePtySession,
     forgetAgentSession,

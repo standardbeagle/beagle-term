@@ -105,7 +105,9 @@ describe('resolveCommand deadline', () => {
     await vi.advanceTimersByTimeAsync(6_000);
     emit('pty:resolveCommand:progress', { requestId: lastRequestId() });
 
-    // ...and then nothing. The restarted deadline must still fire.
+    // ...and then nothing. The restarted deadline must still fire — and, a resolve being only a
+    // question, it is asked once more before the command is given up on.
+    await vi.advanceTimersByTimeAsync(10_001);
     await vi.advanceTimersByTimeAsync(10_001);
 
     const outcome = await pending;
@@ -113,11 +115,26 @@ describe('resolveCommand deadline', () => {
     expect(outcome.failure).toMatch(/no reply and no progress/);
   });
 
+  it('asks again once after a silent first attempt, and the second answer is used', async () => {
+    const pending = ptyStore.resolveCommand('htop', 'session-1', 'sm-1');
+    const first = lastRequestId();
+
+    await vi.advanceTimersByTimeAsync(10_001);
+    const second = lastRequestId();
+    expect(second).not.toBe(first);
+    emit('pty:resolveCommand:result', { requestId: second, command: 'htop', recommendPty: true });
+
+    const outcome = await pending;
+    expect(outcome.recommendPty).toBe(true);
+    expect(outcome.failure).toBeUndefined();
+  });
+
   it('ignores progress for a request it is not tracking', async () => {
     const pending = ptyStore.resolveCommand('htop', 'session-1', 'sm-1');
 
     expect(() => emit('pty:resolveCommand:progress', { requestId: 'someone-else' })).not.toThrow();
 
+    await vi.advanceTimersByTimeAsync(10_001);
     await vi.advanceTimersByTimeAsync(10_001);
     await expect(pending).resolves.toMatchObject({ recommendPty: false });
   });

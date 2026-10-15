@@ -385,6 +385,11 @@ public class ProcessSpawnTests : IAsyncLifetime
 
         Assert.True(response.IsError);
         Assert.Equal(JsonRpcProtocol.InvalidParams, response.Error!.Code);
+        // As sm.exec: the manager it does not know, with its own instance id — what the GUI reads
+        // as "the daemon restarted" (session-manager-gone) so an inline terminal rebinds and resends.
+        var data = response.Error.Data!.Value;
+        Assert.Equal("nonexistent", data.GetProperty("sessionManagerId").GetString());
+        Assert.False(string.IsNullOrEmpty(data.GetProperty("daemonInstanceId").GetString()));
     }
 
     [Fact]

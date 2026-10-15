@@ -371,7 +371,10 @@
           spawnCorrelationId = adopted;
         } else {
           spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args);
-          desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId);
+          // With what was asked for, so the store can send it again if the daemon answers that it
+          // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
+          desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
+            { command: command ?? '', args, cols: lastCols, rows: lastRows });
         }
       }
     }
@@ -429,9 +432,13 @@
     // explanation — the same blank block for an unknown command, an unregistered
     // session, and an unreachable bridge alike. Match on correlationId so only the
     // component that requested this spawn reacts to it.
-    const unsubProcessError = on<{ error: string; correlationId?: string }>('process:error', (payload) => {
+    const unsubProcessError = on<{ error: string; correlationId?: string; code?: string }>('process:error', (payload) => {
       if (ourSessionCreated || !spawnCorrelationId) return;
       if (payload.correlationId !== spawnCorrelationId) return;
+      // The daemon no longer knows the session manager (it restarted). The store owns that
+      // refusal: it rebinds and resends (onInlineSpawnResent below), or ends the block with the
+      // error (onInlineSpawnFailed). Acting here too would race it.
+      if (payload.code === 'session-manager-gone') return;
       spawnFailure = payload.error;
       pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
       handleExit(-1);
@@ -443,6 +450,13 @@
       if (ourSessionCreated || !spawnCorrelationId || exited) return;
       spawnCorrelationId = null;
       handleExit(-1);
+    });
+
+    // The store sent this block's spawn again after rebinding its process: the reply that binds
+    // the terminal now carries the new correlation id.
+    const unsubSpawnResent = desktopStore.onInlineSpawnResent(_executionId, (correlationId) => {
+      if (ourSessionCreated || exited) return;
+      spawnCorrelationId = correlationId;
     });
 
     pty.terminal.onData((data: string) => {
@@ -473,6 +487,7 @@
       unsubProcessExited();
       unsubProcessError();
       unsubSpawnFailed();
+      unsubSpawnResent();
       unsubProcessOutput?.();
       resizeObserver?.disconnect();
       // Deliberately no kill here: an unmount is a detach, never a close. See the header —

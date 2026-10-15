@@ -62,6 +62,9 @@ internal sealed class MessageDispatcher : IDisposable
     /// <summary>
     /// Parse and dispatch an incoming message.
     /// </summary>
+    /// <summary>A handler's synchronous prefix longer than this is logged by name.</summary>
+    private static readonly TimeSpan SlowDispatchThreshold = TimeSpan.FromMilliseconds(250);
+
     public void HandleMessage(string message)
     {
         // Runs on the transport read thread, so everything here is head-of-line for every
@@ -122,7 +125,18 @@ internal sealed class MessageDispatcher : IDisposable
             // Payload-level ids are what the frontend actually stamps (the envelope-level
             // requestId above is only ever set by internal callers). Read them here so dispatch can
             // heartbeat the request and stamp any error it emits without every handler opting in.
+            var syncStart = System.Diagnostics.Stopwatch.GetTimestamp();
             _ = HandleMessageAsync(type, payload, requestId, RequestIds.From(payload));
+            // The synchronous prefix of a handler holds THIS thread, and with it every later message
+            // and heartbeat. Named when it is long, so a stall is a log line, not a mystery: a
+            // reconnect once kept the read loop from a pty:resolveCommand for over 10s.
+            var held = System.Diagnostics.Stopwatch.GetElapsedTime(syncStart);
+            if (held > SlowDispatchThreshold)
+            {
+                ThreadPool.GetAvailableThreads(out var workers, out _);
+                DiagnosticLog.Log($"[MessageDispatcher] slow dispatch: {type} held the read thread {held.TotalMilliseconds:0}ms " +
+                    $"(pool threads={ThreadPool.ThreadCount} pending={ThreadPool.PendingWorkItemCount} available={workers})");
+            }
         }
         catch (JsonException ex)
         {

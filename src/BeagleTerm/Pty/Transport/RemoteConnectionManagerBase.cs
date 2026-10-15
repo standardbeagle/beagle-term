@@ -595,6 +595,13 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             if (Connections.TryGetValue(key, out existing) && IsUsable(existing))
                 return existing;
 
+            // Everything below is slow: disposing a stale connection joins its read loops (seconds),
+            // then the bootstrap starts processes. A free lock is taken synchronously, so without
+            // this it all ran on the CALLER's thread — for a message handler, the GUI's WebSocket
+            // read thread, which then read no other message (heartbeats included) until it was done:
+            // the first command after a reconnect timed out with "no reply and no progress".
+            await Task.Yield();
+
             // Remove stale connection if any — by VALUE, and unsubscribed before disposal, exactly
             // as RemoveConnection does. Disposing it while still subscribed let its own dying
             // Disconnected run the eviction/reconnect handler for a connection this path is

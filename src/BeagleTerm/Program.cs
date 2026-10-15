@@ -14,6 +14,16 @@ public static class Program
         if (OperatingSystem.IsWindows())
             HiddenConsole.ClaimHidden();
 
+        // Several handlers still wait synchronously on a bridge (ResolvePty, GetHistory,
+        // GetEnvironmentInfo — sync-over-async), and during a reconnect each parks a pool thread for
+        // the whole window. With the default minimum (one per core) the pool then grew a thread
+        // only every ~0.5s, so the read loop, every request's heartbeat and the continuations that
+        // would have released those threads all queued behind them: the first command after a
+        // reconnect timed out with "no reply and no progress". A higher floor lets them start at
+        // once. The real fix is making those calls async; this keeps the GUI responsive meanwhile.
+        ThreadPool.GetMinThreads(out var minWorkers, out var minIo);
+        ThreadPool.SetMinThreads(Math.Max(minWorkers, 32), minIo);
+
         // The try/catch below sees only what Run() throws synchronously. The common WinExe crash
         // is on another thread — a Photino callback, a thread-pool continuation, a faulted task
         // nobody awaited — and those used to end the process with no dialog and no crash.log.

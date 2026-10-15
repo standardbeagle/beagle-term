@@ -331,6 +331,188 @@ describe('an inline PTY spawn in flight', () => {
     expect(desktopStore.getPendingInlineSpawn(executionId)).toBe('corr-1');
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
   });
+
+  // -- The daemon forgot the session manager (it restarted under this page) ----------------------
+  // `/x htop` is answered "Session manager '…' not found", tagged `session-manager-gone` by the GUI.
+  // Nothing was started, so the same contract as sm:exec's retry applies: rebind the owning process
+  // once and spawn again under the new manager, with a fresh correlation id.
+
+  const GONE = { error: "Session manager 'sm-old' not found", code: 'session-manager-gone' };
+  const REQUEST = { command: 'htop', args: [], cols: 80, rows: 24 };
+
+  /** Lets the rebind's promise chain (connect → rebind → resend) run to the end. */
+  const settle = async () => {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+    else await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
+
+  /** A block with a spawn in flight, once the boot connects have settled. */
+  async function pendingSpawn(): Promise<string> {
+    restoreTwoDesktops();
+    await settle();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1', REQUEST);
+    mockSend.mockClear();
+    mockCreateSessionManager.mockClear();
+    return executionId;
+  }
+
+  it('refused once: rebinds the owning process and resends under the new manager', async () => {
+    const executionId = await pendingSpawn();
+    mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-new' });
+    const resent = vi.fn();
+    const failed = vi.fn();
+    const unsubscribe = [
+      desktopStore.onInlineSpawnResent(executionId, resent),
+      desktopStore.onInlineSpawnFailed(executionId, failed)
+    ];
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+
+    // The refusal does not end the block: the rebind is out, and the spawn is still pending.
+    expect(block(executionId).endTime).toBeUndefined();
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBe('corr-1');
+    await settle();
+
+    // The process was reconnected under its own key...
+    expect(mockCreateSessionManager).toHaveBeenCalledOnce();
+    expect(mockCreateSessionManager.mock.calls[0][3]).toBe('d1-p0');
+    // ...and the spawn went out again, under the new manager and a fresh correlation id.
+    const spawns = sent('process:spawn');
+    expect(spawns).toEqual([expect.objectContaining({ sessionManagerId: 'sm-new', command: 'htop', cols: 80, rows: 24 })]);
+    const correlationId = spawns[0].correlationId as string;
+    expect(correlationId).toBeTruthy();
+    expect(correlationId).not.toBe('corr-1');
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBe(correlationId);
+    expect(resent).toHaveBeenCalledWith(correlationId);
+    expect(failed).not.toHaveBeenCalled();
+    // The block names the new manager, so its kill, input and restore record address it.
+    const pty = block(executionId).outputs.find((o) => o.type === 'pty');
+    expect(pty && pty.type === 'pty' ? pty.sessionManagerId : undefined).toBe('sm-new');
+
+    emit('process:spawned', { correlationId, processId: 'process:htop', pid: 1, sessionManagerId: 'sm-new' });
+
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
+    expect(block(executionId).endTime).toBeUndefined();
+    unsubscribe.forEach((u) => u());
+  });
+
+  it('refused twice: ends the block with the refusal, without a third spawn', async () => {
+    const executionId = await pendingSpawn();
+    mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-new' });
+    const failed = vi.fn();
+    const unsubscribe = desktopStore.onInlineSpawnFailed(executionId, failed);
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+    await settle();
+    const correlationId = sent('process:spawn')[0].correlationId as string;
+    emit('process:error', { correlationId, sessionManagerId: 'sm-new', ...GONE });
+    await settle();
+
+    expect(sent('process:spawn')).toHaveLength(1);
+    expect(mockCreateSessionManager).toHaveBeenCalledOnce();
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    expect(failed).toHaveBeenCalledOnce();
+    const ended = block(executionId);
+    expect(ended.endTime).toBeDefined();
+    expect(ended.exitCode).toBe(-1);
+    expect(ended.outputs).toContainEqual({ type: 'error', message: GONE.error });
+    unsubscribe();
+  });
+
+  it('a failed rebind ends the block with the refusal', async () => {
+    const executionId = await pendingSpawn();
+    mockCreateSessionManager.mockRejectedValueOnce(new Error('connect refused'));
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+    await settle();
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    expect(block(executionId).outputs).toContainEqual({ type: 'error', message: GONE.error });
+  });
+
+  it('a block dismissed while the rebind is out is not spawned again', async () => {
+    const executionId = await pendingSpawn();
+    let connect!: (value: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((resolve) => { connect = resolve; }));
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+    await settle();
+    desktopStore.dismissExecution(executionId);
+    connect({ sessionManagerId: 'sm-new' });
+    await settle();
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    expect(block(executionId).dismissed).toBe('user');
+  });
+
+  it('a block stopped while the rebind is out is ended, not spawned again', async () => {
+    const executionId = await pendingSpawn();
+    let connect!: (value: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((resolve) => { connect = resolve; }));
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+    await settle();
+    // Stop waits on a spawn that is still out rather than calling the block unreachable.
+    desktopStore.stopExecution(executionId);
+    expect(block(executionId).stopRequested).toBe(true);
+    connect({ sessionManagerId: 'sm-new' });
+    await settle();
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(sent('process:kill')).toEqual([]);
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    expect(block(executionId).endTime).toBeDefined();
+  });
+
+  it('a dropped link while the rebind is out ends the spawn, and the rebind does not revive it', async () => {
+    const executionId = await pendingSpawn();
+    let connect!: (value: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((resolve) => { connect = resolve; }));
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+    await settle();
+    dropLink();
+    connect({ sessionManagerId: 'sm-new' });
+    await settle();
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(block(executionId).outputs).toContainEqual({ type: 'error', message: expect.stringContaining('link to the backend dropped') });
+  });
+
+  it('the resent spawn has the full silence deadline again', async () => {
+    vi.useFakeTimers();
+    try {
+      const executionId = await pendingSpawn();
+      mockCreateSessionManager.mockResolvedValueOnce({ sessionManagerId: 'sm-new' });
+      emit('process:error', { correlationId: 'corr-1', ...GONE });
+      await settle();
+      expect(sent('process:spawn')).toHaveLength(1);
+
+      vi.advanceTimersByTime(29_000);
+      expect(block(executionId).endTime).toBeUndefined();
+      vi.advanceTimersByTime(2_000);
+      expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+      expect(block(executionId).outputs).toContainEqual({ type: 'error', message: expect.stringContaining('stopped answering') });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a spawn registered without its request is not resent', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+    mockSend.mockClear();
+
+    emit('process:error', { correlationId: 'corr-1', ...GONE });
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
+    expect(block(executionId).outputs).toContainEqual({ type: 'error', message: GONE.error });
+  });
 });
 
 /**

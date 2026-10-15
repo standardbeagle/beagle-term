@@ -68,12 +68,13 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// reach the daemon must not name the process — see <see cref="GetConnectedBridgeForInputAsync"/>.
     /// </param>
     private void SendProcessError(string error, string? correlationId = null,
-        string? sessionManagerId = null, string? processId = null)
+        string? sessionManagerId = null, string? processId = null, string? code = null)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["error"] = error };
         if (!string.IsNullOrEmpty(sessionManagerId)) fields["sessionManagerId"] = sessionManagerId;
         if (!string.IsNullOrEmpty(correlationId)) fields["correlationId"] = correlationId;
         if (!string.IsNullOrEmpty(processId)) fields["processId"] = processId;
+        if (!string.IsNullOrEmpty(code)) fields["code"] = code;
         _sender.Send("process:error", fields);
     }
 
@@ -314,7 +315,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // its own spawn. Without it the inline PTY that asked for this process has no
             // way to tell the failure is its own, and sits blank waiting for a
             // process:spawned that will never arrive.
-            SendProcessError(response.Error?.Message ?? "process.spawn failed", correlationId, sessionManagerId);
+            // A daemon that no longer knows the manager (it restarted under this page) is the one
+            // refusal the spawner recovers from by itself, exactly as sm:exec's: rebind the owning
+            // process and resend — nothing was started. SmHandler.IsSessionManagerGone owns the test.
+            SendProcessError(response.Error?.Message ?? "process.spawn failed", correlationId, sessionManagerId,
+                code: SmHandler.IsSessionManagerGone(response.Error) ? SmHandler.SessionManagerGoneCode : null);
             return;
         }
 
