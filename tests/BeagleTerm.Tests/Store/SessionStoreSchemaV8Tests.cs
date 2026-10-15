@@ -18,7 +18,6 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
         try { File.Delete(_dbPath); } catch { /* best effort */ }
     }
 
@@ -28,7 +27,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
     /// </summary>
     private void SeedV7(params (string SessionId, string DesktopId, string Kind, string Command)[] rows)
     {
-        using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        using var connection = new SqliteConnection($"Data Source={_dbPath};Pooling=False");
         connection.Open();
 
         using (var cmd = connection.CreateCommand())
@@ -149,7 +148,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
         using var store = new SessionStore(_dbPath);
         store.GetDesktopAttachments("d1");
 
-        using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        using var connection = new SqliteConnection($"Data Source={_dbPath};Pooling=False");
         connection.Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=@n";
@@ -202,7 +201,7 @@ public sealed class SessionStoreSchemaV8Tests : IDisposable
         using var store = new SessionStore(_dbPath);
         Assert.Equal(SessionStore.LatestSchemaVersion, store.GetSchemaVersion());
 
-        using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        using var connection = new SqliteConnection($"Data Source={_dbPath};Pooling=False");
         connection.Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText =

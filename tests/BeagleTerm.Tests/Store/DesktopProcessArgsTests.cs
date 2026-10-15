@@ -27,7 +27,7 @@ public sealed class DesktopProcessArgsTests
     public void Upgrade_FromV10_AddsANullableArgsColumn_AndKeepsExistingRows()
     {
         using var fixture = SessionStoreFixture.AtSchemaVersion(10);
-        using (var connection = new SqliteConnection($"Data Source={fixture.DbPath}"))
+        using (var connection = new SqliteConnection($"Data Source={fixture.DbPath};Pooling=False"))
         {
             connection.Open();
             using var cmd = connection.CreateCommand();
@@ -42,7 +42,6 @@ public sealed class DesktopProcessArgsTests
             cmd.Parameters.AddWithValue("@t", DateTime.UtcNow.ToString("o"));
             cmd.ExecuteNonQuery();
         }
-        SqliteConnection.ClearAllPools();
 
         var store = fixture.OpenStore();
 
@@ -90,7 +89,7 @@ public sealed class DesktopProcessArgsTests
     public void Read_MalformedArgsJson_ReadsAsNoArgs_RatherThanFailingTheLayout()
     {
         using var fixture = SessionStoreFixture.AtSchemaVersion(11);
-        using (var connection = new SqliteConnection($"Data Source={fixture.DbPath}"))
+        using (var connection = new SqliteConnection($"Data Source={fixture.DbPath};Pooling=False"))
         {
             connection.Open();
             using var cmd = connection.CreateCommand();
@@ -103,7 +102,6 @@ public sealed class DesktopProcessArgsTests
             cmd.Parameters.AddWithValue("@t", DateTime.UtcNow.ToString("o"));
             cmd.ExecuteNonQuery();
         }
-        SqliteConnection.ClearAllPools();
 
         var store = fixture.OpenStore();
 

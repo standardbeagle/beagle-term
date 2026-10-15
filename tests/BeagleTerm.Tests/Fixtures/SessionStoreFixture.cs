@@ -139,10 +139,9 @@ public sealed class SessionStoreFixture : IDisposable
         try { _store?.Dispose(); } catch { /* best-effort */ }
         _store = null;
 
-        // SessionStore.Dispose already clears the pool, but AtSchemaVersion()
-        // never opened one — clear pools for our raw connections too.
-        SqliteConnection.ClearAllPools();
-
+        // Every connection to DbPath is unpooled (the store's and our raw ones), so closing them
+        // released the file. Never ClearAllPools() here: it reaches every pool in the process and
+        // can dispose a handle another test is opening (hygiene rule R6).
         TryDeleteDbAndSidecars(DbPath);
     }
 
@@ -161,6 +160,7 @@ public sealed class SessionStoreFixture : IDisposable
         {
             DataSource = DbPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
         }.ToString();
         var conn = new SqliteConnection(cs);
         conn.Open();
@@ -175,6 +175,7 @@ public sealed class SessionStoreFixture : IDisposable
         {
             DataSource = dbPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
         }.ToString();
 
         using var conn = new SqliteConnection(cs);
@@ -221,7 +222,6 @@ public sealed class SessionStoreFixture : IDisposable
         }
 
         conn.Close();
-        SqliteConnection.ClearPool(conn);
     }
 
     private static IReadOnlyList<(int Version, string Sql)> LoadMigrations()

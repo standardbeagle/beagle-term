@@ -203,6 +203,36 @@ public class TestHygieneInvariantTests
             "a private manager instead of using .Default.");
     }
 
+    private static readonly Regex ClearAllSqlitePools = new(@"\bClearAllPools\s*\(");
+
+    // ClearAllPools() clears every Microsoft.Data.Sqlite pool in the process, and a pool Clear() that
+    // lands while another thread is activating a pooled connection disposes that connection's native
+    // handle: the other test's Open() succeeds and its first command throws ObjectDisposedException.
+    [Fact]
+    public void R6_ClearAllSqlitePools_RequiresSerialCollection()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in ClearAllSqlitePools.Matches(file.Skeleton))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                var testClass = owner is null ? null : owner.IsTestClass ? owner : owner.EnclosingTestClass ?? owner;
+                if (testClass is not null && corpus.IsSerial(testClass)) continue;
+                AddOnce(seen, violations, "R6", file, m.Index, $"class {testClass?.Name ?? "<top-level>"}",
+                    "clears every SQLite connection pool in the process outside a serial collection" +
+                    (testClass is null ? "" : corpus.DescribeCollection(testClass)));
+            }
+        }
+
+        AssertClean("R6", violations,
+            "SqliteConnection.ClearAllPools() can dispose a handle another test is opening. Open the test's own " +
+            "connections with Pooling=False (closing them then releases the file), or clear only your own pool " +
+            "with SqliteConnection.ClearPool(conn); otherwise put the class in a DisableParallelization collection.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)

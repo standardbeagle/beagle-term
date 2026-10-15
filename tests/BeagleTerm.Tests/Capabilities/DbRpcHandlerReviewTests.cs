@@ -307,7 +307,6 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
         try { Directory.Delete(_directory, recursive: true); } catch (IOException) { }
     }
 

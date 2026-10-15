@@ -77,7 +77,6 @@ public class SessionStoreSchemaV3Tests
             Assert.Equal(SessionStore.LatestSchemaVersion, s2.GetSchemaVersion());
             Assert.Equal("v1", s2.GetUiPreference("persist.me"));
         }
-        SqliteConnection.ClearAllPools();
 
         using (var s3 = new SessionStore(fixture.DbPath))
         {
@@ -172,6 +171,7 @@ public class SessionStoreSchemaV3Tests
         {
             DataSource = dbPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false,
         }.ToString();
         var conn = new SqliteConnection(cs);
         conn.Open();

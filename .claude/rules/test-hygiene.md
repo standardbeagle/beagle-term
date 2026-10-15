@@ -32,13 +32,19 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   token/timeout overload. A missed message must fail the test, not hang the run.
 - **R5** A class touching `WorkspaceConnectionManager.Default` / `WslConnectionManager.Default` is in
   a serial collection (`ConnectionManagerSingleton`), or uses a private manager.
+- **R6** `SqliteConnection.ClearAllPools()` only in a serial collection. It clears every pool in
+  the process, and a pool `Clear()` that lands while another thread activates a pooled connection
+  disposes its native handle (Microsoft.Data.Sqlite marks it active before it records the owner, so
+  it reads as leaked): that test's `Open()` succeeds and its first command throws
+  `ObjectDisposedException: 'SQLitePCL.sqlite3'` (`AttachmentTests`, once). Open test connections
+  with `Pooling=False` instead — closing one releases the file. `SessionStore` is unpooled.
 
-xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5.
+xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
 ## Allowlist
 
 `tools/lint/test-hygiene-allowlist.txt`, one entry per line: `<rule>::<relpath>::<text>  # rationale`.
-`<text>` is `class <Name>` for R1/R2/R5 and the normalized offending statement for R3/R4 — never a
+`<text>` is `class <Name>` for R1/R2/R5/R6 and the normalized offending statement for R3/R4 — never a
 line number. A failing rule prints the exact keys to paste. Entries are debt: the rationale says
 why it is safe *today* (`debt: ...`). An entry that no longer matches fails its rule — delete it
 when you fix the code, so the list only shrinks. Fix R1/R2 for real; do not allowlist them.

@@ -102,7 +102,6 @@ public sealed class DbRpcHandlerHeapLimitTests : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
         try { Directory.Delete(_directory, recursive: true); } catch (IOException) { }
     }
 

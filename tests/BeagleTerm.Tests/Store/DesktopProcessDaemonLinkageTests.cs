@@ -27,7 +27,7 @@ public sealed class DesktopProcessDaemonLinkageTests
     public void Upgrade_FromV9_AddsNullableColumns_AndKeepsExistingRowsAsLegacy()
     {
         using var fixture = SessionStoreFixture.AtSchemaVersion(9);
-        using (var connection = new SqliteConnection($"Data Source={fixture.DbPath}"))
+        using (var connection = new SqliteConnection($"Data Source={fixture.DbPath};Pooling=False"))
         {
             connection.Open();
             using var cmd = connection.CreateCommand();
@@ -40,7 +40,6 @@ public sealed class DesktopProcessDaemonLinkageTests
             cmd.Parameters.AddWithValue("@t", DateTime.UtcNow.ToString("o"));
             cmd.ExecuteNonQuery();
         }
-        SqliteConnection.ClearAllPools();
 
         var store = fixture.OpenStore();
 

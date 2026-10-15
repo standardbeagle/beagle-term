@@ -16,13 +16,12 @@ public sealed class SessionStoreForwardVersionTests : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
         try { File.Delete(_dbPath); } catch { /* best effort */ }
     }
 
     private void StampSchemaVersion(int version)
     {
-        using var connection = new SqliteConnection($"Data Source={_dbPath}");
+        using var connection = new SqliteConnection($"Data Source={_dbPath};Pooling=False");
         connection.Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "INSERT INTO schema_version (version, applied_at) VALUES (@v, @t)";
@@ -58,8 +57,8 @@ public sealed class SessionStoreForwardVersionTests : IDisposable
         Assert.Throws<SessionStoreSchemaTooNewException>(() => new SessionStore(_dbPath));
 
         // The failed open must have released its connection: the file is deletable (Windows
-        // refuses to delete an open SQLite file, so this is the observable half of Dispose).
-        SqliteConnection.ClearAllPools();
+        // refuses to delete an open SQLite file, so this is the observable half of Dispose). Every
+        // connection here is unpooled, so no pool clearing stands between the failure and the file.
         File.Delete(_dbPath);
         Assert.False(File.Exists(_dbPath));
     }
@@ -98,7 +97,7 @@ public sealed class SessionStoreForwardVersionTests : IDisposable
         using (new SessionStore(_dbPath)) { }
         var latest = SessionStore.LatestSchemaVersion;
 
-        using var other = new SqliteConnection($"Data Source={_dbPath}");
+        using var other = new SqliteConnection($"Data Source={_dbPath};Pooling=False");
         other.Open();
         Exec(other, $"DELETE FROM schema_version WHERE version = {latest}");
         Exec(other, "BEGIN IMMEDIATE");

@@ -48,6 +48,13 @@ public sealed class SessionStore : IDisposable
         {
             DataSource = dbPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            // The store holds ONE connection for its whole life, so a pool buys it nothing — and a
+            // pooled handle is reachable by process-wide pool management. Microsoft.Data.Sqlite
+            // activates a pooled connection in two steps (_active, then the owner reference); a
+            // concurrent pool Clear() between them sees it as leaked and disposes its sqlite3
+            // handle, so Open() succeeds and the first PRAGMA throws ObjectDisposedException.
+            // Unpooled, Close() also releases the file (and its WAL/SHM) at once — no ClearPool.
+            Pooling = false,
         }.ToString();
 
         _connection = new SqliteConnection(connectionString);
@@ -777,20 +784,17 @@ public sealed class SessionStore : IDisposable
 
     public void Dispose()
     {
-        string cs;
         // Under the same lock every command holds: closing the connection under a transaction in
         // flight (a layout persist racing shutdown) made its commit throw on a dead connection.
+        // The connection is unpooled, so Close() closes the native handle and releases the
+        // database file and its WAL/SHM sidecars; there is no pool to clear.
         lock (_connectionLock)
         {
             if (_disposed) return;
             _disposed = true;
-            cs = _connection.ConnectionString;
             _connection.Close();
             _connection.Dispose();
         }
-        // Clear the connection pool so WAL/SHM file handles are released
-        using var poolBuster = new SqliteConnection(cs);
-        SqliteConnection.ClearPool(poolBuster);
     }
 
     private void RunMigrations()
