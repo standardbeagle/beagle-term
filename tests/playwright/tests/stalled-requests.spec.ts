@@ -472,6 +472,60 @@ test('stopping a terminal ends what was running in it, not just its shell (Windo
   }
 });
 
+// The replace-server question is asked by the backend only when a remote daemon runs another
+// build AND nothing auto-approves — and the E2E backend must auto-approve (BEAGLE_AUTO_REPLACE_SERVER),
+// or every run would quietly test the previous build's server. So the question is delivered here as
+// the backend sends it; the backend's own timeout is unit-tested (CredentialPromptServiceTests).
+const REPLACE_QUESTION = (requestId: string, timeoutMs: number) => ({
+  type: 'auth:confirm-required',
+  payload: {
+    requestId, connectionKey: 'testuser@e2e-replace:22', localVersion: 'a'.repeat(16), remoteVersion: 'b'.repeat(16),
+    prompt: 'Replace the session server?', question: 'VersionMismatch', timeoutMs,
+  },
+});
+
+test('a replace-server question nobody answers goes away on its own and answers "keep"', async ({ localPage: page }) => {
+  test.setTimeout(60_000);
+  const dialog = page.getByRole('dialog', { name: 'Replace session server' });
+  const requestId = `e2e-replace-${Date.now()}`;
+  // The answer is recorded rather than sent: no backend is waiting on this request id.
+  await dropOutbound(page, ['auth:cancel', 'auth:response']);
+  try {
+    await deliverInbound(page, REPLACE_QUESTION(requestId, 6_000));
+    await expect(dialog, 'the question was never shown').toBeVisible({ timeout: 5_000 });
+    await expect(dialog.locator('.countdown')).toContainText(/\d+s/);
+    // Untouched, it must not stay up: it goes when its budget runs out, and says "no" for the user.
+    await expect(dialog, 'an unanswered replace question stayed on screen').toHaveCount(0, { timeout: 12_000 });
+    const answers = await page.evaluate((id) =>
+      ((window as unknown as { __droppedFrames?: Array<{ type: string; payload: { requestId?: string; credential?: string } }> }).__droppedFrames ?? [])
+        .filter((f) => f.payload?.requestId === id)
+        .map((f) => `${f.type}:${f.payload.credential ?? ''}`), requestId);
+    expect(answers.length, 'the timed-out dialog answered nothing').toBeGreaterThan(0);
+    expect(answers.join(' ')).not.toContain(':yes');
+  } finally {
+    await dropOutbound(page, []);
+  }
+});
+
+test('the backend expiring a replace-server question takes the dialog down and says why', async ({ localPage: page }) => {
+  test.setTimeout(60_000);
+  const dialog = page.getByRole('dialog', { name: 'Replace session server' });
+  const requestId = `e2e-replace-exp-${Date.now()}`;
+  await dropOutbound(page, ['auth:cancel', 'auth:response']);
+  try {
+    await deliverInbound(page, REPLACE_QUESTION(requestId, 60_000));
+    await expect(dialog).toBeVisible({ timeout: 5_000 });
+    // The connect gave up (its timeout, or the user cancelled it): a dialog left up would answer
+    // into a request nobody is waiting for.
+    await deliverInbound(page, { type: 'auth:confirm-expired', payload: { requestId, connectionKey: 'testuser@e2e-replace:22' } });
+    await expect(dialog, 'an expired question stayed on screen').toHaveCount(0, { timeout: 5_000 });
+    // (Shown as a toast and kept in the notification list — either says it.)
+    await expect(page.locator('text=Session server left running >> visible=true').first()).toBeVisible({ timeout: 5_000 });
+  } finally {
+    await dropOutbound(page, []);
+  }
+});
+
 test('/ai Stop ends an answer whose agent never finishes, and its session is gone', async ({ localPage: page }) => {
   test.setTimeout(120_000);
   await registerPageSession(page);
