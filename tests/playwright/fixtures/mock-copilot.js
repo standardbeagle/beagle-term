@@ -110,6 +110,9 @@ function respondToPrompt(send, sessionId, prompt, messageId) {
     type: 'assistant.message_delta',
     data: { messageId, deltaContent: 'Echo: ' + prompt },
   });
+  // "[hang]" in a prompt: an agent that never finishes its turn (no idle), for tests of what
+  // ends a session nobody will close.
+  if (String(prompt).includes('[hang]')) return;
   emitEvent(send, sessionId, { type: 'session.idle', data: {} });
 }
 

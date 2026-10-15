@@ -275,6 +275,21 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         SendToOwner(sessionId, "copilot.created", new { sessionId, correlationId });
 
+        // A one-shot ends after its turn (the idle event) — but an agent that never finishes its
+        // turn, after the page that asked was reloaded, would have nothing left to end it. Bound
+        // its life; a session already ended by then is not touched (the wrapper must still match).
+        if (ephemeral && _sessions.TryGetValue(sessionId, out var oneShot))
+        {
+            var lifetime = OneShotMaxLifetime;
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(lifetime).ConfigureAwait(false);
+                if (_sessions.TryGetValue(sessionId, out var still) && ReferenceEquals(still, oneShot))
+                    ServerLog.Log($"Copilot: one-shot {sessionId} outlived {lifetime.TotalMinutes:0.#} min; ending it");
+                await EndFinishedOneShotAsync(sessionId, oneShot).ConfigureAwait(false);
+            });
+        }
+
         // The session exists and the client has been answered, so a failing initial prompt is a
         // turn error on a live chat, not a failed create — it must not tear the session down or
         // write a second reply to a request that already has one.
@@ -524,6 +539,12 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         await _journal.ForgetAsync(sessionId, ct);
         ServerLog.Log($"Copilot session killed: id={sessionId}");
     }
+
+    /// <summary>
+    /// The longest a one-shot (<c>/ai</c>) may live. Generous — an answer streams well inside it —
+    /// and only reached by one nobody will ever close. Settable for tests.
+    /// </summary>
+    internal TimeSpan OneShotMaxLifetime { get; init; } = TimeSpan.FromMinutes(15);
 
     /// <summary>
     /// Ends a one-shot session whose turn is over. Whoever removes the wrapper first ends it: the

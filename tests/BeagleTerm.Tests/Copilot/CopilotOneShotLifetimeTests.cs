@@ -41,6 +41,57 @@ public sealed class CopilotOneShotLifetimeTests
     }
 
     [SkippableTheory]
+    [InlineData(true, false)]   // a one-shot whose agent never finishes is ended by its lifetime cap
+    [InlineData(false, true)]   // a chat is never capped: it is the user's to close
+    public async Task AnAgentThatNeverFinishes_EndsAOneShotAtItsCap_AndNeverAChat(bool ephemeral, bool expectAlive)
+    {
+        var cliPath = MockCliPath();
+        Skip.If(cliPath is null, "Node or mock-copilot.js is unavailable");
+
+        var previous = Environment.GetEnvironmentVariable("BEAGLE_COPILOT_PATH");
+        Environment.SetEnvironmentVariable("BEAGLE_COPILOT_PATH", cliPath);
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients) { OneShotMaxLifetime = TimeSpan.FromSeconds(2) };
+        try
+        {
+            var output = new MemoryStream();
+            var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+            await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+            clients[client.Id] = client;
+            string Wire() => Encoding.UTF8.GetString(output.ToArray());
+
+            var sessionId = $"hang-{ephemeral}-{Guid.NewGuid():N}";
+            // "[hang]": the mock answers and never goes idle — the page that asked was reloaded,
+            // and nothing will ever close this session.
+            var json = System.Text.Json.JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "copilot.create",
+                @params = new { sessionId, initialPrompt = "[hang] explain", ephemeral } });
+            var request = JsonRpcProtocol.TryParseRequest(json)!;
+            await handler.HandleAsync(request.Method, client, request, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(60));
+
+            var created = DateTime.UtcNow;
+            var until = created.AddSeconds(20);
+            while (ephemeral && !Wire().Contains("\"copilot.exited\"") && DateTime.UtcNow < until)
+                await Task.Delay(100);
+            if (!ephemeral) await Task.Delay(5_000); // well past the cap: a chat must still be there
+
+            if (ephemeral)
+                // Ended by the cap, not by a turn: not before it. (Ending aborts the session, and the
+                // mock answers an abort with an idle — so idle is no evidence either way here.)
+                Assert.True(DateTime.UtcNow - created >= TimeSpan.FromSeconds(1.5), "ended before its cap");
+            else
+                Assert.DoesNotContain("\"copilot.idle\"", Wire()); // the agent really never finished
+            Assert.Equal(expectAlive, handler.SessionStateForTest(sessionId).Live);
+            Assert.Equal(!expectAlive, Wire().Contains("\"copilot.exited\""));
+        }
+        finally
+        {
+            await handler.DisposeAsync();
+            Environment.SetEnvironmentVariable("BEAGLE_COPILOT_PATH", previous);
+        }
+    }
+
+    [SkippableTheory]
     [InlineData(true, false)]   // a one-shot is gone once its turn is over
     [InlineData(false, true)]   // a chat panel's session survives its turn
     public async Task AfterItsTurn_AOneShotEnds_AndAChatLivesOn(bool ephemeral, bool expectAlive)
