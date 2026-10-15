@@ -440,6 +440,9 @@ test('stopping a terminal ends what was running in it, not just its shell (Windo
     `powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter \\"Name='PING.EXE'\\" | Where-Object CommandLine -like '*${target}*' | Measure-Object).Count"`,
     { encoding: 'utf8' }).trim());
   expect(pings(), 'a ping from an earlier run is still alive').toBe(0);
+  // An earlier spec's closeAllSessions may have ended this worker page's session manager; a
+  // command rebinds it (a `/x` spawn would be refused with "Session manager not found").
+  await registerPageSession(page);
 
   const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
   const before = await blocks.count();
