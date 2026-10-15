@@ -374,6 +374,7 @@ function Stop-Run([string]$Reason) {
     Write-Run $runDir $run
     Write-Host "[e2e] RUN STOPPED: $Reason" -ForegroundColor Red
     Write-Host '[e2e] no further batches were run. Fix the cause, then `tman e2e resume`.' -ForegroundColor Red
+    Stop-DockerDistroKeepAlive
     exit 2
 }
 
@@ -414,6 +415,7 @@ function Initialize-Fixtures([bool]$Fresh) {
     }
 
     $script:fixturesManaged = $true
+    Start-DockerDistroKeepAlive
     if (-not $Fresh) {
         # A resume only repairs: containers that are all up are left alone.
         if (Test-FixturesUp) { Write-Host '[e2e] fixtures are up; not rebuilding them for a resume'; return $false }
@@ -421,6 +423,26 @@ function Initialize-Fixtures([bool]$Fresh) {
     Invoke-FixtureSetup
     # Setup restarted the containers under any connection the backend was holding.
     return $true
+}
+
+# WSL shuts a distro down once no Windows process holds it open, and systemd stops Docker with it:
+# every fixture container exits at once (0, and 255 for the PTY one). The specs reach the
+# containers through forwarded ports, which do not count as holding the distro, and the runner's
+# own wsl.exe calls end between batches — so on a machine with nothing else open in the Docker
+# distro, the fixtures died a few seconds into every batch and each SSH/PTY spec after that
+# skipped. One idle process in the distro for the life of the run keeps it, and Docker, up.
+function Start-DockerDistroKeepAlive {
+    if ($script:dockerKeepAlive -and -not $script:dockerKeepAlive.HasExited) { return }
+    # The default distro: the one `wsl.exe docker ...` and the fixture setup run in.
+    $script:dockerKeepAlive = Start-Process wsl.exe -ArgumentList '--', 'sleep', 'infinity' `
+        -WindowStyle Hidden -PassThru
+    $null = Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action { Stop-DockerDistroKeepAlive }
+}
+
+function Stop-DockerDistroKeepAlive {
+    $p = $script:dockerKeepAlive
+    $script:dockerKeepAlive = $null
+    if ($p -and -not $p.HasExited) { try { $p.Kill() } catch { } }
 }
 
 # Whether every fixture container is answering. Each SSH port, and the PTY container running.
@@ -580,6 +602,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     Write-Host "[e2e] batch $n/$totalBatches exit $exit in $minutes min: passed $($record.passed) failed $($record.failed) skipped $($record.skipped)" -ForegroundColor $(if ($exit -eq 0) { 'Green' } else { 'Red' })
 }
 
+Stop-DockerDistroKeepAlive
 $failedBatches = @($done.Values | Where-Object { $_.exitCode -ne 0 })
 $run.state = 'done'
 $run.endedAt = (Get-Date).ToString('o')
