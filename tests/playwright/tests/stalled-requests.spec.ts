@@ -454,7 +454,13 @@ test('stopping a terminal ends what was running in it, not just its shell (Windo
   await block.locator('.xterm').click();
   // This block's own terminal: the worker page holds earlier tests' terminals too.
   await expect.poll(() => block.locator('.xterm-rows').innerText(), { timeout: 15_000 }).toMatch(/>\s*$/m);
-  await page.keyboard.type(`ping -t ${target}\n`);
+  // Typed into THIS terminal's own input, and echoed before Enter: in the batch, page-level keys
+  // went to whatever else held focus and the ping never started.
+  const input = block.locator('.xterm-helper-textarea');
+  await input.focus();
+  await input.pressSequentially(`ping -t ${target}`);
+  await expect.poll(() => block.locator('.xterm-rows').innerText(), { timeout: 10_000 }).toContain(`ping -t ${target}`);
+  await input.press('Enter');
   await expect.poll(pings, { timeout: 15_000, message: 'the ping never started' }).toBe(1);
 
   try {
