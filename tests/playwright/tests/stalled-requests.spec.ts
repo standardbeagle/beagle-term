@@ -111,11 +111,31 @@ test('the connection doctor ends a silent run in an error, and Run Again runs it
 test('background output ends an unanswered load in an error, and Refresh recovers it', async ({ localPage: page }) => {
   test.setTimeout(90_000);
   const command = `e2e-background-${Date.now()}`;
-  // A background record, made the way backgrounding a running command makes one.
-  await page.evaluate((cmd) => {
+  // A background record, made the way backgrounding a running command makes one — in this page's
+  // own session. This page is the worker's, and outlives earlier specs: their closeAllSessions
+  // (a test-only message) clears the GUI's session registry while the daemon keeps this page's
+  // manager, so its id is registered nowhere and the request is refused. A reload restores the
+  // page, which registers its session again (createSession) the way the app always does.
+  await page.reload();
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  await runCommand(page, 'Write-Output ready');
+  const refused = await page.evaluate(async (cmd) => {
+    const ds = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    const sessionId = (ds as { desktopStore: { activeForegroundProcess?: { sessionManagerId?: string } } })
+      .desktopStore.activeForegroundProcess?.sessionManagerId;
     const socket = (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket;
-    socket.send(JSON.stringify({ type: 'backgroundExecution', payload: { executionId: `bg-${Date.now()}`, command: cmd } }));
+    return new Promise<string | null>((resolve) => {
+      const onMessage = (e: MessageEvent) => {
+        const msg = JSON.parse(String(e.data)) as { type: string; payload?: { error?: string } };
+        if (msg.type === 'background:created') { socket.removeEventListener('message', onMessage); resolve(null); }
+        if (msg.type === 'backgroundExecution:error') { socket.removeEventListener('message', onMessage); resolve(msg.payload?.error ?? 'refused'); }
+      };
+      socket.addEventListener('message', onMessage);
+      socket.send(JSON.stringify({ type: 'backgroundExecution', payload: { executionId: `bg-${Date.now()}`, command: cmd, sessionId } }));
+      setTimeout(() => resolve('no answer to backgroundExecution'), 10_000);
+    });
   }, command);
+  expect(refused, 'the backend did not create the background record').toBeNull();
   const card = page.locator('.process-card', { hasText: command });
   // Opened the way a user does: the status bar's BG toggle (it may already be open).
   const toggle = page.locator('.sidebar-toggle');
@@ -214,6 +234,8 @@ test('a row download whose host goes silent can be cancelled, and a dropped link
     }
   } finally {
     await context.close();
+    // Leave no SSH desktop in the E2E instance: a later page would restore and reconnect it.
+    await closeAllSessions();
   }
 });
 
@@ -246,5 +268,7 @@ test('the attach dialog ends an unanswered session list in an error, and Retry r
     await expect(dialog.getByTestId('attach-list-retry')).toHaveCount(0);
   } finally {
     await context.close();
+    // Leave no SSH desktop in the E2E instance: a later page would restore and reconnect it.
+    await closeAllSessions();
   }
 });

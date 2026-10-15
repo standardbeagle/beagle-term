@@ -14,6 +14,7 @@ import {
   checkSshFixture,
   checkWorkspaceServer,
   checkNoDotnetFixture,
+  closeAllSessions,
 } from '../fixtures';
 
 // All describe groups run serially; each manages its own context/page.
@@ -57,6 +58,9 @@ async function connectWorkspace(
   uri: string,
   timeoutMs = 30_000
 ): Promise<{ context: BrowserContext; page: Page }> {
+  // From an empty layout. Otherwise the page restores every remote desktop an earlier group or spec
+  // left in the E2E instance and reconnects them all beside this connect, which then loses the race.
+  await closeAllSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
@@ -85,6 +89,9 @@ async function connectWorkspaceWithAuth(
   credential: string,
   timeoutMs = 30_000
 ): Promise<{ context: BrowserContext; page: Page }> {
+  // From an empty layout. Otherwise the page restores every remote desktop an earlier group or spec
+  // left in the E2E instance and reconnects them all beside this connect, which then loses the race.
+  await closeAllSessions();
   const context = await browser.newContext();
   const page = await context.newPage();
   try {
