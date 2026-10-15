@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, readXtermContent } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -427,6 +427,38 @@ test('a terminal whose start gets no answer ends in an error instead of running 
     await expect(block.getByTestId('execution-stop')).toHaveCount(0);
   } finally {
     await dropOutbound(page, []);
+  }
+});
+
+test('stopping a terminal ends what was running in it, not just its shell (Windows)', async ({ localPage: page }) => {
+  test.skip(process.platform !== 'win32', 'Windows terminal process trees');
+  test.setTimeout(120_000);
+  const { execSync } = await import('node:child_process');
+  // A target no other ping on this machine is using, so the count is this test's alone.
+  const target = '127.0.0.42';
+  const pings = () => Number(execSync(
+    `powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter \\"Name='PING.EXE'\\" | Where-Object CommandLine -like '*${target}*' | Measure-Object).Count"`,
+    { encoding: 'utf8' }).trim());
+  expect(pings(), 'a ping from an earlier run is still alive').toBe(0);
+
+  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  const before = await blocks.count();
+  await textarea(page).fill('/x cmd');
+  await textarea(page).press('Enter');
+  await expect(blocks).toHaveCount(before + 1, { timeout: 10_000 });
+  const block = blocks.last();
+  await expect(block.locator('.xterm')).toBeVisible({ timeout: 20_000 });
+  await block.locator('.xterm').click();
+  await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toMatch(/>\s*$/m);
+  await page.keyboard.type(`ping -t ${target}\n`);
+  await expect.poll(pings, { timeout: 15_000, message: 'the ping never started' }).toBe(1);
+
+  try {
+    // Measured before the fix: the shell went and the ping it started kept running, owned by nothing.
+    await block.getByTestId('execution-stop').click();
+    await expect.poll(pings, { timeout: 15_000, message: 'the ping outlived its terminal' }).toBe(0);
+  } finally {
+    if (pings() > 0) execSync(`powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='PING.EXE'\\" | Where-Object CommandLine -like '*${target}*' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"`);
   }
 });
 
