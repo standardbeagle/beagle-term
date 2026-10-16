@@ -1,17 +1,14 @@
 <script lang="ts">
   import { tick, flushSync } from 'svelte';
   import { send, on } from '$lib/stores/messages';
-  import {
-    createAttemptHolder, startPendingAttempt, provesSessionGone,
-    heldElsewhereHolder, takeoverOffer, DISPLACED_MESSAGE
-  } from '$lib/stores/agent-attempt';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
+  import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
+  import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
-  import { closeAgentSession, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
+  import { closeAgentSession } from '$lib/stores/agent-close';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
   import type {
     CopilotDeltaPayload,
@@ -125,194 +122,104 @@
   /** Silence budget for a create — see CREATE_SILENCE_MS in AcpChat (a cold remote start is slow). */
   const CREATE_SILENCE_MS = 60_000;
 
-  // One pending create-or-attach at a time. Beginning a new attempt disposes the old one, so a
-  // retry cannot leave a deadline timer and its progress subscription behind.
-  const attempts = createAttemptHolder();
-  const settleAttach = () => attempts.settle();
+  /**
+   * "Run locally instead" was taken after the bridge failed: from then on this chat's create is
+   * `ai:localFallback` — the in-GUI client — rather than `copilot:create`. Plain: handlers only.
+   */
+  let localFallback = false;
 
   /**
-   * True from an attach until the host's closing `copilot:attached`. Replayed events are HISTORY:
-   * an `exited` in there says the session ended at some point, not that it is gone now, and
-   * forgetting the desktop linkage on it erased a recovered chat the first time it was opened.
-   * What is live is stated once, at the end.
+   * Create / attach / bind / close — the machine all three agent chats share
+   * (agent-chat-lifecycle.ts); this chat supplies Copilot's messages. Both go out under the
+   * session's correlation id, which a retry renews, so an abandoned attempt's late
+   * `copilot:created` cannot bind the chat.
    */
-  let replaying = false;
-
-  /**
-   * The session a `copilot:attach` named, from the send until it binds or the host refuses it —
-   * see AcpChat.attachingSessionId. A chat closed in that window closes this id directly.
-   * Plain, not `$state`: read from the teardown.
-   */
-  let attachingSessionId: string | null = null;
-
-  /**
-   * Set when the user took the recovered notice's restart: this chat's teardown must then leave
-   * the daemon's stored transcript and the desktop record alone, and the replacement closes them
-   * once its own `copilot:created` has arrived. See AcpChat.restartRequested.
-   */
-  let restartRequested = false;
-
-  /**
-   * The recovered chat this one replaced (the overlay's `restartOf`), until it has been closed.
-   * The replacement is created under a NEW id (the daemon resumes the SDK session of the old one
-   * into it), so closing the old id only forgets its journal entry and stored transcript.
-   */
-  let supersededSessionId: string | null = null;
-
-  function closeSuperseded() {
-    if (!supersededSessionId) return;
-    void closeAgentSession('copilot:close', supersededSessionId);
-    supersededSessionId = null;
-  }
-
-  /**
-   * Reattach: the session is already running on its host. The daemon answers with
-   * `copilot:created` bound to this correlation id, then replays everything it produced while
-   * detached. If it answers neither that nor `copilot:error`, the deadline (or the transport
-   * link dropping) turns an eternal "Starting…" into a stated failure with a Retry — and never
-   * into a forgotten attachment.
-   */
-  function sendAttach(sess: AiChatSession, sessionId: string, takeover?: string) {
-    reattachFailure = null;
-    replaying = true;
-    attachingSessionId = sessionId;
-    send('copilot:attach', {
-      sessionId, correlationId: sess.correlationId, sessionManagerId,
-      // Only ever the holder a refusal named, after the user chose to displace it.
-      ...(takeover ? { takeover } : {})
-    });
-    attempts.begin({
-      correlationId: sess.correlationId,
-      timeoutMs: ATTACH_SILENCE_MS,
-      onSilence: () => {
-        settleAttach();
-        replaying = false;
-        flushSync(() => {
-          sess.updateStatus('Could not reattach', sess.lastResponse);
-          reattachFailure = {
-            message: 'Could not reattach this chat — the host did not answer.',
-            // A fresh id per attempt: the abandoned attempt's late answer (the daemon serialises
-            // attaches, so its whole replay still arrives) must not bind this one — see AcpChat.
-            onRetry: () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); }
-          };
+  const lifecycle = createAgentChatLifecycle({
+    label: 'Copilot',
+    what: '/copilot agent chat',
+    get sessionManagerId() { return sessionManagerId; },
+    createSilenceMs: CREATE_SILENCE_MS,
+    attachSilenceMs: ATTACH_SILENCE_MS,
+    sendCreate() {
+      reattachFailure = null;
+      if (localFallback) {
+        send('ai:localFallback', {
+          provider: 'copilot',
+          correlationId: session.correlationId,
+          initialPrompt,
+          model: selectedModel || model,
+          // The local agent belongs to the same session the remote one failed for; the
+          // backend resolves its working directory from this and has no other way to know it.
+          sessionManagerId,
+        });
+      } else {
+        send('copilot:create', {
+          initialPrompt,
+          model: selectedModel || model,
+          correlationId: session.correlationId,
+          sessionManagerId,
+          resumeSessionId,
         });
       }
-    });
-  }
+      return session.correlationId;
+    },
+    sendAttach(sessionId, takeover) {
+      reattachFailure = null;
+      send('copilot:attach', {
+        sessionId, correlationId: session.correlationId, sessionManagerId,
+        // Only ever the holder a refusal named, after the user chose to displace it.
+        ...(takeover ? { takeover } : {})
+      });
+      return session.correlationId;
+    },
+    // The record is forgotten by the close's answer, never alongside it — see agent-close.
+    close(sessionId) { void closeAgentSession('copilot:close', sessionId); },
+    forgetRecord(sessionId) { send('desktop:forgetAttachment', { id: sessionId }); },
+    watchCreate(correlationId, outcome) {
+      const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
+        if (payload.correlationId === correlationId) outcome.created(payload.sessionId);
+      });
+      const refused = (payload: { correlationId?: string }) => {
+        if (payload.correlationId === correlationId) outcome.refused();
+      };
+      const unsubError = on<{ correlationId?: string }>('copilot:error', refused);
+      const unsubBridgeFailed = on<{ correlationId?: string }>('copilot:bridgeFailed', refused);
+      return () => { unsubCreated(); unsubError(); unsubBridgeFailed(); };
+    }
+  }, {
+    onSilent(kind, retry) {
+      // A timer or a dropped link, outside Svelte's event handling — paint the failure now. Never
+      // a forgotten attachment: unconfirmed is not gone.
+      session.updateStatus(kind === 'create' ? 'Could not start' : 'Could not reattach', session.lastResponse);
+      reattachFailure = {
+        message: kind === 'attach'
+          ? 'Could not reattach this chat — the host did not answer.'
+          : localFallback
+            ? 'Copilot did not start locally — no answer came back.'
+            : 'Copilot did not start — the host did not answer.',
+        onRetry: retry
+      };
+      flushSync();
+    },
+    renewCorrelationId() { session.renewCorrelationId(); }
+  }, {
+    // The chat's session, read at each use: the start in flight is the session's, not this mount's.
+    get pendingStart() { return session.pendingStart; },
+    set pendingStart(v) { session.pendingStart = v; }
+  });
 
   /**
-   * The correlation id of a create that has not been answered (created, refused, or the bridge
-   * failed). See the same field in AcpChat: a chat closed in that window has no session id to
-   * close yet. Plain, not `$state`: it is read from the teardown.
-   */
-  let pendingCreateId: string | null = null;
-
-  /**
-   * Outlives the component, on purpose and narrowly: closes the one session an abandoned create
-   * turns into, matched on that create's correlation id alone, and gone once the create is
-   * answered either way, goes silent, or the link drops. See AcpChat.closeWhenCreated.
-   */
-  function closeWhenCreated(correlationId: string) {
-    let dispose = () => {};
-    const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
-      if (payload.correlationId !== correlationId) return;
-      dispose();
-      // Confirmed or reported like any other close (agent-close).
-      void closeAgentSession('copilot:close', payload.sessionId);
-    });
-    const failed = (payload: { correlationId?: string }) => {
-      if (payload.correlationId === correlationId) dispose();
-    };
-    const unsubError = on<{ correlationId?: string }>('copilot:error', failed);
-    const unsubBridgeFailed = on<{ correlationId?: string }>('copilot:bridgeFailed', failed);
-    const disposeAttempt = startPendingAttempt({
-      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
-        dispose();
-        // Neither created nor refused: a session may be running that nothing will close. Say so.
-        reportUnconfirmedStartClose('Copilot');
-      }
-    });
-    dispose = () => {
-      unsubCreated();
-      unsubError();
-      unsubBridgeFailed();
-      disposeAttempt();
-    };
-  }
-
-  /** A create that is neither answered nor refused must end in a stated failure, not "Starting…". */
-  function sendCreate(sess: AiChatSession) {
-    reattachFailure = null;
-    pendingCreateId = sess.correlationId;
-    send('copilot:create', {
-      initialPrompt,
-      model: selectedModel || model,
-      correlationId: sess.correlationId,
-      sessionManagerId,
-      resumeSessionId,
-    });
-    attempts.begin({
-      correlationId: sess.correlationId,
-      timeoutMs: CREATE_SILENCE_MS,
-      onSilence: () => {
-        settleAttach();
-        flushSync(() => {
-          sess.updateStatus('Could not start', sess.lastResponse);
-          reattachFailure = {
-            message: 'Copilot did not start — the host did not answer.',
-            // Fresh id, so the abandoned attempt's late `created` cannot bind this chat.
-            onRetry: () => { sess.renewCorrelationId(); sendCreate(sess); }
-          };
-        });
-      }
-    });
-  }
-
-  /**
-   * "Run locally instead" after the bridge failed. The bridge failure settled the create's
-   * attempt, so this is a create of its own and gets the same deadline: a fallback that is
-   * neither created nor refused must end in a stated failure with a Retry, not "Starting…".
+   * "Run locally instead" after the bridge failed. A create of its own, with the same deadline: a
+   * fallback that is neither created nor refused ends in a stated failure with a Retry.
    */
   function sendLocalFallback(sess: AiChatSession) {
-    reattachFailure = null;
     sess.bridgeFailure = null;
-    // A create again: a close before its answer must still find it.
-    pendingCreateId = sess.correlationId;
+    localFallback = true;
     // From here the chat runs on the in-GUI client, so its catalogue is this machine's.
     modelsHost = undefined;
     send('copilot:listModels', {});
-    send('ai:localFallback', {
-      provider: 'copilot',
-      correlationId: sess.correlationId,
-      initialPrompt,
-      model: selectedModel || model,
-      // The local agent belongs to the same session the remote one failed for; the
-      // backend resolves its working directory from this and has no other way to know it.
-      sessionManagerId,
-    });
-    attempts.begin({
-      correlationId: sess.correlationId,
-      timeoutMs: CREATE_SILENCE_MS,
-      onSilence: () => {
-        settleAttach();
-        flushSync(() => {
-          sess.updateStatus('Could not start', sess.lastResponse);
-          reattachFailure = {
-            message: 'Copilot did not start locally — no answer came back.',
-            // Fresh id, so the abandoned attempt's late `created` cannot bind this chat.
-            onRetry: () => { sess.renewCorrelationId(); sendLocalFallback(sess); }
-          };
-        });
-      }
-    });
+    lifecycle.create();
   }
-
-  /**
-   * The session id this component bound, kept outside the store: `close()` clears the store's
-   * id together with `init`, so the cleanup below could never see it — and never sent
-   * `copilot:close`. Same fix as AcpChat.
-   */
-  let boundSessionId: string | null = null;
 
   /**
    * Whose model catalogue this chat shows: its session manager's host, or undefined for the
@@ -321,24 +228,17 @@
   let modelsHost: string | undefined;
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
-    if (sess.sessionId) boundSessionId = sess.sessionId;
+    if (sess.sessionId) lifecycle.adopt(sess.sessionId);
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
     // while this chat is still to be created: once bound, the replaced one is already closed.
     const restartOf = sess.init?.restartOf;
-    supersededSessionId = !sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
-      ? restartOf : null;
+    lifecycle.setSuperseded(!sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
+      ? restartOf : null);
     const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
-      if (payload.correlationId !== sess.correlationId) return;
-      if (sess.sessionId) return;
-      settleAttach();
-      pendingCreateId = null;
-      attachingSessionId = null;
+      // Binds only on the answer to the attempt in flight, once — and closes the recovered chat a
+      // restart replaced in the same step this chat's own record is written below. See AcpChat.
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
       reattachFailure = null;
-      boundSessionId = payload.sessionId;
-      // The session exists — resumed, or fresh after a refused resume. Only now is the recovered
-      // transcript this chat replaced no longer the one copy of the conversation; its record
-      // goes in the same step this chat's own is written below. See AcpChat.
-      closeSuperseded();
       // Tell the backend which desktop owns this chat, so a reload can reattach rather than
       // stranding a running session nobody can reach — the same linkage AcpChat records.
       // Preserve the actual owner and host for restore and shutdown.
@@ -425,7 +325,7 @@
       // desktop linkage now rather than leaving a record a future reload would try (and fail) to
       // reattach. A REPLAYED exit is history — the closing `copilot:attached` says what is true
       // now, and reconciles the linkage there.
-      if (!replaying) send('desktop:forgetAttachment', { id: payload.sessionId });
+      if (!lifecycle.replaying) send('desktop:forgetAttachment', { id: payload.sessionId });
       // flushSync: exit status mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isConnected = false;
@@ -447,7 +347,7 @@
       busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
     }>('copilot:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
-      replaying = false;
+      lifecycle.endReplay();
       if (!payload.recovered && !payload.exited) {
         // Live after all. A replayed `exited` (an earlier turn's agent, say) may have marked the
         // chat disconnected on its way past; the snapshot is the authority — for the turn as
@@ -481,13 +381,13 @@
           // reports. It equals ours until the chat has been resumed once: the resumed chat is a
           // new session here over the original SDK conversation. An older daemon reports none,
           // and its sessions were always created under our id.
-          const resume = payload.agentSessionId ?? boundSessionId ?? sess.sessionId ?? undefined;
+          const resume = payload.agentSessionId ?? lifecycle.boundSessionId ?? sess.sessionId ?? undefined;
           recoveredNotice = {
             message: 'Recovered transcript — this session ended when the session daemon restarted. '
               + 'Resume asks Copilot to continue this conversation.',
             ...(onRestart ? {
               onRestart: () => {
-                restartRequested = true;
+                lifecycle.requestRestart();
                 onRestart({ model: selectedModel || model, resumeSessionId: resume });
               },
               restartLabel: 'Resume'
@@ -524,39 +424,17 @@
 
     const unsubError = on<CopilotErrorPayload & { correlationId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
-      const unboundAttach = !!attachSessionId && !sess.sessionId && payload.sessionId === attachSessionId;
-      settleAttach();
-      // The create itself was refused: nothing was created, so there is nothing to close later.
-      if (!sess.sessionId) pendingCreateId = null;
-      if (unboundAttach) replaying = false;
-
+      // A refused reattach, matched by the session it named or by the request it answers (the
+      // error may name only the latter) — the same rule as AcpChat's. The lifecycle reads it:
+      // proven gone forgets the record; held elsewhere offers the takeover; anything else is
+      // "could not verify" — kept, reported, offered a retry.
+      const unboundAttach = !!attachSessionId && !sess.sessionId
+        && (payload.sessionId === attachSessionId || payload.correlationId === sess.correlationId);
       if (unboundAttach) {
-        // Refused: the GUI dropped its route to the session, so a close could not reach it.
-        attachingSessionId = null;
-        if (provesSessionGone(payload)) {
-          // The host PROVED it holds no such session (a typed code, not an error string): drop
-          // the desktop linkage so the next reload does not try it again.
-          send('desktop:forgetAttachment', { id: attachSessionId });
-        } else if (heldElsewhereHolder(payload)) {
-          // Alive, in another window: the linkage stays and the takeover is the user's to choose.
-          const sessionId = attachSessionId!;
-          const holder = heldElsewhereHolder(payload)!;
-          reattachFailure = takeoverOffer(() => { sess.renewCorrelationId(); sendAttach(sess, sessionId, holder); });
-        } else if (sessionManagerId) {
-          // Any other failure is "could not verify" — a bridge not yet registered, a transport
-          // blip. The linkage is KEPT; the loss is reported with a retry instead.
-          const sessionId = attachSessionId!;
-          const retry = () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); };
-          reattachFailure = { message: payload.error, onRetry: retry };
-          interruptions.report({
-            sessionManagerId,
-            sessionIds: [sessionId],
-            reason: 'unverified',
-            what: '/copilot agent chat',
-            detail: payload.error,
-            retry
-          });
-        }
+        reattachFailure = lifecycle.refuseAttach(payload as typeof payload & { error: string });
+      } else if (!sess.sessionId) {
+        // The create itself was refused: nothing was created, so there is nothing to close later.
+        lifecycle.startFailed();
       }
 
       // The answer to an input request did not land: the agent is still waiting on the question,
@@ -664,8 +542,8 @@
 
     const unsubBridgeFailed = on<{ correlationId?: string; provider?: string; reason?: string }>('copilot:bridgeFailed', (payload) => {
       if (payload.correlationId !== sess.correlationId) return;
-      settleAttach();
-      pendingCreateId = null;
+      // The create is over: nothing was created here. "Run locally instead" starts its own.
+      lifecycle.startFailed();
       // flushSync: bridge-failure fallback UI mutated from a WS handler — paint now.
       flushSync(() => {
         sess.isProcessing = false;
@@ -685,17 +563,17 @@
       // Already bound — see the same guard in AcpChat. setup() re-runs on any remount, and a
       // second copilot:attach would replay the whole transcript into a chat that already holds
       // it, doubling every token. Re-registering the handlers above is all a live session needs.
-      send('copilot:listModels', listModelsRequest);
+    } else if (lifecycle.resumePending()) {
+      // Remounted while this chat's own create or attach is still out: wait for ITS answer
+      // rather than start a second session nothing would ever close.
     } else if (attachSessionId) {
-      sendAttach(sess, attachSessionId);
-      send('copilot:listModels', listModelsRequest);
+      lifecycle.attach(attachSessionId);
     } else {
-      sendCreate(sess);
-      send('copilot:listModels', listModelsRequest);
+      lifecycle.create();
     }
+    send('copilot:listModels', listModelsRequest);
 
     return () => {
-      settleAttach();
       unsubCreated();
       unsubDelta();
       unsubIdle();
@@ -712,37 +590,11 @@
       unsubModels();
       unsubBridgeFailed();
 
-      // Close the SESSION only when the chat itself was closed — `close()` clears `init`, so an
-      // inactive session here means the user (or a removed desktop) ended it. An unmount with
-      // the session still active is incidental (a re-render, a page teardown), and killing the
-      // session there is what makes a running chat disappear on reload. Detached is the resting
-      // state; the host detaches on its own when the connection drops. Same guard as
-      // AcpChat.svelte — see .claude/rules/cleanup-on-destroy.md.
-      // `sess.closing`, not `!sess.active`: teardown sees pre-batch signal values, so `active`
-      // is still true here — see AiChatSession.closing.
-      const closing = boundSessionId ?? sess.sessionId;
-      if (closing && sess.closing) {
-        if (restartRequested) {
-          // Closed to be restarted, not discarded: the stored transcript and the desktop record
-          // stay until the replacement's own session exists (`closeSuperseded`). See AcpChat.
-        } else {
-          // The record is forgotten by the close's answer, never alongside it — see agent-close.
-          void closeAgentSession('copilot:close', closing);
-        }
-      } else if (attachingSessionId && sess.closing) {
-        // Closed while its reattach was still in flight: never bound, but the id is known, so
-        // it is closed directly — see the same branch in AcpChat.
-        void closeAgentSession('copilot:close', attachingSessionId);
-      } else if (pendingCreateId && sess.closing) {
-        // Closed before `copilot:created` came back — see the same branch in AcpChat. Only on a
-        // CLOSE: an unmount that leaves the session open is followed by a remount that binds
-        // this same create's answer.
-        closeWhenCreated(pendingCreateId);
-      }
-
-      // The user closed this chat (not: it was unmounted) before its session ever came up. The
-      // recovered chat it replaced goes with it — closing is the act that discards a transcript.
-      if (sess.closing) closeSuperseded();
+      // Close the SESSION only when the chat itself was closed — never on an incidental unmount
+      // (a re-render, a page teardown), which is what made a running chat disappear on reload.
+      // `sess.closing`, not `!sess.active`: teardown sees pre-batch signal values — see
+      // AiChatSession.closing. What a close ends is the lifecycle's to decide (see AcpChat).
+      lifecycle.teardown(sess.closing);
     };
   }
 

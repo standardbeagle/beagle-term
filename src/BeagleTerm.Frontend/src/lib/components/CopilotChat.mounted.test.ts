@@ -214,3 +214,37 @@ describe('CopilotChat input request', () => {
     expect(session.pendingInputRequest).toBeNull();
   });
 });
+
+/** The start is the session's (agent-chat-lifecycle): a remount waits for it, never resends it. */
+describe('CopilotChat remounted while starting', () => {
+  it('waits for its own create instead of sending a second one', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('copilot:create')[0];
+
+    await destroy();
+    mountChat(session);
+    await settle();
+    expect(sent('copilot:create')).toHaveLength(1);
+
+    deliver('copilot:created', { sessionId: 'cp-1', correlationId });
+    await settle();
+    expect(session.sessionId).toBe('cp-1');
+  });
+
+  it('a refused attach matched only by its request id still offers the way back', async () => {
+    const session = createAiChatSession();
+    session.open({});
+    const el = mountChat(session, { attachSessionId: 'cp-old' });
+    await settle();
+    const { correlationId } = sent('copilot:attach')[0];
+
+    deliver('copilot:error', { correlationId, error: 'bridge not registered' });
+    await settle();
+
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Retry')).toBe(true);
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+});
