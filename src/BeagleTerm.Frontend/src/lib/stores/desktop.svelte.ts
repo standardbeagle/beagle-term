@@ -34,6 +34,7 @@ import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
 import { createInlinePtyDock } from './inline-pty-dock';
+import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
@@ -210,7 +211,7 @@ function createDesktopStore() {
     });
     retireProcessRuntime(processId);
     sessions.forgetProcess(processId);
-    send('desktop:removeProcess', { processId });
+    sendLayoutCommand('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
   }
@@ -293,7 +294,7 @@ function createDesktopStore() {
     }));
     if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
     sessions.noteCreatedThisPage(process.id);
-    send('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
+    sendLayoutCommand('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
   }
 
   /** Sets a desktop's foreground process (optimistic local + backend command). */

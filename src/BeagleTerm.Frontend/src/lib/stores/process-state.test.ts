@@ -560,7 +560,7 @@ describe('closing the last desktop', () => {
     expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['only']);
 
     const close = mockSend.mock.calls.find((c) => c[0] === 'desktop:close')![1];
-    expect(close).toEqual({ id: 'only', replacementId: replacement.id, replacementName: replacement.name });
+    expect(close).toEqual(expect.objectContaining({ id: 'only', replacementId: replacement.id, replacementName: replacement.name }));
   });
 });
 

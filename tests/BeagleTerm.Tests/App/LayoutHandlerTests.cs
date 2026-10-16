@@ -182,18 +182,16 @@ public class LayoutHandlerTests : IDisposable
     // -- Mutations that throw -------------------------------------------------
 
     /// <summary>
-    /// The layout mutations are fire-and-forget commands with no reply of their own, so a throw
-    /// (SQLITE_BUSY from a second process on the same sessions.db) is answered by the dispatcher's
-    /// catch-all. That answer must carry every id the request carried — it is the only thing that
-    /// lets a caller tie the failure to the desktop or process it was changing — and never the
-    /// exception's own text. Dispatched through the real <see cref="MessageDispatcher"/> because
-    /// that is where the reply is composed.
+    /// A layout mutation that throws (SQLITE_BUSY from a second process on the same sessions.db)
+    /// is answered on <c>{method}:error</c> with every id the request carried — the only thing that
+    /// lets the window that changed its layout optimistically learn the change did not land — and
+    /// never the exception's own text. Dispatched through the real <see cref="MessageDispatcher"/>.
     /// </summary>
     [Theory]
     [InlineData("desktop:rename", """{ "id": "d1", "name": "Renamed", "correlationId": "corr-m1", "desktopId": "d1" }""")]
     [InlineData("desktop:removeProcess", """{ "processId": "p1", "correlationId": "corr-m1", "desktopId": "d1" }""")]
     [InlineData("desktop:forgetAttachment", """{ "id": "a1", "correlationId": "corr-m1", "desktopId": "d1" }""")]
-    public void Mutation_WhenTheLayoutThrows_IsAnsweredWithTheRequestsIds(string type, string payloadJson)
+    public async Task Mutation_WhenTheLayoutThrows_IsAnsweredWithTheRequestsIds(string type, string payloadJson)
     {
         var brokenDir = Path.Combine(_tempDir, $"broken-{Guid.NewGuid():N}");
         Directory.CreateDirectory(brokenDir);
@@ -208,13 +206,77 @@ public class LayoutHandlerTests : IDisposable
 
         transport.Receive($$"""{ "type": "{{type}}", "payload": {{payloadJson}} }""");
 
-        var raw = Assert.Single(transport.Messages, m => Parse(m).Type == "error");
+        var raw = await transport.WaitFor(m => Parse(m).Type == $"{type}:error");
         var payload = Parse(raw).Payload;
         Assert.Equal("corr-m1", payload.GetProperty("correlationId").GetString());
         Assert.Equal("d1", payload.GetProperty("desktopId").GetString());
-        Assert.Equal("handler_error", payload.GetProperty("code").GetString());
+        Assert.Equal(LayoutHandler.LayoutWriteFailed, payload.GetProperty("error").GetString());
         // Whatever the store said stays in the log; the database file is never named on the wire.
         Assert.DoesNotContain("sessions.db", raw);
+    }
+
+    /// <summary>
+    /// A layout command is SQLite I/O, and the dispatcher calls handlers on the transport read
+    /// thread. With the database locked by another process the handler used to hold that thread
+    /// for the whole busy wait — every later message, keystrokes included, behind it. The handler
+    /// must hand back a pending task at once, then answer the failure when the wait gives up.
+    /// </summary>
+    [Fact]
+    public async Task Mutation_AgainstALockedDatabase_DoesNotHoldTheCaller_AndReportsTheFailure()
+    {
+        await Invoke("desktop:create", """{ "id": "d1", "name": "Main" }""");
+
+        using var holder = new Microsoft.Data.Sqlite.SqliteConnection(
+            $"Data Source={Path.Combine(_tempDir, "sessions.db")};Pooling=False");
+        holder.Open();
+        using (var begin = holder.CreateCommand())
+        {
+            begin.CommandText = "BEGIN IMMEDIATE";
+            begin.ExecuteNonQuery();
+        }
+
+        var pending = _handlers["desktop:rename"](JsonDocument.Parse(
+            """{ "id": "d1", "name": "Renamed", "correlationId": "corr-lock" }""").RootElement);
+        // Returned without running the write: the store is locked, so a write on this thread
+        // could not have finished yet.
+        Assert.False(pending.IsCompleted);
+
+        await pending.WaitAsync(TimeSpan.FromSeconds(60));
+        using (var rollback = holder.CreateCommand())
+        {
+            rollback.CommandText = "ROLLBACK";
+            rollback.ExecuteNonQuery();
+        }
+
+        var payload = Parse(await _transport.WaitFor(m => Parse(m).Type == "desktop:rename:error")).Payload;
+        Assert.Equal("corr-lock", payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task Commands_RunInArrivalOrder_EvenWhenNotAwaitedOneByOne()
+    {
+        await Invoke("desktop:create", """{ "id": "d1", "name": "Main" }""");
+
+        var add = _handlers["desktop:addProcess"](JsonDocument.Parse("""
+            { "desktopId": "d1", "process": { "id": "p1", "name": "PS1", "type": "powershell" } }
+            """).RootElement);
+        var update = _handlers["desktop:updateProcess"](JsonDocument.Parse(
+            """{ "processId": "p1", "cwd": "/srv" }""").RootElement);
+        await Task.WhenAll(add, update).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal("/srv", _layout.GetLayout().Desktops.Single(d => d.Id == "d1").Processes.Single().Cwd);
+    }
+
+    [Fact]
+    public async Task Mutation_WithACorrelationId_IsAnswered_AndWithoutOne_IsNot()
+    {
+        await Invoke("desktop:create", """{ "id": "d1", "name": "Main" }""");
+        Assert.Empty(_transport.Messages);
+
+        await Invoke("desktop:rename", """{ "id": "d1", "name": "Renamed", "correlationId": "corr-ok" }""");
+        var msg = Last();
+        Assert.Equal("desktop:rename:result", msg.Type);
+        Assert.Equal("corr-ok", msg.Payload.GetProperty("correlationId").GetString());
     }
 
     // -- Restore round trip ---------------------------------------------------
@@ -632,9 +694,24 @@ public class LayoutHandlerTests : IDisposable
 
     private sealed class RecordingTransport : IMessageTransport
     {
-        public List<string> Messages { get; } = new();
+        private readonly List<string> _messages = new();
+        /// <summary>A snapshot: layout commands now answer from a pool thread.</summary>
+        public List<string> Messages { get { lock (_messages) return new(_messages); } }
         public event Action<string>? MessageReceived;
-        public void Send(string message) => Messages.Add(message);
+        public void Send(string message) { lock (_messages) _messages.Add(message); }
+
+        /// <summary>The first message matching <paramref name="match"/>, waiting a bounded time for it.</summary>
+        public async Task<string> WaitFor(Func<string, bool> match)
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+            while (true)
+            {
+                var found = Messages.FirstOrDefault(match);
+                if (found is not null) return found;
+                if (DateTime.UtcNow > deadline) throw new TimeoutException("expected message never arrived");
+                await Task.Delay(20);
+            }
+        }
         public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public Task StopAsync() => Task.CompletedTask;
         internal void Suppress() => MessageReceived?.Invoke("");

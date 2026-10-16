@@ -13,7 +13,7 @@ const { desktopStore, send } = vi.hoisted(() => ({
   send: vi.fn()
 }));
 vi.mock('./desktop.svelte', () => ({ desktopStore }));
-vi.mock('./messages', () => ({ send }));
+vi.mock('./messages', () => ({ send, on: vi.fn(() => () => {}), onConnectionChange: vi.fn(() => () => {}) }));
 vi.mock('$lib/stores/session-manager.svelte', () => ({
   sessionManagerStore: { getSessionManager: vi.fn() }
 }));

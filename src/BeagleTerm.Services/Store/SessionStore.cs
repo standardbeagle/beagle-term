@@ -55,6 +55,13 @@ public sealed class SessionStore : IDisposable
             // handle, so Open() succeeds and the first PRAGMA throws ObjectDisposedException.
             // Unpooled, Close() also releases the file (and its WAL/SHM) at once — no ClearPool.
             Pooling = false,
+            // How long ONE statement may wait on a database another process holds locked before it
+            // throws. The default is 30s, and the store is called from message handlers: the dev
+            // backend and an installed app share this file by default, so a write the other side
+            // held up stalled a layout command — on the transport read thread, before the layout
+            // handler yielded — for up to half a minute. A short wait rides out a peer's write; a
+            // longer one is a failure the caller reports instead of a frozen window.
+            DefaultTimeout = BusyTimeoutSeconds,
         }.ToString();
 
         _connection = new SqliteConnection(connectionString);
@@ -62,6 +69,9 @@ public sealed class SessionStore : IDisposable
 
         Execute("PRAGMA journal_mode = WAL");
         Execute("PRAGMA foreign_keys = ON");
+        // SQLite's own wait on a locked database, so the wait is a blocked call rather than the
+        // driver's retry loop. Matches DefaultTimeout above.
+        Execute($"PRAGMA busy_timeout = {BusyTimeoutSeconds * 1000}");
 
         try
         {
@@ -73,6 +83,23 @@ public sealed class SessionStore : IDisposable
             // exception, not a handle it could dispose.
             Dispose();
             throw;
+        }
+    }
+
+    /// <summary>How long a statement waits on a database locked by another process (see the constructor).</summary>
+    internal const int BusyTimeoutSeconds = 5;
+
+    /// <summary>The connection's effective <c>busy_timeout</c>, in milliseconds. For tests.</summary>
+    internal long BusyTimeoutMilliseconds
+    {
+        get
+        {
+            lock (_connectionLock)
+            {
+                using var cmd = _connection.CreateCommand();
+                cmd.CommandText = "PRAGMA busy_timeout";
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            }
         }
     }
 
