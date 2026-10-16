@@ -243,7 +243,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         try
         {
-            await BootstrapAsync(ct, progress);
+            await RunBootstrapSequenceAsync(progress, ct);
             DiagnosticLog.Log("Bootstrap complete, starting bridge");
             progress?.Report(new ConnectionProgress("wsl:bridge", "Opening session bridge..."));
             await StartBridgeAsync(ct);
@@ -350,12 +350,25 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
         bool DaemonProcessAlive = false);
 
-    /// <summary>
-    /// Bootstraps the workspace server:
-    /// Call 1 — Probe: detect environment, versions, socket status
-    /// Call 2 — Deploy + Start: only if needed
-    /// </summary>
-    private async Task BootstrapAsync(CancellationToken ct, IProgress<ConnectionProgress>? progress = null)
+    // --- The bootstrap: RemoteConnectionBase.RunBootstrapSequenceAsync, with WSL's hooks ---
+
+    /// <summary>WSL runs the host's architecture (ARM WSL needs linux-arm64).</summary>
+    private static string TargetRid => RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.Arm64 => "linux-arm64",
+        _ => "linux-x64"
+    };
+
+    private static BootstrapProbe ToBootstrapProbe(ProbeResult probe) => new(
+        TargetRid, probe.DotnetVersion, probe.VersionSc, probe.VersionFd,
+        probe.SocketRunning, probe.BinaryExists, probe.DaemonProcessAlive);
+
+    private protected override string DeployStage => "wsl:deploy";
+
+    private protected override string HostNoun => "distro";
+
+    private protected override async Task<BootstrapProbe> ProbeForBootstrapAsync(
+        IProgress<ConnectionProgress>? progress, CancellationToken ct)
     {
         // Warm-up stage: the first wsl.exe call against a stopped distro pays the full
         // WSL2 VM + distro + systemd-user-session boot cost (measured ~13.5s cold on
@@ -372,134 +385,66 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         progress?.Report(new ConnectionProgress("wsl:probe", "Probing WSL environment..."));
         var probe = await ProbeWslAsync(ct);
 
-        // WSL is always linux-x64 (ARM WSL would need linux-arm64)
-        var targetRid = RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.Arm64 => "linux-arm64",
-            _ => "linux-x64"
-        };
-
-        // Decide build type: framework-dependent if dotnet >= 10 and FD binaries exist
-        var (embeddedDir, useFd) =
-            Utilities.ServerDeployment.SelectEmbeddedServer(targetRid, probe.DotnetVersion);
-
-        _useFdInvocation = useFd;
         _dotnetPath = probe.DotnetPath;
         // Use probed full path; fall back to common locations, then bare name.
         _setsidPath = probe.SetsidPath ?? "/usr/bin/setsid";
         _userShell = probe.Shell;
+        return ToBootstrapProbe(probe);
+    }
 
-        // Compute local version hash — prefer pre-built .hash file, fall back to runtime compute
-        string? localHash = null;
-        if (embeddedDir is not null)
-        {
-            localHash = Utilities.ServerDeployment.ResolveLocalVersionHash(targetRid, useFd);
-        }
+    private protected override async Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct)
+        => ToBootstrapProbe(await ProbeWslAsync(ct).ConfigureAwait(false));
 
-        // One judge for both transports — see ServerDeployment.Evaluate.
-        var remoteHash = useFd ? probe.VersionFd : probe.VersionSc;
-        var decision = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
-        DiagnosticLog.Log($"WSL deploy decision — needsDeploy={decision.NeedsDeploy} " +
-            $"needsDaemonStart={decision.NeedsDaemonStart} " +
-            $"local={localHash?[..Math.Min(8, localHash.Length)]} " +
-            $"remote={remoteHash?[..Math.Min(8, remoteHash.Length)]}");
+    private protected override void UseServerFlavor(bool frameworkDependent)
+        => _useFdInvocation = frameworkDependent;
 
-        // If no embedded dir and no remote binary/socket, fail
-        if (embeddedDir is null && !probe.BinaryExists && !probe.SocketRunning)
-        {
-            var distroHint = _config.Distro is not null ? $" ({_config.Distro})" : "";
-            throw new FileNotFoundException(
-                $"Workspace server not found at {ServerPath}{distroHint} " +
-                "and no embedded server binaries found in app directory. " +
-                "Run scripts/build.sh && scripts/deploy.sh first.");
-        }
+    private protected override Exception ServerNotFound(string rid)
+    {
+        var distroHint = _config.Distro is not null ? $" ({_config.Distro})" : "";
+        return new FileNotFoundException(
+            $"Workspace server not found at {ServerPath}{distroHint} " +
+            "and no embedded server binaries found in app directory. " +
+            "Run scripts/build.sh && scripts/deploy.sh first.");
+    }
 
-        if (decision.IsNoOp)
-        {
-            DiagnosticLog.Log("WSL probe: no deploy needed, daemon running");
-            return; // 1 call total
-        }
+    // Budget: the script's own bounded wait plus room for the round trip.
+    private protected override async Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct)
+        => await RunWslAsync(script, ct, (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false);
 
-        // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
-        // session and agent chat it holds, so the user decides — not the version comparison.
-        // Shared with SSH via RemoteConnectionBase.ConfirmDeploymentAsync. The approval is
-        // re-checked against a fresh probe before it is spent: it was given about a snapshot taken
-        // before a wait on a PERSON, and the distro does not hold still for that.
-        async Task<RemoteServerState> Reprobe(CancellationToken c)
-        {
-            var again = await ProbeWslAsync(c).ConfigureAwait(false);
-            return new RemoteServerState(
-                useFd ? again.VersionFd : again.VersionSc,
-                again.SocketRunning,
-                again.DaemonProcessAlive);
-        }
+    private protected override async Task RunHostCleanupAsync(string script, CancellationToken ct)
+        => await RunWslAsync(script, ct, 10_000, "deploy-lock").ConfigureAwait(false);
 
-        var approved = await ConfirmAndRevalidateDeploymentAsync(
-            decision, embeddedDir, localHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
-
-        if (approved is not { } finalDecision)
-        {
-            progress?.Report(new ConnectionProgress("wsl:deploy",
-                "Keeping the running session server"));
-            return;
-        }
-
-        progress?.Report(new ConnectionProgress("wsl:deploy",
-            finalDecision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
-
-        // Everything from here — kill, extract, start — mutates state that a second GUI process on
-        // this machine (the dev backend beside the installed app, or another checkout) can be
-        // mutating at the same moment against the SAME distro. Nothing arbitrated that: one could
-        // rm -rf ~/.beagle-term while the other was extracting into it, and each one's watchdog
-        // then replaced the other's daemon. The lock is distro-side because the two processes
-        // share nothing else.
-        var deployLock = await AcquireDeployLockAsync(ct).ConfigureAwait(false);
-        if (deployLock is null)
-        {
-            await HandleDeployLockContentionAsync(
-                embeddedDir, localHash, targetRid, useFd, progress, ct).ConfigureAwait(false);
-            return;
-        }
+    /// <summary>
+    /// The distro reads the payload through its own <c>/mnt</c> view, so nothing is uploaded:
+    /// the shipped tar (or, in a dev tree, one built now) is extracted in place.
+    /// </summary>
+    private protected override async Task DeployAndStartAsync(DeployStep step, CancellationToken ct)
+    {
+        var (server, decision) = (step.Server, step.Decision);
+        step.Progress?.Report(new ConnectionProgress(DeployStage,
+            decision.NeedsDeploy ? "Deploying session server..." : "Starting session daemon..."));
 
         string? tarPath = null;
         try
         {
-            // Decided again now that nobody else can be deploying: the snapshot above predates the
-            // lock, and the other window may have installed and started this very build meanwhile.
-            if (await RevalidateUnderDeployLockAsync(finalDecision, embeddedDir, localHash, Reprobe, ct)
-                    .ConfigureAwait(false) is not { } lockedDecision)
-            {
-                progress?.Report(new ConnectionProgress("wsl:deploy",
-                    "Another window already deployed the session server"));
-                return;
-            }
-
             // Found or built only now: whether a payload is needed at all is decided under the lock.
-            if (lockedDecision.NeedsDeploy)
+            if (decision.NeedsDeploy)
             {
-                tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd);
-                if (tarPath is null && embeddedDir is not null)
+                tarPath = Utilities.ServerDeployment.FindEmbeddedServerTar(server.Rid, server.UseFd);
+                if (tarPath is null && server.EmbeddedDir is not null)
                 {
                     // Dev mode fallback: create tar at runtime
                     tarPath = Path.Combine(Path.GetTempPath(), $"beagle-wsl-deploy-{Guid.NewGuid():N}.tar.gz");
-                    await Utilities.ServerDeployment.CreateTarGzAsync(embeddedDir, tarPath, ct);
+                    await Utilities.ServerDeployment.CreateTarGzAsync(server.EmbeddedDir, tarPath, ct);
                 }
             }
 
-            // Renewed while it runs, as on SSH: a stage that outlasts the stale bound must not have
-            // its lock judged abandoned under it.
-            await using var renewal = StartDeployLockRenewal(deployLock, RunDeployLockCleanupAsync,
-                message => DiagnosticLog.Log($"{Host}: {message}"));
-            await DeployAndStartDaemonAsync(lockedDecision.NeedsDeploy, lockedDecision.NeedsDaemonStart,
-                tarPath, localHash, useFd, ct);
+            await DeployAndStartDaemonAsync(decision.NeedsDeploy, decision.NeedsDaemonStart,
+                tarPath, server.LocalHash, server.UseFd, ct);
         }
         finally
         {
-            await ReleaseDeployLockAsync(deployLock, RunDeployLockCleanupAsync,
-                    message => DiagnosticLog.Log($"{Host}: {message}"))
-                .ConfigureAwait(false);
-            DeleteRuntimeTar(tarPath, targetRid, useFd);
+            DeleteRuntimeTar(tarPath, server.Rid, server.UseFd);
         }
     }
 
@@ -509,49 +454,6 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         if (tarPath is null) return;
         if (Utilities.ServerDeployment.FindEmbeddedServerTar(targetRid, useFd) is not null) return;
         try { File.Delete(tarPath); } catch { /* best effort */ }
-    }
-
-    /// <summary>Takes the distro-side deploy lock — see <see cref="RemoteConnectionBase.TakeDeployLockAsync"/>.</summary>
-    private Task<DeployLockOwner?> AcquireDeployLockAsync(CancellationToken ct) =>
-        TakeDeployLockAsync(
-            async script => await RunWslAsync(script, ct,
-                (DeployLockWaitSeconds + 15) * 1000, "deploy-lock").ConfigureAwait(false),
-            RunDeployLockCleanupAsync,
-            message => DiagnosticLog.Log($"{Host}: {message}"));
-
-    private Task RunDeployLockCleanupAsync(string script) =>
-        RunDeployLockCleanupAsync(script, CancellationToken.None);
-
-    private async Task RunDeployLockCleanupAsync(string script, CancellationToken ct) =>
-        await RunWslAsync(script, ct, 10_000, "deploy-lock").ConfigureAwait(false);
-
-    /// <summary>
-    /// Another process is deploying to this distro. Re-probe rather than deploy: on the far side
-    /// of the wait it has usually installed the very build this connect wanted, and a daemon that
-    /// is up is worth more than the newest bytes. Only a distro with nothing serving fails the
-    /// connect, and the manager's backoff retries that.
-    /// </summary>
-    private async Task HandleDeployLockContentionAsync(
-        string? embeddedDir, string? localHash, string targetRid, bool useFd,
-        IProgress<ConnectionProgress>? progress, CancellationToken ct)
-    {
-        progress?.Report(new ConnectionProgress("wsl:deploy",
-            "Another window is deploying to this distro — waiting"));
-
-        var again = await ProbeWslAsync(ct).ConfigureAwait(false);
-        var revised = Utilities.ServerDeployment.Evaluate(
-            embeddedDir, localHash, useFd ? again.VersionFd : again.VersionSc,
-            again.SocketRunning, again.DaemonProcessAlive);
-
-        if (revised.IsNoOp || again.SocketRunning)
-        {
-            DiagnosticLog.Log(
-                $"Deploy lock in {Host} is held elsewhere and a daemon is serving — attaching to it");
-            return;
-        }
-
-        throw new InvalidOperationException(
-            $"Another deploy is in progress in {Host} and no session server is running yet.");
     }
 
     /// <summary>

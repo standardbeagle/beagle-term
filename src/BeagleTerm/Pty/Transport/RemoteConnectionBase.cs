@@ -449,6 +449,204 @@ public abstract class RemoteConnectionBase : ISessionBridge
             revised, embeddedDir, localHash, fresh.RemoteHash, reprobe, ct).ConfigureAwait(false);
     }
 
+    // --- The bootstrap sequence (both transports) -------------------------------
+
+    /// <summary>
+    /// What a bootstrap probe reports, reduced to what the shared sequence decides on. Each
+    /// transport's probe reads more (setsid, shell, home, dotnet path) and keeps that itself.
+    /// </summary>
+    internal readonly record struct BootstrapProbe(
+        string Rid, string DotnetVersion, string? VersionSc, string? VersionFd,
+        bool SocketRunning, bool BinaryExists, bool DaemonProcessAlive)
+    {
+        /// <summary>The hash recorded for the flavor that will run.</summary>
+        public string? RemoteHashFor(bool useFd) => useFd ? VersionFd : VersionSc;
+
+        public RemoteServerState StateFor(bool useFd) =>
+            new(RemoteHashFor(useFd), SocketRunning, DaemonProcessAlive);
+    }
+
+    /// <summary>The payload the sequence chose: which flavor, from where, and its hash.</summary>
+    internal sealed record SelectedServer(string Rid, string? EmbeddedDir, bool UseFd, string? LocalHash);
+
+    /// <summary>Everything a transport's deploy-and-start step is handed, decided under the lock.</summary>
+    internal sealed record DeployStep(
+        SelectedServer Server, DeploymentDecision Decision, DeployLockOwner Lock,
+        IProgress<ConnectionProgress>? Progress);
+
+    /// <summary>
+    /// Runs the transport's environment probe (and whatever warm-up must precede it) and keeps
+    /// the transport-specific findings. Reports its own progress.
+    /// </summary>
+    private protected virtual Task<BootstrapProbe> ProbeForBootstrapAsync(
+        IProgress<ConnectionProgress>? progress, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>The same probe again, on its own budget, for a re-decision.</summary>
+    private protected virtual Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>Records which flavor will run, so the start and the attach invoke it.</summary>
+    private protected virtual void UseServerFlavor(bool frameworkDependent) => throw DoesNotBootstrap();
+
+    /// <summary>The error for a host with no daemon, no binary, and nothing embedded to deploy.</summary>
+    private protected virtual Exception ServerNotFound(string rid) => DoesNotBootstrap();
+
+    /// <summary>Runs a deploy-lock acquire script within the acquire budget, under the connect's token.</summary>
+    private protected virtual Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>
+    /// Runs a short host script on its own budget. Must still work once the connect has been
+    /// cancelled (releases, partial-upload cleanup); the token only shortens it (lock renewal).
+    /// </summary>
+    private protected virtual Task RunHostCleanupAsync(string script, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>
+    /// Ships the payload if the decision needs it, and starts the daemon if it needs that — the
+    /// part of the sequence that is genuinely per transport (SFTP upload + one exec; or a payload
+    /// the distro reads through <c>/mnt</c>). Runs with the lock held and renewed.
+    /// </summary>
+    private protected virtual Task DeployAndStartAsync(DeployStep step, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>The progress stage the deploy steps report under.</summary>
+    private protected virtual string DeployStage => "bootstrap:deploy";
+
+    /// <summary>"host" / "distro", for messages about where the deploy happens.</summary>
+    private protected virtual string HostNoun => "host";
+
+    // The hooks above are virtual rather than abstract only so a connection that never
+    // bootstraps (a test double driving the bridge or the manager) need not stub them; both real
+    // transports override every one.
+    private NotSupportedException DoesNotBootstrap() =>
+        new($"{GetType().Name} does not run the remote bootstrap sequence");
+
+    /// <summary>
+    /// Chooses the payload for <paramref name="rid"/> and the probed dotnet. A seam over the one
+    /// judge (<see cref="Utilities.ServerDeployment.SelectEmbeddedServer"/> /
+    /// <see cref="Utilities.ServerDeployment.ResolveLocalVersionHash"/>) so the sequence can be
+    /// driven without an embedded payload; never re-decided anywhere else.
+    /// </summary>
+    private protected virtual SelectedServer SelectServer(string rid, string dotnetVersion)
+    {
+        var (embeddedDir, useFd) = Utilities.ServerDeployment.SelectEmbeddedServer(rid, dotnetVersion);
+        var localHash = embeddedDir is null ? null : Utilities.ServerDeployment.ResolveLocalVersionHash(rid, useFd);
+        return new SelectedServer(rid, embeddedDir, useFd, localHash);
+    }
+
+    /// <summary>
+    /// THE bootstrap, for every remote transport: probe → select the payload → hash → Evaluate →
+    /// confirm (and re-check the answer against a fresh probe) → take the deploy lock → re-decide
+    /// under it → deploy and start, renewing the lock → release. Each transport used to carry the
+    /// whole sequence, and the two copies were the same sequence written twice — with the
+    /// contention handling duplicated near-verbatim and, inevitably, small drifts (the WSL deploy
+    /// never recorded its deployer in the lock; their log lines and stage reports differed).
+    /// What a transport varies is the hooks above: how it probes, how it runs a script, and how a
+    /// payload reaches its host. Everything that decides is here.
+    /// </summary>
+    private protected async Task RunBootstrapSequenceAsync(
+        IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
+
+        var server = SelectServer(probe.Rid, probe.DotnetVersion);
+        UseServerFlavor(server.UseFd);
+
+        // One judge for both transports — see ServerDeployment.Evaluate.
+        var remoteHash = probe.RemoteHashFor(server.UseFd);
+        var decision = Utilities.ServerDeployment.Evaluate(
+            server.EmbeddedDir, server.LocalHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
+        LogBridge($"{Host}: deploy decision — needsDeploy={decision.NeedsDeploy} " +
+                  $"needsDaemonStart={decision.NeedsDaemonStart} " +
+                  $"local={Short(server.LocalHash)} remote={Short(remoteHash)}");
+
+        if (server.EmbeddedDir is null && !probe.BinaryExists && !probe.SocketRunning)
+            throw ServerNotFound(probe.Rid);
+
+        if (decision.IsNoOp)
+            return; // one probe, nothing else
+
+        // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
+        // session and agent chat it holds, so the user decides — not the version comparison. The
+        // approval is re-checked against a fresh probe before it is spent: it was given about a
+        // snapshot taken before a wait on a PERSON, and the host does not hold still for that.
+        async Task<RemoteServerState> Reprobe(CancellationToken c) =>
+            (await ReprobeForBootstrapAsync(c).ConfigureAwait(false)).StateFor(server.UseFd);
+
+        var approved = await ConfirmAndRevalidateDeploymentAsync(
+            decision, server.EmbeddedDir, server.LocalHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
+        if (approved is not { } finalDecision)
+        {
+            progress?.Report(new ConnectionProgress(DeployStage, "Keeping the running session server"));
+            return;
+        }
+
+        // Everything from here — kill, extract, start — mutates state that a second GUI process on
+        // this machine (the dev backend beside the installed app, or another checkout) can be
+        // mutating at the same moment. Nothing arbitrated that: one could rm -rf the server
+        // directory while the other was extracting into it, and each one's watchdog then replaced
+        // the other's daemon. The lock is host-side because the two processes share nothing else.
+        void Log(string message) => LogBridge($"{Host}: {message}");
+        Task RunCleanup(string script) => RunHostCleanupAsync(script, CancellationToken.None);
+
+        var deployLock = await TakeDeployLockAsync(
+            script => RunDeployLockScriptAsync(script, ct), RunCleanup, Log).ConfigureAwait(false);
+        if (deployLock is null)
+        {
+            await WaitOutAnotherDeployerAsync(server, progress, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            // Decided again now that nobody else can be deploying: the snapshot above predates the
+            // lock, and the other window may have installed and started this very build meanwhile.
+            if (await RevalidateUnderDeployLockAsync(finalDecision, server.EmbeddedDir, server.LocalHash, Reprobe, ct)
+                    .ConfigureAwait(false) is not { } lockedDecision)
+            {
+                progress?.Report(new ConnectionProgress(DeployStage,
+                    "Another window already deployed the session server"));
+                return;
+            }
+
+            // A stage that outlasts the stale bound (an upload over a slow link) must not have its
+            // lock judged abandoned and stolen while it is still being written.
+            await using var renewal = StartDeployLockRenewal(deployLock, RunHostCleanupAsync, Log);
+            await DeployAndStartAsync(new DeployStep(server, lockedDecision, deployLock, progress), ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await ReleaseDeployLockAsync(deployLock, RunCleanup, Log).ConfigureAwait(false);
+        }
+
+        static string? Short(string? hash) => hash?[..Math.Min(8, hash.Length)];
+    }
+
+    /// <summary>
+    /// Another process holds the deploy lock. Re-probe rather than deploy: on the far side of the
+    /// wait it has usually installed the very build this connect wanted, and a daemon that is up
+    /// is worth more than the newest bytes. Only a host with nothing serving fails the connect,
+    /// and the manager's backoff retries that.
+    /// </summary>
+    private async Task WaitOutAnotherDeployerAsync(
+        SelectedServer server, IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        progress?.Report(new ConnectionProgress(DeployStage,
+            $"Another window is deploying to this {HostNoun} — waiting"));
+
+        var again = await ReprobeForBootstrapAsync(ct).ConfigureAwait(false);
+        var revised = Utilities.ServerDeployment.Evaluate(
+            server.EmbeddedDir, server.LocalHash, again.RemoteHashFor(server.UseFd),
+            again.SocketRunning, again.DaemonProcessAlive);
+
+        if (revised.IsNoOp || again.SocketRunning)
+        {
+            LogBridge($"Deploy lock on {Host} is held elsewhere and a daemon is serving — attaching to it");
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Another deploy is in progress on {Host} and no session server is running yet.");
+    }
+
     // --- Send guards --------------------------------------------------------
 
     // Both guards return a FAULTED task rather than throwing synchronously. A fire-and-forget
