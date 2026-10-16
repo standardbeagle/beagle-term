@@ -123,6 +123,9 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         var id = await ConnectAsync(client, wire, "cancel-queued");
         var running = await ExecAsync(client, wire,
             new { sessionId = id, command = "Start-Sleep -Seconds 30", bashMode = false });
+        // Taken off the queue first: until the drain loop has dequeued it, it too is "waiting",
+        // and the Waiting == 0 below read 1 under load.
+        await WaitUntilRunningAsync(id);
         var queued = await ExecAsync(client, wire,
             new { sessionId = id, command = "Write-Output 'must-not-run'", bashMode = false });
 
@@ -269,6 +272,42 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
         Assert.True(complete.GetProperty("abandoned").GetBoolean());
         var error = await wire.NotificationAsync("sm.error", stuck, Bound);
         Assert.Equal(SmRpcHandler.StoppedWhileStuckMessage, error.GetProperty("error").GetString());
+    }
+
+    /// <summary>
+    /// The ordinary stop — the running command honours the cancel — must complete it AND every
+    /// command queued behind it. Only the given-up-runspace path failed the queue up front; on this
+    /// one the queued commands ran into the stopping manager after <c>sm.stop</c> had disposed it,
+    /// and their <c>sm.complete</c> was dropped by the disposed manager (and the running command's
+    /// raced the dispose the same way): panes left at "Running..." with no session behind them.
+    /// </summary>
+    [Fact]
+    public async Task Stop_WhileACommandRuns_CompletesItAndEveryCommandQueuedBehindIt()
+    {
+        var (client, wire) = NewClient();
+        var id = await ConnectAsync(client, wire, "stop-queued");
+        var running = await ExecAsync(client, wire,
+            new { sessionId = id, command = "Start-Sleep -Seconds 30", bashMode = false });
+        await WaitUntilRunningAsync(id);
+        var queued = new[]
+        {
+            await ExecAsync(client, wire, new { sessionId = id, command = "Write-Output 'never-1'", bashMode = false }),
+            await ExecAsync(client, wire, new { sessionId = id, command = "Write-Output 'never-2'", bashMode = false }),
+        };
+
+        var stopped = await Call(client, wire, "sm.stop", new { sessionManagerId = id });
+        Assert.True(stopped.GetProperty("result").GetProperty("stopped").GetBoolean(), stopped.ToString());
+        Assert.False(_managers.ContainsKey(id));
+
+        var runningComplete = await wire.NotificationAsync("sm.complete", running, TimeSpan.FromSeconds(15));
+        Assert.True(runningComplete.GetProperty("cancelled").GetBoolean());
+        foreach (var executionId in queued)
+        {
+            var complete = await wire.NotificationAsync("sm.complete", executionId, TimeSpan.FromSeconds(15));
+            Assert.NotEqual(0, complete.GetProperty("exitCode").GetInt32());
+            Assert.DoesNotContain(wire.Notifications("sm.output").Concat(wire.Notifications("sm.object")),
+                n => n.GetProperty("executionId").GetString() == executionId);
+        }
     }
 
     [Fact]

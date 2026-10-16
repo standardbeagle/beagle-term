@@ -300,6 +300,9 @@ internal sealed class SessionManagerInstance : IDisposable
         // A given-up runspace is still held by the pipeline that would not stop; waiting for the
         // gate would wait for that pipeline, possibly forever. Fail at once instead.
         if (_runspaceAbandoned) throw new InvalidOperationException(RunspaceAbandonedMessage);
+        // A stopping manager refuses before the gate too: a stop holding the gate is tearing the
+        // runspace down, and a command queued behind it should be refused at once, not after.
+        if (IsStopping) throw new InvalidOperationException(StoppingMessage);
 
         // Serialize: only one command runs on the runspace at a time. Queued callers wait
         // here (FIFO is not guaranteed by SemaphoreSlim, but mutual exclusion is).
@@ -1001,6 +1004,9 @@ internal sealed class SessionManagerInstance : IDisposable
                             _workStopped = true;
                         }
                         finally { _execGate.Release(); }
+                        // After the release: the commands that report here need the gate's
+                        // owner gone (they fail on IsStopping, before or at the gate).
+                        await ReportQueuedWorkBeforeDisposeAsync();
                         return;
                     }
                     // Set before anything that can fail, so a retry (a child kill that threw)
@@ -1027,6 +1033,26 @@ internal sealed class SessionManagerInstance : IDisposable
                 if (!_workStopped && !_runspaceAbandoned) _stopping = false;
             }
             throw;
+        }
+    }
+
+    /// <summary>
+    /// The ordinary stop's counterpart of the abandoned path's queue failure: every command still
+    /// queued is failed NOW, and the one in flight (the cancelled command, settling) is given until
+    /// <see cref="StopExecGateTimeout"/> to finish reporting — while the caller still holds this
+    /// manager, because its notifications stop once it is disposed
+    /// (<see cref="SendNotificationAsync"/>). Without this, the queued commands ran into the
+    /// stopping manager after <c>sm.stop</c> had disposed it and their <c>sm.complete</c> went
+    /// nowhere, leaving their panes at "Running..." with no session behind them.
+    /// </summary>
+    private async Task ReportQueuedWorkBeforeDisposeAsync()
+    {
+        var failed = await ExecQueue.AbandonWaitingAsync(StopExecGateTimeout);
+        if (failed > 0) Log($"stop: failed {failed} queued command(s)");
+        try { await ExecQueue.WhenIdleAsync().WaitAsync(StopExecGateTimeout); }
+        catch (TimeoutException)
+        {
+            Log($"stop: the command queue did not settle within {StopExecGateTimeout.TotalSeconds:0.#}s");
         }
     }
 
