@@ -190,6 +190,30 @@ public class RemoteDeployScriptQuotingTests
         }
     }
 
+    [Fact]
+    public void WslDeploy_RecordsItsDeployerBeforeItWrites_AndClearsTheRecordAfter()
+    {
+        // A cancelled WSL connect kills wsl.exe on the Windows side only; the sh -c inside the
+        // distro went on extracting after the lock was released. SSH records its group so the
+        // release can end it — WSL now does the same, at the same points.
+        var script = WslConnection.BuildDeployScript(@"C:\t\payload.tar.gz", "abc", "~/.beagle-term/.version");
+
+        var record = script.IndexOf(RemoteConnectionBase.RecordDeployerScript, StringComparison.Ordinal);
+        var kill = script.IndexOf(RemoteConnectionBase.KillDaemonByPidFileScript, StringComparison.Ordinal);
+        var extract = script.IndexOf("rm -rf ~/.beagle-term", StringComparison.Ordinal);
+        var clear = script.IndexOf(RemoteConnectionBase.ClearDeployerScript, StringComparison.Ordinal);
+        Assert.True(record >= 0 && record < kill && kill < extract && extract < clear, script);
+        Assert.EndsWith(RemoteConnectionBase.ClearDeployerScript, script);
+        Assert.DoesNotContain("pkill", script); // a pattern kill here would match this very shell
+    }
+
+    [Fact]
+    public void WslOrphanKill_UsesTheBracketForm_SoItCannotMatchItsOwnShell()
+    {
+        Assert.Contains("'[S]essionServer.dll --daemon'", WslConnection.KillOrphanDaemonsScript);
+        Assert.Contains("'[w]orkspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
+    }
+
     /// <summary>A POSIX sh whose PATH reaches find/tar/gzip (Git's usr/bin on Windows).</summary>
     private static string? FindPosixShWithCoreutils()
     {

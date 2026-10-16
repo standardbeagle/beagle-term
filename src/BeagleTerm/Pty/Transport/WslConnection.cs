@@ -766,96 +766,78 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// Single WSL call that conditionally deploys and/or starts the daemon.
+    /// The deploy step as one in-distro script: record this shell's process group in the held
+    /// lock, stop the daemon by its pid file, replace the install, then clear the record.
+    ///
+    /// <para>
+    /// The record is what lets a cancelled deploy be ENDED. Cancelling a connect kills the
+    /// Windows-side <c>wsl.exe</c>, and the <c>sh -c</c> it started inside the distro is not its
+    /// child in any sense Windows can reach — it went on extracting into <c>~/.beagle-term</c>
+    /// after the lock was released, under whatever deploy took the lock next. The release
+    /// (<see cref="RemoteConnectionBase.RemoveDeployLockScript"/>) ends the recorded group, as it
+    /// always did for SSH. Measured: a <c>wsl.exe -e sh -c</c> shell leads its own session and
+    /// group, apart from WSL's relay, so the group is exactly the deploy.
+    /// </para>
+    /// <para>
+    /// Kill by pid file, never <c>pkill -f</c>, in here: this shell's own command line carries
+    /// the daemon's name, and a pattern kill would end the shell mid-deploy. Orphans without a
+    /// pid file are stopped by a separate call (<see cref="KillOrphanDaemonsScript"/>).
+    /// </para>
+    /// </summary>
+    internal static string BuildDeployScript(string tarPath, string? localHash, string versionFile) =>
+        string.Join("; ",
+            RemoteSocketPathPrologue,
+            RecordDeployerScript,
+            KillDaemonByPidFileScript,
+            BuildExtractScript(tarPath, localHash, versionFile),
+            // Remove any stale PSGallery PsBash install — the version-matched module ships
+            // embedded in the session server and is imported by path at runspace init. A
+            // leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
+            Utilities.PsBashDeployment.GetCleanupScript(),
+            // The writing is done; nothing past here needs ending by a release.
+            ClearDeployerScript);
+
+    /// <summary>
+    /// Stops daemons that have no pid file, in an isolated call whose command line names no
+    /// daemon binary contiguously — the bracket form (<c>[S]essionServer</c>) is matched by the
+    /// daemon's cmdline but not by the literal <c>[S]</c> in this shell's own.
+    /// </summary>
+    internal const string KillOrphanDaemonsScript =
+        "pkill -f '[w]orkspace-server --daemon' 2>/dev/null; " +
+        "pkill -f '[S]essionServer.dll --daemon' 2>/dev/null; " +
+        "sleep 0.3; exit 0";
+
+    /// <summary>
+    /// Deploys and/or starts the daemon, each phase as its own timed call so a failure names the
+    /// stage it happened in.
     /// </summary>
     private async Task DeployAndStartDaemonAsync(
         bool deploy, bool startDaemon, string? tarPath, string? localHash,
         bool useFd, CancellationToken ct)
     {
-        var dotnet = _dotnetPath ?? "dotnet";
-        var invokeDaemon = BuildInvokeDaemon(dotnet);
-        var versionFile = $"~/{ServerDirName}/" + (useFd ? ".version-fd" : ".version");
-
-        var parts = new List<string>();
-
-        // Socket path setup (needed for both deploy kill and daemon start)
-        parts.Add(RemoteSocketPathPrologue);
-
-        if (deploy && tarPath is not null)
+        if (deploy)
         {
-            // Kill existing daemon via PID file (not pkill -f — pkill -f inside a sh -c
-            // script that also contains the daemon binary name in the invokeDaemon string
-            // would match the deploying shell itself and kill it mid-script).
-            parts.Add(
-                KillDaemonByPidFileScript);
+            // Before the deploy, in a call of its own (see KillOrphanDaemonsScript).
+            await RunWslAsync(KillOrphanDaemonsScript, ct, DeployTimeoutMs, "deploy");
 
-            parts.Add(BuildExtractScript(tarPath, localHash, versionFile));
-
-            // Remove any stale PSGallery PsBash install — the version-matched module
-            // ships embedded in the session server and is imported by path at runspace
-            // init. A leftover gallery 0.1.0 shadows it and breaks ls/cat/etc.
-            parts.Add(Utilities.PsBashDeployment.GetCleanupScript());
+            if (tarPath is not null)
+            {
+                var versionFile = $"~/{ServerDirName}/" + (useFd ? ".version-fd" : ".version");
+                await RunWslAsync(BuildDeployScript(tarPath, localHash, versionFile), ct, DeployTimeoutMs, "deploy");
+            }
         }
 
         if (startDaemon)
         {
-            // invokeDaemon backgrounds the daemon and then blocks in-shell until the
-            // socket binds — this keeps the WSL2 instance alive through dotnet's cold
-            // start (see BuildInvokeDaemon remarks). The follow-up PollForSocketAsync
-            // verifies the bind from .NET and stays cancellation-responsive.
-            parts.Add(invokeDaemon);
-        }
-
-        // Kill orphan daemons (no PID file) in a SEPARATE RunWslAsync call, executed
-        // before the main deploy/start script below. This avoids the pkill self-kill bug:
-        // if pkill ran inside the same sh -c script as invokeDaemon, pkill -f would match
-        // the deploying shell's own cmdline (which contains the daemon binary name as part
-        // of the invokeDaemon string) and kill the shell mid-deploy. Running pkill in its
-        // own isolated sh -c ensures the process cmdline scanned by pkill contains no
-        // daemon binary references, so only actual daemon processes are killed.
-        if (deploy)
-        {
-            await RunWslAsync(
-                "pkill -f '[w]orkspace-server --daemon' 2>/dev/null; " +
-                "pkill -f '[S]essionServer.dll --daemon' 2>/dev/null; " +
-                "sleep 0.3; exit 0",
-                ct, DeployTimeoutMs, "deploy");
-        }
-
-        // If both deploy and daemon-start are needed, split into two staged calls so each
-        // phase gets its own timeout and the error message names the failing stage.
-        if (startDaemon && parts.Count > 0)
-        {
-            // Separate the daemon-start snippet (always the last element when startDaemon=true)
-            // from the deploy snippets so deploy and daemon-start have independent timeouts.
-            var daemonStartIndex = parts.Count - 1; // startDaemon adds the last part
-            var deployParts = parts.Take(daemonStartIndex).ToList();
-            var daemonPart = parts[daemonStartIndex];
-
-            if (deployParts.Count > 0)
-                await RunWslAsync(string.Join("; ", deployParts), ct, DeployTimeoutMs, "deploy");
-
-            // Launch daemon (exits immediately), then poll for socket in .NET so the
-            // CancellationToken can interrupt the wait at any point.
+            // invokeDaemon backgrounds the daemon and then blocks in-shell until the socket
+            // binds — this keeps the WSL2 instance alive through dotnet's cold start (see
+            // BuildInvokeDaemon remarks). PollForSocketAsync then verifies the bind from .NET
+            // and stays cancellation-responsive.
             using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             daemonCts.CancelAfter(DaemonStartTimeoutMs);
-            await RunWslAsync(daemonPart, daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
+            await RunWslAsync(BuildInvokeDaemon(_dotnetPath ?? "dotnet"), daemonCts.Token,
+                DaemonStartTimeoutMs, "daemon-start");
             await PollForSocketAsync(daemonCts.Token, ct);
-        }
-        else
-        {
-            // Only deploy (no daemon start) or only daemon start — single timed call.
-            if (startDaemon)
-            {
-                using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                daemonCts.CancelAfter(DaemonStartTimeoutMs);
-                await RunWslAsync(string.Join("; ", parts), daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
-                await PollForSocketAsync(daemonCts.Token, ct);
-            }
-            else
-            {
-                await RunWslAsync(string.Join("; ", parts), ct, DeployTimeoutMs, "deploy");
-            }
         }
     }
 
