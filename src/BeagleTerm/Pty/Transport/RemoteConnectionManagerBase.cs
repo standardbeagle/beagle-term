@@ -862,6 +862,61 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (config is TConfig typed) Remove(typed);
     }
 
+    /// <summary>
+    /// The deliberate restart: the live connection is ended FOR a successor and the successor is
+    /// announced as a reconnect. Declared here, on the class that lists
+    /// <see cref="ISessionBridgeManager"/>, so it is the implementation for every remote manager
+    /// (a member declared on a derived class would not be).
+    /// <list type="bullet">
+    ///   <item>A reconnect loop running for the key is superseded: this call owns the outcome.</item>
+    ///   <item>The old connection is evicted with the manager's own handler detached first — for
+    ///     the manager this is not a drop — and then raises <c>Disconnected</c> to everyone else
+    ///     attached (<see cref="RemoteConnectionBase.EndForReplacement"/>) before it is disposed.</item>
+    ///   <item>The successor comes up through the ordinary connect, and is then announced exactly
+    ///     as a reconnect's success is: transport extra, then <see cref="BridgeReconnected"/>.</item>
+    ///   <item>If it does not come up, the key is handed to the reconnect loop: what was attached
+    ///     to the old connection is waiting for a terminal answer, and the loop is what gives one
+    ///     (reconnected, or failed / cancelled by the user). The caller still sees the failure.</item>
+    /// </list>
+    /// </summary>
+    public virtual async Task<ISessionBridge> ReplaceBridgeAsync(TransportConfig config,
+        CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+    {
+        if (config is not TConfig typed)
+            throw new ArgumentException(
+                $"Expected {typeof(TConfig).Name}, got {config.GetType().Name}");
+        if (IsDisposed) throw new ObjectDisposedException(GetType().Name);
+
+        var key = BuildKey(typed);
+        var owed = CancelReconnectLoop(key, LoopCancel.Superseded);
+
+        if (Connections.TryRemove(key, out var replaced))
+        {
+            replaced.Disconnected -= OnConnectionDisconnected;
+            replaced.EndForReplacement($"The connection to {key} was replaced by a fresh one");
+            replaced.Dispose();
+            owed = true;
+        }
+
+        try
+        {
+            var connection = await GetOrCreateAsync(typed, ct, progress).ConfigureAwait(false);
+            if (owed)
+            {
+                OnReconnected(key, connection);
+                BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(key, connection));
+            }
+            return connection;
+        }
+        catch (Exception) when (owed && !IsDisposed)
+        {
+            Console.Error.WriteLine(
+                $"[{LogPrefix}] Replacement connection for {key} did not come up; reconnecting");
+            StartReconnect(key, typed);
+            throw;
+        }
+    }
+
     public bool CanReportConnectedBridge => true;
 
     /// <summary>

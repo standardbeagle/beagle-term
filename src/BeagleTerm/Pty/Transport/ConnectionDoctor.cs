@@ -468,11 +468,13 @@ internal sealed class ConnectionDoctor
         try
         {
             var manager = RequireManager(config);
-            // Drop the bridge so the connect below runs a full bootstrap.
-            manager.RemoveBridge(config);
+            // A full bootstrap on a fresh bridge — as a REPLACEMENT, never remove-then-connect:
+            // the sessions on the old bridge are told it went and re-attach to the new one when
+            // it is announced. Removing it quietly left every pane on that host holding a
+            // disposed connection that nothing would ever re-attach.
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(budget);
-            await manager.GetOrCreateBridgeAsync(config, cts.Token);
+            await manager.ReplaceBridgeAsync(config, cts.Token);
             return new DiagnosticResult("fix", DiagnosticStatus.Ok, succeeded);
         }
         catch (Exception ex)

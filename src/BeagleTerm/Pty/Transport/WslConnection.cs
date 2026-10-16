@@ -1273,21 +1273,21 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         }
     }
 
-    private void CleanupProcess()
-    {
-        TeardownBridge();
+    /// <summary>Tears down the bridge and its wsl.exe relay (order: see TeardownBridge).</summary>
+    private void CleanupProcess() => TeardownBridge();
 
-        if (_bridgeProcess is not null)
+    /// <summary>Kills the <c>wsl.exe --attach</c> relay, which ends the bridge's pipe read.</summary>
+    protected override void CloseRelay()
+    {
+        if (_bridgeProcess is null) return;
+        try
         {
-            try
-            {
-                if (!_bridgeProcess.HasExited)
-                    _bridgeProcess.Kill();
-            }
-            catch { }
-            _bridgeProcess.Dispose();
-            _bridgeProcess = null;
+            if (!_bridgeProcess.HasExited)
+                _bridgeProcess.Kill();
         }
+        catch { }
+        _bridgeProcess.Dispose();
+        _bridgeProcess = null;
     }
 
     public override void Dispose()

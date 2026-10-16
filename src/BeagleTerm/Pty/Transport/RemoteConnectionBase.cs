@@ -172,8 +172,29 @@ public abstract class RemoteConnectionBase : ISessionBridge
     }
 
     /// <summary>
-    /// Stops the watchdog and tears down the current bridge (unsubscribe, dispose, clear).
+    /// Closes the transport's <c>--attach</c> relay — the process, channel and pipes the current
+    /// bridge reads and writes through — and forgets it. Called only by
+    /// <see cref="TeardownBridge"/>, at the one point in the teardown where it is safe and useful.
+    /// Must tolerate being called with no relay open. The default has nothing to close.
+    /// </summary>
+    protected virtual void CloseRelay() { }
+
+    /// <summary>
+    /// Tears down the current bridge AND its relay, in the one order that is both quiet and quick.
     /// Safe to call repeatedly and when no bridge was ever wired.
+    /// <list type="number">
+    ///   <item>Stop the watchdog and unsubscribe from the bridge: closing the relay ends its read
+    ///     loop, and a subscribed connection would take that EOF for a DROP — Disconnected, an
+    ///     eviction, a reconnect loop — for a teardown it is doing on purpose.</item>
+    ///   <item>Shut the bridge down (<see cref="SessionBridge.Shutdown"/>): no new request, every
+    ///     pending one cancelled. Non-blocking.</item>
+    ///   <item>Close the relay (<see cref="CloseRelay"/>). This is what ends the read loop: a read
+    ///     on a relay pipe does not observe its token.</item>
+    ///   <item>Dispose the bridge, whose join now finds the loop already over.</item>
+    /// </list>
+    /// Each transport used to dispose the bridge FIRST and close its relay after, so every
+    /// dispose, reattach and restart waited out SessionBridge's 2s join on a read that could not
+    /// end while the relay it was reading was still open.
     /// </summary>
     protected void TeardownBridge()
     {
@@ -187,9 +208,33 @@ public abstract class RemoteConnectionBase : ISessionBridge
         _bridgeSubscriptions?.Dispose();
         _bridgeSubscriptions = null;
 
-        _bridge?.Dispose();
+        var bridge = _bridge;
         _bridge = null;
+        bridge?.Shutdown();
+
+        try { CloseRelay(); }
+        catch (Exception ex) { LogBridge($"Closing the relay to {Host} failed: {ex.Message}"); }
+
+        bridge?.Dispose();
     }
+
+    /// <summary>
+    /// Ends this connection ON PURPOSE because a successor replaces it (the doctor's restart /
+    /// redeploy): raises <see cref="Disconnected"/> to whoever is attached — exactly what a drop
+    /// would tell them, so every PTY pane and session context takes its usual path (forget the
+    /// dead bridge, remember its client id for the takeover, wait for the manager's
+    /// <c>BridgeReconnected</c>). The manager detaches its own handler first, since for it this is
+    /// a replacement, not a drop to reconnect from; it disposes the connection after.
+    ///
+    /// <para>
+    /// A replacement used to be silent: the manager unsubscribed and disposed, the teardown
+    /// unsubscribed before closing, and the fresh connection came up through the initial-connect
+    /// path, which raises no <c>BridgeReconnected</c>. Every pane kept a disposed connection and
+    /// nothing ever re-attached it.
+    /// </para>
+    /// </summary>
+    internal void EndForReplacement(string reason)
+        => OnBridgeDisconnected(this, new TransportDisconnectedEventArgs(reason));
 
     private void OnBridgeNotification(object? sender, WorkspaceNotificationEventArgs e)
     {

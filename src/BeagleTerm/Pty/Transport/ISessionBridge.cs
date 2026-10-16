@@ -46,6 +46,21 @@ public interface ISessionBridgeManager
     void RemoveBridge(TransportConfig config);
 
     /// <summary>
+    /// Replaces the live bridge for <paramref name="config"/> with a freshly bootstrapped one,
+    /// telling everything attached to the old one, as a reconnect would: the old connection
+    /// raises <c>Disconnected</c> and the new one is announced with <see cref="BridgeReconnected"/>.
+    /// What a deliberate restart (the connection doctor's redeploy / restart-daemon) must use —
+    /// <see cref="RemoveBridge"/> followed by a connect strands every session on the old bridge.
+    /// The default, for a manager with no reconnect machinery, is exactly that pair.
+    /// </summary>
+    async Task<ISessionBridge> ReplaceBridgeAsync(TransportConfig config, CancellationToken ct = default,
+        IProgress<ConnectionProgress>? progress = null)
+    {
+        RemoveBridge(config);
+        return await GetOrCreateBridgeAsync(config, ct, progress).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// True when <see cref="TryGetConnectedBridge"/> answers authoritatively for this manager —
     /// i.e. a null from it really means "not connected right now". The real managers do; a
     /// manager that does not track connection state (test doubles) keeps the default, and callers

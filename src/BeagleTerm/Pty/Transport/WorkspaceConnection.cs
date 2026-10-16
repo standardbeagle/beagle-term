@@ -1198,10 +1198,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>
     /// Cleans up just the bridge (not the SSH connection) for retry.
     /// </summary>
-    private void CleanupBridge()
-    {
-        TeardownBridge();
+    private void CleanupBridge() => TeardownBridge();
 
+    /// <summary>
+    /// Closes the <c>--attach</c> exec channel and the pipe its output is pumped through, which
+    /// ends the bridge's read (order: see TeardownBridge).
+    /// </summary>
+    protected override void CloseRelay()
+    {
         _bridgeProcess?.Dispose();
         _bridgeProcess = null;
 
@@ -1489,13 +1493,6 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     private void CleanupSsh()
     {
         TeardownBridge();
-
-        _bridgeProcess?.Dispose();
-        _bridgeProcess = null;
-
-        // Dispose the reader AFTER the process so ReadToEndAsync unblocks the pump task.
-        _lineReader?.Dispose();
-        _lineReader = null;
 
         _client?.Dispose();
         _client = null;

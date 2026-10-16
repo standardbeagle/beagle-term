@@ -505,6 +505,50 @@ public class RemoteConnectionManagerLifetimeTests
         lock (released) Assert.IsType<ReconnectAbandonedException>(Assert.Single(released));
     }
 
+    // --- a deliberate replacement (the doctor's restart / redeploy) ------------------------------
+
+    [Fact]
+    public async Task Replace_TellsWhatWasAttachedToTheOldConnection_AndAnnouncesTheNewOneAsAReconnect()
+    {
+        // The doctor removed the bridge and connected afresh: the removal raised nothing, and the
+        // initial-connect path raises no BridgeReconnected, so every PTY pane kept a disposed
+        // connection that nothing would ever re-attach.
+        using var manager = new FakeManager();
+        var config = new FakeConfig("distro");
+        var old = await manager.GetOrCreateAsync(config);
+        var told = 0;
+        old.Disconnected += (_, _) => Interlocked.Increment(ref told); // a pane on the old bridge
+        ISessionBridge? announced = null;
+        manager.BridgeReconnected += (_, e) => announced = e.NewBridge;
+
+        var fresh = await ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.NotSame(old, fresh);
+        Assert.Equal(1, Volatile.Read(ref told));
+        Assert.Same(fresh, announced);
+        Assert.Equal(1, Volatile.Read(ref old.DisposeCount));
+        Assert.Equal(1, SubscriberCount(old, "Disconnected")); // the pane's; the manager's is gone
+        Assert.True(manager.Holds("distro", (FakeConnection)fresh));
+        // For the manager it was a replacement, not a drop: nothing started reconnecting.
+        Assert.Null(manager.LoopFor("distro"));
+    }
+
+    [Fact]
+    public async Task Replace_WhoseSuccessorFails_HandsTheKeyToTheReconnectLoop()
+    {
+        // The panes were told their connection went; they wait for a terminal answer, and the
+        // reconnect loop is what gives one.
+        using var manager = new FakeManager();
+        var config = new FakeConfig("distro");
+        await manager.GetOrCreateAsync(config);
+        manager.Bootstrap = _ => Task.FromException(new IOException("daemon would not start"));
+
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            ((ISessionBridgeManager)manager).ReplaceBridgeAsync(config).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.NotNull(manager.LoopFor("distro"));
+    }
+
     // --- publishing: a connection that dropped, or a connect that was cancelled -------------------
 
     private static async Task<bool> EventuallyAsync(Func<bool> condition)
