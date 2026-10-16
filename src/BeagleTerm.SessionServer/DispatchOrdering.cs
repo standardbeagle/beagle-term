@@ -315,4 +315,13 @@ internal static class DispatchOrdering
     /// </summary>
     public static bool IsByteStreamInput(string method) =>
         method is "session.input" or "process.input" or "session.resize" or "process.resize";
+
+    /// <summary>
+    /// Requests a client may abandon with <c>$/cancelRequest</c> (<see cref="ClientRequestCancellations"/>):
+    /// side-effect-free reads that are superseded at keystroke rate and share a session's chain with
+    /// <c>sm.exec</c>. Cancelling one skips it if still queued and stops its pipeline if running.
+    /// Never add a method that mutates state: a cancel can land at any point in its handler.
+    /// </summary>
+    public static bool IsCancellable(string method) =>
+        method is "sm.getCompletions" or "ps.getCompletions";
 }

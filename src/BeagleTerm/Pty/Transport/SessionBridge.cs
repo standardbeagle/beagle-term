@@ -171,6 +171,7 @@ internal sealed class SessionBridge : ISessionBridge
             throw new IOException($"Session bridge disconnected ({_hostDisplay})");
         }
 
+        var written = false;
         try
         {
             // Register cancellation BEFORE the write so a request stalled in the write phase
@@ -186,6 +187,7 @@ internal sealed class SessionBridge : ISessionBridge
             // transport, so local/WSL/SSH numbers are directly comparable.
             var startTicks = PerfTrace.Now();
             await WriteLineSerializedAsync(line, effectiveCt);
+            written = true;
             if (PerfTrace.IsEnabled)
             {
                 PerfTrace.RecordSince("rpc.write", startTicks, method);
@@ -203,7 +205,29 @@ internal sealed class SessionBridge : ISessionBridge
         catch
         {
             _pending.TryRemove(id, out _);
+            // The CALLER gave up on a request the daemon already has: tell it, so a cancellable
+            // read (a superseded completion) stops instead of holding the session's chain and
+            // runspace for an answer nobody will read. Not on our own silence deadline — that
+            // means the daemon is unresponsive, and it says nothing about the work. A daemon that
+            // does not know the method, or the id, ignores it.
+            if (written && ct.IsCancellationRequested)
+                _ = SendCancelRequestAsync(id);
             throw;
+        }
+    }
+
+    /// <summary>The daemon's request-cancel notification (<c>ClientRequestCancellations</c>).</summary>
+    internal const string CancelRequestMethod = "$/cancelRequest";
+
+    private async Task SendCancelRequestAsync(long id)
+    {
+        try
+        {
+            await SendNotificationAsync(CancelRequestMethod, new { id });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SessionBridge] {CancelRequestMethod} for {id} not sent ({_hostDisplay}): {ex.GetType().Name}");
         }
     }
 

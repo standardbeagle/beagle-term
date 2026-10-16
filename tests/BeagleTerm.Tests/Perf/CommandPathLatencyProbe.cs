@@ -119,7 +119,12 @@ public class CommandPathLatencyProbe
             Line($"  of which uncached tail read x{tail.Count}", tail),
         };
         foreach (var l in lines) _out.WriteLine(l);
+        AppendToReport(lines);
+    }
 
+    /// <summary>Appends to <c>test-results/perf/command-path-latency.txt</c> (kept across green runs).</summary>
+    internal static void AppendToReport(IEnumerable<string> lines)
+    {
         var dir = FindRepoRoot() is { } root ? Path.Combine(root, "test-results", "perf") : null;
         if (dir is null) return;
         Directory.CreateDirectory(dir);
