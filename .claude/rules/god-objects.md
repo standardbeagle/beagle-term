@@ -35,6 +35,8 @@ paths:
 （pipes 之 claim 不 hold、forwarding 唯一份有）。今抽為 `SessionServer/PtyOutputPump.cs`，二 id-space
 共用之；異處（screen 抑 pipes、forwarding）為其選項，非再抄。契約試：`PtyOutputContractTests`
 （三型同試）。改 delivery 者改 pump，勿於 `ManagedSession`／`ManagedProcess` 復生私律。sweep 尚未合。
+二類亦各遷己檔（`ManagedSession.cs`、`ManagedProcess.cs`）：2026-10-15 `SessionServer.cs` 2374→1789，
+`SessionManagerInstance.cs` 2555→1808。
 
 **已解者**：restore／reattach 管線已拆入 `stores/desktop-restore.ts`（755 行，`createDesktopRestore(deps)`），
 `desktop.svelte.ts` 自 1755 減至 1211。attach／takeover 之判已抽為 `SessionServer/AttachTakeover.cs`。
