@@ -156,8 +156,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     /// <summary>
     /// Background diagnostics after a failed bootstrap: single-flight per key with a cooldown
-    /// (<see cref="BackgroundDoctorGate"/>). Without it the doctor's own bridge probe — a failed
-    /// bootstrap on the same host — re-triggered it, and one host ran it ~11 times a second.
+    /// (<see cref="BackgroundDoctorGate"/>). Without it every failed bootstrap on the host — the
+    /// doctor's own bridge probe was one, until that probe stopped connecting — re-triggered it,
+    /// and one host ran it ~11 times a second.
     /// </summary>
     internal async Task RunBackgroundDoctorAsync(string key, WorkspaceTransportConfig config)
     {

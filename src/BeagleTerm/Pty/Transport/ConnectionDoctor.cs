@@ -60,8 +60,8 @@ internal sealed class ConnectionDoctor
 
     /// <param name="managerFor">
     /// The bridge manager that serves a config (<c>ITransportResolver.GetBridgeManager</c>). The
-    /// doctor's bridge check and its reconnect fixes go through it, so they exercise the same
-    /// connection a session would use.
+    /// doctor's bridge check reads the connection it holds (never opening one), and its reconnect
+    /// fixes go through it, so they exercise the same connection a session would use.
     /// </param>
     public ConnectionDoctor(Func<TransportConfig, ISessionBridgeManager?> managerFor)
     {
@@ -419,14 +419,41 @@ internal sealed class ConnectionDoctor
         }
     }
 
-    private async Task<DiagnosticResult> CheckBridgeAsync(TransportConfig config, CancellationToken ct)
+    /// <summary>
+    /// Probes the bridge that is ALREADY open to the host, and never opens one. A diagnosis is
+    /// read-only: only a fix the user picks (<see cref="FixAsync"/>) may connect, deploy or start
+    /// anything.
+    ///
+    /// <para>
+    /// This used to call <see cref="ISessionBridgeManager.GetOrCreateBridgeAsync"/> — a full
+    /// bootstrap (deploy, daemon start) on the very host under diagnosis. On a host whose bootstrap
+    /// was failing that probe failed the same way and raised <c>BootstrapFailed</c>, which runs the
+    /// background doctor: every diagnosis started the next (one host logged ~346 runs in 30s).
+    /// <c>BackgroundDoctorGate</c> damped the storm; this removes its cause.
+    /// </para>
+    /// </summary>
+    internal async Task<DiagnosticResult> CheckBridgeAsync(TransportConfig config, CancellationToken ct)
     {
         try
         {
             var manager = RequireManager(config);
+            if (!manager.CanReportConnectedBridge)
+            {
+                // A manager that cannot say what is connected cannot be asked without connecting.
+                return new DiagnosticResult("bridge", DiagnosticStatus.Warning,
+                    "Bridge state unknown: checking it would start a connection, so it was not checked",
+                    "Reconnect", "restart-daemon");
+            }
+
+            if (manager.TryGetConnectedBridge(config) is not { } bridge)
+            {
+                return new DiagnosticResult("bridge", DiagnosticStatus.Warning,
+                    "Not connected: no bridge to this host is open (nothing was started to check)",
+                    "Connect now (deploys and starts the daemon if needed)", "restart-daemon");
+            }
+
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(15));
-            var bridge = await manager.GetOrCreateBridgeAsync(config, cts.Token);
             var ping = await bridge.SendRequestAsync("session.list", ct: cts.Token);
             return ping.IsError
                 ? new DiagnosticResult("bridge", DiagnosticStatus.Error,

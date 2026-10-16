@@ -9,13 +9,13 @@ namespace BeagleTerm.App.Handlers;
 /// <para>
 /// One failing SSH host logged ~346 "Running background diagnostics" lines in ~30s. The trigger
 /// fed itself: a failed initial bootstrap raises <c>BootstrapFailed</c>, which runs the doctor —
-/// and the doctor's own bridge check calls <c>GetOrCreateBridgeAsync</c> on the same host, whose
-/// bootstrap fails the same way and raises <c>BootstrapFailed</c> again. Every run started the
-/// next. On top of that every routed request to the host (a restore's rebind, a panel's refresh)
-/// is its own failed bootstrap. A run in flight therefore absorbs every trigger for its key —
-/// including the one its own probe raises — and the cooldown keeps a host that keeps failing from
-/// being re-diagnosed more than once a minute. A user-initiated <c>workspace:doctor</c> is not
-/// gated: asking is the user's decision.
+/// and the doctor's own bridge check used to call <c>GetOrCreateBridgeAsync</c> on the same host,
+/// whose bootstrap failed the same way and raised <c>BootstrapFailed</c> again. That probe is now
+/// read-only (<c>ConnectionDoctor.CheckBridgeAsync</c> asks for the bridge already open and never
+/// opens one), but every routed request to the host (a restore's rebind, a panel's refresh) is
+/// still its own failed bootstrap. A run in flight therefore absorbs every trigger for its key, and
+/// the cooldown keeps a host that keeps failing from being re-diagnosed more than once a minute. A
+/// user-initiated <c>workspace:doctor</c> is not gated: asking is the user's decision.
 /// </para>
 /// </summary>
 internal sealed class BackgroundDoctorGate
