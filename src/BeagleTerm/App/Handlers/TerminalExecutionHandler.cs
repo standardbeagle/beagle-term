@@ -1,12 +1,14 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Threading.Channels;
+using BeagleTerm.App.Capabilities;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Notifications;
 using BeagleTerm.Layout;
+using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Store;
 
 namespace BeagleTerm.App.Handlers;
@@ -73,10 +75,12 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
 
     private async Task HandleCreateSessionAsync(JsonElement payload)
     {
+        // Measured end to end, first line to reply: this is what every new and every restored
+        // local tab waits on, so its cost is a number in the log rather than a guess.
+        var started = PerfTrace.Now();
+
         // First, before anything: the await on the bridge below completes synchronously once the
-        // local bridge is up, so without this everything after it — building the in-process
-        // companion Session, a whole PowerShellHost (seconds cold), plus the PATH lookup — ran on
-        // the transport read thread. An installed build logged it holding that thread 10.4s.
+        // local bridge is up, so without this everything after it ran on the transport read thread.
         await HandlerYield.OffReadThread();
 
         // Carries processId (and any correlation id) onto session:error / session:created so the
@@ -109,6 +113,8 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
             _sender.ReplyErrorAs("session:error", ids, $"Local session server failed to start: {ErrorSanitizer.ForClient(ex)}");
             return;
         }
+        var bridgeMs = PerfTrace.MicrosSince(started) / 1000.0;
+        PerfTrace.RecordSince(CreateSessionPerfOp, started, "bridge");
 
         if (!available)
         {
@@ -120,42 +126,52 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         if (_sessionContextManager.CurrentLocalBridge is { } bridge)
             _wireLocalBridge?.Invoke(bridge);
 
-        // Replace-on-register: a reload's restore and a rebind both re-create the companion
-        // session for a sessionManagerId that is still registered from the previous page.
-        // Overwriting the alias used to orphan the previous companion — its in-process
-        // runspace and its bridge context leaked for the rest of the backend process's life.
+        // Replace-on-register: a reload's restore and a rebind both re-create the session for a
+        // sessionManagerId that is still registered from the previous page. Overwriting the alias
+        // would orphan the previous context — and its bridge subscription — for the rest of the
+        // backend process's life.
         if (!string.IsNullOrEmpty(sessionManagerId)
             && _sessionContextManager.TryGetAliasedSessionId(sessionManagerId, out var staleSessionId))
         {
             _sessionContextManager.UnregisterSession(staleSessionId);
-            if (_sessionManager.GetSession(staleSessionId) is not null)
-                _sessionManager.CloseSession(staleSessionId);
         }
 
-        // Create an in-process Session as companion (used by control socket, plugins,
-        // and background execution until those are migrated to the bridge).
-        var session = _sessionManager.CreateSession(name);
+        // No PowerShell host here. This used to build an in-process "companion" Session — a whole
+        // PowerShellHost with every service, psbash and .psbashrc — and only then reply: 6.6-10.9s
+        // per tab in the installed app, more than the daemon's own session build, paid for every
+        // tab on every reload. Nothing a tab does ran on it: commands, completions, history,
+        // environment, jobs, variables and the PsBash status all go to the session server over
+        // the bridge. So the id is minted here; it names this registration, and the daemon is
+        // addressed by sessionManagerId.
+        var sessionId = Guid.NewGuid().ToString();
+        var sessionName = string.IsNullOrEmpty(name) ? $"Session-{sessionId[..8]}" : name;
 
         // All local sessions are routed through the local SessionServer bridge.
-        _sessionContextManager.RegisterLocalBridgeSession(session.Id, sessionManagerId);
+        _sessionContextManager.RegisterLocalBridgeSession(sessionId, sessionManagerId);
 
         _sender.ReplyAs("session:created", ids, new Dictionary<string, object?>
         {
-            ["sessionId"] = session.Id, ["name"] = session.Name, ["processId"] = processId,
+            ["sessionId"] = sessionId, ["name"] = sessionName, ["processId"] = processId,
         });
+
+        PerfTrace.RecordSince(CreateSessionPerfOp, started, "total");
+        DiagnosticLog.Log($"[TerminalExecutionHandler] createSession {sessionId} (sm={sessionManagerId ?? "-"}) " +
+            $"answered in {PerfTrace.MicrosSince(started) / 1000.0:F1}ms (bridge wait {bridgeMs:F1}ms)");
     }
+
+    /// <summary>
+    /// <see cref="PerfTrace"/> op for <c>createSession</c>, keyed <c>bridge</c> (the wait for the
+    /// local bridge) and <c>total</c> (request to <c>session:created</c>).
+    /// </summary>
+    internal const string CreateSessionPerfOp = "session.create";
 
     private async Task HandleCloseSessionAsync(JsonElement payload)
     {
-        // Closing disposes the companion's runspace — not something to do on the read thread.
+        // Disposing the context drops its bridge subscription — not something for the read thread.
         await HandlerYield.OffReadThread();
         var sessionId = payload.GetProperty("sessionId").GetString()!;
 
         _sessionContextManager.UnregisterSession(sessionId);
-
-        // Local bridge sessions also have an in-process Session to close
-        if (_sessionManager.GetSession(sessionId) is not null)
-            _sessionManager.CloseSession(sessionId);
 
         _sender.Send("session:closed", new { sessionId });
     }
@@ -236,35 +252,76 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     /// be an id-less <c>bashMode:status</c> broadcast that each of them applied: the last session
     /// to answer set (or cleared) the "PsBash failed" warning on every tab.
     /// <para>
-    /// A session this handler does not hold (a remote tab's, whose module loads on its own host)
-    /// is an error, not <c>loaded = false</c>: "cannot tell" must not raise a load-failure warning.
+    /// The answer is the session MANAGER's (<c>sm.status</c>), on whatever host it runs — the
+    /// runspace the tab's commands are transpiled for and run on. It used to be read off the GUI's
+    /// in-process companion runspace, which no command ever ran on, and with no session named it
+    /// built one (a whole PowerShellHost) just to answer.
+    /// </para>
+    /// <para>
+    /// Anything that cannot tell — an unknown session, an unreachable host, a session server too
+    /// old to report the field — is an error, not <c>loaded = false</c>: "cannot tell" must not
+    /// raise a load-failure warning.
     /// </para>
     /// </summary>
     private async Task HandleBashModeStatusAsync(JsonElement payload)
     {
-        // With no sessionId this BUILDS the default session (a PowerShellHost) on first use.
         await HandlerYield.OffReadThread();
         const string method = "bashMode:status";
         var ids = RequestIds.From(payload);
-        var sessionId = payload.TryGetProperty("sessionId", out var sidEl)
-            ? sidEl.GetString()
-            : null;
 
-        var session = sessionId != null
-            ? _sessionManager.GetSession(sessionId)
-            : _sessionManager.GetOrCreateDefaultSession();
-
-        if (session == null)
+        BridgeSessionContext context;
+        try
         {
-            _sender.ReplyError(method, ids, "No session available");
+            // Null names the local session; an unknown id is answered, never swapped for another.
+            if (_sessionContextManager.GetContextForSession(ids.SessionId) is not BridgeSessionContext bridged)
+            {
+                _sender.ReplyError(method, ids, "No session available");
+                return;
+            }
+            context = bridged;
+        }
+        catch (UnknownSessionException ex)
+        {
+            DiagnosticLog.Log($"[TerminalExecutionHandler] {method}: {ex.Message}");
+            _sender.ReplyError(method, ids, ErrorSanitizer.ForClient(ex));
+            return;
+        }
+        catch (InvalidOperationException ex)
+        {
+            DiagnosticLog.Log($"[TerminalExecutionHandler] {method}: local session not available: {ex.Message}");
+            _sender.ReplyError(method, ids, HandlerErrors.NoLocalSessionYet);
+            return;
+        }
+
+        SessionRuntimeResult status;
+        try
+        {
+            var proxy = await SessionRuntimeProxy.ForContextAsync(context);
+            status = await proxy.GetStatusAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[TerminalExecutionHandler] {method}: sm.status failed for {context.Id}: {ex}");
+            _sender.ReplyError(method, ids, "Session status unavailable");
+            return;
+        }
+
+        if (status.Value is not { } v
+            || !v.TryGetProperty("psBashLoaded", out var loadedEl)
+            || loadedEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            DiagnosticLog.Log($"[TerminalExecutionHandler] {method}: no PsBash state for {context.Id}: {status.Error ?? "field absent"}");
+            _sender.ReplyError(method, ids, "Session status unavailable");
             return;
         }
 
         _sender.Reply(method, ids, new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            ["loaded"] = session.PsBashModuleLoaded,
-            ["error"] = session.PsBashLoadError,
-            ["sessionId"] = session.Id
+            ["loaded"] = loadedEl.GetBoolean(),
+            ["error"] = v.TryGetProperty("psBashError", out var errEl) && errEl.ValueKind == JsonValueKind.String
+                ? errEl.GetString()
+                : null,
+            ["sessionId"] = context.Id
         });
     }
 }

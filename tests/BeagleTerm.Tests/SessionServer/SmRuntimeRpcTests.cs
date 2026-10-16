@@ -223,6 +223,26 @@ public class SmRuntimeRpcTests : IAsyncLifetime
         Assert.True(busy.Result!.Value.GetProperty("isRunning").GetBoolean());
     }
 
+    /// <summary>
+    /// The GUI's bash toggle warns from this. It used to read the GUI's own companion runspace,
+    /// which no command ran on; the answer has to be the manager's own.
+    /// </summary>
+    [Fact]
+    public async Task Status_ReportsTheManagersOwnPsBashState()
+    {
+        var smId = await ConnectAsync("rt-psbash");
+        Assert.True(_server.Server.ManagerRegistryForTest.TryGet(smId, out var sm));
+
+        var status = await _bridge.SendRequestAsync("sm.status", new { sessionManagerId = smId });
+        Assert.False(status.IsError, status.Error?.Message);
+        var v = status.Result!.Value;
+
+        Assert.Equal(sm.Host.PsBashModuleLoaded, v.GetProperty("psBashLoaded").GetBoolean());
+        // A null error is omitted on the wire (the daemon's writer drops nulls).
+        var error = v.TryGetProperty("psBashError", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+        Assert.Equal(sm.Host.PsBashLoadError, error);
+    }
+
     [Fact]
     public async Task Modules_Import_RunsOnTheManagersRunspace_AndRejectsInjection()
     {
