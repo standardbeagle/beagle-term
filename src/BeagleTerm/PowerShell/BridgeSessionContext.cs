@@ -172,6 +172,14 @@ public sealed class BridgeSessionContext : ISessionContext
     public string SessionManagerId { get; internal set; } = string.Empty;
 
     /// <summary>
+    /// The id the host's daemon lists this registration under in <c>session.list</c> — what a
+    /// reconcile must ask about. The session-manager id for a PowerShell session (listed as
+    /// <c>type: "ps"</c>); for an attached PTY, the daemon's own <c>session.*</c> id, because the
+    /// context is registered under the GUI's local PTY id, which no daemon list can ever name.
+    /// </summary>
+    internal string DaemonListedId { get; init; } = string.Empty;
+
+    /// <summary>
     /// The id every <c>ps.*</c> and <c>sm.*</c> RPC must carry.
     ///
     /// <para>
