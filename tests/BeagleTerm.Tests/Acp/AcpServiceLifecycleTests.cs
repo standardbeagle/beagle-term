@@ -203,9 +203,9 @@ public class AcpServiceLifecycleTests
         await svc.CreateSessionAsync(null, Cwd, command, "acp-close", sendInitialPrompt: false).WaitAsync(Timeout);
         Assert.True(svc.HasSession("acp-close"));
 
-        Assert.True(svc.CloseSession("acp-close"));
+        Assert.True(await svc.CloseSessionAsync("acp-close").WaitAsync(Timeout));
         Assert.False(svc.HasSession("acp-close"));
-        Assert.False(svc.CloseSession("acp-close")); // second close is a no-op
+        Assert.False(await svc.CloseSessionAsync("acp-close").WaitAsync(Timeout)); // second close is a no-op
     }
 
     [SkippableTheory]

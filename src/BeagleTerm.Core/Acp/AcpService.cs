@@ -578,10 +578,12 @@ public sealed class AcpService : IAsyncDisposable
         return tcs.TrySetResult(new { outcome });
     }
 
-    public bool CloseSession(string sessionId)
-        => CloseSessionAsync(sessionId).GetAwaiter().GetResult();
-
-    /// <summary>Closes only after confirmed process exit. A failed stop retains the session for retry.</summary>
+    /// <summary>
+    /// Closes only after confirmed process exit. A failed stop retains the session for retry.
+    /// False when there was no such session. There is deliberately no synchronous form: the GUI's
+    /// in-process channel reaches this from a message handler, and a blocking close parked the
+    /// WebSocket read thread for the stop's 5s plus a kill.
+    /// </summary>
     public async Task<bool> CloseSessionAsync(string sessionId, CancellationToken ct = default)
     {
         if (StopFailureForTest is { } fail) await fail(sessionId).ConfigureAwait(false);
