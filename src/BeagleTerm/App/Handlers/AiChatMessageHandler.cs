@@ -28,11 +28,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     private readonly ConcurrentDictionary<string, BridgeSessionContext> _remoteSessions = new();
 
     /// <summary>
-    /// Bridge contexts we have wired copilot.* notification forwarding on, with the
-    /// handler instance so it can be detached. The bridge survives GUI reconnects, so
-    /// the subscription MUST be reversed on Dispose — see .claude/rules/event-subscriptions.md.
+    /// Bridge contexts we have wired copilot.* notification forwarding on, with the tracked
+    /// subscription so it can be undone. The bridge survives GUI reconnects, so the subscription
+    /// MUST be reversed on Dispose — see .claude/rules/event-subscriptions.md — and a disposed
+    /// context's is undone when it is noticed (<see cref="PruneDeadForwarding"/>).
     /// </summary>
-    private readonly ConcurrentDictionary<BridgeSessionContext, EventHandler<WorkspaceNotificationEventArgs>> _wiredContexts = new();
+    private readonly ConcurrentDictionary<BridgeSessionContext, IDisposable> _wiredContexts = new();
     private readonly EventSubscriptionTracker _tracker = new();
 
     /// <summary>
@@ -472,6 +473,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     {
         if (_wiredContexts.ContainsKey(ctx))
             return;
+        PruneDeadForwarding();
 
         EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
         {
@@ -492,13 +494,32 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"Failed to forward {e.Method}: {ex.Message}"); }
         };
 
-        if (_wiredContexts.TryAdd(ctx, handler))
+        lock (_wiredContexts)
         {
-            _tracker.Track(
+            if (_wiredContexts.ContainsKey(ctx)) return;
+            _wiredContexts[ctx] = _tracker.Track(
                 () => ctx.SubscribeNotifications(handler),
                 () => ctx.UnsubscribeNotifications(handler));
         }
     }
+
+    /// <summary>
+    /// Unwires the forwarding of contexts that have been disposed — a session manager that
+    /// reconnected was re-registered under a new context. Without this the map, and the tracker
+    /// behind it, held one dead context and one handler per reconnect for the life of the window.
+    /// The same event <c>AcpMessageHandler.PruneDeadChannels</c> has always pruned on.
+    /// </summary>
+    private void PruneDeadForwarding()
+    {
+        foreach (var (ctx, _) in _wiredContexts)
+        {
+            if (!ctx.IsDisposed) continue;
+            if (_wiredContexts.TryRemove(ctx, out var subscription)) subscription.Dispose();
+        }
+    }
+
+    /// <summary>Test seam: how many bridge contexts have Copilot forwarding wired.</summary>
+    internal int WiredContextCountForTest => _wiredContexts.Count;
 
     /// <summary>
     /// Where an existing session is served: its remote route, the in-GUI service when that holds
