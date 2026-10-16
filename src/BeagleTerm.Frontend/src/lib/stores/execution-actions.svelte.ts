@@ -1219,6 +1219,11 @@ export function createExecutionActions(ctx: DesktopContext) {
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents,
+    /**
+     * An execution was bound to its process by something other than `sm:exec:started` — restore
+     * binding a command still running across the reload. Replays the frames held for it.
+     */
+    releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
     /** Test seam: the retry map is private, and its leaks are inert to every public flow
      *  until the map has grown for the page's whole life. Same contract as the daemon's
      *  ClientDisconnectObservedForTest. */

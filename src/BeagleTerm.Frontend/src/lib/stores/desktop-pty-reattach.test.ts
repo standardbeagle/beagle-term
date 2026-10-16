@@ -461,6 +461,31 @@ describe('inline PTY reattach on restore', () => {
     expect(sent('sm:cancel')).toEqual([]);
   });
 
+  /**
+   * Output the running command produced while the history request was in flight reaches a page
+   * that has no route for it yet, and is held (early-execution-events). Only `sm:exec:started`
+   * released held frames, and a restored command never gets one — so they aged out and were lost.
+   */
+  it('replays the output a running command produced while its history was in flight', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+
+    emit('sm:output', { sessionId: 'sm-wsl', executionId: 'x-run', output: { content: 'during restore' } });
+    emit('sm:history', RUNNING_HISTORY);
+    emit('sm:complete', { sessionId: 'sm-wsl', executionId: 'x-run', exitCode: 0 });
+
+    const [finished] = desktopStore.executionsForDesktop('d1');
+    expect(finished.outputs).toEqual([
+      { type: 'text', block: { content: 'before reload' } },
+      { type: 'text', block: { content: 'during restore' } }
+    ]);
+  });
+
   it('closes a restored command that finished while its history was still in flight', async () => {
     mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
     restoreWslDesktopWithPtys([]);

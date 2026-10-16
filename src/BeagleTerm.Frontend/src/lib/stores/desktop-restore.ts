@@ -202,6 +202,8 @@ export interface RestoreDeps {
       lostSessionId?: string
     ): string | null;
     completePtyExecution(executionId: string, exitCode: number | null | undefined): void;
+    /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
+    releaseEarlyEvents(executionId: string): void;
   };
   /** Tracks a one-shot subscription so cleanup() can drop it if its reply never comes. */
   trackUntilFired(unsub: () => void): () => void;
@@ -1448,6 +1450,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         console.warn('[desktop] could not restore console history:', outcome.message);
         return;
       }
+      /** Still-running executions the fill bound to this process. */
+      const bound: string[] = [];
       const payload = outcome.value;
       if (!Array.isArray(payload.entries) || payload.entries.length === 0) return;
 
@@ -1481,9 +1485,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
           }
           ctx.setExecutionProcess(e.id, processId);
           if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
+          bound.push(e.id);
         }
         state.executions = [...rebuilt, ...state.executions];
       });
+      // Output it produced while this reply was in flight had no route and was held; the start
+      // that normally releases held frames (`sm:exec:started`) never comes for a restored
+      // command, so they aged out and were lost. Released after the block exists, in order.
+      for (const id of bound) exec.releaseEarlyEvents(id);
       // This settles from a WS reply: paint now, not on the next interaction. Flushed after the
       // write so the mutation also happens under vitest's no-op `flushSync(fn)`.
       flushSync();
