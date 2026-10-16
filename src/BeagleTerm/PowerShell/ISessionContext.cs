@@ -87,6 +87,13 @@ public interface ISessionContext : IDisposable
     ISessionEnvironmentVariables EnvironmentVariables { get; }
 
     /// <summary>
+    /// The agent chats (Copilot, ACP) the session's host runs for it (see <see cref="Files"/> for
+    /// why a sub-context). The default says the context cannot host agents — the honest answer for
+    /// a test stub; every bridge-backed context can.
+    /// </summary>
+    ISessionAgents Agents => throw new NotSupportedException("This session cannot host agent chats");
+
+    /// <summary>
     /// Attempt to transpile a bash command to PowerShell.
     /// Returns the transpiled command if successful, or null if the input is not valid bash.
     /// </summary>

@@ -138,12 +138,31 @@ public class BridgeSessionContextTests : IDisposable
     [InlineData(false)]
     public async Task CreateCopilotSession_CarriesTheEphemeralMark(bool ephemeral)
     {
-        await _context.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain", ephemeral: ephemeral);
+        await _context.Agents.CreateCopilotSessionAsync("cp-1", "corr-1", null, null, "explain", ephemeral: ephemeral);
 
         var (_, sent) = Assert.Single(_manager.Bridge.SentRequests, r => r.Method == "copilot.create");
         var json = JsonSerializer.SerializeToElement(sent);
         Assert.Equal(ephemeral, json.GetProperty("ephemeral").GetBoolean());
         Assert.Equal("cp-1", json.GetProperty("sessionId").GetString());
+    }
+
+    /// <summary>
+    /// The session's agents are a sub-context (<c>ISessionContext.Agents</c>), like its files and
+    /// environment variables — not a set of members the session forwards by hand to its AI
+    /// context. Twenty of those passthroughs sat here, three of them (<c>ai.*</c>) with no caller.
+    /// </summary>
+    [Fact]
+    public void AgentOperations_AreASubContext_NotPassthroughsOnTheSession()
+    {
+        Assert.NotNull(typeof(ISessionContext).GetProperty("Agents"));
+
+        var passthroughs = typeof(BridgeSessionContext)
+            .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.DeclaredOnly)
+            .Select(m => m.Name)
+            .Where(n => n.Contains("Copilot") || n.Contains("Acp") || n.Contains("AiSession") || n.Contains("AiInput"))
+            .ToList();
+        Assert.Empty(passthroughs);
     }
 
     [Fact]

@@ -166,7 +166,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             object sessions = Array.Empty<object>();
             string? daemonInstanceId = null;
-            if (remote is not null && await remote.ListCopilotSessionsAsync() is { } result)
+            if (remote is not null && await remote.Agents.ListCopilotSessionsAsync() is { } result)
             {
                 if (result.TryGetProperty("sessions", out var sessionsEl))
                     sessions = JsonSerializer.Deserialize<object>(sessionsEl.GetRawText())!;
@@ -232,7 +232,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             _remoteSessions[sessionId] = remote;
             var takeover = payload.TryGetProperty("takeover", out var tk) && tk.ValueKind == JsonValueKind.String
                 ? tk.GetString() : null;
-            await remote.AttachCopilotSessionAsync(sessionId, correlationId, takeover: takeover);
+            await remote.Agents.AttachCopilotSessionAsync(sessionId, correlationId, takeover: takeover);
         }
         catch (BeagleTerm.Acp.AgentSessionHeldException ex)
         {
@@ -363,7 +363,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
                 // flag: it dies with the GUI.)
                 var ephemeral = payload.TryGetProperty("ephemeral", out var ephemeralEl)
                     && ephemeralEl.ValueKind == JsonValueKind.True;
-                await remote.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
+                await remote.Agents.CreateCopilotSessionAsync(sessionId, correlationId, model, systemContext, initialPrompt,
                     resumeSessionId: resumeSessionId, ephemeral: ephemeral);
             }
             catch (Exception ex)
@@ -638,7 +638,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             if (route.Remote is { } ctx)
-                await ctx.SendCopilotMessageAsync(sessionId, content);
+                await ctx.Agents.SendCopilotMessageAsync(sessionId, content);
             else
                 await _copilotService.SendMessageAsync(sessionId, content);
         }
@@ -668,7 +668,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             // AcpMessageHandler.HandleCloseAsync. A failed kill keeps the session reachable here.
             if (route.Remote is { } ctx)
             {
-                await ctx.KillCopilotSessionAsync(sessionId);
+                await ctx.Agents.KillCopilotSessionAsync(sessionId);
                 _remoteSessions.TryRemove(new KeyValuePair<string, BridgeSessionContext>(sessionId, ctx));
             }
             else
@@ -699,7 +699,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         try
         {
             if (route.Remote is { } ctx)
-                await ctx.AbortCopilotSessionAsync(sessionId);
+                await ctx.Agents.AbortCopilotSessionAsync(sessionId);
             else
                 await _copilotService.AbortAsync(sessionId);
         }
@@ -743,7 +743,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             if (remote is not null)
             {
                 // Verbatim: the daemon already answers in the wire shape ({ id, name }).
-                models = await remote.ListCopilotModelsAsync() is { ValueKind: JsonValueKind.Object } result
+                models = await remote.Agents.ListCopilotModelsAsync() is { ValueKind: JsonValueKind.Object } result
                     && result.TryGetProperty("models", out var modelsEl) && modelsEl.ValueKind == JsonValueKind.Array
                     ? JsonSerializer.Deserialize<object>(modelsEl.GetRawText())!
                     : Array.Empty<object>();
@@ -788,7 +788,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             bool? isAuthenticated;
             if (remote is not null)
             {
-                var result = await remote.GetCopilotAuthStatusAsync();
+                var result = await remote.Agents.GetCopilotAuthStatusAsync();
                 if (result is not { ValueKind: JsonValueKind.Object } auth)
                     throw new InvalidOperationException("copilot.authStatus returned no result");
                 status = auth.TryGetProperty("status", out var statusEl) && statusEl.ValueKind == JsonValueKind.String
