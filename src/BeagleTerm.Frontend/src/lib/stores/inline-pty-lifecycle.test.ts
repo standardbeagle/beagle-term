@@ -688,3 +688,37 @@ describe('a spawn that lands while its desktop is detached', () => {
     ]);
   });
 });
+
+/**
+ * Every act that removes blocks retires everything the page holds for them through one path
+ * (process-runtime.ts). Each used to clear its own subset: a cleared block's spawn still bound
+ * its late process to nothing, and a shut-down desktop kept every route and terminal binding.
+ */
+describe('retiring what the page holds for removed blocks', () => {
+  it('a block cleared while its spawn is out abandons the spawn: the late process is killed', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.clear();
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:late' })]);
+    expect(sent('desktop:recordAttachment')).toEqual([]);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+  });
+
+  it('shutting a desktop down retires its processes\' terminal bindings and transcripts', async () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:htop');
+
+    const done = desktopStore.shutdownDesktop('d1');
+    const [request] = sent('desktop:shutdown');
+    emit('desktop:shutdown:result', { correlationId: request.correlationId });
+    expect(await done).toBe(true);
+
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
+  });
+});

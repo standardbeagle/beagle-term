@@ -251,6 +251,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * still holds a live terminal is exactly the one whose history matters.
    */
   const restoredPtyExecutionIds = new Set<string>();
+  ctx.onRetireExecution((executionId) => { restoredPtyExecutionIds.delete(executionId); });
 
   /**
    * Records a desktop's live process bindings as its tab is detached.

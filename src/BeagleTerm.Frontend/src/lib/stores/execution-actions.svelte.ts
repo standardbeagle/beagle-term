@@ -128,7 +128,10 @@ export function createExecutionActions(ctx: DesktopContext) {
         clearedPending.set(execution.id, { processId, command: execution.command });
         ctx.deleteExecutionProcess(execution.id);
       } else if (!state.activeExecutionIds.includes(execution.id)) {
-        ctx.deleteExecutionProcess(execution.id);
+        // Everything held for it goes in one call (process-runtime.ts) — its route, a PTY spawn
+        // still in flight (abandoned, so a late reply is killed rather than bound to nothing),
+        // held frames, restore's note.
+        ctx.retireExecution(execution.id);
       }
     }
 
@@ -146,6 +149,16 @@ export function createExecutionActions(ctx: DesktopContext) {
    * with its command line. Dropped when it starts, completes or fails.
    */
   const clearedPending = new Map<string, { processId: string; command: string }>();
+
+  // What this module holds per execution, retired with it (process-runtime.ts).
+  ctx.onRetireExecution((executionId) => {
+    pendingExecRequests.delete(executionId);
+    earlyEvents.disown(executionId);
+    clearedPending.delete(executionId);
+  });
+  ctx.onRetireProcess((processId) => {
+    for (const [id, entry] of clearedPending) if (entry.processId === processId) clearedPending.delete(id);
+  });
 
   /**
    * Ends the inline PTY a block holds, if it holds a live one: the process is killed and its
@@ -679,7 +692,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       ctx.updateProcessState(processId, (s) => {
         s.executions = s.executions.filter((e) => e.lostSessionId !== lostSessionId);
       });
-      for (const e of doomed) ctx.deleteExecutionProcess(e.id);
+      for (const e of doomed) ctx.retireExecution(e.id);
     }
     interruptions.dismissSession(lostSessionId);
   }
@@ -1288,6 +1301,11 @@ export function createExecutionActions(ctx: DesktopContext) {
     releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
     /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
     endInlinePty,
+    /** A re-initialize: nothing this module holds per execution survives it. */
+    reset() {
+      pendingExecRequests.clear();
+      clearedPending.clear();
+    },
     /** Test seam: the retry map is private, and its leaks are inert to every public flow
      *  until the map has grown for the page's whole life. Same contract as the daemon's
      *  ClientDisconnectObservedForTest. */

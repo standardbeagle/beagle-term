@@ -63,6 +63,7 @@ function createMockContext(): DesktopContext & {
   const executionProcessMap = new Map<string, string>();
   const liveInlinePtys = new Map<string, string>();
   const desktops: Desktop[] = [];
+  const retireHooks = new Set<(id: string) => void>();
 
   return {
     processStates,
@@ -103,6 +104,13 @@ function createMockContext(): DesktopContext & {
     getExecutionProcess: (id) => executionProcessMap.get(id),
     setExecutionProcess: (execId, procId) => executionProcessMap.set(execId, procId),
     deleteExecutionProcess: (id) => executionProcessMap.delete(id),
+    retireExecution: (id) => {
+      executionProcessMap.delete(id);
+      liveInlinePtys.delete(id);
+      for (const hook of [...retireHooks]) hook(id);
+    },
+    onRetireExecution: (hook) => { retireHooks.add(hook); return () => retireHooks.delete(hook); },
+    onRetireProcess: () => () => {},
     registerInlinePtyCorrelation: () => {},
     consumeInlinePtyCorrelation: () => false,
     persistDesktops: () => {},

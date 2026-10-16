@@ -9,7 +9,6 @@
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
 import { flushSync } from 'svelte';
-import { SvelteMap } from 'svelte/reactivity';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -33,6 +32,7 @@ import { tryRequest, silenceDeadline } from './rpc';
 import { processStore } from './process.svelte';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
+import { createProcessRuntime } from './process-runtime';
 import { produce } from '$lib/utils/copy-on-write';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -102,14 +102,12 @@ function createDesktopStore() {
   }
 
   /**
-   * Inline PTYs still running, by execution id — see `DesktopContext.getLiveInlinePtySession`.
-   * Reactive (SvelteMap) because each Terminal reads it to hand a remounting ExecutionBlock its
-   * `attachSessionId`, which is what makes a tab switch re-attach instead of respawning.
+   * Execution routes, live inline terminals, and the one retire path for everything the page
+   * holds per execution (process-runtime.ts).
    */
-  const liveInlinePtySessions = new SvelteMap<string, string>();
+  const runtime = createProcessRuntime();
 
   let processStates = $state<Map<string, TabState>>(new Map());
-  const executionToProcess = new Map<string, string>();
   let desktopUnreadCounts = $state<Map<string, number>>(new Map());
 
   // --- Foreground process derived state ---
@@ -207,11 +205,23 @@ function createDesktopStore() {
       fallback = fallbackForegroundProcessId(processes);
       return { ...d, processes, foregroundProcessId: fallback };
     });
-    processStates.delete(processId);
+    retireProcessRuntime(processId);
     sessions.forgetProcess(processId);
     send('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
+  }
+
+  /**
+   * Forgets everything the page holds for a process that is gone: every execution's runtime state
+   * (process-runtime.ts — routes, live terminal bindings, spawns in flight, retry requests, held
+   * frames) and its transcript. Never kills: the paths that mean to end its work (killProcess,
+   * shutdown) do that first.
+   */
+  function retireProcessRuntime(processId: string) {
+    const transcript = processStates.get(processId)?.executions.map((e) => e.id) ?? [];
+    runtime.retireProcess(processId, transcript);
+    processStates.delete(processId);
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */
@@ -411,9 +421,12 @@ function createDesktopStore() {
       const d = currentDesktop();
       return d?.processes.find((p) => p.id === d.foregroundProcessId)?.sessionId ?? null;
     },
-    getExecutionProcess: (id) => executionToProcess.get(id),
-    setExecutionProcess: (execId, procId) => { executionToProcess.set(execId, procId); },
-    deleteExecutionProcess: (id) => { executionToProcess.delete(id); },
+    getExecutionProcess: (id) => runtime.processOf(id),
+    setExecutionProcess: (execId, procId) => { runtime.bind(execId, procId); },
+    deleteExecutionProcess: (id) => { runtime.unbind(id); },
+    retireExecution: (id) => runtime.retireExecution(id),
+    onRetireExecution: (hook) => runtime.onRetireExecution(hook),
+    onRetireProcess: (hook) => runtime.onRetireProcess(hook),
     setPendingAgentRestore: (desktopId, restore) => {
       const existing = pendingAgentRestores.get(desktopId) ?? [];
       pendingAgentRestores = new Map(pendingAgentRestores).set(desktopId, [...existing, restore]);
@@ -437,13 +450,9 @@ function createDesktopStore() {
       }
       return false;
     },
-    getLiveInlinePtySession: (executionId) => liveInlinePtySessions.get(executionId),
+    getLiveInlinePtySession: (executionId) => runtime.liveSession(executionId),
     hasPendingInlineSpawn: (executionId) => pendingInlineSpawns.has(executionId),
-    takeLiveInlinePtySession: (executionId) => {
-      const sessionId = liveInlinePtySessions.get(executionId);
-      if (sessionId !== undefined) liveInlinePtySessions.delete(executionId);
-      return sessionId;
-    },
+    takeLiveInlinePtySession: (executionId) => runtime.takeLiveSession(executionId),
     ownerOf: membership.ownerOf,
     appendOutputToExecution,
     findProcessBySessionId,
@@ -532,6 +541,12 @@ function createDesktopStore() {
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
+    // Its processes are gone, tab or detached: so is everything the page held for them. A shut
+    // down desktop used to leave every process's transcript, routes and terminal bindings behind.
+    const processIds = desktop
+      ? desktop.processes.map((p) => p.id)
+      : membership.detachedProcessIds(id);
+    for (const processId of processIds) retireProcessRuntime(processId);
     restore.forgetDetached(id);
     membership.forgetDetached(id);
     core.forgetDesktop(id);
@@ -557,7 +572,7 @@ function createDesktopStore() {
   function recordInlinePtySession(executionId: string, sessionId: string) {
     // Idempotent: the spawn-adoption path below and the component's own process:spawned handler
     // both report the same binding, and the backend needs to hear about it once.
-    if (liveInlinePtySessions.get(executionId) === sessionId) return;
+    if (runtime.liveSession(executionId) === sessionId) return;
     // Addressed to the session manager the block spawned on (its pty output names it): the
     // process store may not know the process yet, and a kill without a manager id is routed to
     // the default session — possibly another host.
@@ -577,7 +592,7 @@ function createDesktopStore() {
     }
     // Registered before the ownership checks below: even an execution the layout cannot
     // attribute has a process that must be re-attached on remount and ended on clear.
-    liveInlinePtySessions.set(executionId, sessionId);
+    runtime.setLiveSession(executionId, sessionId);
     // Stopped while the spawn was out (Stop waits on it rather than calling it unreachable): end
     // the process the moment it is ours. Its exit then closes the block like any stopped terminal.
     for (const [, state] of processStates) {
@@ -813,6 +828,21 @@ function createDesktopStore() {
     });
   }
 
+  /**
+   * A block retired while its spawn was out (cleared, its process closed, its desktop shut down):
+   * the spawn is abandoned, so the process it brings up is killed when its reply lands instead of
+   * being bound to a block that no longer exists and left running unseen.
+   */
+  runtime.onRetireExecution((executionId) => {
+    const correlationId = pendingInlineSpawns.get(executionId);
+    if (correlationId === undefined) return;
+    clearInlineSpawn(executionId);
+    abandonedInlineSpawns.set(correlationId, executionId);
+    if (abandonedInlineSpawns.size > ABANDONED_INLINE_SPAWNS_MAX) {
+      abandonedInlineSpawns.delete(abandonedInlineSpawns.keys().next().value!);
+    }
+  });
+
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
@@ -882,13 +912,13 @@ function createDesktopStore() {
     for (const [, state] of processStates) {
       for (const e of state.executions) {
         if (e.endTime || e.lostSessionId) continue;
-        if (liveInlinePtySessions.get(e.id) === sessionId
+        if (runtime.liveSession(e.id) === sessionId
             || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)) {
           blocks.push(e.id);
         }
       }
     }
-    const live = [...liveInlinePtySessions.values()].includes(sessionId);
+    const live = runtime.isLiveSession(sessionId);
     if (blocks.length === 0 && !live) return false;
     for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
     forgetInlinePtySession(sessionId);
@@ -909,9 +939,7 @@ function createDesktopStore() {
 
   /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */
   function forgetInlinePtySession(sessionId: string) {
-    for (const [executionId, live] of liveInlinePtySessions) {
-      if (live === sessionId) liveInlinePtySessions.delete(executionId);
-    }
+    runtime.dropLiveSession(sessionId);
     restore.dropInlinePty(sessionId);
     send('desktop:forgetAttachment', { id: sessionId });
   }
@@ -1277,9 +1305,9 @@ function createDesktopStore() {
   function cleanup() {
     unsubscribes.forEach((unsub) => unsub());
     unsubscribes = [];
-    executionToProcess.clear();
+    runtime.reset();
+    exec.reset();
     sessions.reset();
-    liveInlinePtySessions.clear();
     for (const executionId of [...pendingInlineSpawns.keys()]) clearInlineSpawn(executionId);
     abandonedInlineSpawns.clear();
     processStates = new Map();

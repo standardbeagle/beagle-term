@@ -267,6 +267,15 @@ export interface DesktopContext {
   setExecutionProcess(executionId: string, processId: string): void;
   deleteExecutionProcess(executionId: string): void;
 
+  // Retiring per-execution runtime state (process-runtime.ts). A block that leaves a transcript
+  // retires EVERYTHING the page holds for it — its route, its live terminal binding, and what each
+  // module registered — through one call, never a remover's own subset. Retiring never kills.
+  retireExecution(executionId: string): void;
+  /** Registers what a module forgets when an execution is retired. */
+  onRetireExecution(hook: (executionId: string) => void): () => void;
+  /** Registers what a module forgets when a whole process is retired (removed, shut down). */
+  onRetireProcess(hook: (processId: string) => void): () => void;
+
   /**
    * Reconnects one process under its own session key after its daemon forgot its session
    * manager (a restart this page outlived). Resolves to the new manager id, or null on failure.
