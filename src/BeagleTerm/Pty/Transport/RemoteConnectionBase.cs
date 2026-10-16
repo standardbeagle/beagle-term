@@ -708,6 +708,117 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
         "sleep 0.3";
 
+    /// <summary>The daemon's install directory under the remote user's home, on every transport.</summary>
+    internal const string RemoteServerDirName = ".beagle-term";
+
+    /// <summary>
+    /// Where a daemon start captures the daemon's own startup output on the host — a SHELL
+    /// EXPRESSION (it expands <c>$(id -u)</c>), so it is always used double-quoted. Kept after the
+    /// start, so a crash can be read back (WSL's <c>TryReadDaemonLogAsync</c>) and reported.
+    ///
+    /// <para>Scoped by uid and instance. It was a fixed <c>/tmp/beagle-term-daemon.log</c>,
+    /// shared by every user, instance and checkout on the host and <c>rm -f</c>'d by every start:
+    /// one instance's start erased the crash log another was about to read, and another user's
+    /// file made ours unwritable. SSH used a <c>mktemp</c> file it deleted at once, so its crash
+    /// detail was whatever five lines survived into the error. The instance name is normalised to
+    /// <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
+    /// </summary>
+    internal static string DaemonLogPathFor(string instanceName)
+        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
+
+    /// <summary>This GUI instance's <see cref="DaemonLogPathFor"/>.</summary>
+    internal static string DaemonLogPath => DaemonLogPathFor(Utilities.BeagleTermPaths.InstanceName);
+
+    /// <summary>Printed by <see cref="DaemonStartScript"/> when the socket bound.</summary>
+    internal const string DaemonStartedMarker = "RUNNING";
+
+    /// <summary>Printed by <see cref="DaemonStartScript"/>, followed by the log's head, when it did not.</summary>
+    internal const string DaemonStartFailedMarker = "FAILED: ";
+
+    /// <summary>
+    /// The ONE daemon start: launch, then wait in-shell for the socket, then report. Requires
+    /// <see cref="RemoteSocketPathPrologue"/> to have run first. Prints
+    /// <see cref="DaemonStartedMarker"/> or <see cref="DaemonStartFailedMarker"/> + the head of the
+    /// daemon's log, as its last line.
+    /// <list type="bullet">
+    ///   <item><c>setsid</c>, so the daemon is in a session of its own: immune to the SIGHUP some
+    ///     sshd send on channel close and the SIGTERM WSL2/systemd send on session exit, and never
+    ///     in the deploy's process group (which a lock release may end). Where the host has no
+    ///     <c>setsid</c>, a subshell that ignores TERM and HUP under <c>nohup</c> — SSH used to
+    ///     fail outright there, with "setsid: not found" read back as the daemon's crash.</item>
+    ///   <item><c>&lt;/dev/null</c>: an SSH launch handed the daemon the exec channel's stdin.</item>
+    ///   <item>The in-shell wait is load-bearing on WSL, not an optimisation: WSL2 tears the
+    ///     instance down shortly after the launching process exits, and dotnet's cold start is
+    ///     slower than that, so a launcher that returned at once had its daemon killed before the
+    ///     socket bound. It ends early when the daemon is confirmed gone — five consecutive ~1s
+    ///     scans of <c>/proc</c> finding no process running the expected binary with
+    ///     <c>--daemon</c> — so a startup crash is reported in seconds, not at the end of the
+    ///     budget. Matched on the binary's ABSOLUTE path, which this script's own command line
+    ///     never contains (it says <c>~</c>), so the scan cannot find the shell running it. A host
+    ///     with no <c>/proc</c> just waits out the budget.</item>
+    /// </list>
+    /// Per-transport is only the budget (WSL 30s: a cold distro; SSH 10s, inside its 30s stage),
+    /// the command, and the probed <c>setsid</c> path.
+    /// </summary>
+    /// <param name="serverCommand">The daemon's command line without <c>--daemon</c>; shell words, already quoted.</param>
+    /// <param name="serverFile">The binary or DLL file name under <see cref="RemoteServerDirName"/>, matched in <c>/proc</c>.</param>
+    /// <param name="waitSeconds">How long the shell waits for the socket.</param>
+    /// <param name="setsid">The <c>setsid</c> to use, as a shell word (a probed path must be quoted).</param>
+    internal static string DaemonStartScript(string serverCommand, string serverFile, int waitSeconds, string setsid = "setsid")
+    {
+        var log = DaemonLogPath;
+        return
+            $"rm -f \"{log}\"; " +
+            $"if command -v {setsid} >/dev/null 2>&1; then " +
+            $"{setsid} {serverCommand} --daemon </dev/null >>\"{log}\" 2>&1 & " +
+            "else " +
+            $"(trap '' TERM HUP; nohup {serverCommand} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
+            "fi; " +
+            $"_EXP=\"$(cd ~ && pwd)/{RemoteServerDirName}/{serverFile}\"; " +
+            "_i=0; _ng=0; " +
+            $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
+            "[ -S \"$SOCK\" ] && break; " +
+            // The liveness scan, throttled to every 4th 250ms tick.
+            "if [ $((_i % 4)) -eq 0 ] && [ -d /proc/self ]; then " +
+            "_alive=0; " +
+            "for _p in /proc/[0-9]*; do " +
+            // One fork per process to rule it out: the path is a single argument, so it matches
+            // the raw NUL-separated cmdline. Only a candidate pays for the " --daemon" check,
+            // which spans an argument boundary and needs the NULs turned into spaces.
+            "grep -aqF -- \"$_EXP\" \"$_p/cmdline\" 2>/dev/null || continue; " +
+            "_c=$(tr '\\000' ' ' < \"$_p/cmdline\" 2>/dev/null || true); " +
+            "printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
+            "_alive=1; break; " +
+            "done; " +
+            "if [ $_alive = 1 ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
+            "[ $_ng -ge 5 ] && break; " +
+            "fi; " +
+            "_i=$((_i+1)); sleep 0.25; " +
+            "done; " +
+            $"if [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
+            $"else echo \"{DaemonStartFailedMarker}$(head -5 \"{log}\" 2>/dev/null)\"; fi";
+    }
+
+    /// <summary>
+    /// The force-restart: stop the daemon named by the pid file, then <paramref name="startScript"/>
+    /// (a <see cref="DaemonStartScript"/>). Self-contained: starts from the socket prologue.
+    /// </summary>
+    internal static string RestartDaemonScript(string startScript) =>
+        RemoteSocketPathPrologue + "; " + KillDaemonByPidFileScript + "; " + startScript;
+
+    /// <summary>
+    /// Reads a <see cref="DaemonStartScript"/> report: null when the socket bound, else what to
+    /// say about why it did not — the log's head when there was one.
+    /// </summary>
+    internal static string? DaemonStartFailure(string output, int waitSeconds)
+    {
+        var result = output.Trim();
+        if (result.EndsWith(DaemonStartedMarker, StringComparison.Ordinal)) return null;
+        var at = result.LastIndexOf(DaemonStartFailedMarker, StringComparison.Ordinal);
+        var detail = at >= 0 ? result[(at + DaemonStartFailedMarker.Length)..].Trim() : string.Empty;
+        return detail.Length > 0 ? detail : $"Socket did not appear within {waitSeconds}s";
+    }
+
     /// <summary>
     /// Head of every bootstrap probe. Two lines, both about surviving other people's kills.
     ///

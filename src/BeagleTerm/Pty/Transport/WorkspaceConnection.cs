@@ -111,7 +111,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     internal static readonly TimeSpan TreeUploadPlacementTimeout = TimeSpan.FromMinutes(10);
 
-    private const string RemoteServerDir = ".beagle-term";
+    private const string RemoteServerDir = RemoteServerDirName;
     private const string RemoteServerBinary = "workspace-server";
     private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";
     private const string RemoteServerPath = $"~/{RemoteServerDir}/{RemoteServerBinary}";
@@ -1093,23 +1093,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
 
         if (startDaemon)
         {
-            // Start daemon and wait for socket.
-            // setsid creates a new session/process group so the daemon survives both
-            // SIGHUP (sent by some SSH servers on channel close) and SIGTERM (sent by
-            // WSL2/systemd). nohup blocks only SIGHUP and is insufficient on those hosts.
-            parts.Add(BuildDaemonStartSnippet(RemoteServerCommand));
+            // Start the daemon and wait for its socket (see DaemonStartScript).
+            parts.Add(BuildDaemonStart());
         }
 
-        var result = (await RunCommandAsync(string.Join("; ", parts), ct)).Trim();
+        var result = await RunCommandAsync(string.Join("; ", parts), ct);
 
-        if (startDaemon && !result.EndsWith("RUNNING"))
-        {
-            var detail = result.Contains("FAILED: ")
-                ? result[(result.LastIndexOf("FAILED: ") + "FAILED: ".Length)..]
-                : "Socket did not appear within 10s";
-            throw new InvalidOperationException(
-                $"Session daemon failed to start on {Host}: {detail}");
-        }
+        if (startDaemon)
+            ThrowUnlessDaemonStarted(result);
     }
 
     /// <summary>
@@ -1179,21 +1170,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// Used as a retry when the probe found a socket that disappeared before --attach.
     /// </summary>
     private async Task ForceStartDaemonSshAsync(CancellationToken ct)
-    {
-        var result = (await RunCommandAsync(
-            RemoteSocketPathPrologue + "; " +
-            KillDaemonByPidFileScript + "; " +
-            BuildDaemonStartSnippet(RemoteServerCommand), ct)).Trim();
-
-        if (!result.EndsWith("RUNNING"))
-        {
-            var detail = result.Contains("FAILED: ")
-                ? result[(result.LastIndexOf("FAILED: ") + "FAILED: ".Length)..]
-                : "Socket did not appear within 10s";
-            throw new InvalidOperationException(
-                $"Session daemon failed to start on {Host}: {detail}");
-        }
-    }
+        => ThrowUnlessDaemonStarted(await RunCommandAsync(RestartDaemonScript(BuildDaemonStart()), ct));
 
     /// <summary>
     /// Cleans up just the bridge (not the SSH connection) for retry.
@@ -1459,27 +1436,24 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// Only Linux architectures are supported (workspace server is Linux-only).
     /// </summary>
     /// <summary>
-    /// Builds the shell snippet that starts the daemon with <c>setsid</c>, waits for
-    /// the Unix socket, and emits RUNNING or FAILED.
-    /// <para>
-    /// <c>setsid</c> creates a new session and process group, making the daemon immune
-    /// to both SIGHUP (sent by some SSH servers on channel close) and SIGTERM (sent by
-    /// WSL2/systemd on session exit). <c>nohup</c> only blocks SIGHUP and is therefore
-    /// insufficient on systems that send SIGTERM.
-    /// </para>
-    /// <para>
-    /// A full daemon-survival E2E test (verifying the process outlives the SSH channel)
-    /// requires live SSH infrastructure and is deferred to integration test scope outside
-    /// this loop iteration.
-    /// </para>
+    /// How long the start waits in-shell for the socket — inside the 30s deploy-and-start stage
+    /// (<see cref="DaemonStartTimeoutMs"/>), which also covers the extract.
     /// </summary>
-    /// <param name="serverCommand">Full command to invoke the session server binary.</param>
-    internal static string BuildDaemonStartSnippet(string serverCommand) =>
-        $"_LOG=$(mktemp /tmp/beagle-daemon-XXXXXX.log); " +
-        $"setsid {serverCommand} --daemon > \"$_LOG\" 2>&1 & " +
-        "i=0; while [ $i -lt 20 ] && [ ! -S \"$SOCK\" ]; do sleep 0.5; i=$((i+1)); done; " +
-        "if [ -S \"$SOCK\" ]; then echo RUNNING; else echo \"FAILED: $(cat \"$_LOG\" 2>/dev/null | head -5)\"; fi; " +
-        "rm -f \"$_LOG\"";
+    internal const int DaemonSocketWaitSeconds = 10;
+
+    /// <summary>The binary or DLL this host's daemon runs from, as its /proc cmdline names it.</summary>
+    private string RemoteServerFile => _useFd ? RemoteServerDll : RemoteServerBinary;
+
+    /// <summary>The shared daemon start (<see cref="RemoteConnectionBase.DaemonStartScript"/>), on SSH's budget.</summary>
+    private string BuildDaemonStart() =>
+        DaemonStartScript(RemoteServerCommand, RemoteServerFile, DaemonSocketWaitSeconds);
+
+    /// <summary>Throws when a <see cref="RemoteConnectionBase.DaemonStartScript"/> report says the socket never bound.</summary>
+    private void ThrowUnlessDaemonStarted(string output)
+    {
+        if (DaemonStartFailure(output, DaemonSocketWaitSeconds) is { } detail)
+            throw new InvalidOperationException($"Session daemon failed to start on {Host}: {detail}");
+    }
 
     internal static string MapArchToRid(string unameArch) => unameArch switch
     {

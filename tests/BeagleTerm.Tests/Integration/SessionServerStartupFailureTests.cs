@@ -113,14 +113,17 @@ public class SessionServerStartupFailureTests : IAsyncLifetime
     {
         var source = ReadSourceFileOrSkip("WorkspaceConnection.cs");
 
-        // DeployAndStartDaemonSshAsync must check for RUNNING vs FAILED
-        Assert.Contains("!result.EndsWith(\"RUNNING\")", source);
+        // DeployAndStartDaemonSshAsync must check the start's RUNNING vs FAILED report — the
+        // shared RemoteConnectionBase.DaemonStartScript, read by DaemonStartFailure.
+        Assert.Contains("ThrowUnlessDaemonStarted(result)", source);
+        Assert.Null(RemoteConnectionBase.DaemonStartFailure("RUNNING", 10));
 
         // Error must include hostname for context
         Assert.Contains("Session daemon failed to start on {Host}", source);
 
         // Error must include daemon log output for diagnostics
-        Assert.Contains("FAILED: $(cat", source);
+        Assert.Contains("FAILED: $(head -5", RemoteConnectionBase.DaemonStartScript("x", "x", 10));
+        Assert.Equal("Unhandled exception", RemoteConnectionBase.DaemonStartFailure("FAILED: Unhandled exception", 10));
 
         // Bootstrap must throw FileNotFoundException when server is missing
         Assert.Contains("Workspace server not found at", source);

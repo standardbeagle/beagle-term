@@ -54,7 +54,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout), skippedLinks);
     }
 
-    private const string ServerDirName = ".beagle-term";
+    private const string ServerDirName = RemoteServerDirName;
     private const string ServerBinaryName = "workspace-server";
     private const string ServerDllName = "BeagleTerm.SessionServer.dll";
     private const string ServerPath = $"~/{ServerDirName}/{ServerBinaryName}";
@@ -110,13 +110,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     private const int SocketPollIntervalMs = 500;
 
     /// <summary>
-    /// Number of 250ms ticks the daemon-launch shell blocks waiting for the socket
-    /// to appear before returning (see <see cref="BuildInvokeDaemon"/>). 120 ticks
-    /// = 30s, a generous ceiling over dotnet's cold-start so the launching wsl.exe
-    /// keeps the WSL2 instance alive through daemon startup. The loop exits early as
-    /// soon as the socket binds (normal case, ~1-3s) or the daemon is confirmed dead.
+    /// How long the daemon-launch shell blocks waiting for the socket before returning (see
+    /// <see cref="BuildDaemonStart"/>): a generous ceiling over dotnet's cold start, so the
+    /// launching wsl.exe keeps the WSL2 instance alive through daemon startup. The wait ends
+    /// early as soon as the socket binds (normal case, ~1-3s) or the daemon is confirmed dead.
     /// </summary>
-    private const int DaemonSocketWaitIterations = 120;
+    internal const int DaemonSocketWaitSeconds = 30;
 
     /// <summary>
     /// Minimum time to keep polling after daemon launch before treating missing
@@ -136,22 +135,6 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// 10s allows slow WSL startup or large error messages to be captured.
     /// </summary>
     private const int StderrCollectionTimeoutMs = 10_000;
-
-    /// <summary>
-    /// Path inside WSL where daemon startup output is captured — a SHELL EXPRESSION (it expands
-    /// <c>$(id -u)</c>), so it is always used double-quoted. Written by invokeDaemon; read by
-    /// <see cref="TryReadDaemonLogAsync"/> on crash or timeout.
-    ///
-    /// <para>It used to be a fixed <c>/tmp/beagle-term-daemon.log</c>, shared by every user,
-    /// instance and checkout on the distro and <c>rm -f</c>'d by every daemon start: an E2E
-    /// instance's start erased the crash log the dev instance was about to read (and another
-    /// user's file made ours unwritable). The uid and the instance name now scope it. The instance
-    /// name is normalised to <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
-    /// </summary>
-    internal static string DaemonLogPathFor(string instanceName)
-        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
-
-    private static string DaemonLogPath => DaemonLogPathFor(Utilities.BeagleTermPaths.InstanceName);
 
     /// <summary>
     /// Timeout for the health RPC probe used to verify the bridge is alive.
@@ -665,69 +648,19 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// Builds the daemon launch snippet: clear old log, daemonize the server binary,
-    /// then block in-shell until the socket binds (or the daemon is confirmed dead).
-    /// Uses setsid (probed full path) so the daemon outlives the launching WSL session.
-    /// Falls back to nohup + SIGTERM trap when setsid is unavailable.
+    /// The shared daemon start (<see cref="RemoteConnectionBase.DaemonStartScript"/>) for this
+    /// distro: the probed <c>setsid</c> (quoted: it came back from the host), the FD or SC
+    /// command, and WSL's 30s in-shell budget — the wait that keeps the WSL2 instance alive
+    /// through dotnet's cold start. Its report is not read here: <see cref="PollForSocketAsync"/>
+    /// verifies the bind from .NET and stays cancellable.
     /// </summary>
-    /// <remarks>
-    /// The in-shell socket wait is load-bearing, not an optimization. wsl.exe spins up
-    /// the WSL2 instance for this call, and WSL2 tears the instance down shortly after
-    /// the launching process exits. dotnet's cold start (~1-3s) is slower than that
-    /// teardown, so if the shell returned immediately after backgrounding the daemon
-    /// (as it did before — relying on .NET-side polling in <see cref="PollForSocketAsync"/>),
-    /// the instance — and the setsid'd daemon with it — was killed before the socket
-    /// bound. setsid creates a new session but does not keep the instance alive. The
-    /// symptom was an empty daemon log and "process exited before socket was ready",
-    /// most reliably on restore (cold instance, no other WSL activity to keep it up).
-    /// Blocking here keeps a live WSL process around through startup; once the socket is
-    /// bound the daemon is self-sustaining and survives subsequent wsl.exe exits.
-    /// </remarks>
-    private string BuildInvokeDaemon(string dotnet)
+    private string BuildDaemonStart()
     {
-        // Try setsid first (preferred: creates new session, immune to SIGHUP and SIGTERM).
-        // Use probed full path (e.g. /usr/bin/setsid) to survive minimal PATH environments.
-        // Fall back to: subshell that ignores SIGTERM+SIGHUP via trap, then nohup for SIGHUP.
-        // Probed paths are quoted: they came back from the host, and an unquoted interpolation
-        // into a shell string is a command-injection seam however unlikely the value.
-        var setsid = PosixShell.Quote(_setsidPath);
-        string daemonCmd = _useFdInvocation
-            ? $"{PosixShell.Quote(dotnet)} {ServerDllPath} --daemon"
-            : $"{ServerPath} --daemon";
-        var expectedFile = _useFdInvocation ? ServerDllName : ServerBinaryName;
-
-        return $"rm -f \"{DaemonLogPath}\"; " +
-               RemoteSocketPathPrologue + "; " +
-               $"if command -v {setsid} > /dev/null 2>&1; then " +
-               $"  {setsid} {daemonCmd} < /dev/null >> \"{DaemonLogPath}\" 2>&1 &" +
-               $" else " +
-               $"  (trap '' TERM HUP; nohup {daemonCmd} < /dev/null >> \"{DaemonLogPath}\" 2>&1 &); " +
-               $"fi; " +
-               // Block until the socket binds (keeps the WSL2 instance alive through cold
-               // start), breaking early if the daemon process is confirmed gone so a real
-               // startup crash surfaces promptly via the .NET-side log read rather than
-               // stalling the full wait budget. The /proc scan mirrors BuildSocketPollScript
-               // and is setsid-fork tolerant (matches by cmdline, not the launch PID).
-               $"_EXP=\"$(cd ~ && pwd)/{ServerDirName}/{expectedFile}\"; " +
-               "_i=0; _ng=0; " +
-               $"while [ $_i -lt {DaemonSocketWaitIterations} ]; do " +
-               "  [ -S \"$SOCK\" ] && break; " +
-               // Throttle the liveness scan to ~1s (every 4th 250ms tick) to keep it cheap.
-               "  if [ $((_i % 4)) -eq 0 ]; then " +
-               "    _alive=0; " +
-               "    for _p in /proc/[0-9]*; do " +
-               "      [ -r \"$_p/cmdline\" ] || continue; " +
-               "      _c=$(tr '\\000' ' ' < \"$_p/cmdline\" 2>/dev/null || true); " +
-               "      printf '%s' \"$_c\" | grep -F -- \"$_EXP\" >/dev/null 2>&1 || continue; " +
-               "      printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
-               "      _alive=1; break; " +
-               "    done; " +
-               "    if [ $_alive = 1 ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
-               // ~5 consecutive absent scans (~5s) ⇒ daemon crashed during startup; stop.
-               "    [ $_ng -ge 5 ] && break; " +
-               "  fi; " +
-               "  _i=$((_i+1)); sleep 0.25; " +
-               "done";
+        var command = _useFdInvocation
+            ? $"{PosixShell.Quote(_dotnetPath ?? "dotnet")} {ServerDllPath}"
+            : ServerPath;
+        return DaemonStartScript(command, _useFdInvocation ? ServerDllName : ServerBinaryName,
+            DaemonSocketWaitSeconds, PosixShell.Quote(_setsidPath));
     }
 
     /// <summary>
@@ -829,13 +762,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
 
         if (startDaemon)
         {
-            // invokeDaemon backgrounds the daemon and then blocks in-shell until the socket
-            // binds — this keeps the WSL2 instance alive through dotnet's cold start (see
-            // BuildInvokeDaemon remarks). PollForSocketAsync then verifies the bind from .NET
-            // and stays cancellation-responsive.
+            // The start backgrounds the daemon and then blocks in-shell until the socket binds —
+            // this keeps the WSL2 instance alive through dotnet's cold start (see
+            // DaemonStartScript). PollForSocketAsync then verifies the bind from .NET and stays
+            // cancellation-responsive.
             using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             daemonCts.CancelAfter(DaemonStartTimeoutMs);
-            await RunWslAsync(BuildInvokeDaemon(_dotnetPath ?? "dotnet"), daemonCts.Token,
+            await RunWslAsync(RemoteSocketPathPrologue + "; " + BuildDaemonStart(), daemonCts.Token,
                 DaemonStartTimeoutMs, "daemon-start");
             await PollForSocketAsync(daemonCts.Token, ct);
         }
@@ -894,19 +827,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     private async Task ForceStartDaemonAsync(CancellationToken ct)
     {
-        var dotnet = _dotnetPath ?? "dotnet";
-        var invokeDaemon = BuildInvokeDaemon(dotnet);
-
-        // Kill existing daemon, start fresh one. invokeDaemon blocks in-shell until the
-        // socket binds so the WSL2 instance survives dotnet's cold start (see
-        // BuildInvokeDaemon remarks); PollForSocketAsync then verifies from .NET and
-        // stays cancellation-aware.
+        // Kill the existing daemon, start a fresh one. The start blocks in-shell until the socket
+        // binds so the WSL2 instance survives dotnet's cold start (see DaemonStartScript);
+        // PollForSocketAsync then verifies from .NET and stays cancellation-aware.
         using var daemonCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         daemonCts.CancelAfter(DaemonStartTimeoutMs);
-        await RunWslAsync(
-            RemoteSocketPathPrologue + "; " +
-            KillDaemonByPidFileScript + "; " +
-            $"{invokeDaemon}",
+        await RunWslAsync(RestartDaemonScript(BuildDaemonStart()),
             daemonCts.Token, DaemonStartTimeoutMs, "daemon-start");
         await PollForSocketAsync(daemonCts.Token, ct);
     }
@@ -1027,9 +953,9 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             "fi; " +
             "if [ \"$_ALIVE\" != 1 ]; then " +
             "for _P in /proc/[0-9]*; do " +
-            "[ -r \"$_P/cmdline\" ] || continue; " +
+            // One fork per process to rule it out (see RemoteConnectionBase.DaemonStartScript).
+            "grep -aqF -- \"$_EXPECTED\" \"$_P/cmdline\" 2>/dev/null || continue; " +
             "_CMD=$(tr '\\000' ' ' < \"$_P/cmdline\" 2>/dev/null || true); " +
-            "printf '%s' \"$_CMD\" | grep -F -- \"$_EXPECTED\" >/dev/null 2>&1 || continue; " +
             "printf '%s' \"$_CMD\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
             "_ALIVE=1; break; " +
             "done; " +
