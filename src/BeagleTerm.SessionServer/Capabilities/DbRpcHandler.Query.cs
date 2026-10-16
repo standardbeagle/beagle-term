@@ -23,7 +23,8 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// </remarks>
 internal sealed partial class DbRpcHandler
 {
-    private const int QueryTimeoutSeconds = 2;
+    /// <summary>The production deadline for one query or schema read.</summary>
+    internal static readonly TimeSpan DefaultQueryTimeout = TimeSpan.FromSeconds(2);
 
     private async Task Query(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -70,12 +71,12 @@ internal sealed partial class DbRpcHandler
     /// unbounded recursive CTE, a cross join of the schema) mid-step; it surfaces as
     /// SQLITE_INTERRUPT. Every failure maps to one allowlisted message — never an exception's text.
     /// </summary>
-    private static (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
+    private (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
         CancellationToken cancellationToken, Func<CancellationToken, T> work, string timedOut, string rejected)
         where T : class
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(QueryTimeoutSeconds));
+        timeout.CancelAfter(_queryTimeout);
         using var interrupt = timeout.Token.Register(static state =>
         {
             if (state is SqliteConnection c && c.Handle is { } handle)

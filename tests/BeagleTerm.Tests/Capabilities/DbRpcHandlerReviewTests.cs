@@ -21,6 +21,14 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
 {
     private readonly string _directory = Directory.CreateTempSubdirectory("beagle-db-review-").FullName;
 
+    /// <summary>
+    /// The query deadline for tests whose subject is the size budget. They build rows of tens of
+    /// MB on purpose; under a loaded test run that took longer than the production 2s, and the
+    /// timeout's own message replaced the refusal being asserted. The deadline is not their
+    /// subject — it has its own tests, which keep the production value.
+    /// </summary>
+    internal static readonly TimeSpan SizeBudgetDeadline = TimeSpan.FromSeconds(60);
+
     // ── serialized reply budget ─────────────────────────────────────────────────────────────
 
     [Fact]
@@ -41,7 +49,7 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
                 insert.ExecuteNonQuery();
             }
         });
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
@@ -63,7 +71,7 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
         var columns = string.Join(',', Enumerable.Range(0, DbContractLimits.MaxColumns)
             .Select(i => i % 2 == 0 ? $"NULL AS c{i}" : $"x * {i} AS c{i}"));
         var path = CreateDatabase();
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
@@ -88,7 +96,7 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
         var columns = string.Join(',', Enumerable.Range(0, DbContractLimits.MaxColumns)
             .Select(i => $"replace(hex(zeroblob(30000)), '0', '<') AS c{i}"));
         var path = CreateDatabase();
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
@@ -106,7 +114,7 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
         var literal = new string('<', 20_000);
         var columns = string.Join(',', Enumerable.Range(0, DbContractLimits.MaxColumns).Select(_ => $"'{literal}'"));
         var path = CreateDatabase();
-        using var handler = new DbRpcHandler();
+        using var handler = new DbRpcHandler(queryTimeout: SizeBudgetDeadline);
         await using var client = CreateClient(out var output);
         var id = await Connect(handler, client, output, path);
 
