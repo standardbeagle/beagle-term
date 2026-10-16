@@ -275,21 +275,6 @@ internal sealed class AgentSessionJournal
     }
 
     /// <summary>
-    /// Records the provider's own id for a session, once the provider has answered with one, and
-    /// amends the persisted header so a recovered entry can offer a resume.
-    /// </summary>
-    public void SetAgentSessionId(string sessionId, string? agentSessionId)
-    {
-        if (string.IsNullOrEmpty(agentSessionId)) return;
-        lock (_entries)
-        {
-            if (!_entries.TryGetValue(sessionId, out var entry)) return;
-            _store?.UpdateHeader(_kind, sessionId, h => h with { AgentSessionId = agentSessionId });
-            entry.AgentSessionId = agentSessionId;
-        }
-    }
-
-    /// <summary>
     /// Records a notification against a session and reports the client it should be sent to
     /// live, or null when it must only be buffered (nobody attached, or a replay in flight).
     /// </summary>

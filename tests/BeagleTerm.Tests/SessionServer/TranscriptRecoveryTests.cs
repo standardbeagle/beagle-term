@@ -596,12 +596,13 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
     public async Task Journal_AgentSessionId_SurvivesIntoTheRecoveredEntry()
     {
         // The agent's own id arrives only after the agent has answered session/new, so it is
-        // amended into the header rather than written at Register. A recovered entry offers it
-        // back, which is what lets a restart ask the agent to session/load the conversation.
+        // written when the create commits rather than when it is reserved. A recovered entry
+        // offers it back, which is what lets a restart ask the agent to session/load the
+        // conversation.
         var before = new AgentSessionJournal("acp", _store);
-        before.Register("s1", "client-a", "opencode", "/w");
-        before.RecordAndResolveOwner("s1", "line-1");
-        before.SetAgentSessionId("s1", "agent-abc");
+        var entry = before.ReserveCreate("s1", "client-a", "opencode", "/w", out _)!;
+        before.RecordAndResolveOwner("s1", "line-1"); // said during the handshake
+        before.CommitCreate(entry, "agent-abc");
         before.RecordAndResolveOwner("s1", "line-2");
         await _store.FlushAsync();
 
