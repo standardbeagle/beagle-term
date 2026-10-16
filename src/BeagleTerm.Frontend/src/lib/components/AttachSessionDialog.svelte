@@ -157,6 +157,10 @@
     attachAbort = null;
 
     if (outcome.ok) {
+      // A PowerShell session becomes a tab HERE, in the window that asked. The reply is a
+      // broadcast every window receives; adopting it from the bus opened the tab in all of them.
+      const created = outcome.value as { type?: string } & Parameters<typeof desktopStore.adoptAttachedSession>[0];
+      if (created?.type === 'ps') desktopStore.adoptAttachedSession(created);
       attaching = null;
       onClose();
       return;

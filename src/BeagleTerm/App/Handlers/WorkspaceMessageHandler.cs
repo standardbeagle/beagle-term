@@ -526,7 +526,13 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         };
 
         DiagnosticLog.Log($"Sending session:created sessionId={sessionId} name={name} host={host} processId={processId}");
-        _sender.Send("session:created", new { sessionId, name, host, processId });
+        // Echoes every id the request carried (correlation id included): the reply is a broadcast,
+        // and a second window restoring the same layout sends openTab for the same process ids —
+        // the correlation id is the only thing that says which window asked.
+        _sender.ReplyAs("session:created", ids, new Dictionary<string, object?>
+        {
+            ["sessionId"] = sessionId, ["name"] = name, ["host"] = host, ["processId"] = processId,
+        });
     }
 
     private async Task HandleWorkspaceDoctorAsync(JsonElement payload)

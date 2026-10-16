@@ -35,6 +35,7 @@ import type {
   DesktopAttachmentWire, DesktopContext, PendingAgentRestore, PendingOverlayRestore,
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
+import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import {
   rebuildExecutionsFromHistory,
@@ -204,6 +205,8 @@ export interface RestoreDeps {
   };
   /** Tracks a one-shot subscription so cleanup() can drop it if its reply never comes. */
   trackUntilFired(unsub: () => void): () => void;
+  /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
+  openSession(processId: string, request: OpenSessionRequest): void;
   /** Hands editor/viewer overlays to the OverlayManager (reactive state lives in the facade). */
   queueOverlayRestores(desktopId: string, restores: PendingOverlayRestore[]): void;
   forgetAgentSession(sessionId: string): void;
@@ -636,16 +639,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // reply callback, outside any Svelte event (flush-sync rule).
       widgetPanelStore.bindSession(desktopId, p.id, result.sessionManagerId);
       flushSync();
-      if (isRemote) {
-        send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
-      } else {
-        // sessionManagerId travels on the local branch too — see the same pairing in
-        // process-state.svelte.ts. It is what registers the session's context under the id
-        // the rest of the app names it by; without it a restored local session resolves to
-        // nothing, and anything asking where that session is (a SessionScope — /acp, git,
-        // a PTY's start directory) fails or lands somewhere else.
-        send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: result.sessionManagerId });
-      }
+      // A correlated request: only THIS window's answer is applied (process-session.ts). A
+      // second window restoring the same layout sends its own open for the same process ids.
+      deps.openSession(p.id, {
+        sessionManagerId: result.sessionManagerId,
+        host: isRemote ? smUri : null,
+        name: p.name || 'PowerShell'
+      });
       if (recorded && recorded.ptys.length > 0) {
         reattachPtySessions(
           p.id, result.sessionManagerId, recorded.ptys, ownsUnattributed, desktopId);

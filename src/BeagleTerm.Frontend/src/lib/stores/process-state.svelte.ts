@@ -16,6 +16,7 @@ import type { DesktopContext } from './desktop-shared';
 import { isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
+import type { OpenSessionRequest } from './process-session';
 
 export interface ProcessStateDeps {
   /**
@@ -28,6 +29,8 @@ export interface ProcessStateDeps {
     tile: TileCommandSource,
     opts: { sessionManagerId: string; attachSessionId?: string }
   ): string | null;
+  /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
+  openSession(processId: string, request: OpenSessionRequest): void;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -65,19 +68,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const isRemote = isRemoteSessionManager(sessionManagerId);
     const sm = sessionManagerStore.getSessionManager(sessionManagerId);
 
-    if (isRemote && sm?.connectionUri) {
-      // Pass sessionManagerId so the backend keys the legacy session context on the
-      // SAME id as the bridge session manager (see WorkspaceMessageHandler) — this
-      // converges proc.sessionId and proc.sessionManagerId on remote channels.
-      send('workspace:openTab', { host: sm.connectionUri, processId: resolvedProcessId, sessionManagerId });
-    } else {
-      // sessionManagerId travels here for the same reason workspace:openTab carries it above:
-      // the backend registers the session's context under this id too, so anything that names
-      // the session manager (a SessionScope, for one) resolves to this session rather than
-      // missing and falling back to some other session's directory.
-      send('createSession', { name: 'PowerShell', processId: resolvedProcessId, sessionManagerId });
-    }
-
     const hostname = sm?.connectionUri?.replace(/^[a-z]+:\/\//, '');
     const process: DesktopProcess = {
       id: resolvedProcessId,
@@ -96,6 +86,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
 
     ctx.addProcess(desktopId, process);
+    // Opened after the process exists, so its answer has a tab to land on. Remote: the backend
+    // keys the legacy session context on the SAME id as the bridge session manager, which
+    // converges proc.sessionId and proc.sessionManagerId; local: it registers the session's
+    // context under that id too, so a SessionScope naming it resolves to this session.
+    deps.openSession(resolvedProcessId, {
+      sessionManagerId,
+      host: isRemote && sm?.connectionUri ? sm.connectionUri : null
+    });
   }
 
   // Creates a visible process stub immediately, then connects the session manager in the
@@ -142,7 +140,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         return;
       }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
-      send('workspace:openTab', { host: uri, processId, sessionManagerId: result.sessionManagerId });
+      deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
     }).catch((err: Error) => {
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
