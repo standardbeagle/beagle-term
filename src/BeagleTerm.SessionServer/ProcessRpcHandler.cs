@@ -259,7 +259,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -402,7 +402,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -466,7 +466,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -515,7 +515,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -559,7 +559,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -603,7 +603,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -647,7 +647,7 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    $"Process '{processId}' not found", cancellationToken);
+                    $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
         }
 
@@ -893,4 +893,11 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>
+    /// The structured half of "Process 'x' not found": which process, and which daemon says so.
+    /// The GUI reads THIS — never the message text — as proof the process is gone
+    /// (<c>BridgeRefusals.IsProcessNotFound</c>), and only from the host the request named.
+    /// </summary>
+    private static object ProcessNotFoundData(string? processId)
+        => new { processId, daemonInstanceId = SessionServer.InstanceId };
 }

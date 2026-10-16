@@ -1,0 +1,256 @@
+using System.Text.Json;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// The read-only <c>sm:*</c> relays: history, clear-history, the process list, completions,
+/// tree children and the active-manager list. Each is one RPC to the host that owns the session
+/// manager, its answer stamped with the manager and the request's ids. Split out of
+/// <see cref="SmHandler"/> so the relays are not interleaved with the connect and execution paths.
+/// </summary>
+internal sealed class SmQueryRelay : IMessageHandler
+{
+    private readonly MessageSender _sender;
+    private readonly SessionTransportRegistry _registry;
+    private readonly BridgeRequestPipeline _pipeline;
+
+    public SmQueryRelay(MessageSender sender, SessionTransportRegistry registry, BridgeRequestPipeline pipeline)
+    {
+        _sender = sender;
+        _registry = registry;
+        _pipeline = pipeline;
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+    {
+        register("sm:get-history", HandleSmGetHistoryAsync);
+        register("sm:clear-history", HandleSmClearHistoryAsync);
+        register("sm:list-processes", HandleSmListProcessesAsync);
+        register("sm:completions", HandleSmCompletionsAsync);
+        register("sm:children", HandleSmChildrenAsync);
+        register("sm:list-active", HandleSmListActiveAsync);
+    }
+
+    private string? ResolveSessionManagerId(RequestIds ids) => ids.RoutingSessionId ?? _registry.DefaultSessionManagerId;
+
+    /// <summary>A request answered on the historical <c>sm:error</c> channel.</summary>
+    private ReplyScope SmScope(RequestIds ids, string? sessionManagerId)
+        => ReplyScope.On(_sender, "sm:error", ids).WithErrorContext("sessionManagerId", sessionManagerId);
+
+    /// <summary>A <c>tryRequest</c> request, answered on <c>{method}:error</c>.</summary>
+    private ReplyScope MethodScope(string method, RequestIds ids, string? sessionManagerId)
+        => ReplyScope.ForMethod(_sender, method, ids).WithErrorContext("sessionManagerId", sessionManagerId);
+
+    private static Dictionary<string, object?> SessionParams(string? sessionManagerId, string name = "sessionId")
+    {
+        var rpcParams = new Dictionary<string, object?>();
+        if (sessionManagerId is not null) rpcParams[name] = sessionManagerId;
+        return rpcParams;
+    }
+
+    private async Task HandleSmGetHistoryAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = SmScope(ids, sessionManagerId);
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.getHistory", SessionParams(sessionManagerId), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.getHistory failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            // The transcript restore subscriber has no timeout by design, so sending nothing left
+            // a tab with a blank scrollback and no explanation, forever.
+            scope.Error(BridgeRefusals.NoResult("sm.getHistory"));
+            return;
+        }
+
+        // sessionManagerId is echoed so a caller with several hosts open can tell the replies
+        // apart — same contract as sm:processes and acp:sessions. A result without `entries`
+        // settles the subscriber with an empty transcript rather than with silence: "this host has
+        // no history for you" is an answer; nothing is not.
+        scope.ResultAs("sm:history", new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["entries"] = result.TryGetProperty("entries", out var entriesEl)
+                ? entriesEl.Clone()
+                : Array.Empty<object>(),
+            // Present only when the daemon seeded this timeline from a previous daemon's
+            // transcript: names the cut (throughSeq) so the frontend can mark what came back.
+            ["recovered"] = result.TryGetProperty("recovered", out var recoveredEl)
+                && recoveredEl.ValueKind == JsonValueKind.Object
+                ? recoveredEl.Clone()
+                : null,
+        });
+    }
+
+    /// <summary>
+    /// "Clear" that holds across a reload. The frontend's clear only emptied the view, and
+    /// <c>sm:get-history</c> rebuilds the view from the daemon's console timeline — so everything
+    /// the user cleared came back on the next reload. This forwards the cut to the owner of that
+    /// timeline. Answers <c>sm:clear-history:result { throughSeq }</c>: entries at or below it
+    /// that belong to no still-running execution are gone on the host.
+    /// </summary>
+    private async Task HandleSmClearHistoryAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope("sm:clear-history", ids, sessionManagerId);
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.clearHistory", SessionParams(sessionManagerId), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.clearHistory failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result)
+            || !result.TryGetProperty("throughSeq", out var throughEl)
+            || throughEl.ValueKind != JsonValueKind.Number
+            || !throughEl.TryGetInt64(out var throughSeq))
+        {
+            // Not a silent success: without throughSeq the caller cannot know what was cut.
+            scope.Error(BridgeRefusals.NoResult("sm.clearHistory"));
+            return;
+        }
+
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["throughSeq"] = throughSeq,
+        });
+    }
+
+    private async Task HandleSmListProcessesAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = SmScope(ids, sessionManagerId);
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.listProcesses", SessionParams(sessionManagerId), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.listProcesses failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            // Restore waits on this list; nothing at all is indistinguishable from a lost reply,
+            // and the frontend must not read "could not verify" as "gone".
+            scope.Error(BridgeRefusals.NoResult("sm.listProcesses"));
+            return;
+        }
+
+        // Stamp the session manager onto the reply. sm.listProcesses returns only { processes },
+        // so two managers listing concurrently produce replies the frontend cannot tell apart —
+        // restore reattaches against a specific manager and must not act on another one's list.
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["processes"] = result.TryGetProperty("processes", out var procsEl) ? procsEl.Clone() : null,
+        };
+        // Forwarded verbatim when the host sends it, ABSENT when it does not (an older daemon).
+        // A recorded attachment missing from this list is only forgotten when the list proves it
+        // came from the same daemon that recorded it; unknown on either side keeps the old
+        // behaviour rather than inventing proof of a restart.
+        if (BridgeRefusals.DaemonInstanceId(result) is { } daemonInstanceId)
+            fields["daemonInstanceId"] = daemonInstanceId;
+
+        // The request's ids, as sm:history does. Without them two concurrent lists of one manager
+        // both took the first reply.
+        scope.ResultAs("sm:processes", fields);
+    }
+
+    private async Task HandleSmCompletionsAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope("sm:completions", ids, sessionManagerId);
+
+        var input = payload.TryGetProperty("input", out var inEl) ? inEl.GetString() : null;
+        var cursorPosition = payload.TryGetProperty("cursorPosition", out var cpEl)
+            && cpEl.ValueKind == JsonValueKind.Number ? cpEl.GetInt32() : 0;
+        var requestId = payload.TryGetProperty("requestId", out var ridEl) ? ridEl.GetString() : null;
+
+        var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
+        rpcParams["input"] = input;
+        rpcParams["cursorPosition"] = cursorPosition;
+        if (requestId is not null) rpcParams["requestId"] = requestId;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.getCompletions", rpcParams, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.getCompletions failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.getCompletions"));
+            return;
+        }
+
+        var merged = MessageSenderReplyExtensions.Flatten(result);
+        if (requestId is not null) merged["requestId"] = requestId;
+        scope.ResultAs("completions:result", merged);
+    }
+
+    private async Task HandleSmChildrenAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope("sm:children", ids, sessionManagerId);
+
+        var path = payload.TryGetProperty("path", out var pathEl) ? pathEl.GetString() : null;
+        var requestId = payload.TryGetProperty("requestId", out var ridEl) ? ridEl.GetString() : null;
+
+        var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
+        rpcParams["path"] = path;
+        if (requestId is not null) rpcParams["requestId"] = requestId;
+
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.getChildren", rpcParams, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.getChildren failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.getChildren"));
+            return;
+        }
+
+        var merged = MessageSenderReplyExtensions.Flatten(result);
+        if (requestId is not null) merged["requestId"] = requestId;
+        if (path is not null) merged["path"] = path;
+        scope.ResultAs("children:result", merged);
+    }
+
+    private Task HandleSmListActiveAsync(JsonElement payload)
+    {
+        var sessions = _registry.GetAll()
+            .Select(entry =>
+            {
+                var (kind, uri) = SessionTransportRegistry.GetKindAndUri(entry.Config);
+                return new
+                {
+                    sessionManagerId = entry.SessionManagerId,
+                    connectionKind = kind,
+                    connectionUri = uri,
+                    connectionKey = entry.Config.ConnectionKey,
+                    hostLabel = entry.Config.HostLabel,
+                };
+            })
+            .ToArray();
+
+        _sender.ReplyAs("sm:active-list", RequestIds.From(payload),
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagers"] = sessions });
+        return Task.CompletedTask;
+    }
+}

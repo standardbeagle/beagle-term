@@ -101,15 +101,55 @@ public sealed class ProcessAttachNotFoundProofTests : IDisposable
         Assert.Equal("k-2", payload.GetProperty("correlationId").GetString());
     }
 
-    private sealed class NotFoundBridge : ISessionBridge
+    // -- The proof is the daemon's structured data, never its message text --------------------
+
+    private ProcessHandler WithRefusal(JsonRpcError refusal)
     {
+        var sender = new MessageSender(_transport,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var handler = new ProcessHandler(sender, new StubBridgeManager(new NotFoundBridge(refusal)), _registry);
+        _routes.Clear();
+        handler.Register((type, h) => _routes[type] = h);
+        return handler;
+    }
+
+    /// <summary>An older daemon's bare text — or any refusal worded alike — proves nothing.</summary>
+    [Fact]
+    public async Task NotFoundText_WithoutStructuredData_ProvesNothing()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        using var handler = WithRefusal(new JsonRpcError(-32602, "Process 'p1' not found"));
+
+        var payload = await AttachAsync("""{ "sessionManagerId": "sm-1", "processId": "p1" }""");
+
+        Assert.False(payload.TryGetProperty("code", out _));
+        Assert.Equal("p1", payload.GetProperty("processId").GetString());
+    }
+
+    [Fact]
+    public async Task StructuredNotFound_ForAnotherProcess_ProvesNothing()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        using var handler = WithRefusal(new JsonRpcError(-32602, "Process 'p2' not found",
+            JsonDocument.Parse("""{ "processId": "p2", "daemonInstanceId": "d1" }""").RootElement.Clone()));
+
+        var payload = await KillAsync("""{ "sessionManagerId": "sm-1", "processId": "p1", "correlationId": "k-3" }""");
+
+        Assert.False(payload.TryGetProperty("code", out _));
+    }
+
+    private sealed class NotFoundBridge(JsonRpcError? refusal = null) : ISessionBridge
+    {
+        private static readonly JsonRpcError StructuredNotFound = new(-32602, "Process 'p1' not found",
+            JsonDocument.Parse("""{ "processId": "p1", "daemonInstanceId": "daemon-1" }""").RootElement.Clone());
+
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
 
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
             CancellationToken ct = default)
-            => Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "Process 'p1' not found")));
+            => Task.FromResult(new JsonRpcResponse(1L, null, refusal ?? StructuredNotFound));
 
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
             => Task.CompletedTask;
