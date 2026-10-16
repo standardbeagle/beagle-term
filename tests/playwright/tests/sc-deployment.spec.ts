@@ -11,6 +11,7 @@ import {
   assertTextOutput,
 } from '../fixtures';
 import { execSync } from 'child_process';
+import { FIXTURE_SERVER_DIR } from '../fixtures/remote-layout';
 
 /**
  * SC (self-contained) deployment path E2E tests.
@@ -29,7 +30,8 @@ import { execSync } from 'child_process';
 
 const docker = process.platform === 'win32' ? 'wsl docker' : 'docker';
 const NODOTNET_CONTAINER = 'beagleterm-ssh-nodotnet';
-const NODOTNET_VERSION_FILE = '/home/testuser/.beagle-term/.version';
+// The E2E instance's install directory (fixtures/remote-layout.ts): what the e2e backend deploys.
+const NODOTNET_VERSION_FILE = `${FIXTURE_SERVER_DIR}/.version`;
 
 function dockerExec(container: string, cmd: string): string {
   try {
@@ -338,10 +340,10 @@ test.describe('SC deployment: native SQLite asset shipped in the SC package', ()
       return;
     }
 
-    // The SC (self-contained) package is deployed to ~/.beagle-term in the no-dotnet container.
-    // Without the native e_sqlite3 next to the managed provider, db.connect degrades to
-    // CapabilityUnavailable — so both must physically ship inside the SC artifact.
-    const listing = dockerExec(NODOTNET_CONTAINER, 'ls -1 /home/testuser/.beagle-term 2>/dev/null');
+    // The SC (self-contained) package is deployed to the E2E instance's directory in the
+    // no-dotnet container. Without the native e_sqlite3 next to the managed provider, db.connect
+    // degrades to CapabilityUnavailable — so both must physically ship inside the SC artifact.
+    const listing = dockerExec(NODOTNET_CONTAINER, `ls -1 ${FIXTURE_SERVER_DIR} 2>/dev/null`);
     expect(listing, 'SC package must ship the native linux-x64 SQLite asset').toMatch(
       /libe_sqlite3\.so/
     );

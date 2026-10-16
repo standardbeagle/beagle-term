@@ -186,6 +186,13 @@ if [ -n "$SERVER_DIR" ]; then
     assert_fresh "FD (framework-dependent)" "$SERVER_DIR" "BeagleTerm.SessionServer.dll"
 fi
 
+# Where the payload goes in each container: the E2E backend's install directory. Remote session
+# servers are scoped by instance (RemoteHostLayout) and every E2E backend runs as `e2e`, so it
+# deploys into, reads its version marker from and starts its daemon out of ~/.beagle-term-e2e —
+# a payload in the default ~/.beagle-term would never be looked at. Keep in step with
+# tests/playwright/fixtures/remote-layout.ts and entrypoint.sh.
+E2E_SERVER_DIR=/home/testuser/.beagle-term-e2e
+
 # Containers that get the workspace server
 WORKSPACE_CONTAINERS=(
     "beagleterm-ssh-fixture"
@@ -203,17 +210,17 @@ if [ -n "$SERVER_DIR" ]; then
         if $IS_WINDOWS; then
             WSL_DIR="/mnt${SERVER_DIR}"
             wsl -e bash -c "docker exec $container pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
-            wsl -e bash -c "docker exec $container rm -rf /home/testuser/.beagle-term"
-            wsl -e bash -c "docker cp '$WSL_DIR' $container:/home/testuser/.beagle-term"
-            wsl -e bash -c "docker exec $container chown -R testuser:testuser /home/testuser/.beagle-term"
-            wsl -e bash -c "docker exec $container bash -c 'cd /home/testuser/.beagle-term && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
+            wsl -e bash -c "docker exec $container rm -rf $E2E_SERVER_DIR"
+            wsl -e bash -c "docker cp '$WSL_DIR' $container:$E2E_SERVER_DIR"
+            wsl -e bash -c "docker exec $container chown -R testuser:testuser $E2E_SERVER_DIR"
+            wsl -e bash -c "docker exec $container bash -c 'cd $E2E_SERVER_DIR && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
             wsl -e bash -c "docker restart $container"
         else
             docker exec "$container" pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true
-            docker exec "$container" rm -rf /home/testuser/.beagle-term
-            docker cp "$SERVER_DIR" "$container:/home/testuser/.beagle-term"
-            docker exec "$container" chown -R testuser:testuser /home/testuser/.beagle-term
-            docker exec "$container" bash -c 'cd /home/testuser/.beagle-term && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'
+            docker exec "$container" rm -rf $E2E_SERVER_DIR
+            docker cp "$SERVER_DIR" "$container:$E2E_SERVER_DIR"
+            docker exec "$container" chown -R testuser:testuser $E2E_SERVER_DIR
+            docker exec "$container" bash -c "cd $E2E_SERVER_DIR && if [ -f BeagleTerm.SessionServer ] && [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi"
             docker restart "$container"
         fi
     done
@@ -241,17 +248,17 @@ if [ -n "$SC_SERVER_DIR" ]; then
     if $IS_WINDOWS; then
         WSL_SC_DIR="/mnt${SC_SERVER_DIR}"
         wsl -e bash -c "docker exec beagleterm-ssh-nodotnet pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet rm -rf /home/testuser/.beagle-term"
-        wsl -e bash -c "docker cp '$WSL_SC_DIR' beagleterm-ssh-nodotnet:/home/testuser/.beagle-term"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser /home/testuser/.beagle-term"
-        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet bash -c 'cd /home/testuser/.beagle-term && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet rm -rf $E2E_SERVER_DIR"
+        wsl -e bash -c "docker cp '$WSL_SC_DIR' beagleterm-ssh-nodotnet:$E2E_SERVER_DIR"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser $E2E_SERVER_DIR"
+        wsl -e bash -c "docker exec beagleterm-ssh-nodotnet bash -c 'cd $E2E_SERVER_DIR && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'"
         wsl -e bash -c "docker restart beagleterm-ssh-nodotnet"
     else
         docker exec beagleterm-ssh-nodotnet pkill -f 'workspace-server\|SessionServer' 2>/dev/null || true
-        docker exec beagleterm-ssh-nodotnet rm -rf /home/testuser/.beagle-term
-        docker cp "$SC_SERVER_DIR" beagleterm-ssh-nodotnet:/home/testuser/.beagle-term
-        docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser /home/testuser/.beagle-term
-        docker exec beagleterm-ssh-nodotnet bash -c 'cd /home/testuser/.beagle-term && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi'
+        docker exec beagleterm-ssh-nodotnet rm -rf $E2E_SERVER_DIR
+        docker cp "$SC_SERVER_DIR" beagleterm-ssh-nodotnet:$E2E_SERVER_DIR
+        docker exec beagleterm-ssh-nodotnet chown -R testuser:testuser $E2E_SERVER_DIR
+        docker exec beagleterm-ssh-nodotnet bash -c "cd $E2E_SERVER_DIR && chmod +x BeagleTerm.SessionServer && if [ ! -f workspace-server ]; then ln -s BeagleTerm.SessionServer workspace-server; fi"
         docker restart beagleterm-ssh-nodotnet
     fi
     sleep 3

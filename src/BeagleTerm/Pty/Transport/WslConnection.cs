@@ -54,11 +54,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         return new TreeUploadResult(files, bytes, WslTreeUploadScript.ParseMethod(stdout), skippedLinks);
     }
 
-    private const string ServerDirName = RemoteServerDirName;
+    // Per instance (RemoteHostLayout): the default instance's are the historical ~/.beagle-term/….
+    private static string ServerDirName => RemoteServerDirName;
     private const string ServerBinaryName = "workspace-server";
     private const string ServerDllName = "BeagleTerm.SessionServer.dll";
-    private const string ServerPath = $"~/{ServerDirName}/{ServerBinaryName}";
-    private const string ServerDllPath = $"~/{ServerDirName}/{ServerDllName}";
+    private static string ServerPath => $"~/{ServerDirName}/{ServerBinaryName}";
+    private static string ServerDllPath => $"~/{ServerDirName}/{ServerDllName}";
 
     // Per-stage timeouts replace the former single BootstrapTimeoutMs constant.
     // The outer ConnectTimeout is WslConnectionManager's 180s (SSH's is 120s — deliberately not
@@ -633,14 +634,13 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             ClearDeployerScript);
 
     /// <summary>
-    /// Stops daemons that have no pid file, in an isolated call whose command line names no
-    /// daemon binary contiguously — the bracket form (<c>[S]essionServer</c>) is matched by the
-    /// daemon's cmdline but not by the literal <c>[S]</c> in this shell's own.
+    /// Stops THIS instance's daemons that have no pid file, in an isolated call whose command line
+    /// names no daemon path contiguously — the bracket form (<c>[.]beagle-term/…</c>) is matched by
+    /// the daemon's cmdline but not by the literal <c>[.]</c> in this shell's own. Matched on the
+    /// instance's install directory: the old <c>[w]orkspace-server --daemon</c> stopped every
+    /// instance's daemon in the distro, so a dev build's deploy killed the installed app's.
     /// </summary>
-    internal const string KillOrphanDaemonsScript =
-        "pkill -f '[w]orkspace-server --daemon' 2>/dev/null; " +
-        "pkill -f '[S]essionServer.dll --daemon' 2>/dev/null; " +
-        "sleep 0.3; exit 0";
+    internal static string KillOrphanDaemonsScript => RemoteHostLayout.Current.KillOrphanDaemonsScript;
 
     /// <summary>
     /// Deploys and/or starts the daemon, each phase as its own timed call so a failure names the
@@ -832,6 +832,19 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         consecutiveDeadSamples >= DaemonDeathConsecutiveThreshold &&
         elapsed.TotalMilliseconds >= DaemonDeathGraceMs;
 
+    /// <summary>
+    /// The <c>--attach</c> relay command, run under the user's login shell. Carries the instance
+    /// (<see cref="RemoteHostLayout.WithInstance"/>): the relay computes the daemon's socket path
+    /// itself, and without it a named instance's relay looked in the default instance's directory.
+    /// </summary>
+    internal static string BuildAttachCommand(bool useFdInvocation, string? dotnetPath)
+    {
+        var command = useFdInvocation
+            ? $"{PosixShell.Quote(dotnetPath ?? "dotnet")} {ServerDllPath}"
+            : ServerPath;
+        return $"exec {RemoteHostLayout.Current.WithInstance(command)} --attach";
+    }
+
     internal static string BuildSocketPollScript(bool useFdInvocation)
     {
         var expectedFile = useFdInvocation ? ServerDllName : ServerBinaryName;
@@ -937,11 +950,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         _bridgeProcess.StartInfo.ArgumentList.Add("--");
         _bridgeProcess.StartInfo.ArgumentList.Add(_userShell);
         _bridgeProcess.StartInfo.ArgumentList.Add("-lc");
-        var dotnet = _dotnetPath ?? "dotnet";
-        var attachCmd = _useFdInvocation
-            ? $"exec {PosixShell.Quote(dotnet)} {ServerDllPath} --attach"
-            : $"exec {ServerPath} --attach";
-        _bridgeProcess.StartInfo.ArgumentList.Add(attachCmd);
+        _bridgeProcess.StartInfo.ArgumentList.Add(BuildAttachCommand(_useFdInvocation, _dotnetPath));
 
         _bridgeProcess.Start();
 

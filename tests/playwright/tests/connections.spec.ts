@@ -28,6 +28,7 @@ import {
   PS_TEMP_DIR,
   PS_HOME_DIR,
 } from '../fixtures';
+import { REMOTE_SOCKET_SUFFIX } from '../fixtures/remote-layout';
 
 // All describe groups run serially; each manages its own context/page.
 test.describe.configure({ mode: 'serial' });
@@ -262,8 +263,9 @@ test.describe('WSL daemon survival (regression)', { tag: '@destructive' }, () =>
         const { execSync } = await import('child_process');
         execSync(
           `wsl -d ${distro} -e sh -c "` +
-            `_BD=\\"\\\${XDG_RUNTIME_DIR:+\\\${XDG_RUNTIME_DIR}/beagle-term}\\"; ` +
-            `_BD=\\"\\\${_BD:-/tmp/beagle-term-\\$(id -un)}\\"; ` +
+            // The E2E instance's socket directory (fixtures/remote-layout.ts).
+            `_BD=\\"\\\${XDG_RUNTIME_DIR:+\\\${XDG_RUNTIME_DIR}/beagle-term${REMOTE_SOCKET_SUFFIX}}\\"; ` +
+            `_BD=\\"\\\${_BD:-/tmp/beagle-term-\\$(id -un)${REMOTE_SOCKET_SUFFIX}}\\"; ` +
             `PID=\\$(cat \\"\\\$_BD/session-server.pid\\" 2>/dev/null); ` +
             `[ -n \\"\\\$PID\\" ] && kill \\"\\\$PID\\" 2>/dev/null; ` +
             `sleep 0.5; ` +

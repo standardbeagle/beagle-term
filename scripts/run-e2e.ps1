@@ -159,18 +159,25 @@ function Restart-Backend {
 # (the old one is gone, and the new one connects to nothing until a page asks), the locks its
 # predecessor could have left are removed. Only on hosts this run owns: the fixture containers
 # and the dedicated distro, never a developer's default one.
+#
+# The lock is per INSTANCE (RemoteHostLayout): the E2E backend runs as `e2e` (backend-e2e's
+# -IsolatedRuntime), so its deployer takes ~/.beagle-term-e2e.deploy.lock and deploys into
+# ~/.beagle-term-e2e. That is the only lock cleared here — the default instance's
+# ~/.beagle-term.deploy.lock belongs to whatever else uses the host.
+$E2eInstance = 'e2e'
 function Clear-OrphanedDeployLocks {
+    $lockName = ".beagle-term-$E2eInstance.deploy.lock"
     & wsl.exe docker info *> $null
     if ($LASTEXITCODE -eq 0) {
         $names = @(& wsl.exe docker ps --filter 'name=beagleterm-ssh' --format '{{.Names}}' 2>$null) |
             ForEach-Object { "$_".Trim() } | Where-Object { $_ }
         foreach ($name in $names) {
-            & wsl.exe docker exec $name rm -rf /home/testuser/.beagle-term.deploy.lock *> $null
+            & wsl.exe docker exec $name rm -rf "/home/testuser/$lockName" *> $null
         }
     }
     $distro = $env:BEAGLE_E2E_WSL_DISTRO
     if ($distro -and $distro -ne 'default') {
-        & wsl.exe -d $distro -- sh -c 'rm -rf "$HOME/.beagle-term.deploy.lock"' *> $null
+        & wsl.exe -d $distro -- sh -c "rm -rf `"`$HOME/$lockName`"" *> $null
     }
 }
 

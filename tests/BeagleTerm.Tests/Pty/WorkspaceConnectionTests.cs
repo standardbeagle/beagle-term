@@ -826,7 +826,11 @@ public class DaemonStartSnippetTests
 
     private static string Start(string command = "~/.beagle-term/workspace-server", string file = "workspace-server",
         int waitSeconds = 10, string setsid = "setsid")
-        => RemoteConnectionBase.DaemonStartScript(command, file, waitSeconds, setsid);
+    {
+        // The default instance's layout, whatever instance this test host runs as.
+        using var _ = RemoteHostLayout.UseForTest(null);
+        return RemoteConnectionBase.DaemonStartScript(command, file, waitSeconds, setsid);
+    }
 
     [Fact]
     public void DaemonStart_UsesSetsid_AndNohupOnlyWhereThereIsNoSetsid()
@@ -836,7 +840,7 @@ public class DaemonStartSnippetTests
         // setsid (SSH failed outright there), never the first choice.
         var script = Start();
 
-        var setsid = script.IndexOf("then setsid ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
+        var setsid = script.IndexOf("then setsid env BEAGLETERM_INSTANCE=default ~/.beagle-term/workspace-server --daemon", StringComparison.Ordinal);
         var nohup = script.IndexOf("nohup", StringComparison.Ordinal);
         Assert.True(setsid > 0, script);
         Assert.True(nohup > setsid, script);

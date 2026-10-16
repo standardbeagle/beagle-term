@@ -45,7 +45,9 @@ public sealed record DiagnosticResult(
 /// </summary>
 internal sealed class ConnectionDoctor
 {
-    private const string RemoteServerDir = ".beagle-term";
+    // This instance's install directory, as the connect path names it — the doctor kept a private
+    // ".beagle-term", so under any named instance it inspected a directory the connect never used.
+    private static string RemoteServerDir => RemoteConnectionBase.RemoteServerDirName;
     private const string RemoteServerBinary = "workspace-server";
 
     private static readonly TimeSpan SshConnectTimeout = TimeSpan.FromSeconds(10);
@@ -71,7 +73,7 @@ internal sealed class ConnectionDoctor
     /// known and provably dead), <c>UNVERIFIED</c> (socket present, no pid file — the absence of
     /// evidence, not evidence of a crash) or <c>STOPPED</c>.
     /// </summary>
-    internal const string DaemonStatusScript =
+    internal static string DaemonStatusScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         "if [ ! -S \"$SOCK\" ]; then echo STOPPED; " +
@@ -84,7 +86,7 @@ internal sealed class ConnectionDoctor
     /// that is gone. It cannot remove a live daemon's socket whatever the caller believed when it
     /// asked — it prints <c>KEPT</c> instead.
     /// </summary>
-    internal const string CleanSocketScript =
+    internal static string CleanSocketScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         RemoteConnectionBase.RemoteStaleSocketCleanupScript + "; " +
         "if [ -S \"$SOCK\" ]; then echo KEPT; " +
