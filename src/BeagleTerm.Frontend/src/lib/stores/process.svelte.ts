@@ -281,7 +281,7 @@ function createProcessStore() {
      * the refusal reported.
      */
     takeover?: string
-  ): void {
+  ): string {
     // Background whatever held the foreground, same as foregroundProcess: attaching a restored
     // terminal makes it the visible one.
     if (foregroundProcessId && foregroundProcessId !== processId) {
@@ -303,9 +303,14 @@ function createProcessStore() {
     if (cols && cols > 0) payload.cols = cols;
     if (rows && rows > 0) payload.rows = rows;
     if (takeover) payload.takeover = takeover;
+    // Minted per attach, as for a spawn: the daemon's refusal echoes it, so the terminal that
+    // asked can tell its own failed attach from another window's attach of the same process.
+    const correlationId = crypto.randomUUID();
+    payload.correlationId = correlationId;
 
     send('process:attach', payload);
     flushSync(() => { foregroundProcessId = processId; });
+    return correlationId;
   }
 
   /**

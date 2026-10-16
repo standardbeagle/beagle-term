@@ -9,15 +9,13 @@
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
 import { flushSync } from 'svelte';
-import { SvelteMap } from 'svelte/reactivity';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { attentionStore } from '$lib/stores/attention.svelte';
 import { environmentStore } from '$lib/stores/environment.svelte';
-import { processConnectionKey, remoteConnectionKey } from '$lib/stores/connection.svelte';
+import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
-import { interruptions } from '$lib/stores/interruptions.svelte';
-import type { Desktop, DesktopProcess, ProcessSource } from '$lib/types/desktop';
+import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
   type PendingOverlayRestore, type DetachedDesktop, type TabState,
@@ -32,6 +30,12 @@ import { widgetPanelStore } from './widget-panels.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
 import { processStore } from './process.svelte';
+import { createProcessSessions } from './process-session';
+import { createDesktopMembership } from './desktop-membership';
+import { createProcessRuntime } from './process-runtime';
+import { createInlinePtyDock } from './inline-pty-dock';
+import { dockStore } from './dock.svelte';
+import { produce } from '$lib/utils/copy-on-write';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -100,21 +104,12 @@ function createDesktopStore() {
   }
 
   /**
-   * Inline PTYs still running, by execution id — see `DesktopContext.getLiveInlinePtySession`.
-   * Reactive (SvelteMap) because each Terminal reads it to hand a remounting ExecutionBlock its
-   * `attachSessionId`, which is what makes a tab switch re-attach instead of respawning.
+   * Execution routes, live inline terminals, and the one retire path for everything the page
+   * holds per execution (process-runtime.ts).
    */
-  const liveInlinePtySessions = new SvelteMap<string, string>();
+  const runtime = createProcessRuntime();
 
   let processStates = $state<Map<string, TabState>>(new Map());
-  /**
-   * Processes THIS page added (`addProcess`), as opposed to ones the restore pipeline rendered
-   * from the layout. A failed connect may remove only these — see `failPendingConnect`.
-   */
-  const createdThisPage = new Set<string>();
-  /** Process id → the session id its failed connect was reported under, until it connects. */
-  const failedConnects = new Map<string, string>();
-  const executionToProcess = new Map<string, string>();
   let desktopUnreadCounts = $state<Map<string, number>>(new Map());
 
   // --- Foreground process derived state ---
@@ -212,12 +207,23 @@ function createDesktopStore() {
       fallback = fallbackForegroundProcessId(processes);
       return { ...d, processes, foregroundProcessId: fallback };
     });
-    processStates.delete(processId);
-    createdThisPage.delete(processId);
-    failedConnects.delete(processId);
+    retireProcessRuntime(processId);
+    sessions.forgetProcess(processId);
     send('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
+  }
+
+  /**
+   * Forgets everything the page holds for a process that is gone: every execution's runtime state
+   * (process-runtime.ts — routes, live terminal bindings, spawns in flight, retry requests, held
+   * frames) and its transcript. Never kills: the paths that mean to end its work (killProcess,
+   * shutdown) do that first.
+   */
+  function retireProcessRuntime(processId: string) {
+    const transcript = processStates.get(processId)?.executions.map((e) => e.id) ?? [];
+    runtime.retireProcess(processId, transcript);
+    processStates.delete(processId);
   }
 
   /** Serializes a frontend process to the backend desktop:* process payload. */
@@ -252,11 +258,10 @@ function createDesktopStore() {
    * Nothing is recorded when the session key is unknown: a verdict asked of the wrong session
    * manager would find the process "missing" on the same daemon and delete a live tile.
    */
-  function bindDesktopPtyDaemon(
-    desktopId: string, processId: string, daemonProcessId: string, sessionManagerId?: string
-  ) {
-    const proc = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
-    if (!proc || proc.type !== 'pty') return;
+  function bindDesktopPtyDaemon(processId: string, daemonProcessId: string, sessionManagerId?: string) {
+    const owner = membership.ownerOf(processId);
+    const proc = owner?.process;
+    if (!owner || !proc || proc.type !== 'pty') return;
     // A tile restore already verified by id was reconnected under `sessionKey ?? id`
     // (desktop-restore.ts verifyDesktopPty), so that key is known too.
     const sessionKey = proc.sessionKey ?? (proc.daemonProcessId ? proc.id : undefined);
@@ -266,7 +271,11 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(smId)?.daemonInstanceId
       : undefined;
     if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId) return;
-    updateProcess(desktopId, processId, (p) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey }));
+    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey });
+    // A detached desktop's record is the backend's; the page's memory of it follows so a later
+    // lookup (another spawn, a reattach) sees the linkage.
+    if (owner.detached) membership.updateDetached(owner.desktopId, processId, bind);
+    else updateProcess(owner.desktopId, processId, bind);
     send('desktop:updateProcess', { processId, daemonProcessId, daemonInstanceId, sessionKey });
   }
 
@@ -282,90 +291,8 @@ function createDesktopStore() {
       foregroundProcessId: process.id
     }));
     if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
-    createdThisPage.add(process.id);
+    sessions.noteCreatedThisPage(process.id);
     send('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
-  }
-
-  /**
-   * A tab's connect failed (`workspace:error` / `session:error`). What happens to the tab depends
-   * on what it is, and only one case may delete it: a stub this page just created, that never
-   * got a session and holds no transcript, is a request that did not happen — removing it is
-   * tidying up. Anything else is a restored or previously connected tab, and its failed
-   * reconnect is "could not verify", not "gone": the tab, its transcript and its layout record
-   * stay, it is marked failed, and the loss is reported with a retry — the same treatment
-   * restore gives a connect it could not complete (desktop-restore.ts `connectProcess`).
-   * Deleting it here is how a transport error used to take a tab and its history with it.
-   *
-   * Returns which it was. A KEPT tab is reported here, through the interruption (which carries
-   * the retry and the pane marker, and raises its own toast), so the caller must not raise a
-   * second toast for the same event; a removed stub leaves nothing behind, and the caller's
-   * toast is the only thing that says why the tab went.
-   */
-  function failPendingConnect(desktopId: string, processId: string, error: string): 'kept' | 'removed' | null {
-    const proc = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
-    if (!proc) return null;
-
-    const isFreshStub = createdThisPage.has(processId)
-      && !proc.sessionId
-      && (processStates.get(processId)?.executions.length ?? 0) === 0;
-    if (isFreshStub) {
-      removeProcess(desktopId, processId);
-      return 'removed';
-    }
-
-    updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
-    // The id the casualty is reported under: the session the pane holds, or the process itself
-    // when it never got one back (never blank — a blank id matches every other blank id).
-    const reportedAs = proc.sessionId ?? processId;
-    failedConnects.set(processId, reportedAs);
-    const retry = () => { void restore.rebindProcess(processId); };
-    restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry });
-    interruptions.report({
-      sessionManagerId: proc.sessionManagerId ?? '',
-      sessionIds: [reportedAs],
-      reason: 'unverified',
-      what: 'session',
-      detail: error,
-      ownerProcessId: processId,
-      // No `retire`: nothing here proves the session is gone, so dismissing hides the marker
-      // and leaves the record (same rule as pty-unverified.ts).
-      retry
-    });
-    return 'kept';
-  }
-
-  /** The session came up after all: drop the failed-connect marks {@link failPendingConnect} set. */
-  function clearFailedConnect(processId: string) {
-    const reportedAs = failedConnects.get(processId);
-    if (reportedAs === undefined) return;
-    failedConnects.delete(processId);
-    interruptions.clearSession(reportedAs);
-    restoreStatus.clearConnectFailure(processId);
-  }
-
-  /**
-   * The source of a session attached from another connection (`connection:attach` →
-   * `session:created { desktopId, host }`).
-   *
-   * `host` there is the backend's CONNECTION KEY (`user@host:22`, a distro name), not a URI, so it
-   * cannot be persisted as one or parsed for a scheme: stored as `source.uri` it named no host a
-   * restore could reconnect to. The source is the session manager the backend reports under that
-   * key — its own kind and URI. A key no connected manager answers to (nothing to reconnect with)
-   * leaves the process without a source; a URI from an older backend is still read as one.
-   */
-  function attachedSource(host: string, cwd?: string): Pick<DesktopProcess, 'source'> {
-    for (const [id, sm] of sessionManagerStore.sessionManagers) {
-      if (sm.connectionKind === 'local' || !sm.connectionUri) continue;
-      if (remoteConnectionKey(id) !== host) continue;
-      return { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd } };
-    }
-    if (!host.includes('://')) return {};
-    const kind: ProcessSource['kind'] =
-      host.startsWith('wsl://') ? 'wsl'
-      : host.startsWith('ssh://') ? 'ssh'
-      : host.startsWith('docker://') ? 'docker'
-      : 'workspace';
-    return { source: { kind, uri: host, cwd } };
   }
 
   /** Sets a desktop's foreground process (optimistic local + backend command). */
@@ -374,22 +301,24 @@ function createDesktopStore() {
     if (processId) send('desktop:setForeground', { desktopId, processId });
   }
 
+  /**
+   * Applies an in-place updater to a process's tab state, copy-on-write: only the objects on the
+   * path to a write are copied, so an exec event touching one block no longer deep-clones every
+   * execution and output of the tab (it used to `$state.snapshot` the lot), and every block the
+   * update did not touch keeps its identity — and with it, its rendered state.
+   */
   function updateProcessStateFn(processId: string, updater: (state: TabState) => void) {
     const current = processStates.get(processId);
     if (!current) return;
-    const updated = $state.snapshot(current) as TabState;
-    updater(updated);
+    const updated = produce(current, updater);
+    if (updated === current) return;
     const next = new Map(processStates);
     next.set(processId, updated);
     processStates = next;
   }
 
-  function findDesktopIdByProcessId(processId: string): string | undefined {
-    for (const desktop of desktops) {
-      if (desktop.processes.some((p) => p.id === processId)) return desktop.id;
-    }
-    return undefined;
-  }
+  /** Which desktop owns a process — a tab, or one detached in this page (desktop-membership.ts). */
+  const membership = createDesktopMembership(() => desktops);
 
   function appendOutputToExecution(processId: string, executionId: string, items: TerminalOutput[]) {
     const current = processStates.get(processId);
@@ -397,7 +326,9 @@ function createDesktopStore() {
     const exec = current.executions.find((e) => e.id === executionId);
     if (!exec) return;
 
-    const ownerDesktopId = findDesktopIdByProcessId(processId);
+    // Unread is a TAB badge: output for a detached desktop has no tab to light.
+    const owner = membership.ownerOf(processId);
+    const ownerDesktopId = owner && !owner.detached ? owner.desktopId : undefined;
     if (ownerDesktopId && ownerDesktopId !== activeDesktopId) {
       const prev = desktopUnreadCounts.get(ownerDesktopId) ?? 0;
       const n = new Map(desktopUnreadCounts);
@@ -438,7 +369,8 @@ function createDesktopStore() {
    * rather than making the caller guess which space the id came from.
    */
   function findDesktopForNotificationSource(sourceId: string): string | undefined {
-    return findProcessBySessionId(sourceId)?.desktopId ?? findDesktopIdByProcessId(sourceId);
+    const owner = membership.ownerOf(sourceId);
+    return findProcessBySessionId(sourceId)?.desktopId ?? (owner && !owner.detached ? owner.desktopId : undefined);
   }
 
   // --- Build shared context for sub-stores ---
@@ -491,9 +423,12 @@ function createDesktopStore() {
       const d = currentDesktop();
       return d?.processes.find((p) => p.id === d.foregroundProcessId)?.sessionId ?? null;
     },
-    getExecutionProcess: (id) => executionToProcess.get(id),
-    setExecutionProcess: (execId, procId) => { executionToProcess.set(execId, procId); },
-    deleteExecutionProcess: (id) => { executionToProcess.delete(id); },
+    getExecutionProcess: (id) => runtime.processOf(id),
+    setExecutionProcess: (execId, procId) => { runtime.bind(execId, procId); },
+    deleteExecutionProcess: (id) => { runtime.unbind(id); },
+    retireExecution: (id) => runtime.retireExecution(id),
+    onRetireExecution: (hook) => runtime.onRetireExecution(hook),
+    onRetireProcess: (hook) => runtime.onRetireProcess(hook),
     setPendingAgentRestore: (desktopId, restore) => {
       const existing = pendingAgentRestores.get(desktopId) ?? [];
       pendingAgentRestores = new Map(pendingAgentRestores).set(desktopId, [...existing, restore]);
@@ -517,30 +452,41 @@ function createDesktopStore() {
       }
       return false;
     },
-    getLiveInlinePtySession: (executionId) => liveInlinePtySessions.get(executionId),
+    getLiveInlinePtySession: (executionId) => runtime.liveSession(executionId),
     hasPendingInlineSpawn: (executionId) => pendingInlineSpawns.has(executionId),
-    takeLiveInlinePtySession: (executionId) => {
-      const sessionId = liveInlinePtySessions.get(executionId);
-      if (sessionId !== undefined) liveInlinePtySessions.delete(executionId);
-      return sessionId;
-    },
-    findDesktopIdByProcessId,
+    takeLiveInlinePtySession: (executionId) => runtime.takeLiveSession(executionId),
+    ownerOf: membership.ownerOf,
     appendOutputToExecution,
     findProcessBySessionId,
     findProcessBySessionManagerId,
     // Lazy: `restore` is built below, after the sub-stores that need `ctx` first.
-    renderReattachedDesktop: (id, reattached) =>
-      restore.renderRestoredLayout({ desktops: reattached }, { only: id })
+    renderReattachedDesktop: (id, reattached) => {
+      restore.renderRestoredLayout({ desktops: reattached }, { only: id });
+      // A tab again (when it rendered): its processes are found among the tabs from now on.
+      if (desktops.some((d) => d.id === id)) membership.forgetDetached(id);
+    }
   };
 
   // --- Create sub-stores ---
 
+  // Opening each PowerShell process's session, and applying THIS window's answers to it.
+  const sessions = createProcessSessions({ ctx, rebindProcess: (id) => restore.rebindProcess(id) });
   const core = createDesktopCore(ctx);
   ctx.persistDesktops = core.persistDesktops;
   const exec = createExecutionActions(ctx);
   // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
-  const proc = createProcessState(ctx, { createDesktopPtyTerminal: exec.createDesktopPtyTerminal });
+  const proc = createProcessState(ctx, {
+    createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    openSession: sessions.openSession,
+    endInlinePtys: endProcessInlinePtys
+  });
   const hist = createHistoryStore(ctx);
+  // Docking a terminal that runs inside a block (inline-pty-dock.ts).
+  const ptyDock = createInlinePtyDock({
+    ctx,
+    createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
+  });
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
   const unverified = createPtyUnverified(ctx);
@@ -548,6 +494,7 @@ function createDesktopStore() {
     ctx,
     exec,
     trackUntilFired,
+    openSession: sessions.openSession,
     queueOverlayRestores: (desktopId, restores) => {
       pendingOverlayRestores = new Map(pendingOverlayRestores).set(desktopId, restores);
     },
@@ -568,7 +515,10 @@ function createDesktopStore() {
    */
   function closeDesktop(id: string) {
     const desktop = desktops.find((d) => d.id === id);
-    if (desktop) restore.rememberDetached(desktop);
+    if (desktop) {
+      restore.rememberDetached(desktop);
+      membership.rememberDetached(desktop);
+    }
     attentionStore.forgetDesktop(id);
     core.closeDesktop(id);
   }
@@ -599,7 +549,14 @@ function createDesktopStore() {
     // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
+    // Its processes are gone, tab or detached: so is everything the page held for them. A shut
+    // down desktop used to leave every process's transcript, routes and terminal bindings behind.
+    const processIds = desktop
+      ? desktop.processes.map((p) => p.id)
+      : membership.detachedProcessIds(id);
+    for (const processId of processIds) retireProcessRuntime(processId);
     restore.forgetDetached(id);
+    membership.forgetDetached(id);
     core.forgetDesktop(id);
     return true;
   }
@@ -623,7 +580,7 @@ function createDesktopStore() {
   function recordInlinePtySession(executionId: string, sessionId: string) {
     // Idempotent: the spawn-adoption path below and the component's own process:spawned handler
     // both report the same binding, and the backend needs to hear about it once.
-    if (liveInlinePtySessions.get(executionId) === sessionId) return;
+    if (runtime.liveSession(executionId) === sessionId) return;
     // Addressed to the session manager the block spawned on (its pty output names it): the
     // process store may not know the process yet, and a kill without a manager id is routed to
     // the default session — possibly another host.
@@ -643,7 +600,7 @@ function createDesktopStore() {
     }
     // Registered before the ownership checks below: even an execution the layout cannot
     // attribute has a process that must be re-attached on remount and ended on clear.
-    liveInlinePtySessions.set(executionId, sessionId);
+    runtime.setLiveSession(executionId, sessionId);
     // Stopped while the spawn was out (Stop waits on it rather than calling it unreachable): end
     // the process the moment it is ours. Its exit then closes the block like any stopped terminal.
     for (const [, state] of processStates) {
@@ -653,12 +610,12 @@ function createDesktopStore() {
 
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return;
-    const desktopId = ctx.findDesktopIdByProcessId(processId);
-    if (!desktopId) return;
-
-    const owner = desktops
-      .find((d) => d.id === desktopId)
-      ?.processes.find((p) => p.id === processId);
+    // Tab OR detached: a spawn answered after the user detached the desktop still belongs to it.
+    // A tab-only lookup skipped the record, and a reload then spawned the terminal again.
+    const ownership = membership.ownerOf(processId);
+    if (!ownership) return;
+    const desktopId = ownership.desktopId;
+    const owner = ownership.process;
 
     // A terminal rendered inside a desktop-level PTY tile IS that tile's PTY (restore reattaches
     // it there; a restart respawns it there). Its linkage belongs on the desktop process record,
@@ -675,7 +632,7 @@ function createDesktopStore() {
         const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
         if (pty && pty.type === 'pty' && pty.attachSessionId !== sessionId) pty.attachSessionId = sessionId;
       });
-      bindDesktopPtyDaemon(desktopId, processId, sessionId);
+      bindDesktopPtyDaemon(processId, sessionId);
       return;
     }
 
@@ -879,6 +836,21 @@ function createDesktopStore() {
     });
   }
 
+  /**
+   * A block retired while its spawn was out (cleared, its process closed, its desktop shut down):
+   * the spawn is abandoned, so the process it brings up is killed when its reply lands instead of
+   * being bound to a block that no longer exists and left running unseen.
+   */
+  runtime.onRetireExecution((executionId) => {
+    const correlationId = pendingInlineSpawns.get(executionId);
+    if (correlationId === undefined) return;
+    clearInlineSpawn(executionId);
+    abandonedInlineSpawns.set(correlationId, executionId);
+    if (abandonedInlineSpawns.size > ABANDONED_INLINE_SPAWNS_MAX) {
+      abandonedInlineSpawns.delete(abandonedInlineSpawns.keys().next().value!);
+    }
+  });
+
   /** Binds a pending inline spawn to its process, or drops it when the spawn failed. */
   function subscribeInlineSpawnEvents(): (() => void)[] {
     return [
@@ -911,6 +883,15 @@ function createDesktopStore() {
           return;
         }
       }),
+      // A process an inline block holds exited. Only a MOUNTED terminal used to hear this, so one
+      // that exited while its block was unmounted (another foreground process, a desktop switch)
+      // stayed live for good: the block never ended, its restore record was never forgotten, and
+      // the remount sent `process:attach` to a dead process. The store outlives the component,
+      // so the store ends the block. A mounted terminal then hears it too and finds it done.
+      on<{ processId?: string; exitCode?: number | null }>('process:exited', (payload) => {
+        if (!payload.processId) return;
+        if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
+      }),
       on<{ correlationId?: string; code?: string; error?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
@@ -920,18 +901,53 @@ function createDesktopStore() {
           if (payload.code === SESSION_MANAGER_GONE) {
             respawnAfterSessionManagerGone(executionId, payload.error ?? 'Session manager not found');
           } else {
-            clearInlineSpawn(executionId);
+            // A refusal is the spawn's outcome: the block ends with it. Merely forgetting the
+            // spawn left the block open with nothing pending, so its next mount (a tab switch)
+            // spawned the same failing command again — on every switch.
+            failInlineSpawn(executionId, payload.error ?? 'The terminal could not be started.');
           }
         }
       })
     ];
   }
 
+  /**
+   * Ends every still-open block bound to `sessionId` — by its live spawn, or by the process a
+   * restore made it attach to — and forgets the session's restore record. True when it found one.
+   */
+  function settleExitedInlinePty(sessionId: string, exitCode: number | null): boolean {
+    const blocks: string[] = [];
+    for (const [, state] of processStates) {
+      for (const e of state.executions) {
+        if (e.endTime || e.lostSessionId) continue;
+        if (runtime.liveSession(e.id) === sessionId
+            || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)) {
+          blocks.push(e.id);
+        }
+      }
+    }
+    const live = runtime.isLiveSession(sessionId);
+    if (blocks.length === 0 && !live) return false;
+    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
+    forgetInlinePtySession(sessionId);
+    return true;
+  }
+
+  /** See ProcessStateDeps.endInlinePtys. */
+  function endProcessInlinePtys(processId: string, opts: { spawnsOnly?: boolean } = {}) {
+    const state = processStates.get(processId);
+    if (!state) return;
+    for (const e of state.executions) {
+      if (pendingInlineSpawns.has(e.id)) {
+        failInlineSpawn(e.id, 'The terminal was closed with its process before it started.');
+      }
+      if (!opts.spawnsOnly) exec.endInlinePty(e.id);
+    }
+  }
+
   /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */
   function forgetInlinePtySession(sessionId: string) {
-    for (const [executionId, live] of liveInlinePtySessions) {
-      if (live === sessionId) liveInlinePtySessions.delete(executionId);
-    }
+    runtime.dropLiveSession(sessionId);
     restore.dropInlinePty(sessionId);
     send('desktop:forgetAttachment', { id: sessionId });
   }
@@ -989,63 +1005,6 @@ function createDesktopStore() {
     );
 
     unsubs.push(
-      on<{ host: string; error: string; processId?: string }>('workspace:error', (payload) => {
-        let outcome = null as ReturnType<typeof failPendingConnect>;
-        if (payload.processId) {
-          for (const desktop of desktops) {
-            const pending = desktop.processes.find((p) => p.id === payload.processId);
-            if (pending) {
-              // Never a bare removeProcess: this id is also what a restore or a reconnect rebind
-              // sends with `workspace:openTab`, for a tab that has a transcript to lose.
-              outcome = failPendingConnect(desktop.id, pending.id, payload.error);
-              break;
-            }
-          }
-        } else {
-          // No processId: identify the failed tab by its HOST, and only act when exactly one
-          // candidate matches. This used to remove the first pending WSL process it found
-          // anywhere — not even matching the host — so a failed connect to one distro could
-          // delete a tab that was connecting to a different one. Deleting the user's tab is not
-          // something to do on a guess; with several tabs connecting at once the guess is wrong
-          // as often as it is right, so an ambiguous error is reported and nothing is removed.
-          const candidates: { desktopId: string; processId: string }[] = [];
-          for (const desktop of desktops) {
-            for (const p of desktop.processes) {
-              if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) continue;
-              const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
-              if (sm && sm.connectionKind !== 'local' && sm.connectionUri === payload.host) {
-                candidates.push({ desktopId: desktop.id, processId: p.id });
-              }
-            }
-          }
-          if (candidates.length === 1) {
-            outcome = failPendingConnect(candidates[0].desktopId, candidates[0].processId, payload.error);
-          } else if (candidates.length > 1) {
-            console.warn(
-              `[workspace:error] ${payload.host}: ${candidates.length} tabs are connecting to ` +
-              `this host and the error names none of them — leaving them in place`);
-          }
-        }
-        // A WS handler: paint the removal or the failed mark now (flush-sync rule).
-        flushSync();
-        console.error(`[workspace:error] ${payload.host}: ${payload.error}`);
-        // One event, one toast. A kept tab was just reported as an interruption — that carries
-        // the retry and the pane marker — and a second toast beside it said the same thing
-        // twice. A removed stub (or an error naming no tab) has only this one.
-        if (outcome === 'kept') return;
-        // A toast, never alert(): this runs inside a WS handler, and a modal alert stalls the
-        // bus's synchronous handler fan-out — every later frame, PTY echo included — until it
-        // is dismissed. Decide: the user has to choose whether to retry the connection.
-        notificationStore.showToast(
-          'Workspace connection failed',
-          `${payload.host}: ${payload.error}`,
-          'error',
-          { demand: 'Decide', groupKey: 'workspace:error' }
-        );
-      })
-    );
-
-    unsubs.push(
       on<{ desktopId: string; name: string; args?: string }>('slash:unknown', (payload) => {
         const argsPart = payload.args ? ` ${payload.args}` : '';
         // Outcome, not Decide: the user typed something that did nothing, and the fix is to
@@ -1055,176 +1014,6 @@ function createDesktopStore() {
           `/${payload.name}${argsPart} — no handler registered`,
           'warning',
           { demand: 'Outcome' }
-        );
-      })
-    );
-
-    unsubs.push(
-      on<{ sessionId: string; name: string; host?: string; desktopId?: string; type?: string; cwd?: string; processId?: string }>('session:created', (payload) => {
-        // Preferred path: exact processId correlation (see rules/correlation-ids.md).
-        // The request carries a processId; the response echoes it so we can match
-        // the response to the exact pending process that initiated it, even when
-        // multiple creates race.
-        if (payload.processId) {
-          for (const desktop of desktops) {
-            const pending = desktop.processes.find((p) => p.id === payload.processId);
-            if (pending) {
-              // The session is up, so a failed connect reported for this tab is over — before
-              // the duplicate check, because a retried reattach comes back under the same id.
-              clearFailedConnect(pending.id);
-              // Already applied (a duplicate reply for the same create) — nothing to do.
-              if (pending.sessionId === payload.sessionId) return;
-              // A reconnect rebind resends createSession/workspace:openTab for a process that
-              // already has a sessionId from before the rebind. A daemon restart mints a new
-              // session id (remote: sessionId === sessionManagerId, WorkspaceMessageHandler.cs:407),
-              // so this reply is this process's own rebind reply, not a stale race — adopt the
-              // new id rather than dropping it on the floor.
-              const previousSessionId = pending.sessionId;
-              // flushSync: sets sessionId (gates input readiness) from a WS handler — paint now.
-              flushSync(() => {
-                updateProcess(desktop.id, pending.id, (p) => ({ ...p, sessionId: payload.sessionId }));
-              });
-              // The superseded LOCAL GUI-side session is otherwise never closed and leaks — a
-              // remote id going stale means its daemon already restarted, so there is nothing
-              // live left to close there. A local process carries no `source` at all (see
-              // createPowerShellProcess in process-state.svelte.ts), so "local" is the absence
-              // of a remote source, not `source.kind === 'local'`.
-              if (previousSessionId && (!pending.source || pending.source.kind === 'local')) {
-                send('closeSession', { sessionId: previousSessionId });
-              }
-              send('getEnvironment', { sessionId: payload.sessionId });
-              send('getHistory', { sessionId: payload.sessionId });
-              return;
-            }
-          }
-          // processId was sent but no matching process exists (stale response,
-          // process was killed before response arrived). Don't fall through to
-          // the legacy first-match scan — that's the race we're fixing.
-          return;
-        }
-
-        // Legacy fallback: host/connection-kind match. Used only when the sender
-        // didn't include a processId (e.g. older backend or server-initiated attach
-        // with desktopId+host below).
-        //
-        // Only when the match is UNAMBIGUOUS. Binding a session id to a guessed tab is the
-        // same race the processId path above exists to fix, and it became reachable when tabs
-        // stopped sharing one session per host: with two tabs mid-connect to the same distro,
-        // a first-match scan gives one tab the other's session, and every command typed into it
-        // runs somewhere the user did not choose.
-        const candidates: { desktopId: string; processId: string }[] = [];
-        for (const desktop of desktops) {
-          for (const p of desktop.processes) {
-            if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) continue;
-            const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
-            const isMatch = payload.host
-              ? sm?.connectionUri === payload.host
-              : (!sm || sm.connectionKind === 'local');
-            if (isMatch) candidates.push({ desktopId: desktop.id, processId: p.id });
-          }
-        }
-        if (candidates.length > 1) {
-          console.warn(
-            `[session:created] ${candidates.length} tabs match host '${payload.host ?? 'local'}' ` +
-            `and the reply carries no processId — refusing to guess which one owns this session`);
-          return;
-        }
-        for (const desktop of desktops) {
-          const pending = candidates.length === 1 && candidates[0].desktopId === desktop.id
-            ? desktop.processes.find((p) => p.id === candidates[0].processId)
-            : undefined;
-          if (pending) {
-            // flushSync: sets sessionId (gates input readiness) from a WS handler — paint now.
-            flushSync(() => {
-              updateProcess(desktop.id, pending.id, (p) => ({ ...p, sessionId: payload.sessionId }));
-            });
-            send('getEnvironment', { sessionId: payload.sessionId });
-            send('getHistory', { sessionId: payload.sessionId });
-            return;
-          }
-        }
-
-        if (payload.desktopId && payload.host) {
-          const targetDesktop = desktops.find((d) => d.id === payload.desktopId);
-          if (targetDesktop) {
-            const processId = crypto.randomUUID();
-            const process: DesktopProcess = {
-              id: processId, sessionId: payload.sessionId, type: 'powershell',
-              name: payload.name || 'Attached Session',
-              command: payload.name || 'Attached Session',
-              state: 'running',
-              ...attachedSource(payload.host, payload.cwd),
-              startedAt: new Date().toISOString()
-            };
-            const targetDesktopId = payload.desktopId;
-            addProcess(targetDesktopId, process);
-            // An attached session arrives with no session manager, and every command goes through
-            // one (`sm:exec`): typed into as it was, the tab threw inside submit and left a
-            // pending block nothing would settle. Connect the tab's own manager on the host it was
-            // attached from, under its own key — exactly what a restored tab gets — so it runs
-            // commands now and comes back the same way after a reload.
-            if (process.source) void restore.rebindProcess(processId);
-            // A WS handler: paint the new tab now (flush-sync rule — mutate, then flush).
-            flushSync();
-            send('getEnvironment', { sessionId: payload.sessionId });
-            send('getHistory', { sessionId: payload.sessionId });
-          }
-        }
-      })
-    );
-
-    unsubs.push(
-      on<{ error: string; processId?: string }>('session:error', (payload) => {
-        // `as`, not an annotation: it is assigned inside the flushSync callbacks below, and an
-        // annotated `= null` would stay narrowed to null past them.
-        let outcome = null as ReturnType<typeof failPendingConnect>;
-        if (payload.processId) {
-          for (const desktop of desktops) {
-            const pending = desktop.processes.find((p) => p.id === payload.processId);
-            if (pending) {
-              // Same rule as workspace:error: only a fresh stub is removed; a restored or
-              // reconnecting local tab keeps its transcript and gets a retry.
-              flushSync(() => {
-                outcome = failPendingConnect(desktop.id, pending.id, payload.error);
-              });
-              break;
-            }
-          }
-        } else {
-          // No processId: the failed tab is a LOCAL pending one, and only when exactly one
-          // matches. Removing the first pending local process found was deleting a tab on a
-          // guess — with two local tabs mid-connect the guess is wrong as often as it is right —
-          // so an ambiguous error is reported and nothing is removed. Same rule as
-          // workspace:error above.
-          const candidates: { desktopId: string; processId: string }[] = [];
-          for (const desktop of desktops) {
-            for (const p of desktop.processes) {
-              if (p.type !== 'powershell' || p.state !== 'running' || p.sessionId) continue;
-              const sm = p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
-              if (!sm || sm.connectionKind === 'local') {
-                candidates.push({ desktopId: desktop.id, processId: p.id });
-              }
-            }
-          }
-          if (candidates.length === 1) {
-            flushSync(() => {
-              outcome = failPendingConnect(candidates[0].desktopId, candidates[0].processId, payload.error);
-            });
-          } else if (candidates.length > 1) {
-            console.warn(
-              `[session:error] ${candidates.length} local tabs are connecting and the error ` +
-              `names none of them — leaving them in place`);
-          }
-        }
-        console.error(`[session:error] ${payload.error}`);
-        // One event, one toast — see workspace:error above.
-        if (outcome === 'kept') return;
-        // A toast, never alert() — see workspace:error above.
-        notificationStore.showToast(
-          'Session failed to start',
-          payload.error,
-          'error',
-          { demand: 'Decide', groupKey: 'session:error' }
         );
       })
     );
@@ -1514,6 +1303,7 @@ function createDesktopStore() {
     const restoreUnsubs = initializeDesktops(options);
     unsubscribes.push(...restoreUnsubs);
     unsubscribes.push(...subscribeLifecycleEvents());
+    unsubscribes.push(...sessions.subscribe());
     unsubscribes.push(...subscribeInlineSpawnEvents());
     unsubscribes.push(...exec.subscribeTerminalEvents());
     unsubscribes.push(...hist.subscribeHistoryEvents());
@@ -1523,10 +1313,9 @@ function createDesktopStore() {
   function cleanup() {
     unsubscribes.forEach((unsub) => unsub());
     unsubscribes = [];
-    executionToProcess.clear();
-    createdThisPage.clear();
-    failedConnects.clear();
-    liveInlinePtySessions.clear();
+    runtime.reset();
+    exec.reset();
+    sessions.reset();
     for (const executionId of [...pendingInlineSpawns.keys()]) clearInlineSpawn(executionId);
     abandonedInlineSpawns.clear();
     processStates = new Map();
@@ -1540,6 +1329,7 @@ function createDesktopStore() {
     pendingAgentRestores = new Map();
     pendingOverlayRestores = new Map();
     restore.reset();
+    membership.reset();
     unverified.reset();
     restoreStatus.reset();
   }
@@ -1667,6 +1457,13 @@ function createDesktopStore() {
     getDesktopSourceKind: core.getDesktopSourceKind,
     getDesktopUnreadCount: core.getDesktopUnreadCount,
     renameProcess: proc.renameProcess,
+    /**
+     * Docks the terminal an execution block runs — promoting an inline PTY to a docked tile on
+     * the same process, or docking a tile's own terminal. See inline-pty-dock.ts.
+     */
+    dockTerminal: ptyDock.dockTerminal,
+    /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
+    adoptAttachedSession: sessions.adoptAttachedSession,
     findDesktopForNotificationSource
   };
 }

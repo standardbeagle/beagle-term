@@ -1,6 +1,9 @@
 import { test, expect } from '../fixtures/shared';
-import type { Page } from '@playwright/test';
-import { resetAppState, textarea, runCommand } from '../fixtures/index';
+import type { BrowserContext, Page } from '@playwright/test';
+import {
+  resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
+  getDefaultWslDistro, xtermContainer, focusXterm, isWindows
+} from '../fixtures/index';
 
 /**
  * Docking a started process to the right rail.
@@ -169,5 +172,68 @@ test.describe('Process docking', () => {
 
     await dockSidebar(page).locator('.dock-collapse').click();
     await expect(dockSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
+  });
+});
+
+/**
+ * "Couldn't dock htop" on a WSL tab. A terminal started at the prompt is a BLOCK in the
+ * PowerShell process's transcript, not a desktop process, and docking was only reachable from the
+ * process taskbar — which does not render on a tab with one process. The block's own Dock control
+ * promotes it to a docked tile bound to the same running process, on the same host.
+ */
+test.describe('Docking an inline terminal on a WSL tab', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  let wslContext: BrowserContext | undefined;
+  let wslPage: Page | undefined;
+  let skipReason: string | null = null;
+
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(240_000);
+    if (!isWindows) { skipReason = 'WSL tests only run on Windows'; return; }
+    if (!(await checkWslFixture())) { skipReason = 'WSL not available'; return; }
+    const distro = await getDefaultWslDistro();
+    if (!distro) { skipReason = 'no WSL distro with pwsh installed'; return; }
+    if (!(await checkWslSessionServer())) { skipReason = 'WSL session server not deployed'; return; }
+    wslContext = await browser.newContext();
+    wslPage = await wslContext.newPage();
+    await waitForSession(wslPage, `/?auto-session=${encodeURIComponent(`wsl://${distro}`)}`);
+  });
+
+  test.afterAll(async () => {
+    await wslContext?.close();
+  });
+
+  test('a running inline terminal docks to the rail and comes back attached to the same process', async () => {
+    test.skip(!!skipReason, skipReason ?? '');
+    test.setTimeout(180_000);
+    const page = wslPage!;
+    await resetAppState(page);
+
+    // Docked from the BLOCK, not the taskbar: on a one-process tab the taskbar (and its menu) is
+    // not even on screen, and its menu docks desktop processes, which this terminal is not.
+    await textarea(page).fill('/x bash');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 45_000 });
+    await focusXterm(page);
+    await page.keyboard.type('echo dock-wsl-marker');
+    await page.keyboard.press('Enter');
+    await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 15_000 });
+
+    const block = page.locator('.desktop-content:not(.hidden) .execution-block').last();
+    await block.locator('[data-testid="execution-dock"]').click();
+
+    await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
+    await expect(dockCards(page)).toHaveCount(1);
+    // The prompt stays in front, and the terminal left the transcript without being ended.
+    await expect(textarea(page)).toBeEnabled({ timeout: 5_000 });
+
+    // Restore: the tile's terminal re-attaches to the SAME bash — its screen still has the marker.
+    await dockCards(page).first().locator('.dock-restore').click();
+    await expect(dockSidebar(page)).toHaveCount(0, { timeout: 5_000 });
+    await expect(xtermContainer(page)).toContainText('dock-wsl-marker', { timeout: 20_000 });
+
+    await focusXterm(page);
+    await page.keyboard.type('exit\n');
   });
 });

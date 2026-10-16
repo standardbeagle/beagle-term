@@ -154,6 +154,28 @@ describe('inline PTY reattach on restore', () => {
     expect((ptyOutput as any).sessionManagerId).toBe('sm-wsl');
   });
 
+  /**
+   * `LayoutService.RemoveProcess` keeps a desktop's attachment rows, so a terminal whose owning
+   * PowerShell process was closed keeps naming a process that no longer exists. Only live owners
+   * claimed their records, so it was never verified, never reattached and never reported. The
+   * desktop's foreground process adopts it, as it does an orphaned agent chat.
+   */
+  it('the foreground process adopts a terminal whose owner is no longer on the desktop', async () => {
+    restoreWslDesktopWithPtys([{ sessionId: 'p-orphan', command: 'htop', ownerProcessId: 'proc-closed' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl',
+      processes: [{ id: 'p-orphan', kind: 'pty', state: 'running', name: 'htop' }]
+    });
+
+    expect(mockAdoptProcess).toHaveBeenCalledWith('p-orphan', 'sm-wsl', 'htop');
+    const ptyOutput = desktopStore.executionsForDesktop('d1')
+      .flatMap((e) => e.outputs).find((o: any) => o.type === 'pty');
+    expect((ptyOutput as any)?.attachSessionId).toBe('p-orphan');
+  });
+
   // Back-compat: rows written before daemons reported an instance id carry no owner, so a
   // restart cannot be proven and the original forget-on-missing behaviour stands.
   it('forgets a recorded PTY with no known owning daemon whose process is gone', async () => {
@@ -459,6 +481,31 @@ describe('inline PTY reattach on restore', () => {
     mockSend.mockClear();
     desktopStore.cancel();
     expect(sent('sm:cancel')).toEqual([]);
+  });
+
+  /**
+   * Output the running command produced while the history request was in flight reaches a page
+   * that has no route for it yet, and is held (early-execution-events). Only `sm:exec:started`
+   * released held frames, and a restored command never gets one — so they aged out and were lost.
+   */
+  it('replays the output a running command produced while its history was in flight', async () => {
+    mockGetSessionManager.mockReturnValue({ state: 'connected', daemonInstanceId: 'daemon-A' });
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    restoreWslDesktopWithPtys([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    emit('session:created', { sessionId: 'sess-ps', name: 'PowerShell', processId: 'proc-ps' });
+
+    emit('sm:output', { sessionId: 'sm-wsl', executionId: 'x-run', output: { content: 'during restore' } });
+    emit('sm:history', RUNNING_HISTORY);
+    emit('sm:complete', { sessionId: 'sm-wsl', executionId: 'x-run', exitCode: 0 });
+
+    const [finished] = desktopStore.executionsForDesktop('d1');
+    expect(finished.outputs).toEqual([
+      { type: 'text', block: { content: 'before reload' } },
+      { type: 'text', block: { content: 'during restore' } }
+    ]);
   });
 
   it('closes a restored command that finished while its history was still in flight', async () => {

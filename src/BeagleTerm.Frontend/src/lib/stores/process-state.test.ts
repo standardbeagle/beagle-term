@@ -519,7 +519,7 @@ describe('an auto-session opened onto a restored desktop', () => {
     await settle();
     expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
     expect(mockSend).toHaveBeenCalledWith('workspace:openTab',
-      { host: 'workspace://testuser@beagle-test-ssh', processId: id, sessionManagerId: 'sm-auto' });
+      expect.objectContaining({ host: 'workspace://testuser@beagle-test-ssh', processId: id, sessionManagerId: 'sm-auto' }));
   });
 
   it('a failed open leaves no tab behind, and says so', async () => {

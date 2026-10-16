@@ -35,6 +35,7 @@ import type {
   DesktopAttachmentWire, DesktopContext, PendingAgentRestore, PendingOverlayRestore,
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
+import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
 import {
   rebuildExecutionsFromHistory,
@@ -201,9 +202,13 @@ export interface RestoreDeps {
       lostSessionId?: string
     ): string | null;
     completePtyExecution(executionId: string, exitCode: number | null | undefined): void;
+    /** Replays the sm:* frames held for an execution nothing had named yet (early-execution-events). */
+    releaseEarlyEvents(executionId: string): void;
   };
   /** Tracks a one-shot subscription so cleanup() can drop it if its reply never comes. */
   trackUntilFired(unsub: () => void): () => void;
+  /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
+  openSession(processId: string, request: OpenSessionRequest): void;
   /** Hands editor/viewer overlays to the OverlayManager (reactive state lives in the facade). */
   queueOverlayRestores(desktopId: string, restores: PendingOverlayRestore[]): void;
   forgetAgentSession(sessionId: string): void;
@@ -246,6 +251,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * still holds a live terminal is exactly the one whose history matters.
    */
   const restoredPtyExecutionIds = new Set<string>();
+  ctx.onRetireExecution((executionId) => { restoredPtyExecutionIds.delete(executionId); });
 
   /**
    * Records a desktop's live process bindings as its tab is detached.
@@ -636,16 +642,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // reply callback, outside any Svelte event (flush-sync rule).
       widgetPanelStore.bindSession(desktopId, p.id, result.sessionManagerId);
       flushSync();
-      if (isRemote) {
-        send('workspace:openTab', { host: smUri!, processId: p.id, sessionManagerId: result.sessionManagerId });
-      } else {
-        // sessionManagerId travels on the local branch too — see the same pairing in
-        // process-state.svelte.ts. It is what registers the session's context under the id
-        // the rest of the app names it by; without it a restored local session resolves to
-        // nothing, and anything asking where that session is (a SessionScope — /acp, git,
-        // a PTY's start directory) fails or lands somewhere else.
-        send('createSession', { name: p.name || 'PowerShell', processId: p.id, sessionManagerId: result.sessionManagerId });
-      }
+      // A correlated request: only THIS window's answer is applied (process-session.ts). A
+      // second window restoring the same layout sends its own open for the same process ids.
+      deps.openSession(p.id, {
+        sessionManagerId: result.sessionManagerId,
+        host: isRemote ? smUri : null,
+        name: p.name || 'PowerShell'
+      });
       if (recorded && recorded.ptys.length > 0) {
         reattachPtySessions(
           p.id, result.sessionManagerId, recorded.ptys, ownsUnattributed, desktopId);
@@ -1448,6 +1451,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
         console.warn('[desktop] could not restore console history:', outcome.message);
         return;
       }
+      /** Still-running executions the fill bound to this process. */
+      const bound: string[] = [];
       const payload = outcome.value;
       if (!Array.isArray(payload.entries) || payload.entries.length === 0) return;
 
@@ -1481,9 +1486,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
           }
           ctx.setExecutionProcess(e.id, processId);
           if (!state.activeExecutionIds.includes(e.id)) state.activeExecutionIds.push(e.id);
+          bound.push(e.id);
         }
         state.executions = [...rebuilt, ...state.executions];
       });
+      // Output it produced while this reply was in flight had no route and was held; the start
+      // that normally releases held frames (`sm:exec:started`) never comes for a restored
+      // command, so they aged out and were lost. Released after the block exists, in order.
+      for (const id of bound) exec.releaseEarlyEvents(id);
       // This settles from a WS reply: paint now, not on the next interaction. Flushed after the
       // write so the mutation also happens under vitest's no-op `flushSync(fn)`.
       flushSync();
@@ -1510,12 +1520,27 @@ export function createDesktopRestore(deps: RestoreDeps) {
     isDesktopFallbackOwner: boolean,
     desktopId?: string
   ) {
-    // Claim only this process's records. A record with no owner (written before the
-    // owner was known) falls to the desktop's foreground process, so two PowerShell
-    // processes on one desktop can't both resurrect the same terminal.
-    const mine = recorded.filter((r) =>
-      r.ownerProcessId ? r.ownerProcessId === ownerProcessId : isDesktopFallbackOwner
-    );
+    // Claim this process's records, and — for the desktop's anchor — every record no process on
+    // the desktop can claim for itself: one with no owner (written before the owner was known),
+    // one whose owner is no longer on the desktop (`LayoutService.RemoveProcess` keeps attachment
+    // rows, so closing the PowerShell process a terminal came from left it naming nothing), and
+    // one owned by a PTY tile (only PowerShell processes verify inline terminals). The same
+    // adoption agent chats get (agentsForProcess). Exactly one process is the anchor, so two
+    // processes on one desktop can never both resurrect the same terminal; an adopted record is
+    // re-owned here, and re-recorded under its new owner when its block binds.
+    const desktop = desktopId ? ctx.getDesktops().find((d) => d.id === desktopId) : undefined;
+    const isAnchor = desktop
+      ? ptyAnchorOf(desktop) === ownerProcessId
+      : isDesktopFallbackOwner;
+    const mine = recorded
+      .filter((r) => {
+        if (r.ownerProcessId === ownerProcessId) return true;
+        if (!isAnchor) return false;
+        if (!r.ownerProcessId) return true;
+        const owner = desktop?.processes.find((p) => p.id === r.ownerProcessId);
+        return !owner || owner.type === 'pty';
+      })
+      .map((r) => (r.ownerProcessId === ownerProcessId ? r : { ...r, ownerProcessId }));
     if (mine.length === 0) return;
 
     listRequest<{
@@ -1657,6 +1682,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // user interaction.
     flushSync();
     });
+  }
+
+  /**
+   * The process that adopts a desktop's unclaimable inline-terminal records: its foreground
+   * process when that verifies inline terminals (a PowerShell process), else its first one that
+   * does. A PTY tile in front must not strand them.
+   */
+  function ptyAnchorOf(desktop: Desktop): string | null {
+    const fg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
+    if (fg && fg.type !== 'pty') return fg.id;
+    return desktop.processes.find((p) => p.type !== 'pty')?.id ?? null;
   }
 
   /**

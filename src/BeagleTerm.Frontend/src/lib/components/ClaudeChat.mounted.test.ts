@@ -531,3 +531,51 @@ describe('ClaudeChat reattach replay', () => {
     expect(session.pendingPermission).toBeNull();
   });
 });
+
+/** The spawn and the attach go through the shared agent-chat lifecycle. */
+describe('ClaudeChat start lifecycle', () => {
+  it('a remount while the spawn is out waits for it instead of spawning a second CLI', async () => {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('process:spawn')[0];
+
+    await destroy();
+    mountChat(session);
+    await settle();
+    expect(sent('process:spawn')).toHaveLength(1);
+
+    deliver('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+    await settle();
+    expect(session.sessionId).toBe('proc-1');
+  });
+
+  it('closed before the spawn is answered: the CLI it turns into is stopped', async () => {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('process:spawn')[0];
+
+    session.close();
+    await destroy();
+    deliver('process:spawned', { correlationId, processId: 'proc-late', pid: 1, sessionManagerId: 'sm-1' });
+    await settle();
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'proc-late' })]);
+  });
+
+  it('another window\'s refused attach of the same process is not this chat\'s', async () => {
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1' });
+    await settle();
+
+    deliver('process:error', { processId: 'proc-1', code: 'held-elsewhere', correlationId: 'other-window', error: 'held' });
+    await settle();
+    expect(session.status).not.toBe('Held by another window');
+
+    const { correlationId } = sent('process:attach')[0];
+    deliver('process:error', { processId: 'proc-1', code: 'held-elsewhere', correlationId, error: 'held' });
+    await settle();
+    expect(session.status).toBe('Held by another window');
+  });
+});

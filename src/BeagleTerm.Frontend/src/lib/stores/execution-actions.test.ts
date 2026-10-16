@@ -63,6 +63,7 @@ function createMockContext(): DesktopContext & {
   const executionProcessMap = new Map<string, string>();
   const liveInlinePtys = new Map<string, string>();
   const desktops: Desktop[] = [];
+  const retireHooks = new Set<(id: string) => void>();
 
   return {
     processStates,
@@ -103,10 +104,23 @@ function createMockContext(): DesktopContext & {
     getExecutionProcess: (id) => executionProcessMap.get(id),
     setExecutionProcess: (execId, procId) => executionProcessMap.set(execId, procId),
     deleteExecutionProcess: (id) => executionProcessMap.delete(id),
+    retireExecution: (id) => {
+      executionProcessMap.delete(id);
+      liveInlinePtys.delete(id);
+      for (const hook of [...retireHooks]) hook(id);
+    },
+    onRetireExecution: (hook) => { retireHooks.add(hook); return () => retireHooks.delete(hook); },
+    onRetireProcess: () => () => {},
     registerInlinePtyCorrelation: () => {},
     consumeInlinePtyCorrelation: () => false,
     persistDesktops: () => {},
-    findDesktopIdByProcessId: () => undefined,
+    ownerOf: (processId) => {
+      for (const d of desktops) {
+        const process = d.processes.find((p) => p.id === processId);
+        if (process) return { desktopId: d.id, detached: false, process };
+      }
+      return undefined;
+    },
     appendOutputToExecution: (processId, executionId, items) => {
       const state = processStates.get(processId);
       if (!state) return;
@@ -1551,6 +1565,77 @@ describe('clearing a transcript clears the daemon history of that process', () =
     expect(ctx.processStates.get('p-front')!.executions).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+    unsubs.forEach((u) => u());
+  });
+});
+
+/**
+ * Clearing removes blocks; it used to leave their ids behind. A cleared pending command stayed in
+ * the pending queue and in the execution map, `cls`'s own `sm:exec:complete` had no listener, so
+ * Stop-all then sent `sm:cancel` for `pending-…` ids the daemon never heard of, and a queued
+ * command cleared before it started came back as a BLANK block when its start arrived.
+ */
+describe('clearing retires the ids of the blocks it removes', () => {
+  function setup() {
+    handlers.clear();
+    mockSend.mockClear();
+    const desktop: Desktop = {
+      id: 'desk', name: 'D', foregroundProcessId: 'p1', outputStream: [], createdAt: new Date().toISOString(),
+      processes: [{
+        id: 'p1', sessionId: 'sess-1', sessionManagerId: 'sm-1', type: 'powershell', name: 'PS',
+        command: 'pwsh', state: 'running', startedAt: new Date().toISOString()
+      }]
+    };
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    ctx.processStates.set('p1', createDefaultTabState());
+    ctx.getForegroundProcessId = () => 'p1';
+    ctx.findProcessBySessionManagerId = (id) => (id === 'sm-1' ? { desktopId: 'desk', processId: 'p1' } : undefined);
+    const actions = createExecutionActions(ctx);
+    const unsubs = actions.subscribeTerminalEvents();
+    const execIds = () => mockSend.mock.calls.filter(([t]) => t === 'sm:exec').map(([, p]) => (p as { executionId: string }).executionId);
+    return { ctx, actions, unsubs, execIds };
+  }
+
+  afterEach(() => {
+    for (const [type, p] of mockSend.mock.calls) {
+      if (type === 'sm:clear-history') emit('sm:clear-history:result', { correlationId: (p as { correlationId: string }).correlationId });
+    }
+  });
+
+  it('`cls` leaves no pending id behind, and Stop-all cancels nothing that never started', () => {
+    const { ctx, actions, unsubs, execIds } = setup();
+    actions.execute('sleep 5');
+    actions.execute('cls');
+    const [queued, cls] = execIds();
+
+    // What SmHandler answers `cls` with: a clear for the manager, then a completion for the cls id.
+    emit('terminal:clear', { sessionId: 'sm-1' });
+    emit('sm:exec:complete', { sessionId: 'sm-1', executionId: cls, exitCode: 0 });
+
+    const state = ctx.processStates.get('p1')!;
+    expect(state.executions).toEqual([]);
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(ctx.executionProcessMap.has(cls)).toBe(false);
+    expect(ctx.executionProcessMap.has(queued)).toBe(false);
+
+    mockSend.mockClear();
+    actions.stopAllExecutions('p1');
+    expect(mockSend.mock.calls.filter(([t]) => t === 'sm:cancel')).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
+
+  it('a queued command cleared before it started comes back with its command when it starts', () => {
+    const { ctx, actions, unsubs, execIds } = setup();
+    actions.execute('Get-Date');
+    const [pending] = execIds();
+    actions.clear();
+
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: pending });
+
+    const state = ctx.processStates.get('p1')!;
+    expect(state.executions.map((e) => [e.id, e.command])).toEqual([['x-1', 'Get-Date']]);
+    expect(state.activeExecutionIds).toEqual(['x-1']);
     unsubs.forEach((u) => u());
   });
 });

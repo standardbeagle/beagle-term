@@ -10,9 +10,10 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const { handlers, mockSend } = vi.hoisted(() => ({
+const { handlers, mockSend, mockAdopt } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
-  mockSend: vi.fn()
+  mockSend: vi.fn(),
+  mockAdopt: vi.fn()
 }));
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
@@ -31,7 +32,9 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
   }
 }));
 vi.mock('$lib/stores/connection.svelte', () => ({ remoteConnectionKey: () => 'u@box:22' }));
-vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { activeDesktopId: 'd1' } }));
+vi.mock('$lib/stores/desktop.svelte', () => ({
+  desktopStore: { activeDesktopId: 'd1', adoptAttachedSession: (...a: unknown[]) => mockAdopt(...a) }
+}));
 
 import { mount, unmount, tick } from 'svelte';
 import AttachSessionDialog from './AttachSessionDialog.svelte';
@@ -124,6 +127,8 @@ describe('attaching a remote session waits for the answer', () => {
     deliver('session:created', { correlationId: retryId, sessionId: 'remote-1', type: 'ps' });
     await settle();
     expect(onClose).toHaveBeenCalledOnce();
+    // The tab is opened by the window that asked, from its own reply — not by every window's bus.
+    expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ correlationId: retryId, sessionId: 'remote-1' }));
   });
 
   it('ends in an error when the backend goes silent, not in a dialog that waits forever', async () => {

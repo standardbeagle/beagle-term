@@ -34,6 +34,7 @@
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import { classifyAttachError } from '$lib/utils/pty-attach';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
 
   import '@xterm/xterm/css/xterm.css';
@@ -277,6 +278,8 @@
     });
 
     let spawnCorrelationId: string | null = null;
+    /** This block's own `process:attach`, so its refusal is told apart from another window's. */
+    let attachCorrelationId: string | null = null;
     let ourSessionCreated = false;
     let unsubProcessOutput: (() => void) | null = null;
 
@@ -356,7 +359,7 @@
         // drains into whatever client is bound — which, after an app restart, is nothing at all.
         // Using foreground here is why a restored /claude or htop came back with the right label
         // and a permanently empty terminal. See processStore.attachProcess.
-        processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
+        attachCorrelationId = processStore.attachProcess(attachSessionId, sessionManagerId, lastCols, lastRows);
         onSessionCreated?.(attachSessionId);
         handleSessionReady();
       } else {
@@ -432,7 +435,22 @@
     // explanation — the same blank block for an unknown command, an unregistered
     // session, and an unreachable bridge alike. Match on correlationId so only the
     // component that requested this spawn reacts to it.
-    const unsubProcessError = on<{ error: string; correlationId?: string; code?: string }>('process:error', (payload) => {
+    const unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
+      // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
+      // re-attaching to a process that died while it was unmounted sat live and empty for good.
+      if (attachSessionId && !exited) {
+        const verdict = classifyAttachError(payload, { processId: attachSessionId, correlationId: attachCorrelationId });
+        if (verdict === 'gone') {
+          // The owning host says the process does not exist: end the block, and (through
+          // onSessionExited) forget its restore record.
+          pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
+          handleExit(-1);
+        } else if (verdict === 'failed') {
+          // Not proven gone — a transient fault. Say so on the block and keep it.
+          pty?.terminal.writeln(`\x1b[31mCould not attach: ${payload.error}\x1b[0m`);
+        }
+        return;
+      }
       if (ourSessionCreated || !spawnCorrelationId) return;
       if (payload.correlationId !== spawnCorrelationId) return;
       // The daemon no longer knows the session manager (it restarted). The store owns that
