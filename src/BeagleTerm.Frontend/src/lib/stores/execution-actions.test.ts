@@ -249,9 +249,11 @@ describe('sm:* execution pipeline handlers', () => {
     expect(ctx.executionProcessMap.has(executionId)).toBe(false);
   });
 
-  it('sm:complete refreshes command history so ArrowUp can recall the command', () => {
-    // The legacy terminal:complete path requested history; sm:complete did not, so once
-    // execution moved to the daemon `state.history` stayed empty and ArrowUp recalled nothing.
+  it('sm:complete does not re-read the history file', () => {
+    // It used to send getHistory after EVERY completion, and the daemon answered by reading the
+    // whole PSReadLine history file (megabytes on a long-lived machine) to ship 500 entries back.
+    // The submitted command is appended to the in-memory history at submit instead (see the
+    // execute() tests); the file is read when a session binds.
     const executionId = 'exec-history-refresh';
     wireExecution(executionId);
     ctx.setDesktops([
@@ -265,7 +267,7 @@ describe('sm:* execution pipeline handlers', () => {
 
     emit('sm:complete', { sessionId: 'sm-1', executionId, exitCode: 0 });
 
-    expect(mockSend).toHaveBeenCalledWith('getHistory', { sessionId: 'sess-1' });
+    expect(mockSend).not.toHaveBeenCalledWith('getHistory', expect.anything());
   });
 
   it('sm:exec:error on a command that never started closes its block and leaves the queue', () => {
@@ -522,6 +524,20 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
       command: 'Get-Process'
     }));
     expect(mockSend).not.toHaveBeenCalledWith('execute', expect.anything());
+  });
+
+  it('appends the submitted command to the in-memory history, so ArrowUp recalls it at once', () => {
+    const { ctx } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.history = [{ index: 1, command: 'Get-Location', timestamp: '' }];
+    const actions = createExecutionActions(ctx);
+
+    actions.execute('  Get-Process  ');
+
+    expect(state.history.map((h) => h.command)).toEqual(['Get-Location', 'Get-Process']);
+    // The "blank" slot past the last entry: one ArrowUp recalls Get-Process.
+    expect(state.historyIndex).toBe(2);
+    expect(mockSend).not.toHaveBeenCalledWith('getHistory', expect.anything());
   });
 
   it('includes executionId in sm:exec payload', () => {

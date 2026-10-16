@@ -78,6 +78,9 @@ export interface ExecutionTarget {
 /** Why a command was dropped instead of run — see `reportDroppedCommand`. */
 export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-manager';
 
+/** Cap on the in-memory command history a tab accumulates between binds (the daemon sends 500). */
+const MAX_IN_MEMORY_HISTORY = 1000;
+
 const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
   'tab-gone': 'the tab it was meant for is no longer available.',
   'connect-failed': 'the connection for its tab failed. Retry the connection, then run it again.',
@@ -291,7 +294,17 @@ export function createExecutionActions(ctx: DesktopContext) {
     ctx.updateProcessState(foregroundProcessId, (s) => {
       appendExecution(s, pendingExecution, holdsLiveInlinePty);
       s.pendingCommandQueue.push(pendingId);
-      s.historyIndex = s.history.length + 1;
+      // ArrowUp recalls what was just typed, now, from memory. This used to wait for the command
+      // to COMPLETE and then re-fetch the history, which the daemon answered by reading the whole
+      // PSReadLine file — megabytes, after every command. The file is read when a session binds
+      // (process-session.ts); between binds the page's own submissions are the new entries. Like
+      // PSReadLine's in-memory history, this includes what the file's sensitive-word filter keeps
+      // off disk.
+      s.history = [
+        ...s.history,
+        { index: s.history.length + 1, command: trimmed, timestamp: new Date().toISOString() }
+      ].slice(-MAX_IN_MEMORY_HISTORY);
+      s.historyIndex = s.history.length;
     });
 
     perfCommandSubmitted();
@@ -970,14 +983,6 @@ export function createExecutionActions(ctx: DesktopContext) {
         });
 
         ctx.deleteExecutionProcess(payload.executionId);
-
-        for (const desktop of ctx.getDesktops()) {
-          const proc = desktop.processes.find((p) => p.id === processId);
-          if (proc?.sessionId) {
-            send('getHistory', { sessionId: proc.sessionId });
-            break;
-          }
-        }
       })
     );
 
@@ -1229,16 +1234,8 @@ export function createExecutionActions(ctx: DesktopContext) {
 
         ctx.deleteExecutionProcess(payload.executionId);
 
-        // Refresh command history so ArrowUp can recall what was just run. The legacy
-        // terminal:complete path did this; sm:complete did not, so once execution moved to
-        // the daemon `state.history` stayed empty forever and history recall was dead.
-        for (const desktop of ctx.getDesktops()) {
-          const proc = desktop.processes.find((p) => p.id === processId);
-          if (proc?.sessionId) {
-            send('getHistory', { sessionId: proc.sessionId });
-            break;
-          }
-        }
+        // No history re-fetch here: submit() already appended the command to the in-memory
+        // history. Re-reading it after every completion cost a read of the whole PSReadLine file.
 
         // Keep the status bar cwd in sync after each command (e.g. `cd`). The
         // session server tracks cwd per command and returns it on sm:complete;
