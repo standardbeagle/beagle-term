@@ -109,17 +109,43 @@ export function createExecutionActions(ctx: DesktopContext) {
     const state = ctx.getProcessState(processId);
     if (!state) return;
 
-    for (const execution of state.executions) {
-      if (keep(execution)) continue;
-      // A cleared block never starts, so its retry request must go with it.
+    const removed = state.executions.filter((e) => !keep(e));
+    for (const execution of removed) {
+      // A cleared block is not resent after a rebind, so its retry request goes with it.
       pendingExecRequests.delete(execution.id);
       endInlinePty(execution.id);
     }
 
-    flushSync(() => {
-      ctx.updateProcessState(processId, (s) => { s.executions = s.executions.filter(keep); });
+    // The ids go with the blocks. A pending command left in the queue was later cancelled by
+    // Stop-all as a `pending-…` id the daemon never heard of; a mapping left behind routed
+    // output to a block that no longer exists. A command still RUNNING keeps its route and its
+    // active entry: Ctrl+C can still stop it, and its completion retires it as usual.
+    const removedIds = new Set(removed.map((e) => e.id));
+    for (const execution of removed) {
+      if (state.pendingCommandQueue.includes(execution.id)) {
+        // Sent, not yet started: it WILL start. Remembered so its start shows what it runs
+        // instead of a blank block (see sm:exec:started).
+        clearedPending.set(execution.id, { processId, command: execution.command });
+        ctx.deleteExecutionProcess(execution.id);
+      } else if (!state.activeExecutionIds.includes(execution.id)) {
+        ctx.deleteExecutionProcess(execution.id);
+      }
+    }
+
+    // Mutated directly, flushed after (flush-sync rule).
+    ctx.updateProcessState(processId, (s) => {
+      s.executions = s.executions.filter(keep);
+      s.pendingCommandQueue = s.pendingCommandQueue.filter((id) => !removedIds.has(id));
     });
+    flushSync();
   }
+
+  /**
+   * Pending commands whose blocks were cleared before they started, pending id → what they were.
+   * The command was sent and still runs; when `sm:exec:started` names it, its block comes back
+   * with its command line. Dropped when it starts, completes or fails.
+   */
+  const clearedPending = new Map<string, { processId: string; command: string }>();
 
   /**
    * Ends the inline PTY a block holds, if it holds a live one: the process is killed and its
@@ -985,10 +1011,15 @@ export function createExecutionActions(ctx: DesktopContext) {
           return;
         }
 
+        // A queued command whose block was cleared before it started: it runs, and comes back
+        // with its own command line rather than as a blank block.
+        const cleared = clientExecutionId ? clearedPending.get(clientExecutionId) : undefined;
+        if (clientExecutionId) clearedPending.delete(clientExecutionId);
+
         // Prefer direct lookup via the client-assigned pending id for precise routing.
         // Fall back to sessionManagerId lookup for older backends that don't echo clientExecutionId.
         let processId: string | undefined = clientExecutionId
-          ? ctx.getExecutionProcess(clientExecutionId)
+          ? ctx.getExecutionProcess(clientExecutionId) ?? cleared?.processId
           : undefined;
         if (!processId) {
           const match = ctx.findProcessBySessionManagerId(sessionId);
@@ -1037,7 +1068,7 @@ export function createExecutionActions(ctx: DesktopContext) {
 
           const execution: Execution = {
             id: executionId,
-            command: '',
+            command: cleared?.command ?? '',
             sessionId,
             startTime: new Date(),
             outputs: []
@@ -1082,8 +1113,39 @@ export function createExecutionActions(ctx: DesktopContext) {
       })
     );
 
+    /**
+     * `sm:exec:complete` — a command the backend settled without running it in the session: `cls`
+     * (`terminal:clear` first, then this for the cls block). Nothing listened, so the cls id stayed
+     * pending and mapped. Settles whatever is left of it: the block (if a clear did not take it),
+     * the queue entry, the route.
+     */
+    unsubs.push(
+      on<{ sessionId?: string; executionId?: string; exitCode?: number }>('sm:exec:complete', (payload) => {
+        const executionId = payload.executionId;
+        if (!executionId) return;
+        clearedPending.delete(executionId);
+        pendingExecRequests.delete(executionId);
+        stops.onSettled(executionId);
+        const processId = ctx.getExecutionProcess(executionId);
+        if (!processId) return;
+        ctx.updateProcessState(processId, (state) => {
+          state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== executionId);
+          state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== executionId);
+          const exec = state.executions.find((e) => e.id === executionId);
+          if (exec && !exec.endTime) {
+            exec.endTime = new Date();
+            exec.exitCode = payload.exitCode ?? 0;
+          }
+        });
+        ctx.deleteExecutionProcess(executionId);
+        flushSync();
+      })
+    );
+    unsubs.push(() => clearedPending.clear());
+
     unsubs.push(
       on<SmExecErrorPayload>('sm:exec:error', function onSmExecError(payload) {
+        clearedPending.delete(payload.executionId);
         if (stops.isDismissed(payload.executionId)) return;
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmExecError(payload));
