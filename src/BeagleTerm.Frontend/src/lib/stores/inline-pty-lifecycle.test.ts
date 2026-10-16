@@ -253,7 +253,12 @@ describe('an inline PTY spawn in flight', () => {
     expect(sent('desktop:recordAttachment')).toHaveLength(1);
   });
 
-  it('is dropped when the spawn fails, so a remount asks again', () => {
+  /**
+   * A refused spawn is an outcome, not a spawn that never happened. Merely forgetting it left the
+   * block open with no pending spawn, so the next mount of the block (a tab switch) spawned the
+   * same failing command again — and again on every switch.
+   */
+  it('ends the block with the refusal when the spawn fails, so a remount shows it instead of retrying', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
     desktopStore.registerInlineSpawn(executionId, 'corr-1');
@@ -262,6 +267,10 @@ describe('an inline PTY spawn in flight', () => {
 
     expect(desktopStore.getPendingInlineSpawn(executionId)).toBeUndefined();
     expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(block.exitCode).toBe(-1);
+    expect(block.outputs).toContainEqual({ type: 'error', message: 'no such command' });
   });
 
   it('a Stop pressed while the spawn is out waits for it, and kills the process the moment it is bound', () => {

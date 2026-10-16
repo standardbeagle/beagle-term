@@ -855,7 +855,10 @@ function createDesktopStore() {
           if (payload.code === SESSION_MANAGER_GONE) {
             respawnAfterSessionManagerGone(executionId, payload.error ?? 'Session manager not found');
           } else {
-            clearInlineSpawn(executionId);
+            // A refusal is the spawn's outcome: the block ends with it. Merely forgetting the
+            // spawn left the block open with nothing pending, so its next mount (a tab switch)
+            // spawned the same failing command again — on every switch.
+            failInlineSpawn(executionId, payload.error ?? 'The terminal could not be started.');
           }
         }
       })
