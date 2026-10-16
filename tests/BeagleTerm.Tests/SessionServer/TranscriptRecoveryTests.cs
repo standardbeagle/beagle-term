@@ -686,6 +686,84 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Equal(2, journal.Count);
     }
 
+    /// <summary>
+    /// The late recovery can land between an attach's first claim (a miss) and its own read of
+    /// the one transcript. That read then finds the entry already present and reports "nothing
+    /// new", and the attach used to answer from its stale miss — refusing a recovered chat as
+    /// "the acp agent ... exited; start a new one". Seen under a loaded gate; forced here by
+    /// holding the startup read until the attach's own read is queued behind it, and holding
+    /// that read until the late recovery has added the entry.
+    /// </summary>
+    [Fact]
+    public async Task Journal_ALateRecoveryLandingDuringAnAttachsOwnRead_StillAttaches()
+    {
+        var root = Path.Combine(_root, "late-recovery-race");
+        await using (var writer = new TranscriptStore(root))
+        {
+            foreach (var id in new[] { "a", "b" })
+            {
+                writer.Begin("acp", id, new TranscriptHeader { Command = "agent", DaemonInstanceId = "previous" });
+                writer.Append("acp", id, $"{{\"method\":\"acp.delta\",\"params\":{{\"sessionId\":\"{id}\",\"content\":\"said-{id}\"}}}}");
+            }
+            await writer.FlushAsync();
+        }
+
+        using var releaseStartupRead = new ManualResetEventSlim();
+        AgentSessionJournal? journalRef = null;
+        var armed = false;
+        var reads = 0;
+        await using var store = new TranscriptStore(root, openRead: path =>
+        {
+            if (Volatile.Read(ref armed))
+            {
+                if (Interlocked.Increment(ref reads) <= 2)
+                {
+                    // The startup read of "a" and "b": held until the attach is under way.
+                    releaseStartupRead.Wait(TimeSpan.FromSeconds(10));
+                }
+                else
+                {
+                    // The attach's own read of "b": held until the late recovery has added it.
+                    var until = DateTime.UtcNow.AddSeconds(10);
+                    while (Volatile.Read(ref journalRef)!.Count < 2 && DateTime.UtcNow < until)
+                        Thread.Sleep(5);
+                }
+            }
+            return File.OpenRead(path);
+        });
+        await store.FlushAsync();
+        Volatile.Write(ref armed, true);
+        var journal = new AgentSessionJournal("acp", store);
+        Volatile.Write(ref journalRef, journal);
+        try
+        {
+            Assert.Equal(0, journal.RecoverFromStore(TimeSpan.FromMilliseconds(100)));
+            Assert.False(journal.RecoveryComplete);
+
+            var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>();
+            var surface = new AgentSurface("acp", journal, clients);
+            var output = new MemoryStream();
+            await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+                new StreamWriter(output, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+            clients[client.Id] = client;
+            var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(BeagleTerm.Terminal.JsonRpcProtocol
+                .SerializeRequest(1, "acp.attach", new { sessionId = "b", correlationId = "c" }))!;
+            var attach = surface.AttachAsync(client, request, "b",
+                response: v => new { v.SessionId }, attached: v => new { v.SessionId }, CancellationToken.None);
+
+            // The first claim misses at once and the attach's read queues behind the held startup
+            // read. Releasing it now lets the late recovery add "b" while that read is held.
+            await Task.Delay(300);
+            releaseStartupRead.Set();
+            await attach.WaitAsync(TimeSpan.FromSeconds(15));
+
+            var lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            Assert.True(JsonDocument.Parse(lines[0]).RootElement.TryGetProperty("result", out _), lines[0]);
+            Assert.Contains(lines, l => l.Contains("said-b", StringComparison.Ordinal));
+        }
+        finally { releaseStartupRead.Set(); }
+    }
+
     [Fact]
     public async Task Journal_WithoutAStore_IsMemoryOnly()
     {

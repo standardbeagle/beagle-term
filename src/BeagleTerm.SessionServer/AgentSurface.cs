@@ -231,8 +231,13 @@ internal sealed class AgentSurface
             .ConfigureAwait(false);
         // Unknown while the startup recovery is still reading: read this one transcript rather
         // than answer from a partial inventory (see AgentSessionJournal.RecoveryComplete).
+        // Claim again whenever the entry exists afterwards, not only when this read added it:
+        // the late recovery can land between the first claim and this read, and TryRecoverAsync
+        // then reports "nothing new" for an entry that is now there — answered from the stale
+        // miss, a recovered chat was refused as "exited; start a new one".
         if (claim.Entry is null && claim.HeldBy is null
-            && await Journal.TryRecoverAsync(sessionId, ct).ConfigureAwait(false))
+            && (await Journal.TryRecoverAsync(sessionId, ct).ConfigureAwait(false)
+                || Journal.TryGet(sessionId, out _)))
         {
             claim = await AgentSessionAttach.ClaimAsync(Journal, _clients, client, request, sessionId, Name, ct)
                 .ConfigureAwait(false);
