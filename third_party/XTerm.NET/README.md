@@ -95,6 +95,12 @@ a fix that disappears on the next sync and never reaches upstream.
     cases plus a seeded differential fuzz); measured by
     `tests/BeagleTerm.Tests/Perf/PtyScreenThroughputProbe.cs`.
 
+- **Scrollback recycles evicted lines** (2026-10-16, performance). Once scrollback is full,
+  `TerminalBuffer.ScrollUp` reuses the line the push is about to evict
+  (`BufferLine.ResetToBlank`, internal) instead of allocating a fresh cell array per scrolled
+  line — the largest allocation left in the output path, as xterm.js's `CircularList.recycle`
+  avoids. Plain scrolling output 28 -> 41 MB/s. Covered by
+  `tests/BeagleTerm.Tests/SessionServer/TerminalScrollbackRecycleTests.cs`.
 - **Insert no longer smears the line** (2026-10-16, bug). Insert mode (IRM, `CSI 4 h`) in `Print`
   and ICH (`CSI n @`) in `InsertChars` shifted the line right with a FORWARD copy over an
   overlapping range, so every cell after the cursor became a copy of the one under it:
