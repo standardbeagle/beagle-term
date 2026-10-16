@@ -109,7 +109,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
         await HandlerYield.OffReadThread();
         var ids = RequestIds.From(payload);
         if (ResolveOrReply("env:list", ids) is not { } context) return;
-        var envVars = await context.GetEnvironmentVariablesAsync();
+        var envVars = await context.EnvironmentVariables.GetEnvironmentVariablesAsync();
 
         var sortedVars = envVars
             .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
@@ -127,7 +127,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
         var value = payload.GetProperty("value").GetString() ?? "";
 
         if (ResolveOrReply("env:set", ids) is not { } context) return;
-        var success = await context.SetEnvironmentVariableAsync(name, value);
+        var success = await context.EnvironmentVariables.SetEnvironmentVariableAsync(name, value);
 
         _sender.Reply("env:set", ids, new Dictionary<string, object?>
         {
@@ -147,7 +147,7 @@ internal sealed class EnvironmentHandler : IMessageHandler
         var name = payload.GetProperty("name").GetString()!;
 
         if (ResolveOrReply("env:delete", ids) is not { } context) return;
-        var success = await context.DeleteEnvironmentVariableAsync(name);
+        var success = await context.EnvironmentVariables.DeleteEnvironmentVariableAsync(name);
 
         _sender.Reply("env:delete", ids, new Dictionary<string, object?>
         {

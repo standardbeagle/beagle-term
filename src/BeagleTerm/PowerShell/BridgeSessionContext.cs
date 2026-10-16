@@ -139,6 +139,12 @@ public sealed class BridgeSessionContext : ISessionContext
 
     public string Id => _sessionId;
 
+    /// <summary>The session's files. Callers use the sub-context directly; nothing is forwarded.</summary>
+    public ISessionFiles Files => _fileContext;
+
+    /// <summary>The session's environment variables.</summary>
+    public ISessionEnvironmentVariables EnvironmentVariables => _envContext;
+
     /// <summary>
     /// The bridge this context is CURRENTLY bound to, or null when it has not acquired one
     /// yet. Never connects: <see cref="GetBridgeAsync"/> would spin a bridge up, which a
@@ -339,37 +345,6 @@ public sealed class BridgeSessionContext : ISessionContext
         });
     }
 
-    public TabCompletionResult? GetCompletions(string input, int cursorPosition,
-        CancellationToken cancellationToken = default)
-    {
-        // Bridge operations are async; block here to match the synchronous interface
-        return GetCompletionsInternalAsync(input, cursorPosition, cancellationToken)
-            .GetAwaiter().GetResult();
-    }
-
-    private async Task<TabCompletionResult?> GetCompletionsInternalAsync(
-        string input, int cursorPosition, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var bridge = await GetBridgeAsync(cancellationToken);
-            var response = await bridge.SendRequestAsync("ps.getCompletions",
-                new { sessionId = WireSessionId, input, cursorPosition }, cancellationToken);
-
-            if (!response.IsError && response.Result is { } resultEl
-                && resultEl.ValueKind != JsonValueKind.Null)
-            {
-                return resultEl.Deserialize<TabCompletionResult>(JsonOptions);
-            }
-        }
-        catch
-        {
-            // Return null on any failure
-        }
-
-        return null;
-    }
-
     /// <summary>
     /// The location as currently cached, for the cache's own tests. Not a caller-facing accessor:
     /// callers ask <see cref="GetSessionLocationAsync"/>, which fetches when the cache is
@@ -469,39 +444,6 @@ public sealed class BridgeSessionContext : ISessionContext
         return null;
     }
 
-    public (string editor, string[] args) ResolveEditor()
-    {
-        // Bridge operations are async; block here to match the synchronous interface
-        return ResolveEditorInternalAsync().GetAwaiter().GetResult();
-    }
-
-    private async Task<(string editor, string[] args)> ResolveEditorInternalAsync()
-    {
-        try
-        {
-            var bridge = await GetBridgeAsync();
-            var response = await bridge.SendRequestAsync("ps.resolveEditor");
-
-            if (!response.IsError && response.Result is { } resultEl)
-            {
-                var editor = resultEl.TryGetProperty("editor", out var editorEl)
-                    ? editorEl.GetString() ?? "nano"
-                    : "nano";
-                var args = resultEl.TryGetProperty("args", out var argsEl)
-                    && argsEl.ValueKind == JsonValueKind.Array
-                    ? argsEl.EnumerateArray().Select(a => a.GetString() ?? "").ToArray()
-                    : Array.Empty<string>();
-                return (editor, args);
-            }
-        }
-        catch
-        {
-            // Fallback to nano on any failure
-        }
-
-        return ("nano", Array.Empty<string>());
-    }
-
     public async Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default)
     {
         try
@@ -573,34 +515,6 @@ public sealed class BridgeSessionContext : ISessionContext
     // bridge, and consumers that show the label for a local session read it from elsewhere.
     private string FallbackHostname() => _config is LocalTransportConfig ? "remote" : _config.HostLabel;
 
-    // --- File operations (delegated to BridgeFileContext) ---
-
-    /// <summary>
-    /// Serve a binary file from the remote host via the session bridge.
-    /// Returns the raw bytes and MIME type, or an error message.
-    /// </summary>
-    public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
-        string path, CancellationToken ct = default)
-        => _fileContext.ServeFileAsync(path, ct);
-
-    /// <summary>
-    /// Read a file on the remote host via the session bridge.
-    /// </summary>
-    public Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
-        string path, string? cwd, CancellationToken ct = default)
-        => _fileContext.ReadFileAsync(path, cwd, ct);
-
-    /// <summary>
-    /// Write a file on the remote host via the session bridge.
-    /// </summary>
-    public Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default)
-        => _fileContext.WriteFileAsync(path, cwd, content, ct);
-
-    public Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-        string path, string? cwd, byte[] content, CancellationToken ct = default)
-        => _fileContext.WriteFileBytesAsync(path, cwd, content, ct);
-
     /// <summary>
     /// The bridge does the moving. Local, WSL and SSH bridges each implement
     /// <see cref="Pty.Transport.ITreeUploader"/> in the way their host is reachable; this only
@@ -646,20 +560,6 @@ public sealed class BridgeSessionContext : ISessionContext
             return (string.Empty, ex.Message, -1);
         }
     }
-
-    public List<ObjectData> GetChildren(string directoryPath)
-        => _fileContext.GetChildren(directoryPath);
-
-    // --- Environment variable operations (delegated to BridgeEnvContext) ---
-
-    public Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default)
-        => _envContext.GetEnvironmentVariablesAsync(ct);
-
-    public Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default)
-        => _envContext.SetEnvironmentVariableAsync(name, value, ct);
-
-    public Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default)
-        => _envContext.DeleteEnvironmentVariableAsync(name, ct);
 
     public void ClearScreen()
     {
@@ -845,16 +745,6 @@ public sealed class BridgeSessionContext : ISessionContext
     public Task SetAcpConfigOptionAsync(
         string sessionId, string optionId, string value, CancellationToken ct = default)
         => _aiContext.SetAcpConfigOptionAsync(sessionId, optionId, value, ct);
-
-    // --- File transfer operations (delegated to BridgeFileContext) ---
-
-    public Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
-        string path, CancellationToken ct = default)
-        => _fileContext.ProbeFileAsync(path, ct);
-
-    public Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
-        string path, long maxSize, CancellationToken ct = default)
-        => _fileContext.ReadFileContentAsync(path, maxSize, ct);
 
     // --- Notification subscription ---
 

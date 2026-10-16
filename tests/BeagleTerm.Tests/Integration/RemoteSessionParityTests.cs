@@ -334,7 +334,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var ctx = fixture.RemoteContext;
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
-        var envVars = await ctx.GetEnvironmentVariablesAsync();
+        var envVars = await ctx.EnvironmentVariables.GetEnvironmentVariablesAsync();
 
         Assert.NotNull(envVars);
         Assert.NotEmpty(envVars);
@@ -353,16 +353,16 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         var testName = $"BEAGLE_CTX_{Guid.NewGuid():N}".Substring(0, 30);
         var testValue = "round-trip-value";
 
-        var setResult = await ctx.SetEnvironmentVariableAsync(testName, testValue);
+        var setResult = await ctx.EnvironmentVariables.SetEnvironmentVariableAsync(testName, testValue);
         Assert.True(setResult, "SetEnvironmentVariable should return true");
 
-        var envVars = await ctx.GetEnvironmentVariablesAsync();
+        var envVars = await ctx.EnvironmentVariables.GetEnvironmentVariablesAsync();
         Assert.True(envVars.ContainsKey(testName),
             $"Expected {testName} in environment after setting it");
         Assert.Equal(testValue, envVars[testName]);
 
         // Cleanup
-        await ctx.DeleteEnvironmentVariableAsync(testName);
+        await ctx.EnvironmentVariables.DeleteEnvironmentVariableAsync(testName);
     }
 
     [Fact]
@@ -372,12 +372,12 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         await ctx.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 
         var testName = $"BEAGLE_DEL_{Guid.NewGuid():N}".Substring(0, 30);
-        await ctx.SetEnvironmentVariableAsync(testName, "to-delete");
+        await ctx.EnvironmentVariables.SetEnvironmentVariableAsync(testName, "to-delete");
 
-        var deleteResult = await ctx.DeleteEnvironmentVariableAsync(testName);
+        var deleteResult = await ctx.EnvironmentVariables.DeleteEnvironmentVariableAsync(testName);
         Assert.True(deleteResult, "DeleteEnvironmentVariable should return true");
 
-        var envVars = await ctx.GetEnvironmentVariablesAsync();
+        var envVars = await ctx.EnvironmentVariables.GetEnvironmentVariablesAsync();
         Assert.False(envVars.ContainsKey(testName),
             $"Expected {testName} to be removed after deletion");
     }

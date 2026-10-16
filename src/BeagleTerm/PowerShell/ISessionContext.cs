@@ -36,12 +36,6 @@ public interface ISessionContext : IDisposable
     /// </summary>
     void Cancel();
 
-    /// <summary>
-    /// Get tab completions for the given input at cursor position.
-    /// </summary>
-    TabCompletionResult? GetCompletions(string input, int cursorPosition,
-        CancellationToken cancellationToken = default);
-
     // No GetCurrentDirectory(). A working directory is not something a client can hold: it lives
     // in the session's runspace on the session's host and moves whenever a command runs there.
     // Ask the session — BridgeSessionContext.GetSessionLocationAsync, or SessionCwd.ResolveAsync,
@@ -77,11 +71,6 @@ public interface ISessionContext : IDisposable
     Task<(bool UsePty, string? ResolvedCommand)> ResolvePtyAsync(
         string command, string? sessionManagerId = null, CancellationToken ct = default);
 
-    /// <summary>
-    /// Resolve the editor to use for /edit commands.
-    /// Returns the editor executable name and any additional arguments.
-    /// </summary>
-    (string editor, string[] args) ResolveEditor();
 
     /// <summary>
     /// Gather environment info (user, hostname, cwd, git branch, etc.) for this session.
@@ -89,24 +78,13 @@ public interface ISessionContext : IDisposable
     Task<EnvironmentInfo> GetEnvironmentInfoAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Get children of a directory path (for tree expansion).
+    /// The session's files, on its own host. A sub-context rather than members here: the bridge
+    /// context used to forward each file call by hand to its file context.
     /// </summary>
-    List<ObjectData> GetChildren(string directoryPath);
+    ISessionFiles Files { get; }
 
-    /// <summary>
-    /// Get all environment variables from the session.
-    /// </summary>
-    Task<Dictionary<string, string>> GetEnvironmentVariablesAsync(CancellationToken ct = default);
-
-    /// <summary>
-    /// Set an environment variable in the session.
-    /// </summary>
-    Task<bool> SetEnvironmentVariableAsync(string name, string value, CancellationToken ct = default);
-
-    /// <summary>
-    /// Delete an environment variable from the session.
-    /// </summary>
-    Task<bool> DeleteEnvironmentVariableAsync(string name, CancellationToken ct = default);
+    /// <summary>The session's environment variables (see <see cref="Files"/> for why a sub-context).</summary>
+    ISessionEnvironmentVariables EnvironmentVariables { get; }
 
     /// <summary>
     /// Attempt to transpile a bash command to PowerShell.
@@ -118,43 +96,6 @@ public interface ISessionContext : IDisposable
     /// Clear the screen object registry for this session.
     /// </summary>
     void ClearScreen();
-
-    /// <summary>
-    /// Probe a file for existence and size. Returns (exists, sizeInBytes, errorMessage).
-    /// </summary>
-    Task<(bool Exists, long Size, string? Error)> ProbeFileAsync(
-        string path, CancellationToken ct = default);
-
-    /// <summary>
-    /// Read a text file's content, truncating at maxSize bytes if needed.
-    /// Returns (content, truncated, totalSizeInBytes, errorMessage).
-    /// </summary>
-    Task<(string? Content, bool Truncated, long TotalSize, string? Error)> ReadFileContentAsync(
-        string path, long maxSize, CancellationToken ct = default);
-
-    /// <summary>
-    /// Read a file for editing. Returns (content, isNew, errorMessage).
-    /// If the file does not exist, returns empty content with isNew=true.
-    /// The cwd parameter is used to resolve relative paths.
-    /// </summary>
-    Task<(string? Content, bool IsNew, string? Error)> ReadFileAsync(
-        string path, string? cwd, CancellationToken ct = default);
-
-    /// <summary>
-    /// Write a file for editing. Creates parent directories as needed.
-    /// Returns (success, resolvedPath, errorMessage).
-    /// The cwd parameter is used to resolve relative paths.
-    /// </summary>
-    Task<(bool Success, string? Path, string? Error)> WriteFileAsync(
-        string path, string? cwd, string content, CancellationToken ct = default);
-
-    Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
-        string path, CancellationToken ct = default)
-        => throw new NotSupportedException("This session cannot serve files");
-
-    Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
-        string path, string? cwd, byte[] content, CancellationToken ct = default)
-        => throw new NotSupportedException("This session cannot write binary files");
 
     /// <summary>
     /// Run a process and capture its output. Returns (stdout, stderr, exitCode).

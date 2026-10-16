@@ -64,7 +64,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
             }
 
             var context = _contextResolver(sessionId);
-            var (exists, size, error) = await context.ProbeFileAsync(path);
+            var (exists, size, error) = await context.Files.ProbeFileAsync(path);
 
             if (!exists)
             {
@@ -118,7 +118,7 @@ internal sealed class ViewMessageHandler : IMessageHandler
             var resolvedPath = path;
 
             var context = _contextResolver(sessionId);
-            var (content, truncated, totalSize, error) = await context.ReadFileContentAsync(resolvedPath, maxSize);
+            var (content, truncated, totalSize, error) = await context.Files.ReadFileContentAsync(resolvedPath, maxSize);
 
             if (error != null)
             {
