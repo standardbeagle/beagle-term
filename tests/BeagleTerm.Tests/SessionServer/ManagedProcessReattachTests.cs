@@ -474,9 +474,7 @@ public class ManagedProcessReattachTests
     public async Task Dispose_DoesNotStrandADeliveryWaitingOnTheGate()
     {
         using var h = Harness.Create(hasScreen: false);
-        var gate = (SemaphoreSlim)typeof(ManagedProcess)
-            .GetField("_deliverGate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .GetValue(h.Process)!;
+        var gate = h.Process.Pump.DeliverGateForTest;
 
         // Stand in for a drain that is mid-send when the process is torn down.
         Assert.True(await gate.WaitAsync(TimeSpan.FromSeconds(5)));

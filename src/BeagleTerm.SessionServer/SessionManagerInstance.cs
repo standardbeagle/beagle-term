@@ -1811,74 +1811,31 @@ internal sealed record ConsoleRecovery(
 /// A PTY process owned by a SessionManagerInstance. Wraps an IPtyConnection
 /// and a ProcessModel, forwarding output to an attached client and firing
 /// exit notifications via a callback.
+///
+/// <para>
+/// Output delivery — the ring, the screen, attach/claim, paint, drain, drop markers, the pipes
+/// transcript — is the <see cref="PtyOutputPump"/>'s, shared with <see cref="ManagedSession"/>.
+/// This class owns the process: its model and state transitions, input, resize, exit.
+/// </para>
 /// </summary>
 internal sealed class ManagedProcess : IDisposable
 {
     private readonly IPtyConnection _connection;
     private readonly Action<string, string, int>? _onExited;
-    // Guards _outputBuffer, the emulator, AND the _attachedClient/_forwarding publication, so
-    // append and attach/paint are serialized: every chunk reaches both the buffer and the screen
-    // under this lock, and delivery decisions are made under it too. That pairing is what stops a
-    // snapshot taken during an attach from observing a half-applied chunk. All sections are short
-    // and synchronous — no await is ever held across _bufferLock.
+
+    /// <summary>
+    /// The output state machine. Screen mode when the child has a terminal; pipes mode when it
+    /// speaks a line protocol (usePty: false) — feeding JSONL into a terminal emulator and
+    /// reattaching by painting that "screen" would hand the client hard-wrapped fragments of what
+    /// used to be parseable lines. For a pipe the ring is the transcript, replayed on attach.
+    /// </summary>
+    private readonly PtyOutputPump _pump;
+
     /// <summary>Id of the client currently holding this process, or null when detached.</summary>
-    public string? AttachedClientId { get { lock (_bufferLock) return _attachedClient?.Id; } }
+    public string? AttachedClientId => _pump.AttachedClientId;
 
-    private readonly object _bufferLock = new();
-    private readonly DetachOutputRing _outputBuffer;
-
-    /// <summary>
-    /// The screen as it stands right now, kept current whether or not anyone is attached. This is
-    /// what makes reattach show the right thing rather than a replay of history — see
-    /// <see cref="PtyScreen"/>.
-    ///
-    /// <para>
-    /// Guarded by <see cref="_bufferLock"/>, the same lock the ring uses, so a serialize during an
-    /// attach cannot observe a half-applied chunk from the read loop.
-    /// </para>
-    /// </summary>
-    private readonly PtyScreen _screen;
-
-    /// <summary>
-    /// Whether the child has a terminal, and therefore whether the emulator's screen is a
-    /// meaningful answer to "what does this look like now". A PIPES process (usePty: false)
-    /// speaks a line protocol — feeding its JSONL into a terminal emulator and reattaching by
-    /// painting that "screen" would hand the client hard-wrapped, ANSI-framed fragments of what
-    /// used to be parseable lines. For a pipe the ring is not the fallback, it is the mechanism:
-    /// its bytes are the protocol stream itself, replayed verbatim on attach.
-    /// </summary>
-    private readonly bool _hasScreen;
-
-    /// <summary>
-    /// Transcript-mode delivery watermark (pipes processes only): the highest ring sequence
-    /// confirmed sent to the CURRENT client. Delivery advances this instead of removing chunks,
-    /// so the ring keeps the protocol stream for the next attach; a new client resets it to -1
-    /// and receives the transcript from the top. Guarded by <see cref="_bufferLock"/>.
-    /// </summary>
-    private long _deliveredThroughSeq = -1;
-
-    /// <summary>
-    /// Bumped by every pipes claim. A drain captures it with the chunk it peeks and advances
-    /// <see cref="_deliveredThroughSeq"/> only if it is unchanged after the send: a chunk sent
-    /// under the PREVIOUS claim says nothing about what the new claim's reader has seen, and
-    /// letting it move the watermark undid the reset — the replay then began mid-transcript.
-    /// Guarded by <see cref="_bufferLock"/>.
-    /// </summary>
-    private long _claimEpoch;
-    // Serializes the two drainers (the fallback drain on attach/foreground, and post-append live
-    // delivery) so buffered output always precedes live output and no chunk is sent twice or
-    // stranded. The normal attach/foreground path paints a screen instead and does not drain.
-    private readonly SemaphoreSlim _deliverGate = new(1, 1);
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
-    private volatile ServerClient? _attachedClient;
-    private volatile bool _forwarding = true;
-    // Set when an attach/foreground has bound a client and a screen paint is about to follow;
-    // cleared once that paint has been attempted. While set, the live drain holds everything in
-    // the ring: a screen paint is only correct if the client has seen nothing yet, and the bind
-    // and the paint are separated by an await (a resize, and the attach RESPONSE). Same flag,
-    // same reason as ManagedSession._paintPending. Guarded by _bufferLock.
-    private bool _paintPending;
     private int _disposed;
     private int _exitConfirmed;
     private readonly object _exitLock = new();
@@ -1902,10 +1859,13 @@ internal sealed class ManagedProcess : IDisposable
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
-    internal long BufferedBytes { get { lock (_bufferLock) return _outputBuffer.BufferedBytes; } }
+    internal long BufferedBytes => _pump.BufferedBytes;
 
     /// <summary>Chunks currently held in the detach buffer (diagnostics/tests).</summary>
-    internal int BufferedChunkCount { get { lock (_bufferLock) return _outputBuffer.Count; } }
+    internal int BufferedChunkCount => _pump.BufferedChunkCount;
+
+    /// <summary>The output pump (tests reach the deliver gate through it).</summary>
+    internal PtyOutputPump Pump => _pump;
 
     public ManagedProcess(ProcessModel model, IPtyConnection connection,
         Action<string, string, int>? onExited, bool hasScreen = true)
@@ -1928,13 +1888,10 @@ internal sealed class ManagedProcess : IDisposable
         Model = model;
         _connection = connection;
         _onExited = onExited;
-        _hasScreen = hasScreen;
-        // A pipe's ring is a line protocol replayed from its head, so the head is kept on a line
-        // boundary; a terminal's ring is untouched (see DetachOutputRing).
-        _outputBuffer = new DetachOutputRing(detachBufferMaxBytes, detachBufferMaxChunks,
-            lineProtocol: !hasScreen);
-
-        _screen = new PtyScreen($"Process {model.Id}", model.Cols, model.Rows);
+        var id = model.Id;
+        _pump = new PtyOutputPump($"Process {id}", hasScreen, model.Cols, model.Rows,
+            detachBufferMaxBytes, detachBufferMaxChunks,
+            data => JsonRpcProtocol.SerializeNotification("process.output", new { processId = id, data }));
 
         _connection.ProcessExited += OnProcessExited;
     }
@@ -1952,7 +1909,7 @@ internal sealed class ManagedProcess : IDisposable
     /// </summary>
     internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header)
     {
-        if (_hasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
+        if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
         store.Begin(TranscriptKind, Model.Id, header);
         _transcripts = store;
     }
@@ -1985,7 +1942,7 @@ internal sealed class ManagedProcess : IDisposable
     /// </param>
     public void AttachAndStartReading(ServerClient? client)
     {
-        _attachedClient = client;
+        _pump.BindInitial(client);
         _readCts = new CancellationTokenSource();
         _readTask = ReadOutputAsync(_readCts.Token);
 
@@ -2018,11 +1975,7 @@ internal sealed class ManagedProcess : IDisposable
         _connection.Resize(cols, rows);
         Model.Cols = cols;
         Model.Rows = rows;
-
-        // Keep the screen at the same geometry as the PTY, or the snapshot an attach produces is
-        // laid out for the wrong width.
-        lock (_bufferLock)
-            _screen.Resize(cols, rows);
+        _pump.ResizeScreen(cols, rows);
     }
 
     /// <summary>
@@ -2078,11 +2031,7 @@ internal sealed class ManagedProcess : IDisposable
         if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Backgrounded))
             return false;
 
-        lock (_bufferLock)
-        {
-            _forwarding = false;
-            _paintPending = false;
-        }
+        _pump.PauseForwarding();
         return true;
     }
 
@@ -2095,18 +2044,7 @@ internal sealed class ManagedProcess : IDisposable
         if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
             return false;
 
-        ServerClient? client;
-
-        // Resume forwarding BEFORE delivering: the delivery is the serialization point, so a
-        // chunk appended while it runs is picked up by that same pass instead of being stranded.
-        lock (_bufferLock)
-        {
-            _forwarding = true;
-            client = _attachedClient;
-            _paintPending = _hasScreen && client is not null;
-        }
-
-        await ResumeDeliveryAsync(client);
+        await _pump.ResumeForwardingAsync();
         return true;
     }
 
@@ -2126,13 +2064,7 @@ internal sealed class ManagedProcess : IDisposable
     /// </summary>
     public bool DetachIf(ServerClient client)
     {
-        lock (_bufferLock)
-        {
-            if (!ReferenceEquals(_attachedClient, client)) return false;
-            _attachedClient = null;
-            _forwarding = false;
-            _paintPending = false;
-        }
+        if (!_pump.ReleaseIf(client)) return false;
 
         // Best effort: a process mid-exit cannot go to Detached, and does not need to.
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached);
@@ -2148,12 +2080,7 @@ internal sealed class ManagedProcess : IDisposable
         if (!ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Detached))
             return false;
 
-        lock (_bufferLock)
-        {
-            _forwarding = false;
-            _attachedClient = null;
-            _paintPending = false;
-        }
+        _pump.Release();
         return true;
     }
 
@@ -2166,8 +2093,8 @@ internal sealed class ManagedProcess : IDisposable
     /// or dead — a takeover. That case is not an edge: <c>Running -> Running</c> is not a legal
     /// transition, so without it every reattach after an app restart or a hard GUI kill failed
     /// with "Cannot attach process in state 'Running'". The client is nulled when a send faults
-    /// (see TrySendOutputAsync) but the state is not always corrected first, and a reconnecting
-    /// GUI can beat the old connection's disconnect cleanup to the punch.
+    /// but the state is not always corrected first, and a reconnecting GUI can beat the old
+    /// connection's disconnect cleanup to the punch.
     /// </para>
     /// <para>
     /// A live, healthy client is never displaced unless <paramref name="takeover"/> NAMES it: the
@@ -2194,16 +2121,14 @@ internal sealed class ManagedProcess : IDisposable
     /// <summary>
     /// The claim half of <see cref="AttachAsync"/>: everything except bringing the client up to
     /// date. Paired with <see cref="ResumeAfterAttachAsync"/>, which must be called after it
-    /// succeeds.
+    /// succeeds — the claim holds ALL delivery (paint, transcript replay, live output) until then.
     ///
     /// <para>
-    /// Split because the caller has to write its attach RESPONSE between the two.
-    /// <see cref="ResumeAfterAttachAsync"/> replays a pipes process's whole retained transcript
-    /// (a <c>/claude</c> chat), and the GUI binds its processId on the reply and drops
-    /// notifications for processes it has not heard of — so a replay that overtook the reply was
-    /// discarded silently and a restored panel came back empty. Both siblings already do it this
-    /// way and say why: <c>session.attach</c> writes the response then calls
-    /// <c>ReplayBufferedOutputAsync</c>, and <c>acp.attach</c> documents the same ordering.
+    /// Split because the caller has to write its attach RESPONSE between the two: the GUI binds
+    /// its processId on the reply and drops notifications for processes it has not heard of, so
+    /// anything that overtook the reply — a pipes process's replayed transcript, or a live chunk
+    /// that woke the drain — was discarded silently. <c>session.attach</c> and <c>acp.attach</c>
+    /// order it the same way.
     /// </para>
     /// </summary>
     public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null)
@@ -2211,54 +2136,17 @@ internal sealed class ManagedProcess : IDisposable
         if (Model.State == ProcessModelState.Exited)
             return false;
 
-        ServerClient? displaced = null;
-        lock (_bufferLock)
+        // The state transition is the claim's own admission, decided under the pump's lock after
+        // the holder check, so a refused transition leaves the holder untouched. Ownership is
+        // checked independently of state: Background() keeps the holder, so a Backgrounded
+        // process is still held, and gating the holder check on Running let a second client
+        // claim it without naming the holder.
+        if (!_pump.TryClaim(client, takeover, holdForPaint: true,
+                admit: () => Model.State == ProcessModelState.Running
+                    || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
+                out var displaced))
         {
-            var stale = _attachedClient is null
-                || _attachedClient.IsFaulted
-                || ReferenceEquals(_attachedClient, client);
-            if (!stale && takeover is not null
-                && string.Equals(takeover, _attachedClient!.Id, StringComparison.Ordinal))
-            {
-                displaced = _attachedClient;
-                stale = true;
-            }
-
-            // Ownership is checked independently of state: Background() keeps the holder, so a
-            // Backgrounded process is still held, and gating this on Running let a second client
-            // claim it without naming the holder.
-            if (!stale) return false; // someone live already holds it
-
-            if (Model.State != ProcessModelState.Running
-                && !ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
-            {
-                return false;
-            }
-
-            // Attaching to a pipes process replays the transcript from the top — for EVERY
-            // client, including one this process believes is already attached. The ServerClient
-            // here is the GUI backend's bridge connection, and that is a MULTIPLEXER: a page
-            // reload restarts the frontend while the bridge (and so this identity) survives, so
-            // "same client" cannot mean "same reader". Keying the replay on it made a reload
-            // reattach to a silent chat. Duplication is prevented by who calls attach, not by
-            // identity: process.attach for a pipes chat is sent only by a fresh, empty panel
-            // (the restore path); resumes within a live page rebind their stream without it.
-            if (!_hasScreen)
-            {
-                _deliveredThroughSeq = -1;
-                _claimEpoch++; // a send already in flight belongs to the previous claim
-            }
-
-            _attachedClient = client;
-            _forwarding = true;
-            // Hold live delivery until ResumeDeliveryAsync runs — in BOTH modes. A screen must be
-            // painted before anything live follows it; a pipe has nothing to paint, but its replay
-            // from the top must not overtake the attach reply. Without the hold, a chunk arriving
-            // while process.attach wrote its reply woke the read loop's drain, which replayed the
-            // transcript from seq 0 to a client that had not bound the processId yet: the GUI
-            // dropped it, the watermark advanced anyway, and the head of a /claude conversation
-            // (its init line, with the session_id Resume needs) was gone.
-            _paintPending = true;
+            return false;
         }
 
         if (displaced is not null)
@@ -2279,7 +2167,7 @@ internal sealed class ManagedProcess : IDisposable
         {
             try
             {
-                Resize(cols.Value, rows.Value);
+                Resize(cols!.Value, rows!.Value);
             }
             catch { /* Process may have exited between state check and resize */ }
         }
@@ -2289,212 +2177,11 @@ internal sealed class ManagedProcess : IDisposable
 
     /// <summary>
     /// The catch-up half of <see cref="AttachAsync"/>. Call after <see cref="TryClaim"/> returned
-    /// true and — for a request/response attach — after the response has been written.
+    /// true and — for a request/response attach — after the response has been written. Paints
+    /// the screen (or, for a pipe, replays the transcript from the top) to the holder, releases
+    /// the claim's hold, and drains whatever followed.
     /// </summary>
-    public Task ResumeAfterAttachAsync(ServerClient client) => ResumeDeliveryAsync(client);
-
-    /// <summary>
-    /// Brings <paramref name="client"/> up to date after it stopped receiving output — a
-    /// reattach, or a backgrounded process returning to the foreground.
-    ///
-    /// <para>
-    /// Both cases ask the same question ("what does this look like now") and so get the same
-    /// answer: paint the emulator's current screen. They used to differ — attach painted while
-    /// foreground replayed the ring — which is the kind of split that quietly grows two
-    /// behaviours for one concept.
-    /// </para>
-    /// <para>
-    /// The ring is the fallback, not the mechanism. If a snapshot cannot be produced or cannot be
-    /// delivered, the buffered output is drained instead, so a serializer fault degrades to the
-    /// pre-emulator behaviour rather than to an empty terminal.
-    /// </para>
-    /// </summary>
-    private async Task ResumeDeliveryAsync(ServerClient? client)
-    {
-        // Hold the SAME gate the live drain uses. The snapshot is a delivery, and a delivery that
-        // is not ordered against the drain can land after live output it was meant to precede:
-        // the paint used to be sent outside the gate, so on a busy process the client could
-        // receive live chunks first and then the catch-up screen spliced in behind them — a
-        // duplicate and a reordering at once. Mirrors ManagedSession.ReplayBufferedOutputAsync.
-        await _deliverGate.WaitAsync();
-        try
-        {
-            string? snapshot = null;
-            long watermark = -1;
-            // A pipe has no screen — see _hasScreen. No snapshot routes to the ring, which for a
-            // pipe holds the protocol stream itself. TrySerialize returns null rather than
-            // throwing, so a serializer fault degrades to draining the ring as well.
-            if (client is not null && _hasScreen)
-            {
-                lock (_bufferLock)
-                {
-                    snapshot = _screen.TrySerialize();
-                    // Captured with the snapshot, under the lock that also guards Append and
-                    // _screen.Feed: it names exactly the chunks this snapshot reflects.
-                    watermark = _outputBuffer.NewestSeq;
-                }
-            }
-
-            if (client is not null && snapshot is not null && await TrySendOutputAsync(client, snapshot))
-            {
-                // Drop only what the snapshot actually covers. Clearing the whole ring here used
-                // to discard chunks appended DURING the send — the screen never showed them and
-                // the ring no longer held them, so they were simply lost.
-                lock (_bufferLock)
-                    _outputBuffer.DropThrough(watermark);
-            }
-
-            // Send failed: nothing is discarded, so the next attempt can still deliver the ring.
-        }
-        finally
-        {
-            // Cleared whether or not the paint landed. On failure the ring still holds everything
-            // and the drain below is the fallback delivery — leaving the flag set would stall the
-            // process's output permanently rather than degrading to a replay.
-            lock (_bufferLock)
-                _paintPending = false;
-            _deliverGate.Release();
-        }
-
-        // Outside the gate, because DeliverBufferedOutputAsync takes it itself. Unconditional:
-        // after a successful paint the ring holds whatever arrived DURING it, and after a failed
-        // one it still holds everything — either way the remainder goes out after the paint
-        // rather than racing it.
-        await DeliverBufferedOutputAsync();
-    }
-
-    /// <summary>
-    /// Drains buffered output to the attached client. Invoked as the FALLBACK from
-    /// <see cref="ResumeDeliveryAsync"/> when a screen snapshot could not be produced or sent, and,
-    /// via the read loop, after every live append. Both callers serialize on
-    /// <see cref="_deliverGate"/> so buffered chunks always precede live ones with no gaps or
-    /// duplicates. A chunk is only removed from the ring after its delivery is confirmed, so a
-    /// send into a dead transport retains the tail for the next attach instead of losing it.
-    /// </summary>
-    private async Task DeliverBufferedOutputAsync()
-    {
-        await _deliverGate.WaitAsync();
-        try
-        {
-            while (true)
-            {
-                ServerClient client;
-                long droppedBytes;
-                long unannouncedPipeBytes = 0;
-                long claimEpoch;
-                bool hasChunk;
-                string data = "";
-                long seq = -1;
-                lock (_bufferLock)
-                {
-                    // Detached, backgrounded, or never attached: leave the buffer intact.
-                    if (!_forwarding || _attachedClient is not { } attached)
-                        return;
-                    if (_paintPending)
-                        return; // attached but not yet painted: the paint must land first
-                    client = attached;
-                    claimEpoch = _claimEpoch;
-
-                    // Emit a truncation marker first if output was dropped since the last one, so
-                    // it lands in the stream where the gap occurred (ahead of the surviving
-                    // chunks). Only PEEK the pending count — it is committed after a confirmed
-                    // send so a failed send doesn't silently swallow the marker.
-                    droppedBytes = _outputBuffer.PendingDropBytes;
-                    // Screen mode only. A pipe's bytes ARE its line protocol: a human-readable
-                    // "[beagleterm: N bytes dropped]" spliced into the stream is not a notice,
-                    // it is a corrupt line in the middle of someone's JSONL. Settle the counter
-                    // here so it does not accumulate, and say so in the daemon log instead.
-                    if (!_hasScreen && droppedBytes > 0)
-                    {
-                        _outputBuffer.CommitDropMarker(droppedBytes);
-                        unannouncedPipeBytes = droppedBytes;
-                        droppedBytes = 0;
-                    }
-                    // Screen mode consumes the ring (delivered chunks are removed below);
-                    // transcript mode reads past a watermark and never removes — the ring's bytes
-                    // are the protocol stream a future attach replays.
-                    hasChunk = droppedBytes == 0 && (_hasScreen
-                        ? _outputBuffer.TryPeek(out data, out seq)
-                        : _outputBuffer.TryPeekAfter(_deliveredThroughSeq, out data, out seq));
-                    if (droppedBytes == 0 && !hasChunk && unannouncedPipeBytes == 0)
-                        return; // fully drained
-                }
-
-                if (unannouncedPipeBytes > 0)
-                {
-                    ServerLog.Log($"Process {Id}: pipes ring evicted {unannouncedPipeBytes} bytes; " +
-                        "no marker is written into a protocol stream");
-                    if (!hasChunk) return; // fully drained
-                }
-
-                if (droppedBytes > 0)
-                {
-                    var markerData = DetachOutputRing.BuildDropMarkerData(droppedBytes);
-                    if (!await TrySendOutputAsync(client, markerData))
-                        return; // marker not committed — retried on the next attach
-                    lock (_bufferLock)
-                        _outputBuffer.CommitDropMarker(droppedBytes);
-                    continue; // the marker does not consume a buffered chunk
-                }
-
-                if (!await TrySendOutputAsync(client, data))
-                    return; // write failed: chunk stays buffered, replays on next attach
-                lock (_bufferLock)
-                {
-                    if (_hasScreen)
-                        _outputBuffer.RemoveOldest(seq);
-                    else if (claimEpoch == _claimEpoch && seq > _deliveredThroughSeq)
-                        _deliveredThroughSeq = seq;
-                }
-            }
-        }
-        finally
-        {
-            _deliverGate.Release();
-        }
-    }
-
-    /// <summary>
-    /// Sends one output notification. On transport failure (VPN blip — the exact case this buffer
-    /// exists for) detaches the client so the unsent tail is retained and replayed on reattach,
-    /// rather than being consumed and lost. Returns false when the send failed.
-    /// </summary>
-    private async Task<bool> TrySendOutputAsync(ServerClient client, string data)
-    {
-        var notification = JsonRpcProtocol.SerializeNotification("process.output", new
-        {
-            processId = Id,
-            data
-        });
-        try
-        {
-            await client.WriteLineAsync(notification, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            // Defensive: WriteLineAsync currently swallows transport errors, but don't rely on it.
-            ServerLog.Log($"Process {Id} output delivery threw: {ex.Message}");
-        }
-
-        // WriteLineAsync marks the client faulted (and returns) on a dead transport instead of
-        // throwing. If the write didn't land, stop forwarding so the unsent chunk is retained and
-        // replayed on the next attach rather than being consumed and lost.
-        if (client.IsFaulted)
-        {
-            lock (_bufferLock)
-            {
-                if (ReferenceEquals(_attachedClient, client))
-                {
-                    _attachedClient = null;
-                    _forwarding = false;
-                }
-            }
-            ServerLog.Log($"Process {Id} output delivery failed (client faulted), retained for replay on reattach");
-            return false;
-        }
-
-        return true;
-    }
+    public Task ResumeAfterAttachAsync(ServerClient client) => _pump.ResumeAsync();
 
     private async Task ReadOutputAsync(CancellationToken cancellationToken)
     {
@@ -2519,29 +2206,13 @@ internal sealed class ManagedProcess : IDisposable
 
                 if (bytesRead == 0) break;
 
-                var data = Convert.ToBase64String(buffer, 0, bytesRead);
-
-                // Route EVERY chunk through the buffer, then drain to the attached client (if any).
-                // Buffering first — rather than writing live output directly when a client happens
-                // to be attached — is what makes attach/replay/append atomic: buffered chunks
-                // always precede live ones, and a chunk appended during an in-flight attach is
-                // picked up by that same drain instead of being stranded. When detached or
-                // backgrounded the drain is a no-op and the chunk waits in the (byte-capped) ring.
-                lock (_bufferLock)
-                {
-                    _outputBuffer.Append(data, bytesRead);
-
-                    // Feed the screen from the same lock and the same chunk, so it and the ring
-                    // can never disagree about what has been seen. A pipes process has no screen
-                    // to keep — running its JSONL through a terminal emulator would only build
-                    // the wrapped, unusable "screen" that ResumeDeliveryAsync refuses to serve.
-                    if (_hasScreen)
-                        _screen.Feed(buffer.AsSpan(0, bytesRead));
-                }
+                // Every chunk goes through the ring (and the screen), then is drained to the
+                // attached client, if any — see PtyOutputPump.
+                var data = _pump.Append(buffer, bytesRead);
                 // Enqueue only; the store's writer does the I/O. Outside the ring lock so a
                 // slow disk can never stall delivery.
                 _transcripts?.Append(TranscriptKind, Model.Id, data);
-                await DeliverBufferedOutputAsync();
+                await _pump.DeliverAsync();
             }
         }
         catch (OperationCanceledException) { }
@@ -2612,12 +2283,8 @@ internal sealed class ManagedProcess : IDisposable
 
         _readCts?.Dispose();
         _connection.Dispose();
-        // _deliverGate is dropped, NOT disposed — ServerClient's write lock, for the same reason.
-        // Disposing a SemaphoreSlim abandons its queued async waiters without completing them, and
-        // the holder's Release then throws on the disposed instance: a process.attach parked behind
-        // a drain that was in flight never returned, and its request heartbeated $/progress
-        // forever. Left alone, the waiter takes the gate, finds no client or a dead process, and
-        // returns. A semaphore whose wait handle was never touched owns nothing unmanaged.
+        // The pump's deliver gate is dropped, never disposed (see PtyOutputPump): a waiter parked
+        // behind an in-flight drain takes it, finds no client or a dead process, and returns.
 
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
     }
