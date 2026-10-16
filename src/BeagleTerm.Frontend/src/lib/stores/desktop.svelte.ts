@@ -33,6 +33,7 @@ import { tryRequest, silenceDeadline } from './rpc';
 import { processStore } from './process.svelte';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
+import { produce } from '$lib/utils/copy-on-write';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -288,11 +289,17 @@ function createDesktopStore() {
     if (processId) send('desktop:setForeground', { desktopId, processId });
   }
 
+  /**
+   * Applies an in-place updater to a process's tab state, copy-on-write: only the objects on the
+   * path to a write are copied, so an exec event touching one block no longer deep-clones every
+   * execution and output of the tab (it used to `$state.snapshot` the lot), and every block the
+   * update did not touch keeps its identity — and with it, its rendered state.
+   */
   function updateProcessStateFn(processId: string, updater: (state: TabState) => void) {
     const current = processStates.get(processId);
     if (!current) return;
-    const updated = $state.snapshot(current) as TabState;
-    updater(updated);
+    const updated = produce(current, updater);
+    if (updated === current) return;
     const next = new Map(processStates);
     next.set(processId, updated);
     processStates = next;

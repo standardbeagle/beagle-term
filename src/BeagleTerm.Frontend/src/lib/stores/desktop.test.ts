@@ -1059,3 +1059,40 @@ describe('a session attached from another connection', () => {
     toast.mockRestore();
   });
 });
+
+/**
+ * A process update copies only what it changes. It used to deep-clone the whole tab — every
+ * execution with every output — on every exec event, and hand every block a new object.
+ */
+describe('updating one execution leaves the others as they were', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true,
+        processes: [{ id: 'p1', type: 'powershell', name: 'PowerShell', isForeground: true }]
+      }]
+    });
+  });
+
+  it('keeps the identity of every execution the update did not touch', async () => {
+    desktopStore.addSystemInfo('one', 'first');
+    await new Promise((r) => setTimeout(r, 2));
+    desktopStore.addSystemInfo('two', 'second');
+    const [first, second] = desktopStore.executionsForDesktop('d1');
+    expect(first.id).not.toBe(second.id);
+
+    desktopStore.updateExecutionRenderState(second.id, { shrunkHeight: '40px' });
+
+    const [firstAfter, secondAfter] = desktopStore.executionsForDesktop('d1');
+    expect(firstAfter).toBe(first);
+    expect(firstAfter.outputs).toBe(first.outputs);
+    expect(secondAfter).not.toBe(second);
+    expect(secondAfter.renderState).toEqual({ shrunkHeight: '40px' });
+    expect(second.renderState).toBeUndefined();
+  });
+});
