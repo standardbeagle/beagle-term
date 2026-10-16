@@ -132,6 +132,42 @@ public class AcpServiceLifecycleTests
         Assert.Contains("hello world", deltas[0].content);
     }
 
+    /// <summary>
+    /// Idle means "the turn is over", so whoever hears it must find the session free. It was raised
+    /// before the in-flight flag cleared: a prompt sent on idle failed "still answering the
+    /// previous prompt", and the daemon's acp.attached read busy=true for a turn that had ended —
+    /// a reattached chat stuck on its spinner.
+    /// </summary>
+    [SkippableFact]
+    public async Task Idle_IsRaisedOnlyOnceTheTurnIsNoLongerInFlight()
+    {
+        var command = ResolveMockCommand();
+        Skip.If(command is null, "Node or space-free mock-acp.js path unavailable");
+
+        await using var svc = new AcpService();
+        var observed = new TaskCompletionSource<(bool InFlight, Exception? NextTurn)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondIdle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var idles = 0;
+        svc.SessionIdle += sid =>
+        {
+            if (Interlocked.Increment(ref idles) == 2) { secondIdle.TrySetResult(); return; }
+            var inFlight = svc.IsTurnInFlight(sid);
+            Exception? next = null;
+            try { _ = svc.StartTurn(sid, "next"); }
+            catch (Exception ex) { next = ex; }
+            observed.TrySetResult((inFlight, next));
+        };
+
+        await svc.CreateSessionAsync(null, Cwd, command, "acp-idle", sendInitialPrompt: false).WaitAsync(Timeout);
+        await svc.StartTurn("acp-idle", "first").WaitAsync(Timeout);
+
+        var (inFlight, nextTurn) = await observed.Task.WaitAsync(Timeout);
+        Assert.False(inFlight, "idle was raised while the turn still counted as in flight");
+        Assert.Null(nextTurn);
+        await secondIdle.Task.WaitAsync(Timeout);
+    }
+
     [SkippableFact]
     public async Task SendMessage_UnknownSession_ThrowsKeyNotFound()
     {
