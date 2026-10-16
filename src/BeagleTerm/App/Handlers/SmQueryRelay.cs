@@ -192,7 +192,10 @@ internal sealed class SmQueryRelay : IMessageHandler
         rpcParams["cursorPosition"] = cursorPosition;
         if (requestId is not null) rpcParams["requestId"] = requestId;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.getCompletions", rpcParams, scope);
+        // Cancellable: a completion is superseded at keystroke rate, and an abandoned one would
+        // otherwise hold the session's runspace and dispatch chain ahead of the next command.
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.getCompletions", rpcParams, scope,
+            GuiRequestCancellation.Token);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

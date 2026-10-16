@@ -15,6 +15,7 @@ internal sealed class MessageDispatcher : IDisposable
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly Dictionary<string, Func<JsonElement, Task>> _handlers = new();
     private readonly MessageSender _messageSender;
+    private readonly GuiRequestCancellation _cancellations = new();
     private Func<string, JsonElement, Task>? _fallbackHandler;
 
     public MessageDispatcher(IMessageTransport transport)
@@ -118,6 +119,14 @@ internal sealed class MessageDispatcher : IDisposable
             // Parse is done; everything after this is the synchronous prefix of the handler.
             if (PerfTrace.IsEnabled) PerfTrace.RecordSince("msg.parse", dispatchStart, type);
 
+            // Handled here, on the read thread, and answered with nothing: the frontend has
+            // already settled the request it abandons. See GuiRequestCancellation.
+            if (type == GuiRequestCancellation.CancelType)
+            {
+                _cancellations.Cancel(RequestIds.From(payload).CorrelationId);
+                return;
+            }
+
             // Fire-and-forget: handlers run concurrently so a slow one (e.g. a 120s
             // workspace:connect that awaits the bridge) doesn't block unrelated input.
             // Per-stream ordering (PTY input/resize) is enforced downstream by the
@@ -157,6 +166,9 @@ internal sealed class MessageDispatcher : IDisposable
         // Deadline-on-silence for the GUI->frontend hop. Null for fire-and-forget messages, so
         // the per-keystroke pty:input path allocates nothing. See GuiRequestProgress.
         await using var progress = GuiRequestProgress.Begin(Send, ids.CorrelationId, type);
+        // Registered before the first await, so an rpc:cancel read right after this message finds
+        // it; ambient from here for the handler (GuiRequestCancellation.Token).
+        using var cancellation = _cancellations.Begin(ids.CorrelationId);
 
         // Backend-side service time for this message, keyed by type. This is the single
         // inbound chokepoint, so one site covers every journey (pty:input keystrokes,
@@ -184,6 +196,10 @@ internal sealed class MessageDispatcher : IDisposable
             {
                 SendUnknownType(type, ids, requestId);
             }
+        }
+        catch (OperationCanceledException) when (cancellation?.Token.IsCancellationRequested == true)
+        {
+            // The frontend abandoned this request (rpc:cancel) and has already settled it.
         }
         catch (Exception ex)
         {
@@ -236,6 +252,9 @@ internal sealed class MessageDispatcher : IDisposable
             payload[RequestCorrelation.Legacy] = envelopeRequestId;
         Send("error", payload);
     }
+
+    /// <summary>Correlated requests whose handlers are still running. Test seam.</summary>
+    internal int InFlightRequestCount => _cancellations.Count;
 
     public void Dispose()
     {
