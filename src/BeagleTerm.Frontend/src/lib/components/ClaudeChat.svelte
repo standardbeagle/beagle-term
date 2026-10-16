@@ -108,6 +108,43 @@
   /** Called on the init message of a CLI this chat spawned (never on a replayed one). */
   let onLiveInit: (() => void) | null = null;
 
+  /**
+   * The session daemon restarted under this chat's CLI (`process:interrupted`). Plain, and the
+   * component's own copy of `session.daemonRestarted`: the close that reads it runs after
+   * `session.close()` has reset the session. From then on the chat is what restore makes of the
+   * same casualty after a reload — there is no process to kill, and closing discards its persisted
+   * stream instead.
+   */
+  let daemonRestarted = false;
+
+  /**
+   * Shows the chat as a daemon-restart casualty: history with nothing behind it, a standing notice,
+   * and the restart — `--resume` when the CLI's conversation id is known (AGENTS.md: "Restart is
+   * the reporter's act"). Reached from `process:interrupted`, and from a remount of a chat it
+   * already happened to.
+   */
+  function showDaemonRestarted(sess: AiChatSession) {
+    daemonRestarted = true;
+    claudeSessionId ??= sess.daemonRestarted?.agentSessionId ?? null;
+    // Whatever was streaming is history: nothing will finish it.
+    sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
+    sess.isConnected = false;
+    sess.isProcessing = false;
+    // Nothing can answer a prompt now; leaving it up invited a click into a dead pipe.
+    sess.pendingPermission = null;
+    sess.pendingQuestion = null;
+    sess.updateStatus('Session daemon restarted', sess.lastResponse);
+    recoveredNotice = {
+      message: 'This Claude session ended when the session daemon restarted. '
+        + (claudeSessionId
+          ? 'Resume continues the same conversation in a new process.'
+          : 'Close this chat to discard it, or start a new /claude to continue.'),
+      ...restartOffer()
+    };
+    // From a WS handler or a setup: written directly, flushed after (flush-sync rule).
+    flushSync();
+  }
+
   /** The restart offer for a recovered transcript: resume when the id is known, fresh otherwise. */
   function restartOffer(): Pick<NonNullable<typeof recoveredNotice>, 'onRestart' | 'restartLabel'> {
     if (!onRestart) return {};
@@ -333,7 +370,8 @@
     },
     // A recovered chat has no process to kill — its persisted stream is what closing discards.
     // Either way the record is forgotten by the close's ANSWER (agent-close), never alongside it.
-    close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered }); },
+    // So has one the daemon restart took (`daemonRestarted`): its process is gone with that daemon.
+    close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered: recovered || daemonRestarted }); },
     forgetRecord(pid) { send('desktop:forgetAttachment', { id: pid }); },
     watchCreate(correlationId, outcome) {
       const unsubSpawned = on<{ correlationId?: string; processId: string }>('process:spawned', (payload) => {
@@ -777,6 +815,12 @@
         });
         void loadRecoveredTranscript(sess, attachProcessId, helpers);
       }
+    } else if (sess.sessionId && sess.daemonRestarted) {
+      // Remounted after the daemon restart took its CLI: shown as the casualty it is. Nothing is
+      // rebound — the pipe is gone — but the id stays bound so the close discards its stream.
+      processId = sess.sessionId;
+      lifecycle.adopt(sess.sessionId);
+      showDaemonRestarted(sess);
     } else if (sess.sessionId) {
       // Setup re-ran with a live session (a reactive prop shifted, remounting the effect).
       // The previous teardown unsubscribed the output stream, so re-bind it — and ONLY that:
@@ -884,6 +928,24 @@
       });
     });
 
+    // The daemon restarted under this CLI (the backend's reconcile: `known: false`). NOT an exit,
+    // so not the path above: the record is KEPT (no desktop:forgetAttachment) — a restart is not
+    // an exit, and never make a failed reattach delete state — and the chat becomes the casualty
+    // restore would show after a reload. Inline terminals get the same verdict through
+    // inline-pty-interruption.ts.
+    const unsubInterrupted = on<{ sessionManagerId?: string; processIds?: string[]; reason?: string }>(
+      'process:interrupted', (payload) => {
+        if (payload.reason !== 'daemon-restarted' || !processId || daemonRestarted) return;
+        if (payload.sessionManagerId && sessionManagerId && payload.sessionManagerId !== sessionManagerId) return;
+        if (!payload.processIds?.includes(processId)) return;
+        awaitingReady = false;
+        settleReady();
+        unsubProcessOutput?.();
+        unsubProcessOutput = null;
+        sess.daemonRestarted = claudeSessionId ? { agentSessionId: claudeSessionId } : {};
+        showDaemonRestarted(sess);
+      });
+
     // A reattach that failed names a process the host no longer has — it died between the
     // liveness check and this call. Drop the desktop linkage so the next reload does not try it
     // again, and say what happened instead of sitting on 'Reattached' with a dead pipe.
@@ -965,6 +1027,7 @@
       unsubAttached();
       unsubSpawned();
       unsubExited();
+      unsubInterrupted();
       unsubAttachError();
       unsubError();
       unsubProcessOutput?.();

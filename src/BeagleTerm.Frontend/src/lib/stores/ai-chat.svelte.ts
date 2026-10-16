@@ -85,6 +85,14 @@ export interface AiChatSession {
    * it instead of starting a second agent. A plain field: read from a teardown.
    */
   pendingStart: import('./agent-chat-lifecycle').PendingStart | null;
+  /**
+   * The session daemon restarted under this chat's agent (`process:interrupted`, reason
+   * `daemon-restarted`): what is on screen is now history, with nothing behind it. On the session,
+   * not the component, so a remount (a desktop switch) shows the chat as it is instead of
+   * rebinding a pipe that no longer exists. `agentSessionId` is the agent's own conversation id
+   * when it was known (what a Resume continues). A plain field: read from setup and handlers only.
+   */
+  daemonRestarted: { agentSessionId?: string } | null;
   /** Saved scroll position for approximate restoration. */
   scrollTop: number;
   /** Total cost (Claude-specific, 0 for Copilot). */
@@ -259,6 +267,7 @@ export function createAiChatSession(
   let _closing = false;
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  let _daemonRestarted: { agentSessionId?: string } | null = null;
   let _backgrounded = $state(false);
   let _status = $state(defaultStatus);
   let _lastResponse = $state('');
@@ -287,6 +296,7 @@ export function createAiChatSession(
 
   function reset() {
     _pendingStart = null;
+    _daemonRestarted = null;
     _turnAbandoned = false;
     _init = null;
     _backgrounded = false;
@@ -335,6 +345,8 @@ export function createAiChatSession(
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
     set pendingStart(v) { _pendingStart = v; },
+    get daemonRestarted() { return _daemonRestarted; },
+    set daemonRestarted(v) { _daemonRestarted = v; },
     get scrollTop() { return _scrollTop; },
     set scrollTop(v) { _scrollTop = v; },
     get totalCost() { return _totalCost; },
@@ -383,6 +395,7 @@ export function createAiChatSession(
       _correlationId = crypto.randomUUID();
       _closing = false;
       _pendingStart = null;
+      _daemonRestarted = null;
       _turnAbandoned = false;
       _init = init;
       _backgrounded = false;
