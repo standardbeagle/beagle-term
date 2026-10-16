@@ -536,8 +536,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
             RunDeployLockCleanupAsync,
             message => DiagnosticLog.Log($"{Host}: {message}"));
 
-    private async Task RunDeployLockCleanupAsync(string script) =>
-        await RunWslAsync(script, CancellationToken.None, 10_000, "deploy-lock").ConfigureAwait(false);
+    private Task RunDeployLockCleanupAsync(string script) =>
+        RunDeployLockCleanupAsync(script, CancellationToken.None);
+
+    private async Task RunDeployLockCleanupAsync(string script, CancellationToken ct) =>
+        await RunWslAsync(script, ct, 10_000, "deploy-lock").ConfigureAwait(false);
 
     /// <summary>
     /// Another process is deploying to this distro. Re-probe rather than deploy: on the far side

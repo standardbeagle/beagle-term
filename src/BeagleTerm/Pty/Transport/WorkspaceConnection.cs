@@ -742,9 +742,13 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             RunDeployLockCleanupAsync,
             message => Log($"{Host}: {message}"));
 
-    private async Task RunDeployLockCleanupAsync(string script)
+    private Task RunDeployLockCleanupAsync(string script) =>
+        RunDeployLockCleanupAsync(script, CancellationToken.None);
+
+    private async Task RunDeployLockCleanupAsync(string script, CancellationToken ct)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(10));
         await RunCommandAsync(script, cts.Token).ConfigureAwait(false);
     }
 

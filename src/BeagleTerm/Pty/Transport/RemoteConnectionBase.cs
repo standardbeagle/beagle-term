@@ -620,13 +620,23 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// file" is the absence of evidence. It is left alone now, and the connect fails loudly
     /// instead (the liveness probe reports UNKNOWN, which restarts nothing without consent).
     /// </para>
+    /// <para>
+    /// The same goes for the PID-reuse clause: it removed the socket whenever <c>grep</c> on
+    /// <c>/proc/$_PID/cmdline</c> FAILED — and a grep on a file that cannot be read fails just as
+    /// a non-matching one does. A host with no <c>/proc</c> (macOS) or one that hides other
+    /// processes' entries had the LIVE daemon's socket deleted on every connect. Only a cmdline
+    /// that is readable and disagrees is evidence; this is now the same test as
+    /// <see cref="SocketLivenessScript"/>'s.
+    /// </para>
     /// </summary>
     internal const string RemoteStaleSocketCleanupScript =
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         // Stale socket: the PID is known AND provably not running.
         "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! kill -0 \"$_PID\" 2>/dev/null; then rm -f \"$SOCK\"; fi; " +
-        // Stale socket: PID reused by a different process (cmdline check)
-        "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! grep -q 'workspace-server\\|SessionServer' /proc/$_PID/cmdline 2>/dev/null; then rm -f \"$SOCK\"; fi";
+        // Stale socket: PID reused by a different process — only when its cmdline is READABLE and
+        // names something else. An unreadable one proves nothing.
+        "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && [ -r \"/proc/$_PID/cmdline\" ] && " +
+        "! grep -q 'workspace-server\\|SessionServer' \"/proc/$_PID/cmdline\" 2>/dev/null; then rm -f \"$SOCK\"; fi";
 
     /// <summary>
     /// Probe lines that report where <c>dotnet</c> is (<c>DOTNET_PATH</c>) and what it is
@@ -905,10 +915,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>
     /// Refreshes the lock's age IF the named token still holds it. Never takes a lock and never
     /// renews someone else's: a holder whose lock was stolen must not keep its successor alive.
+    /// <para>
+    /// Never CREATES anything either: <c>touch -c</c> on a path that is still a directory. A
+    /// plain <c>touch</c> that ran after the release removed the lock (the grep had passed an
+    /// instant before) re-made it as a regular FILE — which no <c>mkdir</c> can take and nothing
+    /// releases, so every connect to the host reported "another deploy is in progress" until the
+    /// file aged past <see cref="DeployLockStaleSeconds"/>.
+    /// </para>
     /// </summary>
     internal static string RenewDeployLockScript(string token) =>
         DeployLockPathScript +
-        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then touch \"$_LOCK\" 2>/dev/null; fi; exit 0";
+        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; " +
+        "then [ -d \"$_LOCK\" ] && touch -c \"$_LOCK\" 2>/dev/null; fi; exit 0";
 
     /// <summary>
     /// Renews <paramref name="owner"/>'s lock every <paramref name="interval"/> (default
@@ -917,9 +935,13 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// judged abandoned and stolen mid-write. A failed renewal is logged and retried; the lock then
     /// ages exactly as it did before renewal existed.
     /// </summary>
-    /// <param name="run">Runs a short host script on its own budget (the cleanup runner).</param>
+    /// <param name="run">
+    /// Runs a short host script on its own budget (the cleanup runner), under the renewal's token:
+    /// disposing the renewal cancels a renewal still in flight, so it cannot land after the
+    /// release that follows.
+    /// </param>
     internal static IAsyncDisposable StartDeployLockRenewal(
-        DeployLockOwner owner, Func<string, Task> run, Action<string> log, TimeSpan? interval = null)
+        DeployLockOwner owner, Func<string, CancellationToken, Task> run, Action<string> log, TimeSpan? interval = null)
     {
         var cts = new CancellationTokenSource();
         var period = interval ?? TimeSpan.FromSeconds(DeployLockRenewSeconds);
@@ -932,7 +954,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
                     await Task.Delay(period, cts.Token).ConfigureAwait(false);
                     try
                     {
-                        await run(RenewDeployLockScript(owner.Token)).ConfigureAwait(false);
+                        await run(RenewDeployLockScript(owner.Token), cts.Token).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cts.IsCancellationRequested)
                     {
@@ -952,9 +974,10 @@ public abstract class RemoteConnectionBase : ISessionBridge
     {
         public async ValueTask DisposeAsync()
         {
+            // Cancels the renewal in flight too (it runs under this token), so the release that
+            // follows is not raced by it. The bounded wait is only a backstop for a runner that
+            // does not honour its token; the script itself never creates the lock (touch -c).
             cts.Cancel();
-            // A renewal in flight runs on its own short budget; the deploy it guarded is over, so
-            // it is not waited out in full.
             try { await loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
             catch (TimeoutException) { /* it finishes on its own budget */ }
             if (loop.IsCompleted) cts.Dispose();
