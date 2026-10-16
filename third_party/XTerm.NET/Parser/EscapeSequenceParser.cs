@@ -61,13 +61,49 @@ public class EscapeSequenceParser
     }
 
     /// <summary>
+    /// Fired, in place of one <see cref="Print"/> per character, for a run of printable ASCII
+    /// (0x20-0x7E) read in the Ground state. Only raised while it has a subscriber; without one,
+    /// every character of the run goes through <see cref="Print"/> exactly as before.
+    /// </summary>
+    /// <remarks>
+    /// The bulk path exists because <see cref="Print"/> costs a string, an event-args object and
+    /// an event per character, and printable ASCII is nearly all of what a terminal prints. A
+    /// run never contains a control character, DEL, or anything outside ASCII, so it can never
+    /// need the parser's state machine, combining-character handling, or a width other than 1.
+    /// </remarks>
+    public event PrintAsciiRunHandler? PrintAsciiRun;
+
+    /// <summary>
     /// Parses input data byte by byte.
     /// </summary>
-    public void Parse(string data)
+    public void Parse(string data) => Parse(data.AsSpan());
+
+    /// <summary>
+    /// Parses input data code point by code point, with runs of printable ASCII in the Ground
+    /// state handed over in bulk (<see cref="PrintAsciiRun"/>).
+    /// </summary>
+    public void Parse(ReadOnlySpan<char> data)
     {
-        foreach (var rune in data.EnumerateRunes())
+        var i = 0;
+        while (i < data.Length)
         {
+            if (_state == ParserState.Ground)
+            {
+                var rest = data[i..];
+                var run = rest.IndexOfAnyExceptInRange((char)0x20, (char)0x7E);
+                if (run < 0) run = rest.Length;
+                if (run > 0)
+                {
+                    OnPrintAsciiRun(rest[..run]);
+                    i += run;
+                    continue;
+                }
+            }
+
+            // Same decoding EnumerateRunes does: an unpaired surrogate is one U+FFFD.
+            System.Text.Rune.DecodeFromUtf16(data[i..], out var rune, out var consumed);
             ParseChar(rune.Value);
+            i += consumed;
         }
     }
 
@@ -284,6 +320,24 @@ public class EscapeSequenceParser
     protected virtual void OnPrint(int code)
     {
         Print?.Invoke(this, new PrintEventArgs(char.ConvertFromUtf32(code)));
+    }
+
+    /// <summary>
+    /// Raises <see cref="PrintAsciiRun"/> for a run of printable ASCII, or — with no subscriber —
+    /// <see cref="OnPrint"/> for each character of it, which is what the parser did before the
+    /// bulk path existed.
+    /// </summary>
+    protected virtual void OnPrintAsciiRun(ReadOnlySpan<char> run)
+    {
+        var handler = PrintAsciiRun;
+        if (handler is not null)
+        {
+            handler(run);
+            return;
+        }
+
+        foreach (var c in run)
+            OnPrint(c);
     }
 
     /// <summary>

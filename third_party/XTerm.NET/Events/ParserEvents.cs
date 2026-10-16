@@ -3,6 +3,12 @@ using XTerm.Parser;
 namespace XTerm.Events.Parser;
 
 /// <summary>
+/// Receives a run of printable ASCII (0x20-0x7E). The span is only valid for the duration of the
+/// call — it points into the parser's input.
+/// </summary>
+public delegate void PrintAsciiRunHandler(ReadOnlySpan<char> run);
+
+/// <summary>
 /// Event arguments for print operations.
 /// </summary>
 public class PrintEventArgs : EventArgs
