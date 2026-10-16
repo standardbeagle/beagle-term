@@ -31,6 +31,10 @@ Selection: if `dotnet --version` >= 10 AND FD binaries exist, use FD. Otherwise 
 
 ## Remote Paths
 
+- **Per instance** (`RemoteHostLayout` owns every path below; never hand-write them). The paths
+  shown are the DEFAULT instance's (the installed app). A named instance — `dev` (dev backend),
+  `e2e` (E2E) — uses `~/.beagle-term-<name>/`, a `beagle-term-<name>` socket directory,
+  `~/.beagle-term-<name>.deploy.lock`, and launches the daemon/relay with `env BEAGLETERM_INSTANCE=<name>`.
 - Server directory: `~/.beagle-term/`
 - Binary: `~/.beagle-term/workspace-server` (apphost) or `~/.beagle-term/BeagleTerm.SessionServer.dll`
 - Socket: `$XDG_RUNTIME_DIR/beagle-term/session-server.sock` (fallback: `/tmp/beagle-term-$(id -un)/session-server.sock`)

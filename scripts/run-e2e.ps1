@@ -545,7 +545,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     if (-not (Restart-Backend $why)) {
         # Once more before giving up: a restart can lose a race with the port's last holder.
         if (-not (Restart-Backend 'did not come back healthy; second attempt')) {
-            Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\debug-*.log"
+            Stop-Run "the backend did not come back healthy before batch $n (two attempts, 5 min each). Log: .tman\backend.log and %APPDATA%\BeagleTerm\instances\e2e\debug-*.log"
         }
     }
     $firstBatch = $false
