@@ -716,18 +716,13 @@ public sealed class WorkspaceConnectionManager
     {
         if (IsDisposed) return false;
 
-        var hasConfig = _lastConfigs.TryGetValue(connectionKey, out var config);
-
-        // Cancel any existing reconnect loop first. The old task is not awaited — it drains
-        // in the background after cancellation. When a replacement is about to start, the old
-        // loop is SUPERSEDED, not failed: the new one owns this key's outcome, and a Failed from
-        // the old one reported every terminal on the host as lost while this reconnect went on
-        // to succeed. With no config there is no replacement, so that cancel stays a failure.
-        CancelReconnectLoop(connectionKey, hasConfig ? LoopCancel.Superseded : LoopCancel.GaveUp);
-        ReconnectTasks.TryRemove(connectionKey, out _);
-
-        if (!hasConfig || config is null)
+        if (!_lastConfigs.TryGetValue(connectionKey, out var config) || config is null)
+        {
+            // Nothing can replace the loop, so cancelling it is giving up — terminal for its
+            // waiters, and reported as such.
+            CancelReconnectLoop(connectionKey, LoopCancel.GaveUp);
             return false;
+        }
 
         // Remove stale connection if present
         if (Connections.TryRemove(connectionKey, out var stale))
@@ -736,18 +731,12 @@ public sealed class WorkspaceConnectionManager
             stale.Dispose();
         }
 
-        // Start fresh reconnect with a new CTS
-        var loop = ReconnectAsync(connectionKey, config, CreateReconnectCts(connectionKey));
-        ReconnectTasks[connectionKey] = loop;
-
-        // The entry goes when the loop does — by VALUE, so only if it is still this loop's. The
-        // loop cannot remove it itself (it never sees its own task), and the by-key removal it
-        // used to do in OnReconnectLoopEnded evicted a successor's entry: see there.
-        _ = loop.ContinueWith(
-            finished => ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                .Remove(new KeyValuePair<string, Task>(connectionKey, finished)),
-            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-        return true;
+        // A fresh loop REPLACES whatever is running: the old one is SUPERSEDED, not failed — the
+        // new one owns this key's outcome, and a Failed from the old one reported every terminal
+        // on the host as lost while this reconnect went on to succeed. Through StartReconnect, the
+        // one place a loop is published and made cancellable: building the loop here by hand let
+        // a drop-started loop survive beside this one with only one of them cancellable.
+        return StartReconnect(connectionKey, config, supersede: true);
     }
 
     // --- Base hooks: disconnect → reconnect ---------------------------------
