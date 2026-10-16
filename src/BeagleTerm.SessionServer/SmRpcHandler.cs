@@ -697,31 +697,43 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         string executionId, int exitCode, string? error = null, bool cancelled = false,
         bool abandoned = false)
     {
-        if (!record.TrySettle()) return;
         try
         {
-            var console = sm.Console;
-            if (error is not null) console.AppendError(error, executionId);
-            console.AppendComplete(exitCode, executionId);
-
-            if (error is not null)
-                await sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
+            // Appended and SENT (started — the client's write queue is FIFO) under the record's
+            // report lock, so no output the pipeline reports concurrently can follow them; awaited
+            // outside it.
+            var errorSent = Task.CompletedTask;
+            var completeSent = Task.CompletedTask;
+            if (!record.TrySettle(() =>
                 {
-                    sessionId = record.SessionId,
-                    executionId,
-                    error
-                }));
+                    var console = sm.Console;
+                    if (error is not null) console.AppendError(error, executionId);
+                    console.AppendComplete(exitCode, executionId);
 
-            await sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.complete", new
+                    if (error is not null)
+                        errorSent = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
+                        {
+                            sessionId = record.SessionId,
+                            executionId,
+                            error
+                        }));
+
+                    completeSent = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.complete", new
+                    {
+                        sessionId = record.SessionId,
+                        executionId,
+                        exitCode,
+                        cwd = sm.Cwd,
+                        // Additive: an older client reads exitCode -1 as it always has.
+                        cancelled,
+                        abandoned
+                    }));
+                }))
             {
-                sessionId = record.SessionId,
-                executionId,
-                exitCode,
-                cwd = sm.Cwd,
-                // Additive: an older client reads exitCode -1 as it always has.
-                cancelled,
-                abandoned
-            }));
+                return;
+            }
+            await errorSent;
+            await completeSent;
         }
         catch (Exception ex)
         {
@@ -783,12 +795,12 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
                     // Output after the execution has been settled (abandoned by the cancel
                     // watchdog) is dropped: the client has closed that block, and the transcript
-                    // already says how it ended.
+                    // already says how it ended. TryReport decides that atomically with the
+                    // settlement — a separate IsSettled check let a report slip in behind it.
                     await sm.ExecuteAsync(
                         effectiveCommand,
-                        output =>
+                        output => record.TryReport(() =>
                         {
-                            if (record.IsSettled) return;
                             console.AppendOutput(output, executionId);
                             _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.output", new
                             {
@@ -796,10 +808,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 executionId,
                                 output
                             }));
-                        },
-                        obj =>
+                        }),
+                        obj => record.TryReport(() =>
                         {
-                            if (record.IsSettled) return;
                             console.AppendObject(obj, executionId);
                             _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.object", new
                             {
@@ -807,10 +818,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 executionId,
                                 data = obj
                             }));
-                        },
-                        error =>
+                        }),
+                        error => record.TryReport(() =>
                         {
-                            if (record.IsSettled) return;
                             console.AppendError(error, executionId);
                             _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("sm.error", new
                             {
@@ -818,7 +828,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                                 executionId,
                                 error
                             }));
-                        },
+                        }),
                         execCts.Token,
                         syncCwd: cwd);
                 }

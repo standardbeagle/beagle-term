@@ -1480,6 +1480,12 @@ internal sealed class ConsoleProcess
         }
         if (entries.Count == 0) return;
 
+        // In the order the previous daemon numbered them, not the order their lines landed: a
+        // file written before appends were enqueued atomically with their seq can hold N+1 ahead
+        // of N, and re-sequencing in file order would make that swap permanent. Stable, so a
+        // file that is already in order (every one written since) is left exactly as it is.
+        entries = entries.OrderBy(e => e.Seq).ToList();
+
         // Newest MaxHistoryEntries only, re-sequenced from 1: the recovered seqs are only
         // meaningful relative to one another, and a fresh monotonic run is what GetHistory promises.
         var start = Math.Max(0, entries.Count - MaxHistoryEntries);
@@ -1518,11 +1524,14 @@ internal sealed class ConsoleProcess
                       $"{_history.Count} entries, {open.Count} interrupted, previous daemon {previous ?? "unknown"}");
     }
 
-    private static string Serialize(HistoryEntryModel e) => JsonSerializer.Serialize(new
+    private static string Serialize(HistoryEntryModel e) => Serialize(e, SerializePayload(e.Data));
+
+    /// <summary>The persisted line for <paramref name="e"/>, its payload already serialized.</summary>
+    private static string Serialize(HistoryEntryModel e, JsonElement? payload) => JsonSerializer.Serialize(new
     {
         id = e.Id, seq = e.Seq, timestamp = e.Timestamp,
         kind = e.Kind.ToString().ToLowerInvariant(),
-        data = e.Data, executionId = e.ExecutionId
+        data = payload, executionId = e.ExecutionId
     }, PersistJson);
 
     public ConsoleProcess(string sessionManagerId)
@@ -1673,35 +1682,52 @@ internal sealed class ConsoleProcess
 
     private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null)
     {
-        HistoryEntryModel entry;
-        TranscriptStore? store;
-        string? key;
-        lock (_lock)
-        {
-            entry = AppendLocked(kind, data, executionId);
-            store = _store;
-            key = _storeKey;
-        }
-        // Outside the lock: the store only enqueues, but serializing a large object under the
-        // timeline lock would stall the next output chunk behind it.
-        if (store is not null && key is not null)
+        // The payload — the only part that can be expensive — is serialized BEFORE a seq is
+        // taken, outside the lock. The seq, the envelope and the enqueue then happen in ONE
+        // critical section. They used to be split (seq under the lock, serialize outside it,
+        // enqueue under it again), so two concurrent appenders could persist N+1 before N, and
+        // Seed re-sequences in file order: a restart made that swap permanent.
+        JsonElement? payload = null;
+        var serialized = false;
+        var persist = true;
+        if (Volatile.Read(ref _store) is not null)
         {
             try
             {
-                var line = Serialize(entry);
-                // The enqueue itself is taken back under the lock (it never blocks), so it is
-                // ordered against a whole-file rewrite: an entry the rewrite already covers —
-                // or dropped — must not be appended after it. See _persistedThroughSeq.
-                lock (_lock)
-                {
-                    if (entry.Seq > _persistedThroughSeq)
-                        store.Append(TranscriptKind, key, line);
-                }
+                payload = SerializePayload(data);
+                serialized = true;
             }
-            catch (Exception ex) { ServerLog.Log($"Console transcript append failed: {ex.GetType().Name}: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                // Kept in memory, not persisted — as before, a payload that cannot be written is
+                // logged rather than failing the append.
+                ServerLog.Log($"Console transcript append failed: {ex.GetType().Name}: {ex.Message}");
+                persist = false;
+            }
         }
-        return entry;
+
+        lock (_lock)
+        {
+            var entry = AppendLocked(kind, data, executionId);
+            // Ordered against a whole-file rewrite too: an entry the rewrite already covers — or
+            // dropped — must not be appended after it. See _persistedThroughSeq. The enqueue never
+            // blocks (the store's writer does the I/O).
+            if (persist && _store is { } store && _storeKey is { } key && entry.Seq > _persistedThroughSeq)
+            {
+                try
+                {
+                    // Bound between the read above and here: rare, and serialized here instead.
+                    if (!serialized) payload = SerializePayload(data);
+                    store.Append(TranscriptKind, key, Serialize(entry, payload));
+                }
+                catch (Exception ex) { ServerLog.Log($"Console transcript append failed: {ex.GetType().Name}: {ex.Message}"); }
+            }
+            return entry;
+        }
     }
+
+    private static JsonElement? SerializePayload(object? data) =>
+        data is null ? null : JsonSerializer.SerializeToElement(data, PersistJson);
 
     private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null)
     {
