@@ -139,7 +139,17 @@ if ($Runner -eq 'dotnet') {
     $hangDump = if ($env:BEAGLE_TEST_HANG_DUMP) { $env:BEAGLE_TEST_HANG_DUMP } else { 'none' }
     # --results-directory is passed as well: without it the TRX lands next to the csproj even
     # when LogFileName is absolute on some SDK versions.
-    $allArgs = @($RunnerArgs) + @(
+    # A unit-test build needs the test project and its project references, nothing else. Without
+    # these the GUI project's BeforeBuild targets ran for every gate: two linux `dotnet publish`
+    # runs of the session-server payload after any server-side edit (121s measured of a 155s
+    # build), `pnpm install` + `vite build` after any frontend edit (~45s), and a nested second
+    # build of the SessionServer subtree under different global properties (~9s). No unit test
+    # reads a fresh payload or the real wwwroot (the payload-packaging tests read whatever is
+    # already there and skip without it). The dev backend and E2E build without these flags, and
+    # the fixture setup refuses a stale payload, so nothing that deploys can go stale silently.
+    # BEAGLE_TEST_FULL_BUILD=1 restores the old behaviour.
+    $buildArgs = if ($env:BEAGLE_TEST_FULL_BUILD -eq '1') { @() } else { @('-p:SkipSessionServer=true', '-p:SkipFrontend=true') }
+    $allArgs = @($RunnerArgs) + $buildArgs + @(
         '--logger', "trx;LogFileName=$trx",
         '--results-directory', $runsDir,
         '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump
