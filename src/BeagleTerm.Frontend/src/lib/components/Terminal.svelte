@@ -927,8 +927,11 @@
     desktopStore.recordInlinePtySession(executionId, sessionId);
   }
 
-  function handlePtySessionExited(executionId: string, exitCode: number | null, sessionId?: string) {
-    const live = sessionId ?? desktopStore.getLiveInlinePtySession(executionId);
+  function handlePtySessionExited(executionId: string, exitCode: number | null, _sessionId?: string) {
+    // Read from the store, not the terminal's own id: a `process:exited` is settled by the store
+    // first (it outlives this component, and must end a block whose terminal is unmounted), and a
+    // session it already forgot is not forgotten a second time.
+    const live = desktopStore.getLiveInlinePtySession(executionId);
     desktopStore.completePtyExecution(executionId, exitCode);
     // The session is gone, so drop its restore record — otherwise the next reload
     // resurrects a tile for a dead process.

@@ -837,6 +837,15 @@ function createDesktopStore() {
           return;
         }
       }),
+      // A process an inline block holds exited. Only a MOUNTED terminal used to hear this, so one
+      // that exited while its block was unmounted (another foreground process, a desktop switch)
+      // stayed live for good: the block never ended, its restore record was never forgotten, and
+      // the remount sent `process:attach` to a dead process. The store outlives the component,
+      // so the store ends the block. A mounted terminal then hears it too and finds it done.
+      on<{ processId?: string; exitCode?: number | null }>('process:exited', (payload) => {
+        if (!payload.processId) return;
+        if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
+      }),
       on<{ correlationId?: string; code?: string; error?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
@@ -851,6 +860,28 @@ function createDesktopStore() {
         }
       })
     ];
+  }
+
+  /**
+   * Ends every still-open block bound to `sessionId` — by its live spawn, or by the process a
+   * restore made it attach to — and forgets the session's restore record. True when it found one.
+   */
+  function settleExitedInlinePty(sessionId: string, exitCode: number | null): boolean {
+    const blocks: string[] = [];
+    for (const [, state] of processStates) {
+      for (const e of state.executions) {
+        if (e.endTime || e.lostSessionId) continue;
+        if (liveInlinePtySessions.get(e.id) === sessionId
+            || e.outputs.some((o) => o.type === 'pty' && o.attachSessionId === sessionId)) {
+          blocks.push(e.id);
+        }
+      }
+    }
+    const live = [...liveInlinePtySessions.values()].includes(sessionId);
+    if (blocks.length === 0 && !live) return false;
+    for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
+    forgetInlinePtySession(sessionId);
+    return true;
   }
 
   /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */

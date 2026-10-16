@@ -165,6 +165,48 @@ describe('inline PTY lifecycle', () => {
     desktopStore.clear();
     expect(sent('process:kill')).toEqual([]);
   });
+
+  /**
+   * Only a MOUNTED terminal used to hear `process:exited`. A process that exited while its block
+   * was unmounted (another foreground process, a desktop switch) stayed live: the block never
+   * ended, the restore record was never forgotten, and the remount attached to a dead process.
+   */
+  it('a PTY that exits while its block is unmounted ends the block and forgets its record', () => {
+    restoreTwoDesktops();
+    const executionId = startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    emit('process:exited', { processId: 'process:htop', exitCode: 3 });
+
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(block.exitCode).toBe(3);
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBeUndefined();
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
+    expect(sent('process:kill')).toEqual([]);
+  });
+
+  it('a reattached block that was never mounted ends too when its process exits', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [], attachSessionId: 'process:old' })!;
+    mockSend.mockClear();
+
+    emit('process:exited', { processId: 'process:old', exitCode: 0 });
+
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(block.endTime).toBeDefined();
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:old' }]);
+  });
+
+  it('an exit for a process no block holds changes nothing', () => {
+    restoreTwoDesktops();
+    startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    emit('process:exited', { processId: 'process:someone-else', exitCode: 0 });
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
 });
 
 /**
