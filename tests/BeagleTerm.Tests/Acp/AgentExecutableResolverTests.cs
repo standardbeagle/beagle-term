@@ -219,19 +219,25 @@ public class AgentExecutableResolverTests : IDisposable
     }
 
     [SkippableFact]
-    public void FindInDirectory_PrefersExactNameOverSuffixedMatch()
+    public void FindInDirectory_PrefersThePathExtShimOverAnExtensionlessFile()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "PATHEXT is Windows-only");
 
         var dir = Directory.CreateTempSubdirectory("beagle-acp-exact").FullName;
         try
         {
-            var exact = Path.Combine(dir, "agent");
-            File.WriteAllText(exact, "");
-            File.WriteAllText(Path.Combine(dir, "agent.exe"), "");
+            // npm's layout: an extensionless sh script beside the .cmd shim. Only the shim can be
+            // started on Windows; the exact-name match used to win and fail to start.
+            File.WriteAllText(Path.Combine(dir, "agent"), "#!/bin/sh\n");
+            var shim = Path.Combine(dir, "agent.cmd");
+            File.WriteAllText(shim, "@echo off\r\n");
 
-            // An exact filename match wins: the caller named a real file.
-            Assert.Equal(exact, AgentExecutableResolver.FindInDirectory("agent", dir));
+            Assert.Equal(shim, AgentExecutableResolver.FindInDirectory("agent", dir), ignoreCase: true);
+
+            // A name that already has an extension is still taken as given.
+            var exact = Path.Combine(dir, "tool.exe");
+            File.WriteAllText(exact, "");
+            Assert.Equal(exact, AgentExecutableResolver.FindInDirectory("tool.exe", dir));
         }
         finally
         {

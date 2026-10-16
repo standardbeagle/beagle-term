@@ -828,24 +828,35 @@ internal sealed class SessionManagerInstance : IDisposable
             var cwd = Cwd;
             var env = BuildProcessEnvironment(cols, rows);
             (var resolvedCommand, var resolvedArgs) = AiCliOverride.Resolve(command, args);
+            // A bare name is found the way the user's shell would find it (~/.bashrc PATH
+            // entries the non-interactive daemon never inherited) — see SpawnCommandResolver.
+            var executable = SpawnCommandResolver.Resolve(resolvedCommand, env, Log);
             var processId = Guid.NewGuid().ToString("N");
 
-            if (usePty)
+            try
             {
-                ptyConnection = await SpawnPtyAsync(new PtyOptions
+                if (usePty)
                 {
-                    App = resolvedCommand,
-                    CommandLine = resolvedArgs,
-                    Cols = cols,
-                    Rows = rows,
-                    Cwd = cwd,
-                    Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
-                    Environment = env
-                }, cancellationToken);
+                    ptyConnection = await SpawnPtyAsync(new PtyOptions
+                    {
+                        App = executable,
+                        CommandLine = resolvedArgs,
+                        Cols = cols,
+                        Rows = rows,
+                        Cwd = cwd,
+                        Name = $"beagle-process-{processId[..Math.Min(8, processId.Length)]}",
+                        Environment = env
+                    }, cancellationToken);
+                }
+                else
+                {
+                    ptyConnection = PipeProcessConnection.Spawn(executable, resolvedArgs, cwd, env);
+                }
             }
-            else
+            catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is
+                ExecutableNotFoundException notFound)
             {
-                ptyConnection = PipeProcessConnection.Spawn(resolvedCommand, resolvedArgs, cwd, env);
+                throw notFound;
             }
             _unpublishedConnections.Add(ptyConnection);
             // Track the connection before even constructing its wrapper: a property/constructor

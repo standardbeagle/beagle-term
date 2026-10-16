@@ -173,6 +173,15 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
 
             managed.AttachAndStartReading(client);
         }
+        catch (ExecutableNotFoundException notFound)
+        {
+            // Allowlisted: fixed text around the name the client sent, and it says what to do —
+            // "Internal error" left a /claude panel with nothing to act on.
+            RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
+                    new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+        }
         catch (Exception ex)
         {
             if (!request.IsNotification)
