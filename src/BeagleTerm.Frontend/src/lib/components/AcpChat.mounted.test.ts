@@ -330,6 +330,54 @@ describe('AcpChat closed while starting', () => {
   });
 });
 
+/**
+ * The start is the session's, not the mount's (agent-chat-lifecycle). A chat unmounted and
+ * remounted while its create was out (a desktop switch) used to send the create again — and the
+ * host started a second agent that nothing would ever bind or close.
+ */
+describe('AcpChat remounted while starting', () => {
+  it('waits for its own create instead of sending a second one', async () => {
+    const session = openSession();
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('acp:create')[0];
+
+    await destroy();
+    mountChat(session);
+    await settle();
+    expect(sent('acp:create')).toHaveLength(1);
+
+    deliver('acp:created', { sessionId: 'acp-1', correlationId });
+    await settle();
+    expect(session.sessionId).toBe('acp-1');
+  });
+
+  it('a retried attach binds on the retry\'s created, never the abandoned attempt\'s', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      const el = mountChat(session, { attachSessionId: 'acp-old' });
+      await settle();
+      const first = sent('acp:attach')[0].correlationId;
+      vi.advanceTimersByTime(20_000);
+      await settle();
+      button(el, 'Retry')!.click();
+      await settle();
+      const second = sent('acp:attach')[1].correlationId;
+      expect(second).not.toBe(first);
+
+      deliver('acp:created', { sessionId: 'acp-old', correlationId: first });
+      await settle();
+      expect(session.sessionId).toBeNull();
+      deliver('acp:created', { sessionId: 'acp-old', correlationId: second });
+      await settle();
+      expect(session.sessionId).toBe('acp-old');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('AcpChat working directory', () => {
   it('starts the agent where the host said it ran, when a restart carries that', async () => {
     mountChat(openSession(), { cwd: '/srv/app', command: 'opencode' });

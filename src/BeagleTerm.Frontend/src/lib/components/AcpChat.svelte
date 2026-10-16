@@ -5,16 +5,14 @@
   import { createAcpActivity } from '$lib/stores/acp-activity.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { send, on } from '$lib/stores/messages';
-  import { interruptions } from '$lib/stores/interruptions.svelte';
-  import {
-    provesSessionGone, heldElsewhereHolder, takeoverOffer, DISPLACED_MESSAGE, startPendingAttempt
-  } from '$lib/stores/agent-attempt';
+  import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
+  import { createAgentChatLifecycle } from '$lib/stores/agent-chat-lifecycle';
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
-  import { closeAgentSession, reportUnconfirmedStartClose } from '$lib/stores/agent-close';
+  import { closeAgentSession } from '$lib/stores/agent-close';
 
   interface Props {
     session: AiChatSession;
@@ -218,53 +216,10 @@
   }
 
   /**
-   * The session id this component bound, kept OUTSIDE the session store. The store's `close()`
-   * clears its session id and its `init` in the same call, so by the time the component's
-   * cleanup runs the store no longer knows which agent it was — and the guard that sends
-   * `acp:close` could never be true. Closing a chat then left its agent running on the host
-   * and its layout record in place, and the next reload reopened the chat the user had closed.
+   * The last permission request seen in a replay. Replayed events are HISTORY (see the lifecycle's
+   * `replaying`): the host says at the end of the replay (`acp:attached`) whether this one is still
+   * open. Plain: handlers only.
    */
-  let boundSessionId: string | null = null;
-
-  /**
-   * The session an `acp:attach` named, from the send until it binds (`acp:created`) or the host
-   * refuses it. A chat the user closes in that window has no bound id yet, and the teardown sent
-   * nothing: the agent ran on and its record reopened the closed chat on the next reload. Unlike
-   * a create, a reattach already knows the id, so the teardown closes it directly. Cleared on a
-   * refusal — "could not verify" keeps the record for a retry, and proof of "gone" has already
-   * forgotten it. Plain, not `$state`: read from the teardown.
-   */
-  let attachingSessionId: string | null = null;
-
-  /**
-   * Set when the user took the recovered notice's restart. This chat is then closed to make way
-   * for its replacement, not discarded: its teardown must NOT send `acp:close` (which deletes the
-   * daemon's stored transcript) or forget the desktop record, because the replacement has not
-   * been created yet and may never be — a missing agent binary or a dead bridge used to cost the
-   * recovered conversation. The replacement closes it once its own `acp:created` has arrived
-   * (`supersededSessionId`). Plain, read from the teardown — see AiChatSession.closing.
-   */
-  let restartRequested = false;
-
-  /**
-   * The recovered chat this one replaced (the overlay's `restartOf`), until it has been closed.
-   * Same ordering as ClaudeChat.supersededProcessId. The GUI still routes the old id: its
-   * `acp:attach` registered the host, and only an `acp:close` removes it.
-   */
-  let supersededSessionId: string | null = null;
-
-  function closeSuperseded() {
-    if (!supersededSessionId) return;
-    void closeAgentSession('acp:close', supersededSessionId);
-    supersededSessionId = null;
-  }
-
-  /**
-   * True from an attach until the host says the replay is over (`acp:attached`). Replayed events
-   * are HISTORY: a permission request in there was answered long ago, and an idle in there ended
-   * a turn that may since have restarted. What is live is stated once, at the end.
-   */
-  let replaying = false;
   let lastReplayedPermission: { requestId: string; title: string; options: AcpPermissionOption[] } | null = null;
 
   /**
@@ -276,6 +231,13 @@
   const CREATE_SILENCE_MS = 60_000;
 
   /**
+   * Silence budget for a reattach. Deliberately longer than the 15s liveness check upstream: the
+   * host has to open the journal and replay a transcript, and a slow replay must not be reported
+   * as a dead one.
+   */
+  const ATTACH_SILENCE_MS = 20_000;
+
+  /**
    * The session/update kinds that only occur inside a turn (ACP: agent_message_chunk,
    * agent_thought_chunk, tool_call, tool_call_update, plan). Everything else —
    * available_commands_update, current_mode_update, config_option_update, session_info_update —
@@ -285,80 +247,7 @@
     'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'
   ]);
 
-  /**
-   * The correlation id of an `acp:create` that has not been answered — neither `acp:created`,
-   * nor an error, nor an exit during the handshake. A chat closed in that window has no session
-   * id to close yet; the teardown uses this to close the session when the answer does arrive.
-   * Plain, not `$state`: it is read from the teardown (see `boundSessionId`).
-   */
-  let pendingCreateId: string | null = null;
-
-  /**
-   * Outlives the component, on purpose and narrowly: closes the one session an abandoned
-   * `acp:create` turns into. Matched on that create's correlation id and nothing else, and gone
-   * as soon as the create is answered either way, or goes silent. Without it the host finishes
-   * creating the agent after the panel is gone, and an agent session survives every disconnect
-   * by design — nothing would ever close it.
-   */
-  function closeWhenCreated(correlationId: string) {
-    let dispose = () => {};
-    const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
-      if (payload.correlationId !== correlationId) return;
-      dispose();
-      // Confirmed or reported like any other close (agent-close).
-      void closeAgentSession('acp:close', payload.sessionId);
-    });
-    const failed = (payload: { correlationId?: string }) => {
-      if (payload.correlationId === correlationId) dispose();
-    };
-    const unsubError = on<{ correlationId?: string }>('acp:error', failed);
-    const unsubExited = on<{ correlationId?: string }>('acp:exited', failed);
-    const clearDeadline = startPendingAttempt({
-      correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
-        dispose();
-        // Neither created nor refused: an agent may be running that nothing will close. Say so.
-        reportUnconfirmedStartClose('the agent');
-      }
-    });
-    dispose = () => {
-      unsubCreated();
-      unsubError();
-      unsubExited();
-      clearDeadline();
-    };
-  }
-
-  function sendCreate(sess: AiChatSession) {
-    reattachFailure = null;
-    settleAttach();
-    pendingCreateId = sess.correlationId;
-    send('acp:create', {
-      command, initialPrompt, cwd, correlationId: sess.correlationId, sessionManagerId,
-      resumeAgentSessionId
-    });
-    // Settles on silence AND on the link dropping (agent-attempt.ts): a bare deadline waited out
-    // its whole budget against a socket that had already gone, as Copilot's once did.
-    clearAttachDeadline = startPendingAttempt({ correlationId: sess.correlationId, timeoutMs: CREATE_SILENCE_MS, onSilence: () => {
-      settleAttach();
-      flushSync(() => {
-        sess.updateStatus('Could not start', sess.lastResponse);
-        reattachFailure = {
-          message: 'The agent did not start — the host did not answer.',
-          // A fresh id, so the abandoned attempt's late answer cannot bind this chat.
-          onRetry: () => { sess.renewCorrelationId(); sendCreate(sess); }
-        };
-      });
-    } });
-  }
-
-  /**
-   * Silence budget for a reattach. Deliberately longer than the 15s liveness check upstream: the
-   * host has to open the journal and replay a transcript, and a slow replay must not be reported
-   * as a dead one.
-   */
-  const ATTACH_SILENCE_MS = 20_000;
-
-  /** Set when an attach was neither confirmed nor refused — see AiChat's `reattachFailure`. */
+  /** Set when a start was neither confirmed nor refused, or refused — see AiChat's `reattachFailure`. */
   let reattachFailure = $state<{ message: string; onRetry: () => void; actionLabel?: string } | null>(null);
 
   /**
@@ -367,74 +256,83 @@
    * notice; Close is what retires the record (acp:close drops the journal entry and its file).
    */
   let recoveredNotice = $state<{ message: string; onRestart?: () => void; restartLabel?: string } | null>(null);
-  let clearAttachDeadline: (() => void) | null = null;
-
-  function settleAttach() {
-    clearAttachDeadline?.();
-    clearAttachDeadline = null;
-  }
 
   /**
-   * Reattach: the agent is already running on its host. It answers with `acp:created` bound to
-   * this correlation id, then replays everything it produced while detached, so the ordinary
-   * handlers rebuild the conversation with no restore-specific rendering.
-   *
-   * The deadline is the point. The only settlements are `acp:created` and `acp:error`; if the
-   * host answers neither — the journal call wedged, the bridge dropped in the window between the
-   * liveness check and this attach — the panel used to sit on "Starting…" forever, and the only
-   * control left was Close, which KILLS an agent that is probably still running.
+   * Create / attach / bind / close — the machine all three agent chats share
+   * (agent-chat-lifecycle.ts). This chat supplies only ACP's messages and payloads. Both go out
+   * under the session's correlation id, which a retry renews, so the abandoned attempt's late
+   * `acp:created` cannot bind the chat.
    */
-  function sendAttach(sess: AiChatSession, sessionId: string, takeover?: string) {
-    reattachFailure = null;
-    settleAttach();
-    replaying = true;
-    lastReplayedPermission = null;
-    attachingSessionId = sessionId;
-    // The host answers a retry that overlaps its first replay without replaying again, and the
-    // created handler below ignores a second created once bound — so retrying is safe even when
-    // the first attempt was merely slow rather than lost.
-    send('acp:attach', {
-      sessionId, correlationId: sess.correlationId, sessionManagerId,
-      // Only ever the holder a refusal named, after the user chose to displace it.
-      ...(takeover ? { takeover } : {})
-    });
-    clearAttachDeadline = startPendingAttempt({ correlationId: sess.correlationId, timeoutMs: ATTACH_SILENCE_MS, onSilence: () => {
-      // Dispose, not just forget: the deadline's own progress subscription must go too, or every
-      // retry leaves one more behind (.claude/rules/cleanup-on-destroy).
-      settleAttach();
-      // flushSync: fires off a timer outside Svelte's event handling — paint the failure now.
-      flushSync(() => {
-        sess.updateStatus('Could not reattach', sess.lastResponse);
-        reattachFailure = {
-          message: 'Could not reattach this chat — the host did not answer.',
-          // Deliberately NOT desktop:forgetAttachment: we could not verify, which is not the
-          // same as gone, and deleting the record would strand a running agent for good.
-          //
-          // A fresh correlation id per attempt. The daemon serialises attaches, so the slow first
-          // attempt's whole replay still arrives — ahead of this one's — and with the same id it
-          // bound the chat and then this attempt's replay landed on top of it, every token twice.
-          // Under a new id the stale created is ignored and its replay is dropped as unbound.
-          onRetry: () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); }
-        };
+  const lifecycle = createAgentChatLifecycle({
+    label: 'the agent',
+    what: '/acp agent chat',
+    get sessionManagerId() { return sessionManagerId; },
+    createSilenceMs: CREATE_SILENCE_MS,
+    attachSilenceMs: ATTACH_SILENCE_MS,
+    sendCreate() {
+      reattachFailure = null;
+      send('acp:create', {
+        command, initialPrompt, cwd, correlationId: session.correlationId, sessionManagerId,
+        resumeAgentSessionId
       });
-    } });
-  }
+      return session.correlationId;
+    },
+    sendAttach(sessionId, takeover) {
+      reattachFailure = null;
+      lastReplayedPermission = null;
+      // The host answers a retry that overlaps its first replay without replaying again, and a
+      // retry goes out under a fresh id, so the slow first attempt cannot bind this chat either.
+      send('acp:attach', {
+        sessionId, correlationId: session.correlationId, sessionManagerId,
+        // Only ever the holder a refusal named, after the user chose to displace it.
+        ...(takeover ? { takeover } : {})
+      });
+      return session.correlationId;
+    },
+    // The record is forgotten by the close's answer, never alongside it — see agent-close.
+    close(sessionId) { void closeAgentSession('acp:close', sessionId); },
+    forgetRecord(sessionId) { send('desktop:forgetAttachment', { id: sessionId }); },
+    watchCreate(correlationId, outcome) {
+      const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
+        if (payload.correlationId === correlationId) outcome.created(payload.sessionId);
+      });
+      const refused = (payload: { correlationId?: string }) => {
+        if (payload.correlationId === correlationId) outcome.refused();
+      };
+      const unsubError = on<{ correlationId?: string }>('acp:error', refused);
+      const unsubExited = on<{ correlationId?: string }>('acp:exited', refused);
+      return () => { unsubCreated(); unsubError(); unsubExited(); };
+    }
+  }, {
+    onSilent(kind, retry) {
+      // A timer or a dropped link, outside Svelte's event handling — paint the failure now.
+      // Deliberately NOT desktop:forgetAttachment: we could not verify, which is not the same as
+      // gone, and deleting the record would strand a running agent for good.
+      session.updateStatus(kind === 'create' ? 'Could not start' : 'Could not reattach', session.lastResponse);
+      reattachFailure = {
+        message: kind === 'create'
+          ? 'The agent did not start — the host did not answer.'
+          : 'Could not reattach this chat — the host did not answer.',
+        onRetry: retry
+      };
+      flushSync();
+    },
+    renewCorrelationId() { session.renewCorrelationId(); }
+  }, {
+    // The chat's session, read at each use: the start in flight is the session's, not this mount's.
+    get pendingStart() { return session.pendingStart; },
+    set pendingStart(v) { session.pendingStart = v; }
+  });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
     const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
-      if (payload.correlationId !== sess.correlationId) return;
-      // Already bound: this is the answer to a retried attach whose first answer arrived after
-      // all. Binding again would re-record the attachment and re-run the initial prompt.
-      if (sess.sessionId) return;
-      settleAttach();
-      pendingCreateId = null;
-      attachingSessionId = null;
+      // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
+      // to a retried attach whose first answer arrived after all — binding again would re-record
+      // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
+      // is closed in the same step this chat's own record is written below, so a reload never
+      // restores both.
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
       reattachFailure = null;
-      boundSessionId = payload.sessionId;
-      // The agent exists — resumed, or fresh after a refused resume. Only now is the recovered
-      // transcript this chat replaced no longer the one copy of the conversation. Its record goes
-      // in the same step this chat's own is written below, so a reload never restores both.
-      closeSuperseded();
       // Tell the backend which desktop owns this agent, so a reload can reattach rather than
       // stranding a running agent nobody can reach. Same linkage inline PTYs record.
       //
@@ -535,9 +433,9 @@
       // a session id, and matching on the id alone dropped the one event saying so.
       if (!sess.isOurReply(payload, attachSessionId)) return;
       // A replayed exit is history the host restates in acp:attached; act on the live one.
-      if (replaying) return;
-      settleAttach();
-      if (!sess.sessionId) pendingCreateId = null;
+      if (lifecycle.replaying) return;
+      // During the handshake: the create is over, with nothing to close later.
+      lifecycle.startFailed();
       // The agent is gone, so there is nothing left to restore. Drop the desktop linkage now
       // rather than leaving a record a future reload would try (and fail) to reattach.
       send('desktop:forgetAttachment', { id: payload.sessionId });
@@ -580,7 +478,7 @@
       command?: string | null; cwd?: string | null; agentSessionId?: string | null;
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
-      replaying = false;
+      lifecycle.endReplay();
       const live = lastReplayedPermission;
       lastReplayedPermission = null;
       flushSync(() => {
@@ -596,7 +494,7 @@
                 : 'Close this chat to discard it, or start a new /acp to continue.'),
             ...(onRestart ? {
               onRestart: () => {
-                restartRequested = true;
+                lifecycle.requestRestart();
                 onRestart({
                   command: payload.command ?? command,
                   cwd: payload.cwd ?? cwd,
@@ -692,49 +590,17 @@
       if (!sess.isOurReply(payload, attachSessionId)) return;
       const unbound = !sess.sessionId;
       let heldOffer: typeof reattachFailure = null;
-      settleAttach();
-      // The create itself was refused: nothing was created, so there is nothing to close later.
-      if (unbound) pendingCreateId = null;
 
-      // A reattach that failed names a session the host no longer has — it died between the
-      // liveness check and this call. Drop the desktop linkage so the next reload does not try
-      // it again; without this a dead record reopens a broken chat on every restart. Matched by
-      // correlation as well as by id: the error may name only the request it answers.
+      // A reattach that failed: the lifecycle reads the refusal — only the host's typed proof
+      // ("session-gone") forgets the linkage; held by another window offers the takeover; anything
+      // else is "could not verify", kept, reported and offered a retry. Matched by correlation as
+      // well as by id: the error may name only the request it answers.
       if (attachSessionId && unbound
           && (payload.sessionId === attachSessionId || payload.correlationId === sess.correlationId)) {
-        // Refused: the GUI dropped its route to the session, so a close could not reach it.
-        attachingSessionId = null;
-        // Only the host's typed proof ("session-gone") forgets the linkage; any other failure is
-        // "could not verify" and keeps it, so a transient blip cannot erase a recoverable chat.
-        if (provesSessionGone(payload as { code?: unknown })) {
-          send('desktop:forgetAttachment', { id: attachSessionId });
-        }
-        // Held by another window: alive, so the linkage stays, and the takeover is the user's
-        // to choose. A fresh correlation id for it — see the silence retry in sendAttach.
-        const holder = heldElsewhereHolder(payload as { code?: unknown; holderClientId?: unknown });
-        if (holder) {
-          const heldSessionId = attachSessionId;
-          heldOffer = takeoverOffer(() => { sess.renewCorrelationId(); sendAttach(sess, heldSessionId, holder); });
-        } else if (!provesSessionGone(payload as { code?: unknown })) {
-          // Neither gone nor held: "could not verify" — a bridge not yet registered, a transport
-          // blip. The record was kept above, so the panel must offer the way back to it; with
-          // neither a Retry nor an interruption it was a dead "Error" until the next reload.
-          // Same shape as CopilotChat's.
-          const sessionId = attachSessionId;
-          const retry = () => { sess.renewCorrelationId(); sendAttach(sess, sessionId); };
-          heldOffer = { message: payload.error, onRetry: retry };
-          if (sessionManagerId) {
-            interruptions.report({
-              sessionManagerId,
-              sessionIds: [sessionId],
-              reason: 'unverified',
-              what: '/acp agent chat',
-              detail: payload.error,
-              retry
-            });
-          }
-        }
-        replaying = false;
+        heldOffer = lifecycle.refuseAttach(payload as { code?: unknown; holderClientId?: unknown; error: string });
+      } else if (unbound) {
+        // The create itself was refused: nothing was created, so there is nothing to close later.
+        lifecycle.startFailed();
       }
 
       // The answer to the prompt the user just dismissed did not land. Put the question back —
@@ -821,7 +687,7 @@
       };
       // History: answered long ago, or released. The host says at the end of the replay whether
       // the last one is still open — see acp:attached.
-      if (replaying) {
+      if (lifecycle.replaying) {
         lastReplayedPermission = prompt;
         return;
       }
@@ -850,11 +716,11 @@
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
     // while this chat is still to be created: once bound, the replaced one is already closed.
     const restartOf = sess.init?.restartOf;
-    supersededSessionId = !sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
-      ? restartOf : null;
+    lifecycle.setSuperseded(!sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
+      ? restartOf : null);
 
     if (sess.sessionId) {
-      boundSessionId = sess.sessionId;
+      lifecycle.adopt(sess.sessionId);
       // Already bound. setup() re-runs whenever this component remounts (a reactive prop shifts,
       // a reconnect re-renders the overlay), and the handlers above have just been re-registered,
       // which is all a live session needs.
@@ -864,14 +730,16 @@
       // live stream — every token arrives twice ("**KeyKey features features**"). `acp:create`
       // was guarded against re-running from the start; `acp:attach` was not, and it is the more
       // damaging of the two because the daemon answers it with a whole conversation.
+    } else if (lifecycle.resumePending()) {
+      // Remounted while this chat's own create or attach is still out: wait for ITS answer.
+      // Sending it again started a second agent that nothing would ever close.
     } else if (attachSessionId) {
-      sendAttach(sess, attachSessionId);
+      lifecycle.attach(attachSessionId);
     } else {
-      sendCreate(sess);
+      lifecycle.create();
     }
 
     return () => {
-      settleAttach();
       unsubAttached();
       unsubCreated();
       unsubConfigOptions();
@@ -886,42 +754,13 @@
       unsubToolComplete();
       unsubPermission();
 
-      // Close the AGENT only when the chat itself was closed — `close()` clears `init`, so an
-      // inactive session here means the user (or a removed desktop) ended it. An unmount with the
-      // session still active is incidental (a re-render, a page teardown), and killing the agent
-      // there is what made a running agent disappear on reload. Detached is the resting state;
-      // the host detaches on its own when the connection drops.
-      //
-      // `sess.closing`, not `!sess.active`: this teardown runs with every signal reverted to
-      // its pre-batch value, so `active` reads true and `sessionId` reads set even though
-      // close() has just cleared both. The old guard was unreachable — see AiChatSession.closing.
-      const closing = boundSessionId ?? sess.sessionId;
-      if (closing && sess.closing) {
-        if (restartRequested) {
-          // Closed to be restarted, not discarded. The daemon's stored transcript and the desktop
-          // record both stay: the replacement closes them once its own agent exists
-          // (`closeSuperseded`), and until then they are the only copy of the conversation — a
-          // reload finds it again.
-        } else {
-          // The record is forgotten by the close's answer, never alongside it — see agent-close.
-          void closeAgentSession('acp:close', closing);
-        }
-      } else if (attachingSessionId && sess.closing) {
-        // Closed while its reattach was still in flight: never bound, but the id is known — a
-        // direct close, no listener needed. Without it the agent ran on and the record reopened
-        // the chat the user had just closed.
-        void closeAgentSession('acp:close', attachingSessionId);
-      } else if (pendingCreateId && sess.closing) {
-        // Closed before `acp:created` came back: no session id to close yet, and the handler
-        // that would have learned it has just been unsubscribed. Only on a CLOSE — an unmount
-        // that leaves the session open (a desktop switch, a re-render) is followed by a remount
-        // that binds this same create's answer, and closing here would kill the agent it adopts.
-        closeWhenCreated(pendingCreateId);
-      }
-
-      // The user closed this chat (not: it was unmounted) before its agent ever came up. The
-      // recovered chat it replaced goes with it — closing is the act that discards a transcript.
-      if (sess.closing) closeSuperseded();
+      // Close the AGENT only when the chat itself was closed — never on an incidental unmount (a
+      // re-render, a page teardown), which is what made a running agent disappear on reload.
+      // `sess.closing`, not `!sess.active`: this teardown runs with every signal reverted to its
+      // pre-batch value — see AiChatSession.closing. What a close ends — the bound agent (unless it
+      // was closed to be restarted), an attach in flight, the agent an unanswered create turns
+      // into, the recovered chat a restart replaced — is the lifecycle's to decide.
+      lifecycle.teardown(sess.closing);
     };
   }
 
