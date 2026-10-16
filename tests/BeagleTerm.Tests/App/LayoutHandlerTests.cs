@@ -690,6 +690,20 @@ public class LayoutHandlerTests : IDisposable
         Assert.Equal("exited", _layout.GetLayout().Desktops[0].Processes[0].State);
     }
 
+    /// <summary>A rename used to stay in the frontend: the process came back under its old name.</summary>
+    [Fact]
+    public async Task UpdateProcess_Rename_IsPersisted_AndABlankNameChangesNothing()
+    {
+        var d = _layout.GetLayout().Desktops[0].Id;
+        await Invoke("desktop:addProcess", $$"""
+        { "desktopId": "{{d}}", "process": { "id": "p1", "name": "PS", "type": "powershell" } }
+        """);
+        await Invoke("desktop:updateProcess", """{ "processId": "p1", "name": "build box" }""");
+        await Invoke("desktop:updateProcess", """{ "processId": "p1", "name": "  " }""");
+
+        Assert.Equal("build box", new LayoutService(_store).GetLayout().Desktops[0].Processes[0].Name);
+    }
+
     private sealed record ParsedMessage(string Type, JsonElement Payload);
 
     private sealed class RecordingTransport : IMessageTransport

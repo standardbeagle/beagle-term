@@ -383,7 +383,8 @@ internal sealed class LayoutHandler : IMessageHandler
         _layout.UpdateProcess(processId, state: Str(p, "state"), pid: Int(p, "pid"), cwd: Str(p, "cwd"),
             daemonProcessId: Str(p, "daemonProcessId"),
             daemonInstanceId: Str(p, "daemonInstanceId"),
-            sessionKey: Str(p, "sessionKey"));
+            sessionKey: Str(p, "sessionKey"),
+            name: Str(p, "name"));
     }
 
     /// <summary>

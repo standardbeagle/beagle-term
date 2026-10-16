@@ -5,6 +5,7 @@
  * via the context object and must not own any $state signals directly.
  */
 import { send } from '$lib/stores/messages';
+import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { isRemoteSessionManager } from '$lib/utils/source';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -401,6 +402,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
 
   function renameProcess(desktopId: string, processId: string, name: string) {
     ctx.updateProcess(desktopId, processId, (p) => ({ ...p, name }));
+    // Persisted: the rename used to live in this store alone, so the process came back under its
+    // old name on every reload.
+    sendLayoutCommand('desktop:updateProcess', { processId, name });
   }
 
   // --- PTY-specific session management ---
@@ -435,6 +439,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const match = findPtyProcessBySessionId(sessionId);
     if (!match) return;
     ctx.updateProcess(match.desktopId, match.processId, (p) => ({ ...p, name }));
+    sendLayoutCommand('desktop:updateProcess', { processId: match.processId, name });
     send('session:rename', { sessionId, name });
   }
 

@@ -606,7 +606,8 @@ public sealed class LayoutService
     /// </summary>
     public void UpdateProcess(
         string processId, string? state = null, int? pid = null, string? cwd = null,
-        string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null)
+        string? daemonProcessId = null, string? daemonInstanceId = null, string? sessionKey = null,
+        string? name = null)
     {
         lock (_lock)
         {
@@ -618,6 +619,9 @@ public sealed class LayoutService
                 var p = d.Processes[idx];
                 d.Processes[idx] = p with
                 {
+                    // A rename is the user's: it used to stay in the frontend alone, so the
+                    // process came back under its old name on every reload.
+                    Name = string.IsNullOrWhiteSpace(name) ? p.Name : name,
                     State = state ?? p.State,
                     Pid = pid ?? p.Pid,
                     Cwd = cwd ?? p.Cwd,
