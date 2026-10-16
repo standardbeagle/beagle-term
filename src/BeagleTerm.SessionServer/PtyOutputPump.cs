@@ -108,7 +108,8 @@ internal sealed class PtyOutputPump
     /// <summary>
     /// Makes <paramref name="client"/> the holder. Refused when a live, healthy client other than
     /// it holds the PTY and <paramref name="takeover"/> does not NAME that holder (see
-    /// <see cref="AttachTakeover"/>); a null or faulted holder is taken over, and the client that
+    /// <see cref="AttachTakeover"/>); a null holder, or one that is no longer a live holder
+    /// (<see cref="ServerClient.IsLiveHolder"/> — its read loop has ended), is taken over, and the client that
     /// already holds it may always re-claim.
     /// </summary>
     /// <param name="holdForPaint">
@@ -128,7 +129,7 @@ internal sealed class PtyOutputPump
         lock (_lock)
         {
             var holder = _client;
-            if (holder is not null && !holder.IsFaulted && !ReferenceEquals(holder, client))
+            if (holder is not null && holder.IsLiveHolder && !ReferenceEquals(holder, client))
             {
                 if (takeover is null || !string.Equals(takeover, holder.Id, StringComparison.Ordinal))
                     return false; // someone live holds it, and the caller did not name them

@@ -337,8 +337,9 @@ internal sealed class AgentSessionJournal
     /// </para>
     /// </summary>
     /// <param name="isLive">
-    /// Whether a client id is still connected. A holder that is not is no holder: its disconnect
-    /// cleanup has simply not run yet, and refusing on its behalf would strand the session.
+    /// Whether a client id is still a live holder (<see cref="ServerClient.IsLiveHolder"/>). A
+    /// holder that is not is no holder: its read loop has ended and its disconnect cleanup simply
+    /// has not finished yet, and refusing on its behalf would strand the session.
     /// </param>
     public AgentAttachResult TryAttach(string sessionId, string clientId, string? takeover,
         Func<string, bool>? isLive = null)
@@ -725,7 +726,8 @@ internal static class AgentSessionAttach
         ServerClient client, BeagleTerm.Terminal.JsonRpcRequest request, string sessionId, string surface,
         CancellationToken ct)
     {
-        var result = journal.TryAttach(sessionId, client.Id, AttachTakeover.Parse(request), clients.ContainsKey);
+        var result = journal.TryAttach(sessionId, client.Id, AttachTakeover.Parse(request),
+            id => ServerClient.IsLiveHolderId(clients, id));
 
         if (result.HeldBy is { } holder)
         {

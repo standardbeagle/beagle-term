@@ -112,6 +112,29 @@ public sealed class PtyOutputContractTests
         Assert.Contains("into-the-void", string.Concat(ep.Decode(freshSink)));
     }
 
+    /// <summary>
+    /// A holder whose read loop has ended (plain EOF: nothing is faulted yet, and the client is
+    /// still registered until its disconnect cleanup finishes) holds nothing. A restore that
+    /// arrives in that window used to be refused as held elsewhere and offered a takeover against
+    /// a client that would never send another byte.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Kinds))]
+    public async Task AHolderWhoseReadLoopEnded_IsTakenOverWithoutBeingNamed(string kind)
+    {
+        using var ep = Endpoint.Create(kind);
+        var (old, _) = NewClient();
+        Assert.True(ep.Claim(old, takeover: null));
+        await ep.ResumeAsync();
+
+        old.MarkReadLoopEnded();
+        Assert.False(old.IsFaulted, "the window under test is the one before anything faults");
+
+        var (fresh, _) = NewClient();
+        Assert.True(ep.Claim(fresh, takeover: null));
+        Assert.Equal(fresh.Id, ep.AttachedClientId);
+    }
+
     // --- harness ---------------------------------------------------------------------------
 
     /// <summary>One id-space behind the four operations the contract is stated in.</summary>

@@ -365,6 +365,33 @@ public sealed class CopilotOwnershipTests
     }
 
     /// <summary>
+    /// A holder whose read loop has ended is no holder, although it stays registered until its
+    /// disconnect cleanup finishes (a 5s handler drain plus this surface's own awaited cleanup).
+    /// The restore that arrives in that window used to be refused "another client holds this
+    /// session" and offered a takeover against a client that would never send another byte.
+    /// </summary>
+    [Fact]
+    public async Task AttachTakesASessionWhoseHolderStoppedReading_WithoutNamingIt()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        var ownerOutput = new MemoryStream();
+        await using var owner = NewClient(ownerOutput);
+        clients[owner.Id] = owner;
+        handler.SeedOwnedNullSessionForTest("held-4", owner.Id);
+        owner.MarkReadLoopEnded();
+
+        var output = new MemoryStream();
+        await using var restorer = NewClient(output);
+        clients[restorer.Id] = restorer;
+        var attached = await CallAsync(handler, restorer, output,
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.attach","params":{"sessionId":"held-4","correlationId":"c"}}""");
+
+        Assert.True(attached[0].TryGetProperty("result", out _), attached[0].GetRawText());
+        Assert.Equal(restorer.Id, handler.SessionStateForTest("held-4").Owner);
+    }
+
+    /// <summary>
     /// A client disconnect releases a chat panel's session (it is restored later by attach) but
     /// ENDS an ephemeral one: nothing records or restores an <c>/ai</c> one-shot, so detached it
     /// ran on unseen until the daemon restarted — one leaked SDK session per interrupted /ai.
