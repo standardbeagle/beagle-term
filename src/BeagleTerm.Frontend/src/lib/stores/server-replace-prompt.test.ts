@@ -141,6 +141,9 @@ describe('serverReplacePromptStore', () => {
 
     expect(serverReplacePromptStore.current).toBeNull();
     expect(serverReplacePromptStore.expiredNotice).toContain('reconnect to be asked again');
+    // Not the user's "keep": it says nobody answered, and where the way out is.
+    expect(serverReplacePromptStore.expiredNotice).toContain('Nobody answered');
+    expect(serverReplacePromptStore.expiredNotice).toContain('Replace now');
     // Nothing is sent back: the backend already dropped the requestId, so a cancel would be noise.
     expect(mockSend).not.toHaveBeenCalled();
   });

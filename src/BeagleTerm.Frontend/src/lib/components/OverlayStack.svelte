@@ -25,7 +25,7 @@
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
+  import { remoteConnectionKey, connectionStore, formatFailureReason, describeOlderServer } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
   import ConnectionProgressDetail from '$lib/components/ConnectionProgressDetail.svelte';
 
@@ -159,6 +159,9 @@
   const activeConnectionState = $derived(
     activeConnectionKey ? connectionStore.getConnectionState(activeConnectionKey) : undefined
   );
+  const activeOlderServer = $derived(
+    activeConnectionKey ? connectionStore.getOlderServer(activeConnectionKey) : undefined
+  );
   const activeStageMessage = $derived(
     activeConnectionState?.stageMessage ?? null
   );
@@ -243,6 +246,31 @@
   />
 {:else}
   <div class="overlay-layer" class:hidden={hasOverlay}>
+    {#if !showReconnectBanner && activeConnectionKey && activeOlderServer}
+      <!-- Attached to an OLDER session server because nobody approved replacing it. Said out loud,
+           with a way out: an unanswered prompt used to read as the user's decline and left them on
+           a stale daemon with nothing on screen to say so. -->
+      <div class="reconnect-banner older-server" role="status">
+        <span class="reconnect-icon">!</span>
+        <span class="reconnect-message">{describeOlderServer(activeConnectionKey, activeOlderServer)}</span>
+        <div class="reconnect-actions">
+          <button
+            type="button"
+            class="reconnect-btn primary"
+            onclick={() => connectionStore.replaceOlderServer(activeConnectionKey!)}
+          >
+            Replace now
+          </button>
+          <button
+            type="button"
+            class="reconnect-btn cancel"
+            onclick={() => connectionStore.dismissOlderServer(activeConnectionKey!)}
+          >
+            Keep
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if showReconnectBanner && activeSessionManagerId}
       <div
         class="reconnect-banner"
@@ -669,6 +697,7 @@
     color: var(--intent-error);
   }
 
+  .reconnect-banner.older-server,
   .reconnect-banner.reconnecting {
     background-color: color-mix(in srgb, var(--intent-warning) 12%, var(--bg-primary));
     color: var(--intent-warning);

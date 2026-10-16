@@ -58,6 +58,7 @@ internal sealed class ConnectionHandler : IMessageHandler
     {
         register("connection:reconnect", p => { HandleConnectionReconnect(p); return Task.CompletedTask; });
         register("connection:cancelReconnect", p => { HandleConnectionCancelReconnect(p); return Task.CompletedTask; });
+        register("connection:replaceServer", p => { HandleReplaceOlderServer(p); return Task.CompletedTask; });
         register("connection:detach", p => { HandleConnectionDetach(p); return Task.CompletedTask; });
         // DESIGN-2: Cancel an in-progress initial bootstrap. Tries both workspace
         // and WSL managers; at most one will have a live in-progress CTS for the key.
@@ -166,6 +167,29 @@ internal sealed class ConnectionHandler : IMessageHandler
         // connect, and a control that cannot say whether it did anything reads as one that hung.
         _sender.Reply("connection:reconnect", RequestIds.From(payload),
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["triggered"] = triggered });
+    }
+
+    /// <summary>
+    /// "Replace it now" on a connection that kept an older session server
+    /// (<c>connection:olderServerAttached</c>). The click is the approval; the replacement runs in the
+    /// background and reports through ordinary connection state. Answered either way, saying
+    /// whether anything was started.
+    /// </summary>
+    private void HandleReplaceOlderServer(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var connectionKey = payload.TryGetProperty("connectionKey", out var ck) ? ck.GetString() : null;
+        if (string.IsNullOrEmpty(connectionKey))
+        {
+            _sender.ReplyError("connection:replaceServer", ids, "connection:replaceServer requires connectionKey");
+            return;
+        }
+
+        var started = _transportResolver?.ReplaceOlderServer(connectionKey) ?? false;
+        DiagnosticLog.Log($"[ConnectionHandler] connection:replaceServer for '{connectionKey}': " +
+                          (started ? "replacing the older session server" : "nothing to replace"));
+        _sender.Reply("connection:replaceServer", ids,
+            new Dictionary<string, object?> { ["connectionKey"] = connectionKey, ["started"] = started });
     }
 
     private void HandleConnectionCancelReconnect(JsonElement payload)

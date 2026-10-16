@@ -125,6 +125,82 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     protected Utilities.IServerReplacementConfirmer EffectiveReplacementConfirmer
         => ReplacementConfirmer ?? Utilities.RefuseServerReplacement.Instance;
 
+    /// <inheritdoc cref="ISessionBridgeManager.OlderServerAttached"/>
+    public event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached;
+
+    /// <summary>
+    /// Keys whose NEXT connect has the version question approved, because the user asked for the
+    /// replacement themselves (<see cref="ReplaceOlderServer"/>). Consumed by the connect it was
+    /// meant for.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _replaceApproved = new();
+
+    /// <summary>
+    /// Hands a connection built for <paramref name="key"/> a confirmer that approves the version
+    /// question, when the user has just asked for the replacement. Every other question (an
+    /// unrecognised health reply, an unreachable relay) still goes to the real confirmer: the
+    /// click approved replacing an older build, not killing a daemon for any other reason.
+    /// </summary>
+    private void ApplyReplaceApproval(string key, TConn connection)
+    {
+        if (_replaceApproved.TryRemove(key, out _))
+            connection.ReplacementConfirmer = new ApprovedVersionReplacement(connection.ReplacementConfirmer);
+    }
+
+    private sealed class ApprovedVersionReplacement(Utilities.IServerReplacementConfirmer inner)
+        : Utilities.IServerReplacementConfirmer
+    {
+        public Task<bool> ConfirmReplaceAsync(
+            string connectionKey, Utilities.ServerReplacementContext context, CancellationToken ct)
+            => context.Question == Utilities.ServerReplacementQuestion.VersionMismatch
+                ? Task.FromResult(true)
+                : inner.ConfirmReplaceAsync(connectionKey, context, ct);
+
+        public Task<Utilities.ServerReplacementAnswer> AskReplaceAsync(
+            string connectionKey, Utilities.ServerReplacementContext context, CancellationToken ct)
+            => context.Question == Utilities.ServerReplacementQuestion.VersionMismatch
+                ? Task.FromResult(Utilities.ServerReplacementAnswer.Approved)
+                : inner.AskReplaceAsync(connectionKey, context, ct);
+    }
+
+    /// <summary>Raises <see cref="OlderServerAttached"/> for a connection that just came up on an older server.</summary>
+    private void ReportOlderServer(string key, TConn connection)
+    {
+        if (connection.OlderServer is not { } notice) return;
+        try { OlderServerAttached?.Invoke(this, new OlderServerAttachedEventArgs(key, notice)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[{LogPrefix}] OlderServerAttached handler failed for {key}: {ex.Message}"); }
+    }
+
+    /// <inheritdoc cref="ISessionBridgeManager.ReplaceOlderServer"/>
+    public bool ReplaceOlderServer(string connectionKey)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(connectionKey)) return false;
+        if (!Connections.TryGetValue(connectionKey, out var existing) || existing.OlderServer is null)
+            return false;
+
+        var config = GetConfig(existing);
+        _replaceApproved[connectionKey] = 0;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await ReplaceBridgeAsync(config).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // ReplaceBridgeAsync hands a failed replacement to the reconnect loop, whose
+                // state reaches the tab; this is only the log line.
+                Console.Error.WriteLine($"[{LogPrefix}] Replacing the older session server on {connectionKey} failed: {ex.Message}");
+            }
+            finally
+            {
+                // Never left armed for a connect the user did not ask for.
+                _replaceApproved.TryRemove(connectionKey, out _);
+            }
+        });
+        return true;
+    }
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
@@ -630,6 +706,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             }
 
             var connection = CreateConnection(key, config);
+            ApplyReplaceApproval(key, connection);
             var published = false;
 
             // Times each named bootstrap stage, using the same op names on both transports so
@@ -657,6 +734,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                     case PublishOutcome.Published:
                         published = true;
                         OnConnectionEstablished(key, config, connection);
+                        ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
                         return connection;
 
                     case PublishOutcome.Cancelled:
@@ -738,6 +816,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         CancellationToken ct)
     {
         var connection = CreateConnection(key, config);
+        ApplyReplaceApproval(key, connection);
         TConn? published = null;
 
         using var deadline = new ConnectDeadline(ConnectTimeout);
@@ -1173,6 +1252,7 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
 
                 RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
                     key, ConnectionStateKind.Connected));
+                ReportOlderServer(key, reconnected);
                 OnReconnected(key, reconnected);
                 BridgeReconnected?.Invoke(this,
                     new SessionBridgeReconnectedEventArgs(key, reconnected));

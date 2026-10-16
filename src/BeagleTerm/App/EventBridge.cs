@@ -301,6 +301,30 @@ internal sealed class EventBridge : IDisposable
             _tracker.Track(
                 () => manager.ConnectionStateChanged += onState,
                 () => manager.ConnectionStateChanged -= onState);
+
+            // A connection that kept an older session server (nobody approved replacing it). The
+            // tab shows it until the key's next state change, with a "replace now" that sends
+            // connection:replaceServer — see RemoteConnectionBase.ConfirmDeploymentAsync.
+            EventHandler<OlderServerAttachedEventArgs> onOlder = (_, e) =>
+            {
+                try
+                {
+                    _sender.Send("connection:olderServerAttached", new
+                    {
+                        connectionKey = e.ConnectionKey,
+                        localVersion = e.Notice.LocalVersion,
+                        remoteVersion = e.Notice.RemoteVersion,
+                        reason = e.Notice.Answer == ServerReplacementAnswer.Unanswered ? "unanswered" : "declined",
+                    });
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Log($"Failed to send connection:olderServerAttached for {e.ConnectionKey}: {ex.Message}");
+                }
+            };
+            _tracker.Track(
+                () => manager.OlderServerAttached += onOlder,
+                () => manager.OlderServerAttached -= onOlder);
         }
     }
 

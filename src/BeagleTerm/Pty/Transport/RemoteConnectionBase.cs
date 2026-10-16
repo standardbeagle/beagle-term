@@ -286,23 +286,44 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // remaining budget resumes with the answer. The caller's own token still cancels.
         using var suspension = ConnectDeadline?.Suspend();
 
-        var approved = await ReplacementConfirmer
-            .ConfirmReplaceAsync(
+        var answer = await ReplacementConfirmer
+            .AskReplaceAsync(
                 ConnectionKey,
                 new ServerReplacementContext(localHash, remoteHash),
                 ct)
             .ConfigureAwait(false);
 
-        if (!approved)
-        {
-            // Declining is not a failed connect. The daemon is up and its sessions are intact,
-            // so the caller attaches to what is already there and carries on against the older
-            // build — which is precisely what the user chose by keeping it.
-            LogBridge($"Deploy declined by user — attaching to the running session server on {Host}");
-        }
+        if (answer == Utilities.ServerReplacementAnswer.Approved)
+            return true;
 
-        return approved;
+        // Keeping the daemon is not a failed connect. It is up and its sessions are intact, so the
+        // caller attaches to what is already there and carries on against the OLDER build. Whose
+        // choice that was matters, and it used to be lost: a prompt nobody answered within its
+        // budget was logged "declined by user", and the user — who had never seen the question —
+        // was left on a stale daemon with nothing saying so. The connection now records it
+        // (OlderServer) and its manager reports it, with a way to replace the server later.
+        LogBridge(answer == Utilities.ServerReplacementAnswer.Unanswered
+            ? $"Nobody answered whether to replace the session server on {Host} " +
+              $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)}) — attaching to the " +
+              "OLDER running server; it can be replaced later from the connection's notice"
+            : $"Deploy declined by user — attaching to the running session server on {Host} " +
+              $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)})");
+
+        OlderServer = new Utilities.OlderServerNotice(localHash, remoteHash, answer);
+        return false;
     }
+
+    private static string ShortHash(string? hash)
+        => string.IsNullOrEmpty(hash) ? "unknown" : hash[..Math.Min(8, hash.Length)];
+
+    /// <summary>
+    /// Set when this connection kept a running session server on a build other than the one this
+    /// GUI ships, because nobody approved replacing it (<see cref="ConfirmDeploymentAsync"/>);
+    /// null when it runs (or deployed) this GUI's build. The manager reports it once the
+    /// connection is up (<c>OlderServerAttached</c>), and offers a replace that is approved for
+    /// that one connect (<c>ReplaceOlderServer</c>).
+    /// </summary>
+    public Utilities.OlderServerNotice? OlderServer { get; private set; }
 
     /// <summary>
     /// What a bootstrap probe reports about the daemon on the host, reduced to what the deploy

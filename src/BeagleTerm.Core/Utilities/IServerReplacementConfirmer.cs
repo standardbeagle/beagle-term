@@ -24,6 +24,48 @@ public interface IServerReplacementConfirmer
     /// </summary>
     Task<bool> ConfirmReplaceAsync(
         string connectionKey, ServerReplacementContext context, CancellationToken ct);
+
+    /// <summary>
+    /// The same question, with the answer's provenance: a person approved, a person declined, or
+    /// nobody answered at all (the prompt timed out, no UI was wired, the connect was cancelled).
+    /// Both non-approvals keep the running daemon, but they are different facts — a timeout
+    /// recorded as "declined by user" told the user (and the log) they had chosen an older build
+    /// they were never shown, so nothing offered to replace it later. The default derives the
+    /// answer from <see cref="ConfirmReplaceAsync"/>, for a confirmer that cannot tell.
+    /// </summary>
+    async Task<ServerReplacementAnswer> AskReplaceAsync(
+        string connectionKey, ServerReplacementContext context, CancellationToken ct)
+        => await ConfirmReplaceAsync(connectionKey, context, ct).ConfigureAwait(false)
+            ? ServerReplacementAnswer.Approved
+            : ServerReplacementAnswer.Declined;
+}
+
+/// <summary>
+/// A connection that kept a running session server on a build OTHER than the one this GUI
+/// ships (it was not replaced, because nobody approved). Reported to the user with an offer to
+/// replace it later, which is a user act, so it is approved for that one connect.
+/// </summary>
+/// <param name="LocalVersion">The build this GUI would have deployed.</param>
+/// <param name="RemoteVersion">The build the kept daemon runs, when known.</param>
+/// <param name="Answer">Why it was kept: <see cref="ServerReplacementAnswer.Declined"/> or <see cref="ServerReplacementAnswer.Unanswered"/>.</param>
+public sealed record OlderServerNotice(string? LocalVersion, string? RemoteVersion, ServerReplacementAnswer Answer);
+
+/// <summary>Who decided a replace-the-server question, and what.</summary>
+public enum ServerReplacementAnswer
+{
+    /// <summary>A person (or a headless opt-in on the record) approved the replacement.</summary>
+    Approved = 0,
+
+    /// <summary>A person chose to keep the running server.</summary>
+    Declined = 1,
+
+    /// <summary>
+    /// Nobody answered: the question timed out, could not be shown, or the connect was cancelled
+    /// while it was up. The running server is kept, as for a decline, but it is not the user's
+    /// choice and must not be reported as one — the connection says it is on an OLDER build and
+    /// offers to replace it later.
+    /// </summary>
+    Unanswered = 2,
 }
 
 /// <summary>
@@ -92,6 +134,11 @@ public sealed class RefuseServerReplacement : IServerReplacementConfirmer
     public Task<bool> ConfirmReplaceAsync(
         string connectionKey, ServerReplacementContext context, CancellationToken ct)
         => Task.FromResult(false);
+
+    /// <summary>Nobody was asked, so nobody declined: <see cref="ServerReplacementAnswer.Unanswered"/>.</summary>
+    public Task<ServerReplacementAnswer> AskReplaceAsync(
+        string connectionKey, ServerReplacementContext context, CancellationToken ct)
+        => Task.FromResult(ServerReplacementAnswer.Unanswered);
 }
 
 public sealed class AllowServerReplacement : IServerReplacementConfirmer
