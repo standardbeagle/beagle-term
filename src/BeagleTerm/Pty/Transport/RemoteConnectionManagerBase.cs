@@ -945,12 +945,14 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <returns>True when a new loop was started.</returns>
     protected bool StartReconnect(string key, TConfig config, bool supersede = false)
     {
-        // Released synchronously, outside the gate: the loop runs on this thread up to its first
-        // await (the backoff delay), so its first Reconnecting is raised before StartReconnect
-        // returns — the order SSH's manual restart always had.
-        var release = new TaskCompletionSource<CancellationTokenSource?>();
-        Task? self = null;
-        self = RunReleasedLoopAsync();
+        // The registry holds this stand-in for the loop, completed when the loop has ended and
+        // removed its own entry. The loop itself is started only once it is published and
+        // cancellable, by a direct call outside the gate — so it runs on this thread up to its
+        // first await (the backoff delay) whatever the caller's synchronization context, and its
+        // first Reconnecting is raised before StartReconnect returns, the order SSH's manual
+        // restart always had.
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var self = done.Task;
 
         CancellationTokenSource? superseded = null;
         CancellationTokenSource? cts = null;
@@ -1002,13 +1004,17 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             catch (ObjectDisposedException) { /* that loop ended in the meantime */ }
         }
 
-        release.TrySetResult(cts);
-        return cts is not null;
-
-        async Task RunReleasedLoopAsync()
+        if (cts is null)
         {
-            var loopCts = await release.Task.ConfigureAwait(false);
-            if (loopCts is null) return;
+            done.TrySetResult();
+            return false;
+        }
+
+        _ = RunLoopAsync(cts);
+        return true;
+
+        async Task RunLoopAsync(CancellationTokenSource loopCts)
+        {
             try
             {
                 await ReconnectAsync(key, config, loopCts).ConfigureAwait(false);
@@ -1017,9 +1023,9 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
             {
                 // Remove THIS entry only. A loop started after this one was marked finishing
                 // owns the key now, and a by-key removal would evict it.
-                if (self is not null)
-                    ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                        .Remove(new KeyValuePair<string, Task>(key, self));
+                ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                    .Remove(new KeyValuePair<string, Task>(key, self));
+                done.TrySetResult();
             }
         }
     }
