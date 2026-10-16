@@ -64,7 +64,9 @@ public enum ConnectionFailureReason
     DeployFailed,
     DaemonStartFailed,
     BridgeFailed,
-    Disconnected
+    Disconnected,
+    /// <summary>The local SSH config uses something this client cannot apply.</summary>
+    ConfigInvalid
 }
 
 /// <summary>
@@ -132,11 +134,44 @@ public sealed class ConnectionFailedException : Exception
         Exception? inner = null,
         string? stage = null,
         string? host = null)
-        : base(UserMessage(reason, stage, host), inner)
+        : this(UserMessage(reason, stage, host), reason, detail, inner, stage)
+    {
+    }
+
+    private ConnectionFailedException(string message, ConnectionFailureReason reason, string? detail,
+        Exception? inner, string? stage)
+        : base(message, inner)
     {
         Reason = reason;
         Stage = stage;
         Detail = detail;
+    }
+
+    /// <summary>
+    /// The local SSH config uses a directive this client cannot apply. The message names the
+    /// directive and the file — the two things the user has to change — and nothing else, and both
+    /// are checked before they go in: the directive must be a bare keyword, the file a rooted local
+    /// path (the user's own config on this machine, never anything from a host). Either one that
+    /// fails the check is left out rather than echoed.
+    /// </summary>
+    public static ConnectionFailedException SshConfigUnsupported(
+        string? directive, string? file, Exception? inner = null, string? stage = null, string? host = null)
+    {
+        var safeDirective = directive is { Length: > 0 and <= 40 }
+            && System.Text.RegularExpressions.Regex.IsMatch(directive, "^[A-Za-z][A-Za-z0-9]*$")
+            ? directive : null;
+        var safeFile = file is { Length: > 0 and <= 400 } && Path.IsPathRooted(file)
+            && file.IndexOfAny(['\r', '\n', '\0']) < 0
+            ? file : null;
+
+        var phrase = "the SSH config uses "
+            + (safeDirective is null ? "a directive" : $"'{safeDirective}'")
+            + (safeFile is null ? "" : $" in {safeFile}")
+            + " that BeagleTerm cannot apply";
+        return new ConnectionFailedException(
+            Compose(phrase, stage, host), ConnectionFailureReason.ConfigInvalid,
+            detail: $"Unsupported SSH config ({directive ?? "?"} in {file ?? "?"}): {inner?.Message}",
+            inner, stage);
     }
 
     /// <summary>
@@ -159,9 +194,15 @@ public sealed class ConnectionFailedException : Exception
             ConnectionFailureReason.DaemonStartFailed => "the session server did not start on the host",
             ConnectionFailureReason.BridgeFailed => "the session server did not answer over the bridge",
             ConnectionFailureReason.Disconnected => "the connection was lost",
+            ConnectionFailureReason.ConfigInvalid => "the SSH config could not be applied",
             _ => "the connection failed",
         };
 
+        return Compose(phrase, stage, host);
+    }
+
+    private static string Compose(string phrase, string? stage, string? host)
+    {
         var sb = new System.Text.StringBuilder("Connection");
         if (!string.IsNullOrEmpty(host)) sb.Append(" to ").Append(host);
         sb.Append(" failed");

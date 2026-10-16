@@ -488,6 +488,14 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             return false;
         }
 
+        // A config this client cannot apply is not an unreachable host: say what to change.
+        if (DescribeUnsupportedConfig(ex) is { } config)
+        {
+            wrapped = ConnectionFailedException.SshConfigUnsupported(
+                config.Directive, config.File, ex, stage: phase, host: host);
+            return true;
+        }
+
         var reason = MapPhaseToReason(phase, ex);
 
         // Exceptions that already carry actionable context don't need wrapping
@@ -502,6 +510,30 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             detail: $"Workspace connection failed during {phase}: {ex.Message}",
             inner: ex, stage: phase, host: host);
         return true;
+    }
+
+    /// <summary>
+    /// Recognises a failure that is the SSH CONFIG's, not the host's: what
+    /// <see cref="SshConfigPreprocessor"/> refused, or Tmds.Ssh's own "Unsupported …: X" (a
+    /// <see cref="NotImplementedException"/> / <see cref="NotSupportedException"/> from its config
+    /// parser, which surfaces wrapped in a connect failure). Returns the directive and, when it
+    /// can be found in the config files this connect read, the file that uses it.
+    /// </summary>
+    internal static (string Directive, string? File)? DescribeUnsupportedConfig(Exception ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is SshConfigException config)
+                return (config.Directive, config.File);
+
+            if (e is NotImplementedException or NotSupportedException
+                && System.Text.RegularExpressions.Regex.Match(e.Message, @"^Unsupported [^:]*:\s*(\S+)") is { Success: true } m)
+            {
+                var directive = m.Groups[1].Value.Trim('\'', '"', '.');
+                return (directive, SshConfigPreprocessor.LocateDirective(SshSettingsBuilder.ConfigFilePaths(), directive));
+            }
+        }
+        return null;
     }
 
     internal static ConnectionFailureReason MapPhaseToReason(string phase, Exception ex)

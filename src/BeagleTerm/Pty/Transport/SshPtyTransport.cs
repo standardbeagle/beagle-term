@@ -443,7 +443,8 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
     }
 
     /// <summary>
@@ -455,7 +456,8 @@ internal static class SshSettingsBuilder
             ? $"{config.Username}@{config.Hostname}"
             : config.Hostname;
 
-        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display);
+        return BuildCore(config.AuthMethod, config.IdentityFiles, prompter, display,
+            new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
     }
 
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
@@ -576,7 +578,8 @@ internal static class SshSettingsBuilder
     private static SshConfigSettings BuildCore(SshAuthMethod authMethod,
         IReadOnlyList<string>? identityFiles,
         CredentialPrompter? prompter,
-        string display)
+        string display,
+        SshConfigPreprocessor.MatchContext matchContext)
     {
         var settings = new SshConfigSettings
         {
@@ -588,7 +591,7 @@ internal static class SshSettingsBuilder
             HostAuthentication = SshHostKeyPolicy.AcceptNew
         };
 
-        ApplyIsolatedConfig(settings);
+        ApplyConfigFiles(settings, matchContext);
 
         ApplyOptions(settings, authMethod, identityFiles);
 
@@ -649,12 +652,29 @@ internal static class SshSettingsBuilder
         settings.Options = options;
     }
 
-    private static void ApplyIsolatedConfig(SshConfigSettings settings)
+    /// <summary>
+    /// The config files Tmds.Ssh reads: the isolated test config when one is set, else its
+    /// defaults (the user's and the system's) — passed through <see cref="SshConfigPreprocessor"/>,
+    /// which decides any <c>Match exec</c> Tmds.Ssh cannot evaluate and leaves every other config
+    /// exactly as it was.
+    /// </summary>
+    private static void ApplyConfigFiles(SshConfigSettings settings, SshConfigPreprocessor.MatchContext matchContext)
+    {
+        var paths = ConfigFilePaths();
+        var prepared = SshConfigPreprocessor.Prepare(paths, matchContext);
+        settings.ConfigFilePaths = prepared.ToList();
+    }
+
+    /// <summary>
+    /// The config files a connect reads, before any rewriting: the isolated test config when
+    /// <see cref="TestConfigEnvironmentVariable"/> is set, else Tmds.Ssh's defaults.
+    /// </summary>
+    internal static IReadOnlyList<string> ConfigFilePaths()
     {
         var configPath = Environment.GetEnvironmentVariable(TestConfigEnvironmentVariable);
-        if (string.IsNullOrWhiteSpace(configPath)) return;
-
-        settings.ConfigFilePaths = [Path.GetFullPath(configPath)];
+        return string.IsNullOrWhiteSpace(configPath)
+            ? SshConfigSettings.DefaultConfigFilePaths.ToList()
+            : [Path.GetFullPath(configPath)];
     }
 
     internal static void ApplyIsolatedKnownHosts(SshClientSettings settings)
