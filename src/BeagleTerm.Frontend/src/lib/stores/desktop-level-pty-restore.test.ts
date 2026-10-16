@@ -60,6 +60,8 @@ vi.mock('$lib/stores/process.svelte', () => ({
     foregroundProcess: vi.fn(),
     onOutput: vi.fn(() => () => {}),
     getProcessesForSessionManager: vi.fn(() => []),
+    // A tile that knows its daemon process is killed by that id (process-state killProcess).
+    killProcess: vi.fn(() => Promise.resolve({ ok: true })),
   }
 }));
 

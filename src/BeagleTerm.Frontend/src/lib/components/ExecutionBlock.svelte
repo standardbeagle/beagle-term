@@ -44,12 +44,18 @@
      * sit at "Running..." with nothing to click.
      */
     onStop?: () => void;
+    /**
+     * Docks this block's terminal to the right rail (desktopStore.dockTerminal). Offered on a
+     * terminal that is running — the taskbar's menu only reaches desktop processes, and an inline
+     * terminal is not one, so this was the terminal nothing could dock.
+     */
+    onDock?: () => void;
   }
 
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onDock
   }: Props = $props();
 
   let collapsed = $state(false);
@@ -214,6 +220,12 @@
               : 'The server did not confirm the stop — dismiss this block here'}
         >
           {stopControlLabel(stopControl)}
+        </button>
+      {/if}
+      {#if hasPty && onDock && liveSessionId && !execution.endTime}
+        <button type="button" class="ctrl-btn" data-testid="execution-dock" onclick={onDock}
+          title="Dock this terminal to the right rail — it keeps running">
+          Dock
         </button>
       {/if}
       {#if hasPty}

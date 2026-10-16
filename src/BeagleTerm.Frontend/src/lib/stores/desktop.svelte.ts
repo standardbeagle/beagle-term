@@ -33,6 +33,8 @@ import { processStore } from './process.svelte';
 import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
+import { createInlinePtyDock } from './inline-pty-dock';
+import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -479,6 +481,12 @@ function createDesktopStore() {
     endInlinePtys: endProcessInlinePtys
   });
   const hist = createHistoryStore(ctx);
+  // Docking a terminal that runs inside a block (inline-pty-dock.ts).
+  const ptyDock = createInlinePtyDock({
+    ctx,
+    createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    dock: (desktopId, processId) => dockStore.dock(desktopId, processId)
+  });
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
   // subscribeLifecycleEvents (`.claude/rules/god-objects`).
   const unverified = createPtyUnverified(ctx);
@@ -1449,6 +1457,11 @@ function createDesktopStore() {
     getDesktopSourceKind: core.getDesktopSourceKind,
     getDesktopUnreadCount: core.getDesktopUnreadCount,
     renameProcess: proc.renameProcess,
+    /**
+     * Docks the terminal an execution block runs — promoting an inline PTY to a docked tile on
+     * the same process, or docking a tile's own terminal. See inline-pty-dock.ts.
+     */
+    dockTerminal: ptyDock.dockTerminal,
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
     adoptAttachedSession: sessions.adoptAttachedSession,
     findDesktopForNotificationSource

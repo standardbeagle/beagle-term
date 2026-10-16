@@ -1101,6 +1101,10 @@
         onPtySessionExited={handlePtySessionExited}
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
+        onDock={() => {
+          const outcome = desktopStore.dockTerminal(execution.id);
+          if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
+        }}
       />
     {/each}
 

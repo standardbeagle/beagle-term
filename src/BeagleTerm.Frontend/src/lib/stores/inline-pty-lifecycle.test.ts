@@ -36,6 +36,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
+import { dockStore } from './dock.svelte';
 import { onConnectionChange } from '$lib/stores/messages';
 
 function emit(type: string, payload: unknown) {
@@ -75,6 +76,7 @@ beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();
   mockCreateSessionManager.mockClear();
+  dockStore.cleanup();
   desktopStore.cleanup();
   desktopStore.initialize();
   mockSend.mockClear();
@@ -686,6 +688,84 @@ describe('a spawn that lands while its desktop is detached', () => {
     expect(sent('desktop:updateProcess')).toEqual([
       expect.objectContaining({ processId: 'tile-1', daemonProcessId: 'process:tile', sessionKey: 'tile-1' })
     ]);
+  });
+});
+
+/**
+ * "Couldn't dock htop": a PTY typed at a PowerShell prompt is a block, not a desktop process,
+ * and docking was only offered for desktop processes (the taskbar menu — which does not even
+ * render on a tab with one process). Docking such a terminal promotes it to a docked tile bound
+ * to the SAME running process, on the same host.
+ */
+describe('docking an inline terminal', () => {
+  function restoreWslTab() {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true, foregroundProcessId: 'd1-p0',
+        processes: [{
+          id: 'd1-p0', name: 'Ubuntu', type: 'powershell', state: 'running', isForeground: true,
+          sourceKind: 'wsl', sourceUri: 'wsl://Ubuntu-24.04'
+        }]
+      }]
+    });
+  }
+
+  it('moves a running inline htop on a WSL tab to a docked tile on the same process', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const executionId = startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    const outcome = desktopStore.dockTerminal(executionId);
+
+    expect(outcome.ok).toBe(true);
+    const tileId = (outcome as { processId: string }).processId;
+    const desktop = desktopStore.desktops[0];
+    const tile = desktop.processes.find((p) => p.id === tileId)!;
+    expect(tile).toMatchObject({
+      type: 'pty', daemonProcessId: 'process:htop', sessionManagerId: 'sm-1', sessionKey: 'd1-p0',
+      source: { kind: 'wsl', uri: 'wsl://Ubuntu-24.04' }
+    });
+    expect(dockStore.dockedFor('d1')).toEqual([tileId]);
+    // The prompt the user typed into stays in front; the terminal is on the rail.
+    expect(desktop.foregroundProcessId).toBe('d1-p0');
+    // Nothing was killed or respawned: the tile attaches to the running process.
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('process:spawn')).toEqual([]);
+    expect(sent('desktop:addProcess')).toEqual([
+      expect.objectContaining({ desktopId: 'd1', process: expect.objectContaining({ id: tileId, daemonProcessId: 'process:htop' }) })
+    ]);
+    expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:htop' }]);
+    // The block left the transcript; the tile's terminal attaches to the same process.
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.id === executionId)).toBe(false);
+    desktopStore.foregroundProcess('d1', tileId);
+    const attach = desktopStore.executionsForDesktop('d1')
+      .flatMap((e) => e.outputs).find((o) => o.type === 'pty');
+    expect(attach).toMatchObject({ attachSessionId: 'process:htop', sessionManagerId: 'sm-1' });
+  });
+
+  it('closing the docked tile kills only its own process, not its tab\'s other terminals', async () => {
+    restoreWslTab();
+    await Promise.resolve();
+    await Promise.resolve();
+    const docked = startInlinePty('process:htop');
+    startInlinePty('process:other');
+    processStore.adoptProcess('process:other', 'sm-1', 'top');
+    const outcome = desktopStore.dockTerminal(docked) as { ok: true; processId: string };
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', outcome.processId);
+
+    expect(sent('process:kill').map((p) => p.processId)).toEqual(['process:htop']);
+  });
+
+  it('a terminal whose spawn has not answered yet says so instead of docking nothing', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    const outcome = desktopStore.dockTerminal(executionId);
+    expect(outcome.ok).toBe(false);
+    expect(dockStore.dockedFor('d1')).toEqual([]);
   });
 });
 

@@ -375,7 +375,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       //
       // Looked up by sessionManagerId because a PTY's SessionManagerInstance is per-process
       // (see createPtyProcess), so this resolves to exactly this PTY's server process.
-      if (proc.sessionManagerId) {
+      //
+      // A tile that knows its daemon process kills exactly that one: a tile docked from an inline
+      // terminal shares its PowerShell process's session manager (inline-pty-dock.ts), and killing
+      // everything that manager runs would take the PowerShell tab's other terminals with it.
+      if (proc.daemonProcessId) {
+        void processStore.killProcess(proc.daemonProcessId, { sessionManagerId: proc.sessionManagerId });
+      } else if (proc.sessionManagerId) {
         for (const serverProc of processStore.getProcessesForSessionManager(proc.sessionManagerId)) {
           processStore.killProcess(serverProc.id);
         }
