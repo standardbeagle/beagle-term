@@ -42,8 +42,9 @@ SC 路：`~/.beagle-term/workspace-server --daemon`
 ## 實例之目錄
 
 上列 `~/.beagle-term` 乃**默實例**之徑（裝之本）。命名之實例（開發 `dev`、E2E `e2e`）用
-`~/.beagle-term-<名>`。哈希、socket 域、部署鎖、pid 皆隨之。啟時前綴 `env BEAGLETERM_INSTANCE=<名>`。
-徑由 `RemoteHostLayout` 出。勿手書。E2E 治具預佈於 `~/.beagle-term-e2e`（`fixtures/remote-layout.ts`）。
+`~/.beagle-term-<名>`。哈希、socket 域、部署鎖、pid、伺之誌（`server.log`）皆隨之。啟時前綴 `env BEAGLETERM_INSTANCE=<名>`。
+徑由 `RemoteHostLayout` 出。勿手書。誌徑伺自算（`ServerLog`），故目錄之律居 `BeagleTermPaths.ServerDirNameFor`，二者共之。
+昔命名實例之誌為 `~/.beagle-term/server-<名>.log`，居默實例之目錄。默實例 WSL 重佈則刪之。今各居其目錄。重佈清目錄而存 `*.log`。E2E 治具預佈於 `~/.beagle-term-e2e`（`fixtures/remote-layout.ts`）。
 
 ## 哈希陳舊
 

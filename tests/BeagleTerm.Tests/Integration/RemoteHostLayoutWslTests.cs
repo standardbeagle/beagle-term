@@ -47,12 +47,16 @@ public sealed class RemoteHostLayoutWslTests
                 // The default instance's install, and a stale file in the dev one.
                 "mkdir -p \"$HOME/.beagle-term\" \"$HOME/.beagle-term-dev\"; " +
                 "echo keep > \"$HOME/.beagle-term/.version\"; echo stale > \"$HOME/.beagle-term-dev/stale\"; " +
+                // The instance's own log survives its own redeploy (as SSH's always did).
+                "echo log > \"$HOME/.beagle-term-dev/server.log\"; " +
                 extract + "; " +
                 "echo \"DEFAULT=$(cat \"$HOME/.beagle-term/.version\" 2>/dev/null || echo GONE)\"; " +
                 "echo \"DEV=$(cat \"$HOME/.beagle-term-dev/.version\" 2>/dev/null || echo MISSING)\"; " +
                 "echo \"STALE=$([ -e \"$HOME/.beagle-term-dev/stale\" ] && echo KEPT || echo REMOVED)\"; " +
-                "echo \"BIN=$([ -x \"$HOME/.beagle-term-dev/workspace-server\" ] && echo OK || echo MISSING)\"");
+                "echo \"BIN=$([ -x \"$HOME/.beagle-term-dev/workspace-server\" ] && echo OK || echo MISSING)\"; " +
+                "echo \"LOG=$(cat \"$HOME/.beagle-term-dev/server.log\" 2>/dev/null || echo GONE)\"");
 
+            Assert.Contains("LOG=log", output);
             Assert.Contains("DEFAULT=keep", output);
             Assert.Contains("DEV=hash-dev", output);
             Assert.Contains("STALE=REMOVED", output);

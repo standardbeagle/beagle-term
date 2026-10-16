@@ -268,13 +268,18 @@ into one `~/.beagle-term`, bound one socket and took one deploy lock — each fo
 daemon on a different build and asked to replace it, and an unanswered question left one running
 on the other's server. Now the default instance keeps exactly the historical remote paths
 (`~/.beagle-term`, `$XDG_RUNTIME_DIR/beagle-term` else `/tmp/beagle-term-<user>`,
-`~/.beagle-term.deploy.lock`), and a named one gets `~/.beagle-term-<name>` (payload, version
-markers), a `-<name>` socket directory (pid file, key), `~/.beagle-term-<name>.deploy.lock`, and a
+`~/.beagle-term.deploy.lock`, `~/.beagle-term/server.log`), and a named one gets `~/.beagle-term-<name>`
+(payload, version markers, and the daemon's `server.log`), a `-<name>` socket directory (pid file, key), `~/.beagle-term-<name>.deploy.lock`, and a
 daemon + `--attach` relay launched with `env BEAGLETERM_INSTANCE=<name>` so the daemon scopes its
 socket, data and transcripts the same way. Every host script is built from it — never spell
 `.beagle-term` in a script again. The socket prologue mirrors `SocketPathBuilder`'s `sun_path`
 fallbacks with the digests computed GUI-side. `RemoteHostLayoutWslTests` runs the generated
-scripts in WSL against a temp `$HOME`.
+scripts in WSL against a temp `$HOME`. The daemon's log is the one path the DAEMON computes for
+itself (`ServerLog`), so the directory rule lives in `BeagleTermPaths.ServerDirNameFor` and
+`RemoteHostLayout` publishes it (`ServerLogPath`): a named instance's log used to be
+`~/.beagle-term/server-<name>.log`, inside the default instance's directory, which a default WSL
+redeploy replaced whole. Both transports' redeploys now clear the install directory but keep its
+`*.log` files.
 
 The first `dev` start copies the default `sessions.db` (and WAL) into `instances/dev` once — a copy,
 never a move. Debug logs follow the instance too: `%APPDATA%\BeagleTerm` for `default`,

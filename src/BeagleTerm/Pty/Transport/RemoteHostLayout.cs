@@ -35,13 +35,13 @@ internal sealed class RemoteHostLayout
     internal const string SocketName = "session-server";
 
     /// <summary>The historical install directory: the default instance's, unchanged.</summary>
-    internal const string DefaultServerDirName = ".beagle-term";
+    internal const string DefaultServerDirName = BeagleTermPaths.DefaultServerDirName;
 
     private RemoteHostLayout(string instance)
     {
         Instance = instance;
         IsDefault = string.Equals(instance, BeagleTermPaths.DefaultInstance, StringComparison.Ordinal);
-        ServerDirName = IsDefault ? DefaultServerDirName : $"{DefaultServerDirName}-{instance}";
+        ServerDirName = BeagleTermPaths.ServerDirNameFor(instance);
         SocketPathPrologue = BuildSocketPathPrologue(instance);
     }
 
@@ -94,6 +94,15 @@ internal sealed class RemoteHostLayout
 
     /// <summary>Sets <c>$_LOCK</c> to this instance's deploy lock (beside, never inside, the install directory).</summary>
     public string DeployLockPathScript => $"_LOCK=\"$HOME/{ServerDirName}.deploy.lock\"";
+
+    /// <summary>
+    /// The daemon's own log on the host, <c>$HOME/&lt;ServerDirName&gt;/server.log</c> (a shell
+    /// expression; use it double-quoted) — the path the daemon computes for itself
+    /// (<c>ServerLog</c>, from the same <see cref="BeagleTermPaths.ServerDirNameFor"/>). A named
+    /// instance's used to be <c>~/.beagle-term/server-&lt;name&gt;.log</c>, inside the DEFAULT
+    /// instance's directory, which the default instance's WSL redeploy replaced whole.
+    /// </summary>
+    public string ServerLogPath => $"$HOME/{ServerDirName}/{BeagleTermPaths.ServerLogFileName}";
 
     /// <summary>The daemon's captured startup output (a shell expression; use it double-quoted).</summary>
     public string DaemonLogPath => RemoteConnectionBase.DaemonLogPathFor(Instance);
