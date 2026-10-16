@@ -390,8 +390,9 @@ public sealed class TranscriptStoreTests : IAsyncLifetime
             await Assert.ThrowsAsync<InvalidOperationException>(() => journal.ForgetAsync("s"));
             Assert.True(journal.TryGet("s", out var retained));
             Assert.Same(entry, retained);
-            Assert.Throws<InvalidOperationException>(() => journal.SetAgentSessionId("s", "provider-id"));
-            Assert.Null(entry.AgentSessionId);
+            var reserved = journal.ReserveCreate("r", "client", "agent", null, out _)!;
+            Assert.Throws<InvalidOperationException>(() => journal.CommitCreate(reserved, "provider-id"));
+            Assert.Null(reserved.AgentSessionId);
             Assert.Throws<InvalidOperationException>(() => journal.Register("new", "client", "agent", null));
             Assert.False(journal.TryGet("new", out _));
             journal.MarkExited("s");

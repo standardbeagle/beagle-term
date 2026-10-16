@@ -191,12 +191,30 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     public Task SendMessageAsync(string sessionId, string content, CancellationToken ct = default)
         => _service.SendMessageAsync(sessionId, content);
 
-    public Task CloseSessionAsync(string sessionId, CancellationToken ct = default)
+    /// <summary>
+    /// Stops the agent and returns once it has exited. Async end to end: this runs from a message
+    /// handler, and the synchronous <c>AcpService.CloseSession</c> it used to call blocked the GUI's
+    /// WebSocket read thread for up to the stop's 5s plus a kill.
+    /// <para>
+    /// A close that closed nothing is not a success. The service's answer used to be ignored, so a
+    /// close of a session this process never held reported success and the chat forgot its
+    /// record. An agent that EXITED on its own is the exception: there is nothing left to end, and
+    /// the close is answered as done.
+    /// </para>
+    /// </summary>
+    public async Task CloseSessionAsync(string sessionId, CancellationToken ct = default)
     {
+        if (!await _service.CloseSessionAsync(sessionId, ct).ConfigureAwait(false)
+            && !_exited.TryRemove(sessionId, out _))
+            throw new KeyNotFoundException($"ACP session '{sessionId}' not found");
         _correlationIds.TryRemove(sessionId, out _);
-        _service.CloseSession(sessionId);
-        return Task.CompletedTask;
     }
+
+    /// <summary>
+    /// Sessions whose agent exited on its own, so a later close can tell "already over" from
+    /// "never held". Removed by that close; bounded by the sessions this process ever ran.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _exited = new();
 
     public Task AbortAsync(string sessionId, CancellationToken ct = default)
     {
@@ -288,7 +306,10 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
     // Carries the correlation id when the agent dies BEFORE created: the chat has no session id
     // yet and would otherwise drop the one event telling it the agent is gone.
     private void OnExited(string sessionId)
-        => Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
+    {
+        _exited[sessionId] = 0;
+        Emit("acp:exited", new { sessionId, correlationId = Correlation(sessionId) }, sessionId);
+    }
 
     private void OnConfigOptions(string sessionId, IReadOnlyList<AcpConfigOption> options)
         => Emit("acp:configOptions", new { sessionId, options }, sessionId);
@@ -306,6 +327,7 @@ public sealed class LocalAcpChannel : IAcpChannel, IDisposable
 
         _tracker.Dispose();
         _correlationIds.Clear();
+        _exited.Clear();
         lock (_holdGate) _held.Clear();
     }
 }

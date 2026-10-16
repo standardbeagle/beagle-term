@@ -257,6 +257,29 @@ public sealed class AgentSessionResolutionTests : IDisposable
         Assert.Equal("c-1", forwarded[0].GetProperty("payload").GetProperty("sessionId").GetString());
     }
 
+    /// <summary>
+    /// Copilot forwarding is wired once per bridge context, and a context is replaced (disposed)
+    /// every time its session manager reconnects. The wiring map never let go of the dead ones —
+    /// one handler and one context kept alive per reconnect for the life of the window. ACP's
+    /// channels have been pruned on the same event all along (<c>PruneDeadChannels</c>).
+    /// </summary>
+    [Fact]
+    public async Task Copilot_ForwardingOfADisposedContextIsPruned()
+    {
+        _contextManager.RegisterBridgeSession("wsl-3", new WslTransportConfig { Distro = "Ubuntu" });
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-3", "sessionId": "p-1", "correlationId": "a" }""").RootElement);
+        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
+
+        // The manager reconnects: its context is disposed and a new one registered under the id.
+        _contextManager.UnregisterSession("wsl-3");
+        _contextManager.RegisterBridgeSession("wsl-3", new WslTransportConfig { Distro = "Ubuntu" });
+        await _routes["copilot:attach"](JsonDocument.Parse(
+            """{ "sessionManagerId": "wsl-3", "sessionId": "p-1", "correlationId": "b" }""").RootElement);
+
+        Assert.Equal(1, _aiChatHandler.WiredContextCountForTest);
+    }
+
     // -- daemonInstanceId travels verbatim, or not at all ----------------------
 
     [Theory]

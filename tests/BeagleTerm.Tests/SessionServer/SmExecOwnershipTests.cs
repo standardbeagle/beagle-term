@@ -72,6 +72,36 @@ public sealed class SmExecOwnershipTests : IAsyncLifetime
         Assert.Equal("another-window", error.GetProperty("data").GetProperty("holderClientId").GetString());
     }
 
+    /// <summary>
+    /// A holder whose read loop has ended holds nothing, although its disconnect cleanup (which is
+    /// what marks the manager detached) has not run yet. The exec that arrived in that window was
+    /// refused as held by another window — a window that would never send another byte.
+    /// </summary>
+    [Fact]
+    public async Task Exec_TakesOverAManagerWhoseHolderStoppedReading()
+    {
+        var registry = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), clients: registry);
+        await using var gone = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(new MemoryStream()) { AutoFlush = true });
+        registry[gone.Id] = gone;
+        registry[_client.Id] = _client;
+
+        var id = await ConnectAsync("exec-holder-gone");
+        _managers[id].Reattach(gone.Id);
+        gone.MarkReadLoopEnded();
+
+        _output.SetLength(0);
+        await handler.HandleAsync("sm.exec", _client, new JsonRpcRequest(1L, "sm.exec",
+            JsonSerializer.SerializeToElement(new { sessionId = id, command = "1", bashMode = false })),
+            CancellationToken.None).WaitAsync(Bound);
+        var reply = JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)[0]).RootElement;
+
+        Assert.True(reply.TryGetProperty("result", out _), reply.GetRawText());
+        Assert.True(_managers[id].IsOwnedBy(_client.Id));
+    }
+
     [Fact]
     public async Task UntargetedCancel_RefusesAManagerAnotherLiveWindowHolds()
     {

@@ -38,10 +38,18 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
-    public SmRpcHandler(SessionManagerRegistry registry, TranscriptStore? transcripts = null)
+    // The daemon's client registry, to ask whether a manager's holder is still a live holder
+    // (ServerClient.IsLiveHolder). Null (some tests): every attached holder counts as live.
+    private readonly ConcurrentDictionary<string, ServerClient>? _clients;
+
+    public SmRpcHandler(
+        SessionManagerRegistry registry,
+        TranscriptStore? transcripts = null,
+        ConcurrentDictionary<string, ServerClient>? clients = null)
     {
         _registry = registry;
         _transcripts = transcripts;
+        _clients = clients;
 
         Register("sm.connect", HandleSmConnect);
         Register("sm.reconcile", HandleSmReconcile);
@@ -560,9 +568,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
             // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours
             // to run commands on (its holder id travels in the error data, for an informed
-            // `force`). A DETACHED manager has no holder.
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-                    sm.DisconnectedAt is null ? sm.ClientId : null, ct))
+            // `force`). A DETACHED manager has no holder, and neither has one whose holder has
+            // stopped reading but whose disconnect cleanup has not marked it detached yet
+            // (ServerClient.IsLiveHolder).
+            var holder = sm.DisconnectedAt is null
+                && (_clients is null || ServerClient.IsLiveHolderId(_clients, sm.ClientId))
+                ? sm.ClientId : null;
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, holder, ct))
                 return false;
 
             var previous = sm.ClientId;

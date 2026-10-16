@@ -1,0 +1,344 @@
+using System.Collections.Concurrent;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// What an agent chat attach hands its provider to describe the session: the id, THIS attach's
+/// correlation id, and the journal's summary (read when the description is written).
+/// </summary>
+internal readonly record struct AgentAttachView(string SessionId, string? CorrelationId, AgentSessionSummary Summary);
+
+/// <summary>
+/// The daemon side of one agent chat surface — <c>acp.*</c> or <c>copilot.*</c> — everything the
+/// two had each written for themselves and that is not about the agent: the journal, the ordered
+/// per-session send chain, the created-gate, and the attach sequence. A provider keeps only its
+/// name, its live state (busy, a pending permission or input request) and how it creates and
+/// kills an agent.
+///
+/// <para>
+/// The copies had drifted in exactly the places a chat can least afford. ACP chained its live
+/// writes per session; Copilot fired and forgot them, and <c>ServerClient</c>'s write lock does not
+/// release in FIFO order, so deltas could land out of sequence. ACP held everything the agent said
+/// before <c>acp.created</c>; Copilot had no gate at all. And each attach wrote its sequence by
+/// hand — response, synthesized created, replay, closing statement — with ACP answering a retried
+/// attach differently from Copilot.
+/// </para>
+/// </summary>
+internal sealed class AgentSurface
+{
+    private readonly ConcurrentDictionary<string, ServerClient> _clients;
+    private readonly string _exitedMethod;
+
+    /// <summary>
+    /// Notifications raised before a session's <c>*.created</c> has gone out, held until it has.
+    ///
+    /// <para>
+    /// The frontend binds its sessionId on <c>*.created</c> and drops messages for sessions it has
+    /// not heard of, so anything overtaking it is lost silently. That is not hypothetical: an ACP
+    /// agent reports its model/mode options from inside <c>session/new</c>, and a resumed one
+    /// replays its whole history as deltas BEFORE <c>session/load</c> returns.
+    /// </para>
+    /// <para>
+    /// Held generically rather than per message type: a gate that lists the affected types is a
+    /// gate that misses the next one. The exit always passes (it may precede created when the
+    /// agent dies in its handshake, and carries the create's correlation id for that case).
+    /// </para>
+    /// </summary>
+    private readonly Dictionary<string, List<(string Method, object Payload)>> _pending = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _draining = new(StringComparer.Ordinal);
+    private readonly object _gateLock = new();
+
+    /// <summary>
+    /// The correlation id of a create still in flight, so an exit raised BEFORE <c>*.created</c>
+    /// (the agent died during the handshake) can still name the chat that is waiting on it.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _creatingCorrelation = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// One outbound chain per session. Live notifications are raised on the agent's own event
+    /// thread, which must not wait on a client's socket, so they are written without being awaited
+    /// — but <c>ServerClient</c>'s write lock is a <c>SemaphoreSlim</c>, which does not release in
+    /// FIFO order, and N discarded writes racing for it can land out of sequence. Deltas are
+    /// ordered text; chaining each session's writes keeps them in arrival order.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, Task> _sendChains = new(StringComparer.Ordinal);
+    private readonly object _sendChainLock = new();
+
+    public AgentSurface(string name, AgentSessionJournal journal, ConcurrentDictionary<string, ServerClient> clients)
+    {
+        Name = name;
+        Journal = journal;
+        _clients = clients;
+        _exitedMethod = name + ".exited";
+    }
+
+    /// <summary>Method prefix and log name: <c>acp</c>, <c>copilot</c>.</summary>
+    public string Name { get; }
+
+    public AgentSessionJournal Journal { get; }
+
+    // ---- sending ------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Records a notification in the session's transcript and delivers it to the attached client,
+    /// if any, on the session's ordered chain. NOT gated: for what is sent once the session is
+    /// announced, or is itself the announcement.
+    /// </summary>
+    public void Send(string sessionId, string method, object payload)
+    {
+        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
+        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification);
+        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
+
+        // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
+        // than once under contention and keep only one result, and both factories here have a
+        // side effect — starting a write, or scheduling one as a continuation of the previous
+        // link. A losing attempt still wrote, so the notification reached the client twice.
+        lock (_sendChainLock)
+        {
+            _sendChains[sessionId] = _sendChains.TryGetValue(sessionId, out var previous)
+                ? previous.ContinueWith(
+                    _ => WriteQuietlyAsync(client, notification),
+                    CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap()
+                : WriteQuietlyAsync(client, notification);
+        }
+    }
+
+    private async Task WriteQuietlyAsync(ServerClient client, string notification)
+    {
+        try { await client.WriteLineAsync(notification, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"{Name} notification write failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// <see cref="Send"/>, or holds the notification when the session's <c>*.created</c> has not
+    /// gone out yet (see <see cref="_pending"/>). Dropped for an unknown or recovered session —
+    /// late output of an agent nobody can reach any more.
+    /// </summary>
+    public void SendGated(string sessionId, string method, object payload)
+    {
+        lock (_gateLock)
+        {
+            if (!Journal.TryGet(sessionId, out var entry) || entry.Recovered) return;
+            if (!_pending.TryGetValue(sessionId, out var held)) _pending[sessionId] = held = [];
+            held.Add((method, payload));
+            // Process exit can precede the stdout reader's final buffered notifications.
+            // Only this entry's exit opens that path; a new reservation starts gated again.
+            if ((method != _exitedMethod && !_announced.Contains(sessionId) && !entry.Summarize().Exited)
+                || !_draining.Add(sessionId)) return;
+        }
+        Drain(sessionId);
+    }
+
+    /// <summary>A create is starting: the session is gated afresh, and its correlation id kept.</summary>
+    public void BeginCreate(string sessionId, string? correlationId)
+    {
+        ForgetPending(sessionId);
+        if (correlationId is not null) _creatingCorrelation[sessionId] = correlationId;
+    }
+
+    /// <summary>The correlation id of a create still in flight for the session, if any.</summary>
+    public string? CreatingCorrelationOf(string sessionId)
+        => _creatingCorrelation.TryGetValue(sessionId, out var c) ? c : null;
+
+    /// <summary>
+    /// Marks a session announced and starts its single drain. New arrivals queue behind the backlog.
+    /// </summary>
+    public void MarkCreated(string sessionId)
+    {
+        lock (_gateLock)
+        {
+            _announced.Add(sessionId);
+            _creatingCorrelation.TryRemove(sessionId, out _);
+            if (!_draining.Add(sessionId)) return;
+        }
+        Drain(sessionId);
+    }
+
+    private void Drain(string sessionId)
+    {
+        var exited = Journal.TryGet(sessionId, out var entry) && entry.Summarize().Exited;
+        while (true)
+        {
+            List<(string Method, object Payload)>? held;
+            lock (_gateLock)
+            {
+                if (!_pending.Remove(sessionId, out held))
+                {
+                    _draining.Remove(sessionId);
+                    if (exited)
+                    {
+                        _announced.Remove(sessionId);
+                        _creatingCorrelation.TryRemove(sessionId, out _);
+                    }
+                    break;
+                }
+            }
+            // No lock across journal callbacks or socket writes. Reentrant producers enqueue
+            // behind this entire batch, and only this drainer may deliver them.
+            foreach (var (method, payload) in held)
+            {
+                Send(sessionId, method, payload);
+                exited |= method == _exitedMethod;
+            }
+        }
+        if (exited) ForgetSendChainWhenComplete(sessionId);
+    }
+
+    /// <summary>Drops the gate state for a session that failed or closed.</summary>
+    public void ForgetPending(string sessionId)
+    {
+        lock (_gateLock)
+        {
+            _announced.Remove(sessionId);
+            _pending.Remove(sessionId);
+        }
+        _creatingCorrelation.TryRemove(sessionId, out _);
+        ForgetSendChainWhenComplete(sessionId);
+    }
+
+    private void ForgetSendChainWhenComplete(string sessionId)
+    {
+        if (!_sendChains.TryGetValue(sessionId, out var chain)) return;
+        _ = chain.ContinueWith(_ =>
+            _sendChains.TryRemove(new KeyValuePair<string, Task>(sessionId, chain)),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    // ---- attach -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Reclaims a surviving session for <paramref name="client"/> and hands it the conversation:
+    /// the response, a synthesized <c>*.created</c> under THIS attach's correlation id, the
+    /// transcript, and a closing <c>*.attached</c> stating what is live now.
+    ///
+    /// <para>
+    /// The order is load bearing. The GUI binds its sessionId on the created and drops
+    /// notifications for sessions it has not heard of, so nothing may overtake it. The replay is
+    /// history, and history contains things that LOOK live — a permission request answered an hour
+    /// ago, an idle that ended a turn now in progress — so what is actually live is stated once,
+    /// after it. A provider supplies the two descriptions; the sequence is the surface's.
+    /// </para>
+    /// </summary>
+    /// <param name="response">The attach's result object.</param>
+    /// <param name="attached">The closing <c>*.attached</c> payload. Read when it is written.</param>
+    public async Task AttachAsync(ServerClient client, JsonRpcRequest request, string sessionId,
+        Func<AgentAttachView, object> response, Func<AgentAttachView, object> attached, CancellationToken ct)
+    {
+        var claim = await AgentSessionAttach.ClaimAsync(Journal, _clients, client, request, sessionId, Name, ct)
+            .ConfigureAwait(false);
+        // Unknown while the startup recovery is still reading: read this one transcript rather
+        // than answer from a partial inventory (see AgentSessionJournal.RecoveryComplete).
+        if (claim.Entry is null && claim.HeldBy is null
+            && await Journal.TryRecoverAsync(sessionId, ct).ConfigureAwait(false))
+        {
+            claim = await AgentSessionAttach.ClaimAsync(Journal, _clients, client, request, sessionId, Name, ct)
+                .ConfigureAwait(false);
+        }
+        if (claim.HeldBy is not null) return;
+        if (claim.Entry is not { } entry)
+        {
+            await client.WriteErrorAsync(request.Id, Journal.MissingCode(sessionId),
+                Journal.DescribeMissing(sessionId), ct).ConfigureAwait(false);
+            return;
+        }
+
+        // Anything still held by the created-gate belongs to this session's history now.
+        // Releasing it here keeps a reattach after a create that raced the disconnect from
+        // stranding what the agent said during its handshake.
+        MarkCreated(sessionId);
+
+        var correlationId = request.GetStringParam("correlationId");
+        var window = claim.ReplayWindow;
+        try
+        {
+            await client.WriteResponseAsync(request.Id,
+                response(new AgentAttachView(sessionId, correlationId, entry.Summarize())), ct).ConfigureAwait(false);
+            // Every attach is announced and replayed — a retry included: attaches are serialised
+            // per (client, session), so no earlier replay is still running (see Entry.Attach).
+            await client.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
+                Name + ".created", new { sessionId, correlationId }), ct).ConfigureAwait(false);
+            await ReplayAndStateAsync(entry, client, window, () => JsonRpcProtocol.SerializeNotification(
+                Name + ".attached", attached(new AgentAttachView(sessionId, correlationId, entry.Summarize()))),
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The reply has gone out (or the transport is gone); there is nobody to answer twice.
+            ServerLog.Log($"{Name} attach of {sessionId} failed mid-replay: {ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            // A failure before the drain must not leave its window open: live sends stay held
+            // while one is, and nothing else would ever close it.
+            entry.CancelReplay(window);
+        }
+        ServerLog.Log($"{Name} session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
+    }
+
+    /// <summary>
+    /// Replays window <paramref name="window"/>'s transcript, writes the closing statement INSIDE
+    /// the window, sends whatever was recorded meanwhile, and only then closes it.
+    ///
+    /// <para>
+    /// The closing statement used to be written after the window closed. Live sends resume the
+    /// moment it closes, on the session's own chain, so anything raised in that gap raced the
+    /// statement and could overtake it — a live idle arriving first was taken for history, and the
+    /// statement after it put the spinner back up for a turn that had already ended. Inside the
+    /// window, live sends are still held in the transcript, so they are flushed behind it here.
+    /// </para>
+    /// </summary>
+    private async Task ReplayAndStateAsync(AgentSessionEntry entry, ServerClient client, long window,
+        Func<string> statement, CancellationToken ct)
+    {
+        long cursor = 0;
+        var stated = false;
+        while (true)
+        {
+            var batch = entry.TakeReplayBatch(window, ref cursor);
+            if (batch is null) return; // superseded by a later attach (or the client detached)
+
+            if (batch.Count == 0)
+            {
+                if (!stated)
+                {
+                    BeforeAttachedForTest?.Invoke(entry.SessionId);
+                    await client.WriteLineAsync(statement(), ct).ConfigureAwait(false);
+                    stated = true;
+                    if (client.IsFaulted) return;
+                    continue; // anything recorded while the statement went out follows it
+                }
+                if (entry.TryEndReplay(window, cursor)) return;
+                continue;
+            }
+
+            foreach (var json in batch)
+            {
+                await client.WriteLineAsync(json, ct).ConfigureAwait(false);
+                if (client.IsFaulted) return; // the finally abandons the window
+            }
+        }
+    }
+
+    // ---- test seams ---------------------------------------------------------------------------
+
+    /// <summary>Runs when an attach has replayed the transcript, before its closing statement.</summary>
+    internal Action<string>? BeforeAttachedForTest { get; set; }
+
+    internal bool IsAnnouncedForTest(string sessionId)
+    {
+        lock (_gateLock) return _announced.Contains(sessionId);
+    }
+
+    internal bool HasPendingForTest(string sessionId)
+    {
+        lock (_gateLock) return _pending.ContainsKey(sessionId);
+    }
+
+    internal Task? SendChainForTest(string sessionId) => _sendChains.TryGetValue(sessionId, out var t) ? t : null;
+
+    internal void SetCreatingCorrelationForTest(string sessionId, string correlationId)
+        => _creatingCorrelation[sessionId] = correlationId;
+}

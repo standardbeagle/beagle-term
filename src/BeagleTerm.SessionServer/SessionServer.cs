@@ -178,7 +178,7 @@ public sealed class SessionServer : IAsyncDisposable
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
-        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
@@ -236,7 +236,7 @@ public sealed class SessionServer : IAsyncDisposable
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
-        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts, _clients);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
@@ -900,6 +900,9 @@ public sealed class SessionServer : IAsyncDisposable
             // requests; the handlers already running hold the server token and finish here. The
             // drain is how cleanup waits for them before it tears their sessions down — bounded,
             // so one wedged handler delays the cleanup rather than preventing it.
+            // First of all, before the drain: from here this client holds nothing a live client
+            // should be refused for (ServerClient.IsLiveHolder).
+            client.MarkReadLoopEnded();
             await disconnect.CancelAsync();
             ClientDisconnectObservedForTest?.Invoke();
             await scheduler.DrainAsync(TimeSpan.FromSeconds(5));
@@ -1566,6 +1569,37 @@ internal sealed class ServerClient : IAsyncDisposable
     // this, cleanup writes this and then reads the registrations. That only excludes "each missed
     // the other" if the write is visible before the read that follows it — a full fence.
     internal void MarkDisconnectCleanupStarted() => Interlocked.Exchange(ref _disconnectCleanupStarted, 1);
+
+    private int _readLoopEnded; // 1 = the server will read nothing more from this client
+
+    /// <summary>
+    /// Whether this client can still be the HOLDER of something — the one question every takeover
+    /// check asks (agent attach, a PTY's claim, an <c>sm.exec</c> takeover). False from the moment
+    /// its read loop ends, which is BEFORE the bounded handler drain and the disconnect cleanup
+    /// that follow it, and long before the client leaves the registry at the end of that cleanup.
+    ///
+    /// <para>
+    /// The checks used to read three different things, each wrong in its own window:
+    /// <c>clients.ContainsKey</c> (agents) stayed true for the drain (up to 5s) plus an awaited
+    /// Copilot cleanup (up to 10s), so a restore's attach was refused "another window holds this
+    /// chat" and offered a takeover against a client that no longer existed; <c>!IsFaulted</c>
+    /// (PTYs) misses a plain EOF, which does not fault anything until the final dispose; and
+    /// <see cref="DisconnectCleanupStarted"/> comes after the drain. A client that will never send
+    /// another request holds nothing a live one should be refused for.
+    /// </para>
+    /// </summary>
+    public bool IsLiveHolder => Volatile.Read(ref _readLoopEnded) == 0 && !DisconnectCleanupStarted && !IsFaulted;
+
+    /// <summary>The read loop has ended (EOF, fault, cancellation). See <see cref="IsLiveHolder"/>.</summary>
+    internal void MarkReadLoopEnded() => Interlocked.Exchange(ref _readLoopEnded, 1);
+
+    /// <summary>
+    /// Whether <paramref name="clientId"/> names a registered client that is still a live holder.
+    /// An id that is not registered at all is no holder either.
+    /// </summary>
+    internal static bool IsLiveHolderId(
+        System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient> clients, string clientId)
+        => clients.TryGetValue(clientId, out var c) && c.IsLiveHolder;
 
     /// <summary>
     /// Marks the client as authenticated.

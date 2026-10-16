@@ -46,26 +46,12 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly EventSubscriptionTracker _tracker = new(msg => ServerLog.Log(msg));
 
     /// <summary>
-    /// Notifications raised before a session's <c>acp.created</c> has gone out, held until it has.
-    ///
-    /// <para>
-    /// The frontend binds its sessionId on <c>acp.created</c> and drops messages for sessions it
-    /// has not heard of, so anything overtaking it is lost silently. That is not hypothetical: the
-    /// agent reports its model/mode options from inside <c>session/new</c>, i.e. before this
-    /// handler returns and sends created, and remote sessions therefore had no model picker while
-    /// local ones did. A local channel cannot hit this because it forwards straight from the
-    /// events, in the order the service raises them.
-    /// </para>
-    /// <para>
-    /// Held generically rather than per-message-type: the session update stream now carries plans,
-    /// commands and mode changes too, and any of them can be reported during session/new. A gate
-    /// that lists the affected types is a gate that misses the next one.
-    /// </para>
+    /// The send chain, the created-gate and the attach sequence — shared with Copilot. See
+    /// <see cref="AgentSurface"/>. Notably the gate: the agent reports its model/mode options from
+    /// inside <c>session/new</c>, before <c>acp.created</c> goes out, and remote sessions had no
+    /// model picker until those were held for it.
     /// </summary>
-    private readonly ConcurrentDictionary<string, List<(string Method, object Payload)>> _pendingNotifications = new();
-    private readonly HashSet<string> _announced = [];
-    private readonly HashSet<string> _drainingNotifications = [];
-    private readonly object _announceLock = new();
+    private readonly AgentSurface _surface;
     private readonly ConcurrentDictionary<string, byte> _creating = new();
     internal Func<Task>? CreateReservedForTest { get; set; }
 
@@ -73,28 +59,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// force the post-create failure whose cleanup must still release the reservation.</summary>
     internal Func<Task>? AfterCreateForTest { get; set; }
 
-    /// <summary>
-    /// The correlation id of a create still in flight, so an <c>acp.exited</c> raised BEFORE
-    /// <c>acp.created</c> (the agent died during the handshake) can still name the chat that is
-    /// waiting on it. The chat has no session id at that point and filters on this instead.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, string> _creatingCorrelation = new();
-
-    /// <summary>
-    /// One outbound chain per session. Live notifications are raised on the agent's stdout read
-    /// loop, which must not wait on a client's socket, so they are written fire-and-forget — but
-    /// <c>ServerClient</c>'s write lock is a <c>SemaphoreSlim</c>, which does not release in FIFO
-    /// order, and N discarded writes racing for it can land out of sequence. Deltas are ordered
-    /// text; chaining each session's writes keeps them in arrival order without blocking the loop.
-    /// </summary>
-    private readonly ConcurrentDictionary<string, Task> _sendChains = new();
-    private readonly object _sendChainLock = new();
     private int _disposed;
 
     public AcpRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _clients = clients;
         _journal = new AgentSessionJournal("acp", transcripts);
+        _surface = new AgentSurface("acp", _journal, clients);
         // Recovery is a courtesy; starting is not. A store that cannot be read must cost the
         // recovered chats, never the daemon (and every live PTY it would otherwise host).
         try { _journal.RecoverFromStore(); }
@@ -108,19 +79,21 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // recorded in the journal (a later attach showed them) and lost to the live chat. After
         // MarkCreated the gate is open and these send straight through, in arrival order.
         Action<string, string> onDelta = (sid, content) =>
-            SendGated(sid, "acp.delta", new { sessionId = sid, content });
+            _surface.SendGated(sid, "acp.delta", new { sessionId = sid, content });
         Action<string, string> onReasoning = (sid, content) =>
-            SendGated(sid, "acp.reasoning", new { sessionId = sid, content });
+            _surface.SendGated(sid, "acp.reasoning", new { sessionId = sid, content });
         Action<string> onIdle = sid =>
-            SendGated(sid, "acp.idle", new { sessionId = sid });
+            _surface.SendGated(sid, "acp.idle", new { sessionId = sid });
         Action<string, string> onError = (sid, error) =>
-            SendGated(sid, "acp.error", new { sessionId = sid, error });
+            _surface.SendGated(sid, "acp.error", new { sessionId = sid, error });
         Action<string, string, string, string> onToolStart = (sid, callId, title, args) =>
-            SendGated(sid, "acp.toolStart", new { sessionId = sid, toolCallId = callId, toolName = title, args });
+            _surface.SendGated(sid, "acp.toolStart", new { sessionId = sid, toolCallId = callId, toolName = title, args });
         Action<string, string, string, string> onToolComplete = (sid, callId, title, status) =>
-            SendGated(sid, "acp.toolComplete", new { sessionId = sid, toolCallId = callId, toolName = title, result = status });
+            _surface.SendGated(sid, "acp.toolComplete", new { sessionId = sid, toolCallId = callId, toolName = title, result = status });
+        // Gated like the rest: the agent asks about the tool call it just announced, and must not
+        // overtake it during the gate's drain or reach a chat that has not bound the session.
         Action<string, string> onPermission = (sid, request) =>
-            SendToOwner(sid, "acp.permissionRequest", new { sessionId = sid, request });
+            _surface.SendGated(sid, "acp.permissionRequest", new { sessionId = sid, request });
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry and its transcript linger until the retention sweep or an explicit close.
@@ -130,12 +103,12 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // acp.created, which is what silently cost remote sessions their picker. See
         // _pendingNotifications.
         Action<string, IReadOnlyList<AcpConfigOption>> onConfigOptions = (sid, options) =>
-            SendGated(sid, "acp.configOptions", new { sessionId = sid, options });
+            _surface.SendGated(sid, "acp.configOptions", new { sessionId = sid, options });
 
         // Every session/update, forwarded raw so a protocol variant with no case on either side
         // still reaches the renderer.
         Action<string, string, System.Text.Json.JsonElement> onSessionUpdate = (sid, kind, update) =>
-            SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
+            _surface.SendGated(sid, "acp.update", new { sessionId = sid, kind, update });
 
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
         _tracker.Track(() => _acp.ReasoningDeltaReceived += onReasoning, () => _acp.ReasoningDeltaReceived -= onReasoning);
@@ -257,8 +230,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                     "ACP session already exists or is being created", ct);
                 return;
             }
-            ForgetPending(sessionId);
-            if (correlationId is not null) _creatingCorrelation[sessionId] = correlationId;
+            _surface.BeginCreate(sessionId, correlationId);
             if (CreateReservedForTest is { } reserved) await reserved();
 
             // sendInitialPrompt:false — we send acp.created first, then the prompt, so the
@@ -281,12 +253,12 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 RpcErrorScrub.LogFault("acp.create response", ex);
             }
             if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-            SendToOwner(sessionId, "acp.created", new { sessionId, correlationId });
+            _surface.Send(sessionId, "acp.created", new { sessionId, correlationId });
             ServerLog.Log($"ACP session created: id={sessionId} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             // Release anything the agent reported during session/new — its model, mode and
             // effort options — now that the GUI has a session to attach them to.
-            MarkCreated(sessionId);
+            _surface.MarkCreated(sessionId);
 
             if (!string.IsNullOrEmpty(initialPrompt))
             {
@@ -302,7 +274,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                         RpcErrorScrub.LogFault("acp.create initialPrompt", ex);
                         error = "Initial prompt could not be sent";
                     }
-                    SendToOwner(sessionId, "acp.error", new { sessionId, error });
+                    _surface.Send(sessionId, "acp.error", new { sessionId, error });
                 }
             }
         }
@@ -337,7 +309,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 {
                     _journal.RollbackCreate(registration, previous);
                 }
-                finally { ForgetPending(sessionId); }
+                finally { _surface.ForgetPending(sessionId); }
             }
 
             if (ex is AcpUserFacingException)
@@ -354,123 +326,42 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     }
 
     /// <summary>
-    /// Sends a notification, or holds it when the session's <c>acp.created</c> has not gone out yet.
-    /// </summary>
-    private void SendGated(string sessionId, string method, object payload)
-    {
-        lock (_announceLock)
-        {
-            if (!_journal.TryGet(sessionId, out var entry) || entry.Recovered) return;
-            _pendingNotifications.GetOrAdd(sessionId, _ => []).Add((method, payload));
-            // Process exit can precede the stdout reader's final buffered notifications.
-            // Only this entry's exit opens that path; a new reservation starts gated again.
-            if ((method != "acp.exited" && !_announced.Contains(sessionId) && !entry.Summarize().Exited)
-                || !_drainingNotifications.Add(sessionId)) return;
-        }
-        DrainNotifications(sessionId);
-    }
-
-    /// <summary>
-    /// Marks a session announced and starts its single drain. New arrivals queue behind the backlog.
-    /// </summary>
-    private void MarkCreated(string sessionId)
-    {
-        lock (_announceLock)
-        {
-            _announced.Add(sessionId);
-            _creatingCorrelation.TryRemove(sessionId, out _);
-            if (!_drainingNotifications.Add(sessionId)) return;
-        }
-        DrainNotifications(sessionId);
-    }
-
-    private void DrainNotifications(string sessionId)
-    {
-        var exited = _journal.TryGet(sessionId, out var entry) && entry.Summarize().Exited;
-        while (true)
-        {
-            List<(string Method, object Payload)>? held;
-            lock (_announceLock)
-            {
-                if (!_pendingNotifications.TryRemove(sessionId, out held))
-                {
-                    _drainingNotifications.Remove(sessionId);
-                    if (exited)
-                    {
-                        _announced.Remove(sessionId);
-                        _creatingCorrelation.TryRemove(sessionId, out _);
-                    }
-                    break;
-                }
-            }
-            // No lock across journal callbacks or socket writes. Reentrant producers enqueue
-            // behind this entire batch, and only this drainer may deliver them.
-            foreach (var (method, payload) in held)
-            {
-                SendToOwner(sessionId, method, payload);
-                exited |= method == "acp.exited";
-            }
-        }
-        if (exited) ForgetSendChainWhenComplete(sessionId);
-    }
-
-    /// <summary>
     /// The agent process is gone. The SESSION is not forgotten — a client disconnected at this
     /// moment must still learn of the exit when it reattaches — but the created-gate state is.
     ///
     /// <para>
-    /// Only <see cref="ForgetPending"/> removed from <c>_announced</c>, and it ran on
-    /// create-failure and explicit close alone. A session whose agent EXITED was pruned from the
-    /// journal by <see cref="PruneExitedSessions"/> while keeping its <c>_announced</c> entry for
-    /// the daemon's life: trivial memory, but it also meant a recycled session id would skip the
-    /// created gate and leak its early notifications past the frontend's bind.
+    /// Only a forget removed the gate's announced state, and it ran on create-failure and explicit
+    /// close alone. A session whose agent EXITED was pruned from the journal by
+    /// <see cref="PruneExitedSessions"/> while staying announced for the daemon's life: trivial
+    /// memory, but it also meant a recycled session id would skip the created gate and leak its
+    /// early notifications past the frontend's bind. The exit's drain clears it.
     /// </para>
     /// </summary>
     private void OnAgentExited(string sessionId)
     {
         if (!_journal.TryGet(sessionId, out var entry) || entry.Recovered)
         {
-            ForgetPending(sessionId);
+            _surface.ForgetPending(sessionId);
             return;
         }
         // Exit follows the held batch and anything already queued by its callbacks. A failed
         // handshake has no created notification, so force its drain and retain the correlation id.
-        _creatingCorrelation.TryGetValue(sessionId, out var correlationId);
+        var correlationId = _surface.CreatingCorrelationOf(sessionId);
         _journal.MarkExited(sessionId);
-        SendGated(sessionId, "acp.exited", new { sessionId, correlationId });
+        _surface.SendGated(sessionId, "acp.exited", new { sessionId, correlationId });
     }
+
+    /// <summary>The surface (send chain, created-gate, attach), for tests.</summary>
+    internal AgentSurface SurfaceForTest => _surface;
 
     /// <summary>Test seam: drives the same path the agent's own exit event does.</summary>
     internal void SimulateAgentExitedForTest(string sessionId) => OnAgentExited(sessionId);
 
     /// <summary>Test seam: whether the created-gate still holds state for this session.</summary>
-    internal bool IsAnnouncedForTest(string sessionId)
-    {
-        lock (_announceLock) return _announced.Contains(sessionId);
-    }
+    internal bool IsAnnouncedForTest(string sessionId) => _surface.IsAnnouncedForTest(sessionId);
 
     /// <summary>Test seam: marks a session announced, as a successful acp.create does.</summary>
-    internal void MarkCreatedForTest(string sessionId) => MarkCreated(sessionId);
-
-    /// <summary>Drops the gate state for a session that failed or closed.</summary>
-    private void ForgetPending(string sessionId)
-    {
-        lock (_announceLock)
-        {
-            _announced.Remove(sessionId);
-            _pendingNotifications.TryRemove(sessionId, out _);
-        }
-        _creatingCorrelation.TryRemove(sessionId, out _);
-        ForgetSendChainWhenComplete(sessionId);
-    }
-
-    private void ForgetSendChainWhenComplete(string sessionId)
-    {
-        if (!_sendChains.TryGetValue(sessionId, out var chain)) return;
-        _ = chain.ContinueWith(_ =>
-            _sendChains.TryRemove(new KeyValuePair<string, Task>(sessionId, chain)),
-            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-    }
+    internal void MarkCreatedForTest(string sessionId) => _surface.MarkCreated(sessionId);
 
     /// <summary>
     /// Starts a turn and answers as soon as the agent has accepted the prompt. The turn's end
@@ -536,7 +427,7 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             await _acp.CloseSessionAsync(sessionId, ct);
             _journal.MarkExited(sessionId);
             try { await _journal.ForgetAsync(sessionId, ct); }
-            finally { ForgetPending(sessionId); }
+            finally { _surface.ForgetPending(sessionId); }
             ServerLog.Log($"ACP session closed: id={sessionId}");
             await client.WriteResponseAsync(request.Id, new { sessionId, closed = true }, ct);
         }
@@ -590,48 +481,13 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 "That permission request is no longer waiting for an answer — it was already answered, released, or belongs to an agent that has exited", ct);
     }
 
-    /// <summary>
-    /// Records a notification in the session's transcript and delivers it to the attached client,
-    /// if any. A detached session keeps buffering: that buffer is what a reconnecting GUI is
-    /// replayed on <c>acp.attach</c>, and it is why a VPN drop mid-answer no longer loses the
-    /// answer. Live delivery is chained per session — see <see cref="_sendChains"/>.
-    /// </summary>
-    private void SendToOwner(string sessionId, string method, object payload)
-    {
-        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var ownerId = _journal.RecordAndResolveOwner(sessionId, notification);
-        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
-
-        // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
-        // than once under contention and keep only one result, and both factories here have a
-        // side effect — starting a write, or scheduling one as a continuation of the previous
-        // chain link. A losing attempt still wrote, so the notification reached the client twice
-        // (and, being a continuation, possibly out of order). The lock is held only to link the
-        // chain; the write itself runs outside it (a first link starts synchronously but returns
-        // at its first await, and never re-enters SendToOwner).
-        lock (_sendChainLock)
-        {
-            _sendChains[sessionId] = _sendChains.TryGetValue(sessionId, out var previous)
-                ? previous.ContinueWith(
-                    _ => WriteQuietlyAsync(client, notification),
-                    CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap()
-                : WriteQuietlyAsync(client, notification);
-        }
-    }
-
     /// <summary>Test seam: routes one notification through the per-session send chain.</summary>
     internal void SendToOwnerForTest(string sessionId, string method, object payload)
-        => SendToOwner(sessionId, method, payload);
+        => _surface.Send(sessionId, method, payload);
 
     /// <summary>Test seam: registers an attached journal entry without spawning an agent.</summary>
     internal void SeedAttachedJournalSessionForTest(string sessionId, string ownerClientId)
         => _journal.Register(sessionId, ownerClientId, command: null, cwd: null);
-
-    private static async Task WriteQuietlyAsync(ServerClient client, string notification)
-    {
-        try { await client.WriteLineAsync(notification, CancellationToken.None).ConfigureAwait(false); }
-        catch (Exception ex) { ServerLog.Log($"ACP notification write failed: {ex.GetType().Name}: {ex.Message}"); }
-    }
 
     /// <summary>Lists every ACP session on this host, attached or detached.</summary>
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -663,14 +519,9 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>
     /// Reclaims a surviving ACP session for the calling client and replays the transcript it
-    /// missed while detached.
+    /// missed while detached — the sequence is <see cref="AgentSurface.AttachAsync"/>'s; this
+    /// supplies only what ACP says about itself.
     ///
-    /// <para>
-    /// The response goes out BEFORE the replay, for the same reason <c>acp.created</c> precedes
-    /// the initial prompt: the GUI binds its sessionId on the reply and drops notifications for
-    /// sessions it has not heard of, so a replay that overtook the reply would be discarded
-    /// silently.
-    /// </para>
     /// <para>
     /// The replay is history, and history contains things that LOOK live — a permission request
     /// that was answered an hour ago, an idle that ended a turn now in progress. What is actually
@@ -692,77 +543,38 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        var claim = await AgentSessionAttach.ClaimAsync(_journal, _clients, client, request, sessionId, "acp", ct);
-        if (claim.HeldBy is not null) return;
-        var entry = claim.Entry;
-        var replayAlreadyInFlight = claim.ReplayAlreadyInFlight;
-        if (entry is null)
-        {
-            await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),
-                _journal.DescribeMissing(sessionId), ct);
-            return;
-        }
-
-        // Anything still held by the created-gate belongs to this session's history now.
-        // Releasing it here keeps a reattach after a create that raced the disconnect from
-        // stranding the agent's model/mode options.
-        MarkCreated(sessionId);
-
-        var correlationId = request.GetStringParam("correlationId");
-        var summary = entry.Summarize();
-        await client.WriteResponseAsync(request.Id, new
-        {
-            sessionId,
-            correlationId,
-            command = summary.Command,
-            cwd = summary.Cwd,
-            exited = summary.Exited,
-            recovered = summary.Recovered,
-            replayCount = replayAlreadyInFlight ? 0 : summary.BufferedNotifications,
-            droppedNotifications = summary.DroppedNotifications,
-        }, ct);
-
-        // A retry from the same client while its first replay is still draining: the chat is
-        // about to receive (or is receiving) the transcript once, and a second copy would be
-        // merged into it token by token. Announce, and let the first drain finish.
-        if (replayAlreadyInFlight)
-        {
-            ServerLog.Log($"ACP session attach repeated mid-replay: id={sessionId}; not replaying twice");
-            return;
-        }
-
-        // A synthesized created, carrying THIS attach's correlation id, ahead of the replay.
-        // The GUI binds its sessionId on created and drops notifications for sessions it has not
-        // heard of, so the backlog must not overtake it. The transcript's own original created is
-        // replayed too, but with the previous correlation id, which the GUI ignores.
-        await client.WriteLineAsync(
-            JsonRpcProtocol.SerializeNotification("acp.created", new { sessionId, correlationId }), ct);
-
-        await AgentSessionAttach.ReplayAsync(entry, client, ct);
-
-        // What is live NOW, after the history. Not recorded in the transcript: it describes this
-        // moment, and replaying it later would be exactly the stale claim it exists to correct.
-        await client.WriteLineAsync(
-            JsonRpcProtocol.SerializeNotification("acp.attached", new
+        await _surface.AttachAsync(client, request, sessionId,
+            response: v => new
             {
                 sessionId,
-                correlationId,
-                // Read after the replay, not from the pre-replay summary: an agent that exited
-                // while its backlog drained was reported here as running, and the replayed exit
-                // is history the chat ignores.
-                exited = entry.Summarize().Exited,
+                correlationId = v.CorrelationId,
+                command = v.Summary.Command,
+                cwd = v.Summary.Cwd,
+                exited = v.Summary.Exited,
+                recovered = v.Summary.Recovered,
+                replayCount = v.Summary.BufferedNotifications,
+                droppedNotifications = v.Summary.DroppedNotifications,
+            },
+            // What is live NOW, after the history. Not recorded in the transcript: it describes
+            // this moment, and replaying it later would be exactly the stale claim it corrects.
+            attached: v => new
+            {
+                sessionId,
+                correlationId = v.CorrelationId,
+                // Read after the replay: an agent that exited while its backlog drained was
+                // reported here as running, and the replayed exit is history the chat ignores.
+                exited = v.Summary.Exited,
                 // Recovered: the transcript came from a previous daemon. The agent is not merely
                 // exited, it never ran on this one; the chat renders read-only and says so.
-                recovered = summary.Recovered,
-                recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
+                recovered = v.Summary.Recovered,
+                recoveredFromDaemonInstanceId = v.Summary.RecoveredFromDaemonInstanceId,
                 // What a restart needs: the agent as launched, where, and the agent's own id.
-                command = summary.Command,
-                cwd = summary.Cwd,
-                agentSessionId = summary.AgentSessionId,
+                command = v.Summary.Command,
+                cwd = v.Summary.Cwd,
+                agentSessionId = v.Summary.AgentSessionId,
                 busy = _acp.IsTurnInFlight(sessionId),
                 pendingPermissionIds = _acp.PendingPermissionRequestIds(sessionId),
-            }), ct);
-        ServerLog.Log($"ACP session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
+            }, ct);
     }
 
     /// <summary>Gives up ownership without closing the agent - the explicit half of the detach.</summary>
