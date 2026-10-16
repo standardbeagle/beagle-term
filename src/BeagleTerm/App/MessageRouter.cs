@@ -173,11 +173,12 @@ public sealed class MessageRouter : IDisposable
             _workspaceHandler = new WorkspaceMessageHandler(
                 _dispatcher.Sender, _services.PtySessionManager, _services.SessionContextManager,
                 transportResolver,
-                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent),
+                _ptyCoordinator.DeferredPtyExits, _ptyCoordinator.DeferredPtyExitTimes, _ptyCoordinator.PtyCreatedSent,
+                _sessionTransportRegistry),
 
             // Local analog of the workspace reconcile: after the GUI bridge reconnects to a
-            // restarted backend, marks daemon-lost local processes exited so stale PTY input
-            // isn't sent to IDs the new backend never heard of.
+            // restarted backend, ends the processes the daemon proves exited and reports the ones
+            // a daemon restart took as an interruption (SessionReconciler).
             new SessionReconcileHandler(_dispatcher.Sender, _services.LocalBridgeManager),
 
             new ModuleMessageHandler(_dispatcher.Sender, runtimeResolver),

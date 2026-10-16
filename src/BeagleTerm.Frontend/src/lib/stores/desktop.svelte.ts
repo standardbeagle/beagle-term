@@ -34,6 +34,7 @@ import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
 import { createInlinePtyDock } from './inline-pty-dock';
+import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
 
@@ -892,6 +893,11 @@ function createDesktopStore() {
         if (!payload.processId) return;
         if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
       }),
+      // The daemon restarted under these processes: NOT an exit, so not the path above (which
+      // forgets the layout record). See inline-pty-interruption.ts.
+      on<ProcessInterruptedPayload>('process:interrupted', (payload) => {
+        if (inlinePtyInterruption.handle(payload)) flushSync();
+      }),
       on<{ correlationId?: string; code?: string; error?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
@@ -932,6 +938,21 @@ function createDesktopStore() {
     forgetInlinePtySession(sessionId);
     return true;
   }
+
+  const inlinePtyInterruption = createInlinePtyInterruption({
+    processStates: () => processStates,
+    liveSession: (executionId) => runtime.liveSession(executionId),
+    completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode),
+    dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
+    forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId) => {
+      const line = commandLine.replace(/^\/x\s*/, '').trim();
+      const parts = line.length > 0 ? line.split(/\s+/) : [];
+      exec.createPtyExecutionForProcess(ownerProcessId, commandLine || '(shell)', {
+        command: parts[0], args: parts.slice(1), sessionManagerId
+      });
+    }
+  });
 
   /** See ProcessStateDeps.endInlinePtys. */
   function endProcessInlinePtys(processId: string, opts: { spawnsOnly?: boolean } = {}) {
@@ -1056,6 +1077,11 @@ function createDesktopStore() {
         alive: { sessionId: string; host: string; type: string }[];
         lost: string[];
         exited: { sessionId: string; exitCode: number | null; type: string }[];
+        // Deliberately not acted on here: a daemon restart is a casualty the reconnect's rebind
+        // re-establishes (and restore reports), and an unverified session is left exactly as it is.
+        // Only `lost` / `exited` are proven ends (SessionReconciler on the backend).
+        restarted?: string[];
+        unverified?: string[];
       }>('session:reconciled', (payload) => {
         const { connectionKey, alive, lost, exited } = payload;
 

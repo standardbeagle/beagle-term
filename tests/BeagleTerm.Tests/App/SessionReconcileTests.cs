@@ -1,0 +1,212 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// A reconcile has four answers — alive, exited, daemon-restarted, unverified — and only a proven
+/// exit may end anything. The local reconcile used to send a clean <c>process:exited</c> for every
+/// process of a manager the daemon answered <c>known: false</c> for (it restarted), and the
+/// frontend then forgot their layout records: a restart silently erased the desktop.
+/// </summary>
+public sealed class SessionReconcileTests
+{
+    private static JsonElement Json(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static JsonRpcResponse Ok(string json) => new(1L, Json(json), null);
+
+    // ---- SessionReconciler: sm.reconcile -------------------------------------------------
+
+    [Fact]
+    public void UnknownManager_IsADaemonRestart_ForEveryProcess_NeverAnExit()
+    {
+        var verdicts = SessionReconciler.FromSmReconcile(
+            Ok("""{ "known": false, "daemonInstanceId": "d2", "alive": [], "exited": [], "lost": [] }"""),
+            ["p1", "p2"]);
+
+        Assert.All(verdicts.Values, v =>
+            Assert.Equal("d2", Assert.IsType<ReconcileVerdict.DaemonRestarted>(v).DaemonInstanceId));
+        Assert.Equal(2, verdicts.Count);
+    }
+
+    [Fact]
+    public void KnownManager_ListedIsAliveOrExited_UnlistedIsAnExit()
+    {
+        var verdicts = SessionReconciler.FromSmReconcile(
+            Ok("""
+               { "known": true, "daemonInstanceId": "d1",
+                 "alive": [ { "id": "p1" } ], "exited": [ { "id": "p2", "exitCode": 3 } ], "lost": [] }
+               """),
+            ["p1", "p2", "p3"]);
+
+        Assert.IsType<ReconcileVerdict.Alive>(verdicts["p1"]);
+        Assert.Equal(3, Assert.IsType<ReconcileVerdict.Exited>(verdicts["p2"]).ExitCode);
+        Assert.Null(Assert.IsType<ReconcileVerdict.Exited>(verdicts["p3"]).ExitCode);
+    }
+
+    [Fact]
+    public void OlderDaemonWithoutKnown_UnlistedIsUnverified()
+    {
+        var verdicts = SessionReconciler.FromSmReconcile(
+            Ok("""{ "alive": [], "exited": [], "lost": [] }"""), ["p1"]);
+
+        Assert.IsType<ReconcileVerdict.Unverified>(verdicts["p1"]);
+    }
+
+    [Fact]
+    public void FailedOrErroredReconcile_IsUnverified()
+    {
+        Assert.IsType<ReconcileVerdict.Unverified>(
+            SessionReconciler.FromSmReconcile(null, ["p1"], failure: "timeout")["p1"]);
+        Assert.IsType<ReconcileVerdict.Unverified>(
+            SessionReconciler.FromSmReconcile(new JsonRpcResponse(1L, null, new JsonRpcError(-1, "x")), ["p1"])["p1"]);
+    }
+
+    // ---- SessionReconciler: session.list -------------------------------------------------
+
+    private const string List =
+        """
+        { "daemonInstanceId": "d1", "sessions": [
+            { "sessionId": "s-live", "type": "pty", "running": true },
+            { "sessionId": "s-done", "type": "pty", "running": false, "exitCode": 7 },
+            { "sessionId": "sm-ps", "type": "ps" } ] }
+        """;
+
+    [Fact]
+    public void SessionList_SameDaemon_UnlistedIsAnExit()
+    {
+        var r = SessionReconciler.FromSessionList(Ok(List), ["s-live", "s-done", "sm-ps", "s-gone"], "d1");
+
+        Assert.IsType<ReconcileVerdict.Alive>(r.Verdicts["s-live"]);
+        Assert.Equal(7, Assert.IsType<ReconcileVerdict.Exited>(r.Verdicts["s-done"]).ExitCode);
+        Assert.IsType<ReconcileVerdict.Alive>(r.Verdicts["sm-ps"]);
+        Assert.IsType<ReconcileVerdict.Exited>(r.Verdicts["s-gone"]);
+        Assert.Equal("d1", r.DaemonInstanceId);
+    }
+
+    [Fact]
+    public void SessionList_DifferentDaemon_UnlistedIsARestart()
+    {
+        var r = SessionReconciler.FromSessionList(Ok(List), ["s-gone"], "d0");
+        Assert.IsType<ReconcileVerdict.DaemonRestarted>(r.Verdicts["s-gone"]);
+    }
+
+    [Fact]
+    public void SessionList_UnknownRecordedDaemon_UnlistedIsUnverified()
+    {
+        var r = SessionReconciler.FromSessionList(Ok(List), ["s-gone"], null);
+        Assert.IsType<ReconcileVerdict.Unverified>(r.Verdicts["s-gone"]);
+    }
+
+    [Fact]
+    public void DaemonRestartedSince_UnknownSideProvesNothing()
+    {
+        Assert.True(SessionReconciler.DaemonRestartedSince("a", "b"));
+        Assert.False(SessionReconciler.DaemonRestartedSince("a", "a"));
+        Assert.Null(SessionReconciler.DaemonRestartedSince(null, "a"));
+        Assert.Null(SessionReconciler.DaemonRestartedSince("a", ""));
+    }
+
+    // ---- SessionReconcileHandler -----------------------------------------------------------
+
+    private static async Task<List<(string Type, JsonElement Payload)>> Reconcile(Func<JsonRpcResponse> answer)
+    {
+        var transport = new RecordingTransport();
+        var sender = new MessageSender(transport,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer)));
+        var routes = new Dictionary<string, Func<JsonElement, Task>>();
+        handler.Register((t, h) => routes[t] = h);
+
+        await routes["session:reconcile"](Json(
+            """{ "sessions": [ { "sessionManagerId": "sm-1", "processIds": ["p1", "p2"] } ] }"""))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        return transport.Snapshot().Select(raw =>
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
+        }).ToList();
+    }
+
+    [Fact]
+    public async Task Handler_DaemonRestart_SendsOneInterruption_AndNoExits()
+    {
+        var sent = await Reconcile(() =>
+            Ok("""{ "known": false, "daemonInstanceId": "d2", "alive": [], "exited": [], "lost": [] }"""));
+
+        Assert.DoesNotContain(sent, m => m.Type == "process:exited");
+        var (_, payload) = Assert.Single(sent, m => m.Type == "process:interrupted");
+        Assert.Equal("sm-1", payload.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("daemon-restarted", payload.GetProperty("reason").GetString());
+        Assert.Equal("d2", payload.GetProperty("daemonInstanceId").GetString());
+        Assert.Equal(["p1", "p2"], payload.GetProperty("processIds").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public async Task Handler_ProvenExit_SendsProcessExitedWithItsCode()
+    {
+        var sent = await Reconcile(() => Ok(
+            """{ "known": true, "daemonInstanceId": "d1", "alive": [ { "id": "p1" } ], "exited": [ { "id": "p2", "exitCode": 0 } ], "lost": [] }"""));
+
+        var (_, payload) = Assert.Single(sent);
+        Assert.Equal("p2", payload.GetProperty("processId").GetString());
+        Assert.Equal(0, payload.GetProperty("exitCode").GetInt32());
+    }
+
+    [Fact]
+    public async Task Handler_FailedRpc_EndsNothing()
+    {
+        var sent = await Reconcile(() => throw new TimeoutException("bridge timed out"));
+        Assert.Empty(sent);
+    }
+
+    // -- Stubs ----------------------------------------------------------------
+
+    private sealed class StubBridgeManager(ISessionBridge bridge) : ISessionBridgeManager
+    {
+        public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
+            CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+            => Task.FromResult(bridge);
+
+        public void RemoveBridge(TransportConfig config) { }
+
+        public event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected { add { } remove { } }
+        public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
+    }
+
+    private sealed class AnsweringBridge(Func<JsonRpcResponse> answer) : ISessionBridge
+    {
+        public string Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+
+        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
+            CancellationToken ct = default)
+        {
+            try { return Task.FromResult(answer()); }
+            catch (Exception ex) { return Task.FromException<JsonRpcResponse>(ex); }
+        }
+
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)
+            => Task.CompletedTask;
+
+        public void Dispose() { }
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly ConcurrentQueue<string> _messages = new();
+        public event Action<string>? MessageReceived { add { } remove { } }
+
+        public void Send(string message) => _messages.Enqueue(message);
+        public string[] Snapshot() => _messages.ToArray();
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

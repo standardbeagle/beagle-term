@@ -503,6 +503,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             if (connectedSmId is not null)
             {
                 _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig());
+                // The daemon these sessions were started under, so a later reconcile can tell
+                // that daemon restarting from a session ending (SessionReconciler).
+                _registry.Daemons.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
+                    DaemonInstanceId(result));
                 // DESIGN-1a: wire with session ID so every forwarded notification carries it.
                 WireIfNeeded(bridge, connectedSmId);
             }
