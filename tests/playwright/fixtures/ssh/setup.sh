@@ -314,6 +314,16 @@ write_ssh_config_block() {
     echo "" >> "$config_file"
     cat >> "$config_file" <<EOF
 $MARKER_BEGIN
+# Match exec, which Tmds.Ssh cannot parse and BeagleTerm evaluates itself (SshConfigPreprocessor):
+# a real fleet config routes with it, and one such line used to fail EVERY ssh connect. Every
+# fixture connect passes through both stanzas: the false one would send it to port 1, the true
+# one changes nothing. "exit N" runs the same under cmd.exe (Windows) and /bin/sh. originalhost
+# is 127.0.0.1 because the app resolves the fixture alias before the connect.
+Match originalhost 127.0.0.1 exec "exit 1"
+  Port 1
+Match originalhost 127.0.0.1 exec "exit 0"
+  ServerAliveInterval 15
+
 # RSA key auth (primary fixture)
 Host beagle-test-ssh
   HostKeyAlias beagle-test-ssh

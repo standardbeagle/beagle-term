@@ -501,7 +501,7 @@ public sealed class DeployLockOwnershipTests
         var owner = Owner(token: "renewing");
 
         var renewal = RemoteConnectionBase.StartDeployLockRenewal(owner,
-            script => { renewals.Enqueue(script); return Task.CompletedTask; },
+            (script, _) => { renewals.Enqueue(script); return Task.CompletedTask; },
             _ => { }, TimeSpan.FromMilliseconds(20));
         var deadline = DateTime.UtcNow + Bound;
         while (renewals.Count < 2 && DateTime.UtcNow < deadline)
@@ -513,6 +513,41 @@ public sealed class DeployLockOwnershipTests
         Assert.True(afterStop >= 2, $"renewed {afterStop} times");
         Assert.All(renewals, script => Assert.Equal(RemoteConnectionBase.RenewDeployLockScript("renewing"), script));
         Assert.Equal(afterStop, renewals.Count);
+    }
+
+    [Fact]
+    public void ARenewal_NeverCreatesTheLock_OnlyRefreshesADirectoryStillThere()
+    {
+        // `touch "$_LOCK"` after the release removed the lock (its grep had passed an instant
+        // before) re-made the lock as a regular FILE: no mkdir could take it and no release
+        // removed it, so every connect waited out the five-minute stale bound.
+        var script = RemoteConnectionBase.RenewDeployLockScript("tok");
+
+        Assert.Contains("[ -d \"$_LOCK\" ] && touch -c \"$_LOCK\"", script);
+        Assert.DoesNotContain("then touch \"$_LOCK\"", script);
+    }
+
+    [Fact]
+    public async Task StoppingTheRenewal_CancelsARenewalStillInFlight()
+    {
+        // DisposeAsync used to wait two seconds for an in-flight renewal and then walk away from
+        // it, so the release that follows could be raced by a renewal landing after it.
+        var inFlight = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var renewal = RemoteConnectionBase.StartDeployLockRenewal(Owner(token: "slow"),
+            async (_, ct) =>
+            {
+                inFlight.TrySetResult(ct);
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                finally { ended.TrySetResult(); }
+            },
+            _ => { }, TimeSpan.FromMilliseconds(10));
+
+        var token = await inFlight.Task.WaitAsync(Bound);
+        await renewal.DisposeAsync().AsTask().WaitAsync(Bound);
+
+        Assert.True(token.IsCancellationRequested, "the renewal in flight was not cancelled");
+        Assert.True(ended.Task.IsCompleted, "disposal returned before the in-flight renewal ended");
     }
 
     [Fact]

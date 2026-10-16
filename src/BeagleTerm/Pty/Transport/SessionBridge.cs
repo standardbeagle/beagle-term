@@ -417,13 +417,35 @@ internal sealed class SessionBridge : ISessionBridge
         }
     }
 
+    /// <summary>
+    /// The non-blocking half of <see cref="Dispose"/>: closes the request path, cancels the read
+    /// loop's token and every pending request. Idempotent.
+    ///
+    /// <para>
+    /// Separate because a read on a relay PIPE does not observe its token (an anonymous pipe read
+    /// on Windows is synchronous underneath), so the read loop ends only when the relay closes.
+    /// The owner shuts the bridge down, closes the relay, THEN disposes — and the join in
+    /// <see cref="Dispose"/> finds a loop that has already ended instead of waiting out its 2s on
+    /// a read that cannot end while the relay is open.
+    /// </para>
+    /// </summary>
+    public void Shutdown()
+    {
+        if (Interlocked.Exchange(ref _shutdown, 1) == 1) return;
+
+        Volatile.Write(ref _pendingClosed, 1);
+        try { _readCts?.Cancel(); }
+        catch (ObjectDisposedException) { /* disposed in the meantime */ }
+        CancelAllPending();
+    }
+
+    private int _shutdown;
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
-        Volatile.Write(ref _pendingClosed, 1);
-        _readCts?.Cancel();
-        CancelAllPending();
+        Shutdown();
 
         // Skip the wait when Dispose runs from inside the read loop's own finally (see
         // ReadLoopAsync): nothing remains for that task to do, and waiting on it from within

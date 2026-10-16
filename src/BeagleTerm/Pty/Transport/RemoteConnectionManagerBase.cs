@@ -274,13 +274,26 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <returns>True when a loop was running for the key and was cancelled.</returns>
     protected bool CancelReconnectLoop(string connectionKey, LoopCancel why)
     {
-        if (!_reconnectCts.TryRemove(connectionKey, out var cts)) return false;
+        CancellationTokenSource? cts;
+        lock (_reconnectGate)
+        {
+            if (!_reconnectCts.TryRemove(connectionKey, out cts)) return false;
+            if (why != LoopCancel.GaveUp) _cancelVerdicts[cts] = why;
+        }
 
-        if (why != LoopCancel.GaveUp) _cancelVerdicts[cts] = why;
+        // Outside the gate: cancelling can run the loop's exit — and its subscribers — inline.
         try { cts.Cancel(); }
         catch (ObjectDisposedException) { /* the loop ended in the meantime */ }
         return true;
     }
+
+    // Serialises the two registries a reconnect loop lives in — its task (ReconnectTasks) and its
+    // CTS (_reconnectCts) — so that "a loop is published" and "a loop can be cancelled" are one
+    // step. They used to be two: StartReconnect published the task synchronously and the loop
+    // registered its CTS later, on a thread-pool continuation, so a Disconnect or CancelReconnect
+    // landing in between found nothing to cancel and the loop went on to reconnect a host the
+    // user had left. Never held while cancelling or raising events.
+    private readonly object _reconnectGate = new();
 
     /// <summary>
     /// One reconnect attempt. Returns the now-live connection (which may be one another caller
@@ -451,6 +464,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// <summary>
     /// Creates the CTS governing one reconnect loop: linked to <see cref="DisposeToken"/>, and
     /// registered so <see cref="CancelReconnect"/> / <see cref="Disconnect"/> can reach it.
+    /// Called only by <see cref="StartReconnect"/>, under the registry gate, in the same step that
+    /// publishes the loop — it is the sole writer of the registry (tests aside).
     /// </summary>
     protected virtual CancellationTokenSource CreateReconnectCts(string key)
     {
@@ -482,8 +497,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// True when a CANCELLED reconnect loop was cancelled because a newer loop for the same key
     /// replaced it. A superseded loop ends silently: its successor owns the key's terminal event,
     /// and a Failed from the old one tombstones every terminal on a host that the new loop goes
-    /// on to reconnect. Only a manual restart supersedes (SSH's TriggerReconnect); WSL has none,
-    /// so for it this stays false.
+    /// on to reconnect. Only a manual restart supersedes (<c>StartReconnect(supersede: true)</c>,
+    /// from SSH's TriggerReconnect); WSL has none, so for it this stays false.
     /// </summary>
     protected virtual bool IsReconnectSuperseded(string key, CancellationTokenSource cts)
         => _cancelVerdicts.TryGetValue(cts, out var why) && why == LoopCancel.Superseded;
@@ -506,8 +521,8 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     /// fresh CTS for the key; removing "whatever is registered" would strip the new loop's entry
     /// and dispose its live CTS, making it burn every attempt instantly and report failure on a
     /// reachable host. So the CTS is removed by VALUE, in one step. The task entry is removed by
-    /// whoever published it (StartReconnect's wrapper, SSH TriggerReconnect's continuation): a
-    /// by-key removal here evicted a successor loop that had already replaced this one.</para>
+    /// the wrapper that published it (StartReconnect's): a by-key removal here evicted a successor
+    /// loop that had already replaced this one.</para>
     /// </summary>
     protected virtual void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {
@@ -847,6 +862,61 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
         if (config is TConfig typed) Remove(typed);
     }
 
+    /// <summary>
+    /// The deliberate restart: the live connection is ended FOR a successor and the successor is
+    /// announced as a reconnect. Declared here, on the class that lists
+    /// <see cref="ISessionBridgeManager"/>, so it is the implementation for every remote manager
+    /// (a member declared on a derived class would not be).
+    /// <list type="bullet">
+    ///   <item>A reconnect loop running for the key is superseded: this call owns the outcome.</item>
+    ///   <item>The old connection is evicted with the manager's own handler detached first — for
+    ///     the manager this is not a drop — and then raises <c>Disconnected</c> to everyone else
+    ///     attached (<see cref="RemoteConnectionBase.EndForReplacement"/>) before it is disposed.</item>
+    ///   <item>The successor comes up through the ordinary connect, and is then announced exactly
+    ///     as a reconnect's success is: transport extra, then <see cref="BridgeReconnected"/>.</item>
+    ///   <item>If it does not come up, the key is handed to the reconnect loop: what was attached
+    ///     to the old connection is waiting for a terminal answer, and the loop is what gives one
+    ///     (reconnected, or failed / cancelled by the user). The caller still sees the failure.</item>
+    /// </list>
+    /// </summary>
+    public virtual async Task<ISessionBridge> ReplaceBridgeAsync(TransportConfig config,
+        CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
+    {
+        if (config is not TConfig typed)
+            throw new ArgumentException(
+                $"Expected {typeof(TConfig).Name}, got {config.GetType().Name}");
+        if (IsDisposed) throw new ObjectDisposedException(GetType().Name);
+
+        var key = BuildKey(typed);
+        var owed = CancelReconnectLoop(key, LoopCancel.Superseded);
+
+        if (Connections.TryRemove(key, out var replaced))
+        {
+            replaced.Disconnected -= OnConnectionDisconnected;
+            replaced.EndForReplacement($"The connection to {key} was replaced by a fresh one");
+            replaced.Dispose();
+            owed = true;
+        }
+
+        try
+        {
+            var connection = await GetOrCreateAsync(typed, ct, progress).ConfigureAwait(false);
+            if (owed)
+            {
+                OnReconnected(key, connection);
+                BridgeReconnected?.Invoke(this, new SessionBridgeReconnectedEventArgs(key, connection));
+            }
+            return connection;
+        }
+        catch (Exception) when (owed && !IsDisposed)
+        {
+            Console.Error.WriteLine(
+                $"[{LogPrefix}] Replacement connection for {key} did not come up; reconnecting");
+            StartReconnect(key, typed);
+            throw;
+        }
+    }
+
     public bool CanReportConnectedBridge => true;
 
     /// <summary>
@@ -910,56 +980,107 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
     // absent.
     private readonly ConcurrentDictionary<string, byte> _finishingReconnects = new();
 
-    /// <summary>Starts a reconnect loop for the key unless one is already running.</summary>
+    /// <summary>
+    /// Starts a reconnect loop for the key unless one is already running — or, with
+    /// <paramref name="supersede"/>, in place of the one that is ("Reconnect now"). The ONE way a
+    /// reconnect loop comes to exist: SSH's manual restart used to call <see cref="ReconnectAsync"/>
+    /// itself and write both registries by key, so a loop a drop had just started could survive
+    /// beside it with the key's CTS slot pointing at only one of the two — the other ran its 30
+    /// attempts with nothing able to cancel it.
+    /// </summary>
     /// <remarks>
-    /// The loop is built lazily and published before it is released: <see cref="CreateReconnectCts"/>
-    /// has a side effect on SSH (it registers the CTS for <c>CancelReconnect</c>), so it must not
-    /// run for a loop that turns out to be redundant. A task that has completed, or is in its
-    /// success handlers (<see cref="_finishingReconnects"/>), is replaced rather than deferred to.
+    /// The loop is built lazily and published before it is released; its CTS is created and
+    /// registered in the same gated step that publishes the task, so a cancel can reach every loop
+    /// the moment it is visible. <see cref="CreateReconnectCts"/> still runs only for a loop that
+    /// is actually published, never for a redundant one that defers to a live loop. A task that has
+    /// completed, or is in its success handlers (<see cref="_finishingReconnects"/>), is replaced
+    /// rather than deferred to. A superseded loop is cancelled as <see cref="LoopCancel.Superseded"/>
+    /// and ends silently: its successor owns the key's outcome.
     /// </remarks>
-    protected void StartReconnect(string key, TConfig config)
+    /// <returns>True when a new loop was started.</returns>
+    protected bool StartReconnect(string key, TConfig config, bool supersede = false)
     {
-        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task? self = null;
-        self = RunReleasedLoopAsync();
+        // The registry holds this stand-in for the loop, completed when the loop has ended and
+        // removed its own entry. The loop itself is started only once it is published and
+        // cancellable, by a direct call outside the gate — so it runs on this thread up to its
+        // first await (the backoff delay) whatever the caller's synchronization context, and its
+        // first Reconnecting is raised before StartReconnect returns, the order SSH's manual
+        // restart always had.
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var self = done.Task;
 
-        while (true)
+        CancellationTokenSource? superseded = null;
+        CancellationTokenSource? cts = null;
+        lock (_reconnectGate)
         {
-            if (ReconnectTasks.TryAdd(key, self))
+            while (true)
             {
-                release.TrySetResult(true);
-                return;
-            }
+                if (ReconnectTasks.TryAdd(key, self))
+                {
+                    if (supersede && _reconnectCts.TryRemove(key, out var previous))
+                    {
+                        _cancelVerdicts[previous] = LoopCancel.Superseded;
+                        superseded = previous;
+                    }
 
-            // TryRemove, not ContainsKey: taking the finishing mark is how a finishing loop learns
-            // it was replaced (see ReconnectAsync's re-check), so exactly one side carries on.
-            if (ReconnectTasks.TryGetValue(key, out var existing)
-                && !existing.IsCompleted
-                && !_finishingReconnects.TryRemove(key, out _))
-            {
-                release.TrySetResult(false); // a live loop owns this key
-                return;
-            }
+                    try
+                    {
+                        cts = CreateReconnectCts(key);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The manager was disposed under us: nothing may start.
+                        ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                            .Remove(new KeyValuePair<string, Task>(key, self));
+                    }
+                    break;
+                }
 
-            if (existing is not null)
-                ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                    .Remove(new KeyValuePair<string, Task>(key, existing));
+                // TryRemove, not ContainsKey: taking the finishing mark is how a finishing loop
+                // learns it was replaced (see ReconnectAsync's re-check), so exactly one side
+                // carries on. A supersede takes it too, for the same reason.
+                if (ReconnectTasks.TryGetValue(key, out var existing)
+                    && !existing.IsCompleted
+                    && !_finishingReconnects.TryRemove(key, out _)
+                    && !supersede)
+                {
+                    break; // a live loop owns this key
+                }
+
+                if (existing is not null)
+                    ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                        .Remove(new KeyValuePair<string, Task>(key, existing));
+            }
         }
 
-        async Task RunReleasedLoopAsync()
+        if (superseded is not null)
         {
-            if (!await release.Task.ConfigureAwait(false)) return;
+            try { superseded.Cancel(); }
+            catch (ObjectDisposedException) { /* that loop ended in the meantime */ }
+        }
+
+        if (cts is null)
+        {
+            done.TrySetResult();
+            return false;
+        }
+
+        _ = RunLoopAsync(cts);
+        return true;
+
+        async Task RunLoopAsync(CancellationTokenSource loopCts)
+        {
             try
             {
-                await ReconnectAsync(key, config, CreateReconnectCts(key)).ConfigureAwait(false);
+                await ReconnectAsync(key, config, loopCts).ConfigureAwait(false);
             }
             finally
             {
                 // Remove THIS entry only. A loop started after this one was marked finishing
                 // owns the key now, and a by-key removal would evict it.
-                if (self is not null)
-                    ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                        .Remove(new KeyValuePair<string, Task>(key, self));
+                ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                    .Remove(new KeyValuePair<string, Task>(key, self));
+                done.TrySetResult();
             }
         }
     }
@@ -1034,6 +1155,20 @@ public abstract class RemoteConnectionManagerBase<TConn, TConfig> : ISessionBrid
                 {
                     if (_finishingReconnects.TryRemove(key, out _)) continue;
                     return;
+                }
+
+                // A cancel that landed after the attempt's own post-publish check — a Disconnect
+                // (cancel, then evict), a "Reconnect now" that replaced this loop, disposal — must
+                // not be followed by Connected: that reported a host the user had just left as
+                // connected again, AFTER its Disconnected. The verdict decides what the exit says,
+                // exactly as for a cancel during the backoff. Only a plain "cancel reconnect" that
+                // lost the race to a successful attempt still reports the success: the connection
+                // is published and live, and Failed would be the false statement.
+                if (ct.IsCancellationRequested
+                    && (IsDisposed || IsReconnectSuperseded(key, cts) || IsReconnectAbandoned(key, cts)))
+                {
+                    _finishingReconnects.TryRemove(key, out _);
+                    break;
                 }
 
                 RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(

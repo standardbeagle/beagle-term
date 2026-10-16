@@ -172,8 +172,29 @@ public abstract class RemoteConnectionBase : ISessionBridge
     }
 
     /// <summary>
-    /// Stops the watchdog and tears down the current bridge (unsubscribe, dispose, clear).
+    /// Closes the transport's <c>--attach</c> relay — the process, channel and pipes the current
+    /// bridge reads and writes through — and forgets it. Called only by
+    /// <see cref="TeardownBridge"/>, at the one point in the teardown where it is safe and useful.
+    /// Must tolerate being called with no relay open. The default has nothing to close.
+    /// </summary>
+    protected virtual void CloseRelay() { }
+
+    /// <summary>
+    /// Tears down the current bridge AND its relay, in the one order that is both quiet and quick.
     /// Safe to call repeatedly and when no bridge was ever wired.
+    /// <list type="number">
+    ///   <item>Stop the watchdog and unsubscribe from the bridge: closing the relay ends its read
+    ///     loop, and a subscribed connection would take that EOF for a DROP — Disconnected, an
+    ///     eviction, a reconnect loop — for a teardown it is doing on purpose.</item>
+    ///   <item>Shut the bridge down (<see cref="SessionBridge.Shutdown"/>): no new request, every
+    ///     pending one cancelled. Non-blocking.</item>
+    ///   <item>Close the relay (<see cref="CloseRelay"/>). This is what ends the read loop: a read
+    ///     on a relay pipe does not observe its token.</item>
+    ///   <item>Dispose the bridge, whose join now finds the loop already over.</item>
+    /// </list>
+    /// Each transport used to dispose the bridge FIRST and close its relay after, so every
+    /// dispose, reattach and restart waited out SessionBridge's 2s join on a read that could not
+    /// end while the relay it was reading was still open.
     /// </summary>
     protected void TeardownBridge()
     {
@@ -187,9 +208,33 @@ public abstract class RemoteConnectionBase : ISessionBridge
         _bridgeSubscriptions?.Dispose();
         _bridgeSubscriptions = null;
 
-        _bridge?.Dispose();
+        var bridge = _bridge;
         _bridge = null;
+        bridge?.Shutdown();
+
+        try { CloseRelay(); }
+        catch (Exception ex) { LogBridge($"Closing the relay to {Host} failed: {ex.Message}"); }
+
+        bridge?.Dispose();
     }
+
+    /// <summary>
+    /// Ends this connection ON PURPOSE because a successor replaces it (the doctor's restart /
+    /// redeploy): raises <see cref="Disconnected"/> to whoever is attached — exactly what a drop
+    /// would tell them, so every PTY pane and session context takes its usual path (forget the
+    /// dead bridge, remember its client id for the takeover, wait for the manager's
+    /// <c>BridgeReconnected</c>). The manager detaches its own handler first, since for it this is
+    /// a replacement, not a drop to reconnect from; it disposes the connection after.
+    ///
+    /// <para>
+    /// A replacement used to be silent: the manager unsubscribed and disposed, the teardown
+    /// unsubscribed before closing, and the fresh connection came up through the initial-connect
+    /// path, which raises no <c>BridgeReconnected</c>. Every pane kept a disposed connection and
+    /// nothing ever re-attached it.
+    /// </para>
+    /// </summary>
+    internal void EndForReplacement(string reason)
+        => OnBridgeDisconnected(this, new TransportDisconnectedEventArgs(reason));
 
     private void OnBridgeNotification(object? sender, WorkspaceNotificationEventArgs e)
     {
@@ -402,6 +447,204 @@ public abstract class RemoteConnectionBase : ISessionBridge
                   "is serving there now — asking before replacing it");
         return await ConfirmAndRevalidateDeploymentAsync(
             revised, embeddedDir, localHash, fresh.RemoteHash, reprobe, ct).ConfigureAwait(false);
+    }
+
+    // --- The bootstrap sequence (both transports) -------------------------------
+
+    /// <summary>
+    /// What a bootstrap probe reports, reduced to what the shared sequence decides on. Each
+    /// transport's probe reads more (setsid, shell, home, dotnet path) and keeps that itself.
+    /// </summary>
+    internal readonly record struct BootstrapProbe(
+        string Rid, string DotnetVersion, string? VersionSc, string? VersionFd,
+        bool SocketRunning, bool BinaryExists, bool DaemonProcessAlive)
+    {
+        /// <summary>The hash recorded for the flavor that will run.</summary>
+        public string? RemoteHashFor(bool useFd) => useFd ? VersionFd : VersionSc;
+
+        public RemoteServerState StateFor(bool useFd) =>
+            new(RemoteHashFor(useFd), SocketRunning, DaemonProcessAlive);
+    }
+
+    /// <summary>The payload the sequence chose: which flavor, from where, and its hash.</summary>
+    internal sealed record SelectedServer(string Rid, string? EmbeddedDir, bool UseFd, string? LocalHash);
+
+    /// <summary>Everything a transport's deploy-and-start step is handed, decided under the lock.</summary>
+    internal sealed record DeployStep(
+        SelectedServer Server, DeploymentDecision Decision, DeployLockOwner Lock,
+        IProgress<ConnectionProgress>? Progress);
+
+    /// <summary>
+    /// Runs the transport's environment probe (and whatever warm-up must precede it) and keeps
+    /// the transport-specific findings. Reports its own progress.
+    /// </summary>
+    private protected virtual Task<BootstrapProbe> ProbeForBootstrapAsync(
+        IProgress<ConnectionProgress>? progress, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>The same probe again, on its own budget, for a re-decision.</summary>
+    private protected virtual Task<BootstrapProbe> ReprobeForBootstrapAsync(CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>Records which flavor will run, so the start and the attach invoke it.</summary>
+    private protected virtual void UseServerFlavor(bool frameworkDependent) => throw DoesNotBootstrap();
+
+    /// <summary>The error for a host with no daemon, no binary, and nothing embedded to deploy.</summary>
+    private protected virtual Exception ServerNotFound(string rid) => DoesNotBootstrap();
+
+    /// <summary>Runs a deploy-lock acquire script within the acquire budget, under the connect's token.</summary>
+    private protected virtual Task<string?> RunDeployLockScriptAsync(string script, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>
+    /// Runs a short host script on its own budget. Must still work once the connect has been
+    /// cancelled (releases, partial-upload cleanup); the token only shortens it (lock renewal).
+    /// </summary>
+    private protected virtual Task RunHostCleanupAsync(string script, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>
+    /// Ships the payload if the decision needs it, and starts the daemon if it needs that — the
+    /// part of the sequence that is genuinely per transport (SFTP upload + one exec; or a payload
+    /// the distro reads through <c>/mnt</c>). Runs with the lock held and renewed.
+    /// </summary>
+    private protected virtual Task DeployAndStartAsync(DeployStep step, CancellationToken ct) => throw DoesNotBootstrap();
+
+    /// <summary>The progress stage the deploy steps report under.</summary>
+    private protected virtual string DeployStage => "bootstrap:deploy";
+
+    /// <summary>"host" / "distro", for messages about where the deploy happens.</summary>
+    private protected virtual string HostNoun => "host";
+
+    // The hooks above are virtual rather than abstract only so a connection that never
+    // bootstraps (a test double driving the bridge or the manager) need not stub them; both real
+    // transports override every one.
+    private NotSupportedException DoesNotBootstrap() =>
+        new($"{GetType().Name} does not run the remote bootstrap sequence");
+
+    /// <summary>
+    /// Chooses the payload for <paramref name="rid"/> and the probed dotnet. A seam over the one
+    /// judge (<see cref="Utilities.ServerDeployment.SelectEmbeddedServer"/> /
+    /// <see cref="Utilities.ServerDeployment.ResolveLocalVersionHash"/>) so the sequence can be
+    /// driven without an embedded payload; never re-decided anywhere else.
+    /// </summary>
+    private protected virtual SelectedServer SelectServer(string rid, string dotnetVersion)
+    {
+        var (embeddedDir, useFd) = Utilities.ServerDeployment.SelectEmbeddedServer(rid, dotnetVersion);
+        var localHash = embeddedDir is null ? null : Utilities.ServerDeployment.ResolveLocalVersionHash(rid, useFd);
+        return new SelectedServer(rid, embeddedDir, useFd, localHash);
+    }
+
+    /// <summary>
+    /// THE bootstrap, for every remote transport: probe → select the payload → hash → Evaluate →
+    /// confirm (and re-check the answer against a fresh probe) → take the deploy lock → re-decide
+    /// under it → deploy and start, renewing the lock → release. Each transport used to carry the
+    /// whole sequence, and the two copies were the same sequence written twice — with the
+    /// contention handling duplicated near-verbatim and, inevitably, small drifts (the WSL deploy
+    /// never recorded its deployer in the lock; their log lines and stage reports differed).
+    /// What a transport varies is the hooks above: how it probes, how it runs a script, and how a
+    /// payload reaches its host. Everything that decides is here.
+    /// </summary>
+    private protected async Task RunBootstrapSequenceAsync(
+        IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
+
+        var server = SelectServer(probe.Rid, probe.DotnetVersion);
+        UseServerFlavor(server.UseFd);
+
+        // One judge for both transports — see ServerDeployment.Evaluate.
+        var remoteHash = probe.RemoteHashFor(server.UseFd);
+        var decision = Utilities.ServerDeployment.Evaluate(
+            server.EmbeddedDir, server.LocalHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive);
+        LogBridge($"{Host}: deploy decision — needsDeploy={decision.NeedsDeploy} " +
+                  $"needsDaemonStart={decision.NeedsDaemonStart} " +
+                  $"local={Short(server.LocalHash)} remote={Short(remoteHash)}");
+
+        if (server.EmbeddedDir is null && !probe.BinaryExists && !probe.SocketRunning)
+            throw ServerNotFound(probe.Rid);
+
+        if (decision.IsNoOp)
+            return; // one probe, nothing else
+
+        // A newer build is available but the daemon is SERVING. Restarting it ends every PTY
+        // session and agent chat it holds, so the user decides — not the version comparison. The
+        // approval is re-checked against a fresh probe before it is spent: it was given about a
+        // snapshot taken before a wait on a PERSON, and the host does not hold still for that.
+        async Task<RemoteServerState> Reprobe(CancellationToken c) =>
+            (await ReprobeForBootstrapAsync(c).ConfigureAwait(false)).StateFor(server.UseFd);
+
+        var approved = await ConfirmAndRevalidateDeploymentAsync(
+            decision, server.EmbeddedDir, server.LocalHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
+        if (approved is not { } finalDecision)
+        {
+            progress?.Report(new ConnectionProgress(DeployStage, "Keeping the running session server"));
+            return;
+        }
+
+        // Everything from here — kill, extract, start — mutates state that a second GUI process on
+        // this machine (the dev backend beside the installed app, or another checkout) can be
+        // mutating at the same moment. Nothing arbitrated that: one could rm -rf the server
+        // directory while the other was extracting into it, and each one's watchdog then replaced
+        // the other's daemon. The lock is host-side because the two processes share nothing else.
+        void Log(string message) => LogBridge($"{Host}: {message}");
+        Task RunCleanup(string script) => RunHostCleanupAsync(script, CancellationToken.None);
+
+        var deployLock = await TakeDeployLockAsync(
+            script => RunDeployLockScriptAsync(script, ct), RunCleanup, Log).ConfigureAwait(false);
+        if (deployLock is null)
+        {
+            await WaitOutAnotherDeployerAsync(server, progress, ct).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            // Decided again now that nobody else can be deploying: the snapshot above predates the
+            // lock, and the other window may have installed and started this very build meanwhile.
+            if (await RevalidateUnderDeployLockAsync(finalDecision, server.EmbeddedDir, server.LocalHash, Reprobe, ct)
+                    .ConfigureAwait(false) is not { } lockedDecision)
+            {
+                progress?.Report(new ConnectionProgress(DeployStage,
+                    "Another window already deployed the session server"));
+                return;
+            }
+
+            // A stage that outlasts the stale bound (an upload over a slow link) must not have its
+            // lock judged abandoned and stolen while it is still being written.
+            await using var renewal = StartDeployLockRenewal(deployLock, RunHostCleanupAsync, Log);
+            await DeployAndStartAsync(new DeployStep(server, lockedDecision, deployLock, progress), ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            await ReleaseDeployLockAsync(deployLock, RunCleanup, Log).ConfigureAwait(false);
+        }
+
+        static string? Short(string? hash) => hash?[..Math.Min(8, hash.Length)];
+    }
+
+    /// <summary>
+    /// Another process holds the deploy lock. Re-probe rather than deploy: on the far side of the
+    /// wait it has usually installed the very build this connect wanted, and a daemon that is up
+    /// is worth more than the newest bytes. Only a host with nothing serving fails the connect,
+    /// and the manager's backoff retries that.
+    /// </summary>
+    private async Task WaitOutAnotherDeployerAsync(
+        SelectedServer server, IProgress<ConnectionProgress>? progress, CancellationToken ct)
+    {
+        progress?.Report(new ConnectionProgress(DeployStage,
+            $"Another window is deploying to this {HostNoun} — waiting"));
+
+        var again = await ReprobeForBootstrapAsync(ct).ConfigureAwait(false);
+        var revised = Utilities.ServerDeployment.Evaluate(
+            server.EmbeddedDir, server.LocalHash, again.RemoteHashFor(server.UseFd),
+            again.SocketRunning, again.DaemonProcessAlive);
+
+        if (revised.IsNoOp || again.SocketRunning)
+        {
+            LogBridge($"Deploy lock on {Host} is held elsewhere and a daemon is serving — attaching to it");
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Another deploy is in progress on {Host} and no session server is running yet.");
     }
 
     // --- Send guards --------------------------------------------------------
@@ -620,13 +863,23 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// file" is the absence of evidence. It is left alone now, and the connect fails loudly
     /// instead (the liveness probe reports UNKNOWN, which restarts nothing without consent).
     /// </para>
+    /// <para>
+    /// The same goes for the PID-reuse clause: it removed the socket whenever <c>grep</c> on
+    /// <c>/proc/$_PID/cmdline</c> FAILED — and a grep on a file that cannot be read fails just as
+    /// a non-matching one does. A host with no <c>/proc</c> (macOS) or one that hides other
+    /// processes' entries had the LIVE daemon's socket deleted on every connect. Only a cmdline
+    /// that is readable and disagrees is evidence; this is now the same test as
+    /// <see cref="SocketLivenessScript"/>'s.
+    /// </para>
     /// </summary>
     internal const string RemoteStaleSocketCleanupScript =
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         // Stale socket: the PID is known AND provably not running.
         "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! kill -0 \"$_PID\" 2>/dev/null; then rm -f \"$SOCK\"; fi; " +
-        // Stale socket: PID reused by a different process (cmdline check)
-        "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! grep -q 'workspace-server\\|SessionServer' /proc/$_PID/cmdline 2>/dev/null; then rm -f \"$SOCK\"; fi";
+        // Stale socket: PID reused by a different process — only when its cmdline is READABLE and
+        // names something else. An unreadable one proves nothing.
+        "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && [ -r \"/proc/$_PID/cmdline\" ] && " +
+        "! grep -q 'workspace-server\\|SessionServer' \"/proc/$_PID/cmdline\" 2>/dev/null; then rm -f \"$SOCK\"; fi";
 
     /// <summary>
     /// Probe lines that report where <c>dotnet</c> is (<c>DOTNET_PATH</c>) and what it is
@@ -652,6 +905,117 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
         "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
         "sleep 0.3";
+
+    /// <summary>The daemon's install directory under the remote user's home, on every transport.</summary>
+    internal const string RemoteServerDirName = ".beagle-term";
+
+    /// <summary>
+    /// Where a daemon start captures the daemon's own startup output on the host — a SHELL
+    /// EXPRESSION (it expands <c>$(id -u)</c>), so it is always used double-quoted. Kept after the
+    /// start, so a crash can be read back (WSL's <c>TryReadDaemonLogAsync</c>) and reported.
+    ///
+    /// <para>Scoped by uid and instance. It was a fixed <c>/tmp/beagle-term-daemon.log</c>,
+    /// shared by every user, instance and checkout on the host and <c>rm -f</c>'d by every start:
+    /// one instance's start erased the crash log another was about to read, and another user's
+    /// file made ours unwritable. SSH used a <c>mktemp</c> file it deleted at once, so its crash
+    /// detail was whatever five lines survived into the error. The instance name is normalised to
+    /// <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
+    /// </summary>
+    internal static string DaemonLogPathFor(string instanceName)
+        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
+
+    /// <summary>This GUI instance's <see cref="DaemonLogPathFor"/>.</summary>
+    internal static string DaemonLogPath => DaemonLogPathFor(Utilities.BeagleTermPaths.InstanceName);
+
+    /// <summary>Printed by <see cref="DaemonStartScript"/> when the socket bound.</summary>
+    internal const string DaemonStartedMarker = "RUNNING";
+
+    /// <summary>Printed by <see cref="DaemonStartScript"/>, followed by the log's head, when it did not.</summary>
+    internal const string DaemonStartFailedMarker = "FAILED: ";
+
+    /// <summary>
+    /// The ONE daemon start: launch, then wait in-shell for the socket, then report. Requires
+    /// <see cref="RemoteSocketPathPrologue"/> to have run first. Prints
+    /// <see cref="DaemonStartedMarker"/> or <see cref="DaemonStartFailedMarker"/> + the head of the
+    /// daemon's log, as its last line.
+    /// <list type="bullet">
+    ///   <item><c>setsid</c>, so the daemon is in a session of its own: immune to the SIGHUP some
+    ///     sshd send on channel close and the SIGTERM WSL2/systemd send on session exit, and never
+    ///     in the deploy's process group (which a lock release may end). Where the host has no
+    ///     <c>setsid</c>, a subshell that ignores TERM and HUP under <c>nohup</c> — SSH used to
+    ///     fail outright there, with "setsid: not found" read back as the daemon's crash.</item>
+    ///   <item><c>&lt;/dev/null</c>: an SSH launch handed the daemon the exec channel's stdin.</item>
+    ///   <item>The in-shell wait is load-bearing on WSL, not an optimisation: WSL2 tears the
+    ///     instance down shortly after the launching process exits, and dotnet's cold start is
+    ///     slower than that, so a launcher that returned at once had its daemon killed before the
+    ///     socket bound. It ends early when the daemon is confirmed gone — five consecutive ~1s
+    ///     scans of <c>/proc</c> finding no process running the expected binary with
+    ///     <c>--daemon</c> — so a startup crash is reported in seconds, not at the end of the
+    ///     budget. Matched on the binary's ABSOLUTE path, which this script's own command line
+    ///     never contains (it says <c>~</c>), so the scan cannot find the shell running it. A host
+    ///     with no <c>/proc</c> just waits out the budget.</item>
+    /// </list>
+    /// Per-transport is only the budget (WSL 30s: a cold distro; SSH 10s, inside its 30s stage),
+    /// the command, and the probed <c>setsid</c> path.
+    /// </summary>
+    /// <param name="serverCommand">The daemon's command line without <c>--daemon</c>; shell words, already quoted.</param>
+    /// <param name="serverFile">The binary or DLL file name under <see cref="RemoteServerDirName"/>, matched in <c>/proc</c>.</param>
+    /// <param name="waitSeconds">How long the shell waits for the socket.</param>
+    /// <param name="setsid">The <c>setsid</c> to use, as a shell word (a probed path must be quoted).</param>
+    internal static string DaemonStartScript(string serverCommand, string serverFile, int waitSeconds, string setsid = "setsid")
+    {
+        var log = DaemonLogPath;
+        return
+            $"rm -f \"{log}\"; " +
+            $"if command -v {setsid} >/dev/null 2>&1; then " +
+            $"{setsid} {serverCommand} --daemon </dev/null >>\"{log}\" 2>&1 & " +
+            "else " +
+            $"(trap '' TERM HUP; nohup {serverCommand} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
+            "fi; " +
+            $"_EXP=\"$(cd ~ && pwd)/{RemoteServerDirName}/{serverFile}\"; " +
+            "_i=0; _ng=0; " +
+            $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
+            "[ -S \"$SOCK\" ] && break; " +
+            // The liveness scan, throttled to every 4th 250ms tick.
+            "if [ $((_i % 4)) -eq 0 ] && [ -d /proc/self ]; then " +
+            "_alive=0; " +
+            "for _p in /proc/[0-9]*; do " +
+            // One fork per process to rule it out: the path is a single argument, so it matches
+            // the raw NUL-separated cmdline. Only a candidate pays for the " --daemon" check,
+            // which spans an argument boundary and needs the NULs turned into spaces.
+            "grep -aqF -- \"$_EXP\" \"$_p/cmdline\" 2>/dev/null || continue; " +
+            "_c=$(tr '\\000' ' ' < \"$_p/cmdline\" 2>/dev/null || true); " +
+            "printf '%s' \"$_c\" | grep -F -- ' --daemon' >/dev/null 2>&1 || continue; " +
+            "_alive=1; break; " +
+            "done; " +
+            "if [ $_alive = 1 ]; then _ng=0; else _ng=$((_ng+1)); fi; " +
+            "[ $_ng -ge 5 ] && break; " +
+            "fi; " +
+            "_i=$((_i+1)); sleep 0.25; " +
+            "done; " +
+            $"if [ -S \"$SOCK\" ]; then echo {DaemonStartedMarker}; " +
+            $"else echo \"{DaemonStartFailedMarker}$(head -5 \"{log}\" 2>/dev/null)\"; fi";
+    }
+
+    /// <summary>
+    /// The force-restart: stop the daemon named by the pid file, then <paramref name="startScript"/>
+    /// (a <see cref="DaemonStartScript"/>). Self-contained: starts from the socket prologue.
+    /// </summary>
+    internal static string RestartDaemonScript(string startScript) =>
+        RemoteSocketPathPrologue + "; " + KillDaemonByPidFileScript + "; " + startScript;
+
+    /// <summary>
+    /// Reads a <see cref="DaemonStartScript"/> report: null when the socket bound, else what to
+    /// say about why it did not — the log's head when there was one.
+    /// </summary>
+    internal static string? DaemonStartFailure(string output, int waitSeconds)
+    {
+        var result = output.Trim();
+        if (result.EndsWith(DaemonStartedMarker, StringComparison.Ordinal)) return null;
+        var at = result.LastIndexOf(DaemonStartFailedMarker, StringComparison.Ordinal);
+        var detail = at >= 0 ? result[(at + DaemonStartFailedMarker.Length)..].Trim() : string.Empty;
+        return detail.Length > 0 ? detail : $"Socket did not appear within {waitSeconds}s";
+    }
 
     /// <summary>
     /// Head of every bootstrap probe. Two lines, both about surviving other people's kills.
@@ -905,10 +1269,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>
     /// Refreshes the lock's age IF the named token still holds it. Never takes a lock and never
     /// renews someone else's: a holder whose lock was stolen must not keep its successor alive.
+    /// <para>
+    /// Never CREATES anything either: <c>touch -c</c> on a path that is still a directory. A
+    /// plain <c>touch</c> that ran after the release removed the lock (the grep had passed an
+    /// instant before) re-made it as a regular FILE — which no <c>mkdir</c> can take and nothing
+    /// releases, so every connect to the host reported "another deploy is in progress" until the
+    /// file aged past <see cref="DeployLockStaleSeconds"/>.
+    /// </para>
     /// </summary>
     internal static string RenewDeployLockScript(string token) =>
         DeployLockPathScript +
-        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; then touch \"$_LOCK\" 2>/dev/null; fi; exit 0";
+        $"; if grep -qF 'token={DeployLockOwner.Sanitize(token)} ' \"$_LOCK/owner\" 2>/dev/null; " +
+        "then [ -d \"$_LOCK\" ] && touch -c \"$_LOCK\" 2>/dev/null; fi; exit 0";
 
     /// <summary>
     /// Renews <paramref name="owner"/>'s lock every <paramref name="interval"/> (default
@@ -917,9 +1289,13 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// judged abandoned and stolen mid-write. A failed renewal is logged and retried; the lock then
     /// ages exactly as it did before renewal existed.
     /// </summary>
-    /// <param name="run">Runs a short host script on its own budget (the cleanup runner).</param>
+    /// <param name="run">
+    /// Runs a short host script on its own budget (the cleanup runner), under the renewal's token:
+    /// disposing the renewal cancels a renewal still in flight, so it cannot land after the
+    /// release that follows.
+    /// </param>
     internal static IAsyncDisposable StartDeployLockRenewal(
-        DeployLockOwner owner, Func<string, Task> run, Action<string> log, TimeSpan? interval = null)
+        DeployLockOwner owner, Func<string, CancellationToken, Task> run, Action<string> log, TimeSpan? interval = null)
     {
         var cts = new CancellationTokenSource();
         var period = interval ?? TimeSpan.FromSeconds(DeployLockRenewSeconds);
@@ -932,7 +1308,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
                     await Task.Delay(period, cts.Token).ConfigureAwait(false);
                     try
                     {
-                        await run(RenewDeployLockScript(owner.Token)).ConfigureAwait(false);
+                        await run(RenewDeployLockScript(owner.Token), cts.Token).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !cts.IsCancellationRequested)
                     {
@@ -952,9 +1328,10 @@ public abstract class RemoteConnectionBase : ISessionBridge
     {
         public async ValueTask DisposeAsync()
         {
+            // Cancels the renewal in flight too (it runs under this token), so the release that
+            // follows is not raced by it. The bounded wait is only a backstop for a runner that
+            // does not honour its token; the script itself never creates the lock (touch -c).
             cts.Cancel();
-            // A renewal in flight runs on its own short budget; the deploy it guarded is over, so
-            // it is not waited out in full.
             try { await loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
             catch (TimeoutException) { /* it finishes on its own budget */ }
             if (loop.IsCompleted) cts.Dispose();
