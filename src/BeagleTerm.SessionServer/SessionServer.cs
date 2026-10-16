@@ -841,7 +841,7 @@ public sealed class SessionServer : IAsyncDisposable
                 // (a PTY's keystrokes, a session's command queue, one agent conversation) and
                 // lets unrelated streams proceed. See ClientDispatchScheduler.
                 var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated,
-                    key => _managerRegistry.TryGetIndexed("key:" + key, out var live) ? live.Id : null);
+                    _managerRegistry.IndexKeyOf);
                 // The heartbeat starts HERE, at enqueue, not inside DispatchAsync. A request that
                 // is queued behind another on the same ordering key has not started running, and
                 // it is exactly as slow from the client's side as one that has — but a heartbeat

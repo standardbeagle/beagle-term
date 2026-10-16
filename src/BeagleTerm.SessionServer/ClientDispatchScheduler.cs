@@ -352,8 +352,7 @@ internal sealed class DispatchCapacity
 /// <para>
 /// The key is the STREAM a request acts on, not its method: two <c>process.input</c> frames for
 /// the same PTY must not reorder, while the same two for different PTYs have no relationship at
-/// all. A request that names no stream — <c>health</c>, <c>sm.connect</c> before a session
-/// exists, a file read — is unordered and runs immediately, which is what keeps a new tab from
+/// all. A request that names no stream — <c>health</c>, a file read — is unordered and runs immediately, which is what keeps a new tab from
 /// queueing behind someone else's agent.
 /// </para>
 /// </summary>
@@ -373,14 +372,14 @@ internal static class DispatchOrdering
     /// reads, so letting it race them would let a method be rejected by an auth check that was
     /// about to pass.
     /// </param>
-    /// <param name="resolveSessionKey">
-    /// Maps a persisted <c>sessionKey</c> to the live session manager id it currently names, or
-    /// null. <c>sm.stop</c> may address a manager only by that key, and the manager's own chain is
-    /// keyed by its id, so without the lookup a stop queued on the client's default chain instead
-    /// and could overtake an <c>sm.exec</c> already queued on the manager it was stopping.
+    /// <param name="indexKeyOfManager">
+    /// Maps a live session manager id to the reattach key it was published under, or null
+    /// (<see cref="SessionManagerRegistry.IndexKeyOf"/>). A manager's requests chain on that key,
+    /// so they are ordered with the <c>sm.connect</c> / <c>sm.stop</c> that name the key rather
+    /// than the id.
     /// </param>
     public static string? KeyFor(JsonRpcRequest request, bool authenticated,
-        Func<string, string?>? resolveSessionKey = null)
+        Func<string, string?>? indexKeyOfManager = null)
     {
         if (!authenticated) return "auth";
 
@@ -421,26 +420,34 @@ internal static class DispatchOrdering
             && request.GetStringParam("processId") is { Length: > 0 } processId)
             return "process:" + processId;
 
+        // sm.connect and a key-addressed sm.stop act on a REATTACH KEY, which is also what every
+        // request for the manager published under it resolves to (ManagerChain): connect, stop,
+        // disconnect, exec and the rest for one desktop are one chain. Keyed on the client's
+        // default chain instead, a stop could overtake a connect still queued for its key — found
+        // nothing, deleted the key's transcript, answered found:false — and the connect then
+        // built a runspace for a desktop whose layout was gone; and every desktop's cold connect
+        // (the GUI bridge is ONE client) waited for every other desktop's.
+        if (method == "sm.connect")
+            return KeyChain(SessionManagerRegistry.IndexKeyFor(
+                request.GetStringParam("sessionKey"), request.GetStringParam("connectionUri")));
+
         if (method == "sm.stop"
             && request.GetStringParam("sessionKey") is { Length: > 0 } sessionKey)
-        {
-            // A live manager: its own chain. None: a chain of the key itself, so two stops under
-            // one saved key stay ordered even with nothing running behind it.
-            return resolveSessionKey?.Invoke(sessionKey) is { Length: > 0 } liveId
-                ? Scoped(method, liveId)
-                : "sm-key:" + sessionKey;
-        }
+            return KeyChain(SessionManagerRegistry.IndexKeyFor(sessionKey, null));
 
         // A session manager's runspace: two execs submitted in order must run in that order, and
-        // nothing may touch one runspace concurrently. An absent id here is the client's default
-        // session (see Scoped) — still a stream, so still ordered. A new tab's sm.connect is
-        // kept clear of a stuck agent not by being unordered, but by being a different family
-        // from acp.*/copilot.*/ai.*, which is what the original hang was about.
+        // nothing may touch one runspace concurrently. ps.* and sm.* drive the same runspace and
+        // the same command queue, so they are ONE chain per manager, not one per method family.
+        // An absent id here is the client's default session — still a stream, so still ordered.
+        // A new tab's sm.connect is kept clear of a stuck agent not by being unordered, but by
+        // being a different family from acp.*/copilot.*/ai.*, which is what the original hang was
+        // about.
         if (method.StartsWith("sm.", StringComparison.Ordinal)
             || method.StartsWith("ps.", StringComparison.Ordinal))
         {
-            return Scoped(method,
-                request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId"));
+            return ManagerChain(
+                request.GetStringParam("sessionId") ?? request.GetStringParam("sessionManagerId"),
+                indexKeyOfManager);
         }
 
         // A database connection is a stream too. DbRpcHandler keeps one SqliteConnection per
@@ -550,6 +557,22 @@ internal static class DispatchOrdering
     /// argument is the same mistake in the daemon that it was in the client.
     /// </para>
     /// </summary>
+    /// <summary>The chain of a reattach key (<see cref="SessionManagerRegistry.IndexKeyFor"/>).</summary>
+    private static string KeyChain(string indexKey) => "sm-key:" + indexKey;
+
+    /// <summary>
+    /// The chain of a session manager: its reattach key's when it was published under one, so a
+    /// connect or stop naming the key and a request naming the id are ordered together; its own
+    /// id's otherwise; the client's default session's when no id is given.
+    /// </summary>
+    private static string ManagerChain(string? managerId, Func<string, string?>? indexKeyOfManager)
+    {
+        if (string.IsNullOrEmpty(managerId)) return "sm:<default>";
+        return indexKeyOfManager?.Invoke(managerId) is { Length: > 0 } indexKey
+            ? KeyChain(indexKey)
+            : "sm:" + managerId;
+    }
+
     private static string Scoped(string method, string? id)
     {
         var dot = method.IndexOf('.');

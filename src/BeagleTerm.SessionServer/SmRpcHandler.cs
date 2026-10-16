@@ -32,6 +32,9 @@ internal sealed class SmRpcHandler : RpcHandlerBase
     // is ATTEMPTED, never refused — this used to make every later stop throw forever.
     private readonly ConcurrentDictionary<string, byte> _failedStops = new();
 
+    // One cold host build at a time, waited for asynchronously (see ConnectUnderKeyAsync).
+    private readonly SemaphoreSlim _buildTurn = new(1, 1);
+
     // Where console timelines and pipes streams outlive this daemon. Null: memory-only.
     private readonly TranscriptStore? _transcripts;
 
@@ -180,9 +183,23 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         string? warning = null;
 
         SessionManagerInstance sm;
+        // Connects for different keys now run concurrently (DispatchOrdering keys them per
+        // reattach key), but host construction is serialized anyway (PowerShellWarmup) — and it
+        // waits there on a BLOCKED thread. A restore of many desktops would park one pool thread
+        // per desktop on that wait. Queue for the turn here, asynchronously, so a cold build
+        // holds a thread only while it is actually building. Bounded like PowerShellWarmup's own
+        // wait: a wedged build degrades the next one to "unserialized", never to "stuck".
+        var buildTurn = await _buildTurn.WaitAsync(PowerShellWarmup.MaxWait, cancellationToken);
         try
         {
-            sm = new SessionManagerInstance(sessionId, client.Id, connectionKind, connectionUri, defaultPsBashRc);
+            try
+            {
+                sm = new SessionManagerInstance(sessionId, client.Id, connectionKind, connectionUri, defaultPsBashRc);
+            }
+            finally
+            {
+                if (buildTurn) _buildTurn.Release();
+            }
             sm.BindNotificationClient(client);
         }
         catch (Exception ex)
