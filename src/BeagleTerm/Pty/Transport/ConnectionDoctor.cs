@@ -160,7 +160,10 @@ internal sealed class ConnectionDoctor
         {
             client = await ConnectSshAsync(config, ct);
             Report(new DiagnosticResult("ssh", DiagnosticStatus.Ok,
-                $"Connected as {config.Username ?? Environment.UserName}@{config.Hostname}:{config.Port}"));
+                // The destination the client was given, not Hostname:Port — a port left to
+                // ~/.ssh/config is not known here, and naming the parse-time one would claim a
+                // port the connect may not have used.
+                $"Connected to {SshDestinationBuilder.Build(config)}"));
         }
         catch (Exception ex)
         {

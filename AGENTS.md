@@ -410,6 +410,14 @@ needed them, and each set of copies had drifted:
 - *A profile's URI* — `TransportConfigProfileFactory.FromProfile(profile).Uri`. A hand-written
   second mapping spelled a user-less SSH profile `workspace://@host:22`, an empty user that
   nothing downstream filled in.
+- *The port an SSH connect uses* — `SshDestinationBuilder` (connect, raw PTY, doctor). A port the
+  URI or the alias's `Host` block named is pinned; one nothing named (`PortIsDefaulted`) is left
+  out of the destination so Tmds.Ssh takes it from its own reading of `~/.ssh/config` (`Match`,
+  `Include`), else 22 — OpenSSH's order. The destination always carried the parse-time port, so a
+  Port the one-file parse cannot see was overridden by 22. `ConnectionKey` still carries the
+  parse-time port (it is needed before any connect); the host stays the resolved HostName, because
+  handing Tmds.Ssh the alias makes it parse the alias's block and it throws on `HostKeyAlias`,
+  `ForwardAgent` and other directives it does not implement.
 - *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
   `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
   stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
