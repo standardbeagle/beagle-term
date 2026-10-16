@@ -1162,27 +1162,14 @@ internal sealed class SessionManagerInstance : IDisposable
     public int ReapExitedProcesses(DateTime cutoff) => IsStopping ? 0 : ReapExitedProcesses(_processes, cutoff);
 
     /// <summary>
-    /// The reaping policy, over the process map directly so it is unit-testable without a
-    /// PowerShell runspace.
+    /// The reaping policy over the process map directly, so it is unit-testable without a
+    /// PowerShell runspace: the shared <see cref="ExitedPtyRetention.Reap{T}"/>, with "exited" as
+    /// <c>ManagedProcess</c> spells it (see its <c>ExitFinalisedAt</c>). What stays here is this
+    /// id-space's own guard — a stopping manager is not reaped (see the instance overload).
     /// </summary>
     internal static int ReapExitedProcesses(
         ConcurrentDictionary<string, ManagedProcess> processes, DateTime cutoff)
-    {
-        var reaped = 0;
-        foreach (var (id, process) in processes)
-        {
-            if (process.Model.State != ProcessModelState.Exited) continue;
-            if (process.Model.ExitedAt is not { } exitedAt || exitedAt >= cutoff) continue;
-
-            // Remove first: only the winner of the race disposes, so a concurrent sweep or
-            // shutdown can't double-dispose the PTY connection.
-            if (!processes.TryRemove(id, out var dead)) continue;
-
-            try { dead.Dispose(); } catch { /* best effort — the fd is going away regardless */ }
-            reaped++;
-        }
-        return reaped;
-    }
+        => ExitedPtyRetention.Reap(processes, cutoff);
 
     /// <summary>
     /// Builds the environment for a spawned process. Inherits the server's

@@ -63,6 +63,53 @@ public class ExitedProcessReapTests
         Assert.Equal(2, processes.Count);
     }
 
+    /// <summary>
+    /// Detached and Backgrounded are alive: not <c>IsRunning</c>, but nothing the sweep may touch.
+    /// A detached-but-running process (an htop in a closed tab) is what detach exists to keep —
+    /// "ownership is not lifetime" — however old the cutoff.
+    /// </summary>
+    [Theory]
+    [InlineData(ProcessModelState.Detached)]
+    [InlineData(ProcessModelState.Backgrounded)]
+    public void Reap_NeverTakesADetachedOrBackgroundedProcess(ProcessModelState state)
+    {
+        var processes = new ConcurrentDictionary<string, ManagedProcess>();
+        var (pty, process) = AddProcess(processes, "alive");
+        process.Model.State = state;
+
+        var reaped = SessionManagerInstance.ReapExitedProcesses(
+            processes, cutoff: DateTime.UtcNow + TimeSpan.FromDays(1));
+
+        Assert.Equal(0, reaped);
+        Assert.True(processes.ContainsKey("alive"));
+        Assert.False(pty.Disposed);
+    }
+
+    /// <summary>
+    /// A pipes process (<c>/claude</c>, no screen) follows the same retention rule as a PTY: kept
+    /// while alive or within the TTL, reaped once it has been exited for longer.
+    /// </summary>
+    [Fact]
+    public void Reap_TreatsAPipesProcessLikeAPty()
+    {
+        var processes = new ConcurrentDictionary<string, ManagedProcess>();
+        var (gonePty, gone) = AddProcess(processes, "pipe-gone", hasScreen: false);
+        var (recentPty, recent) = AddProcess(processes, "pipe-recent", hasScreen: false);
+        var (detachedPty, detached) = AddProcess(processes, "pipe-detached", hasScreen: false);
+        MarkExited(gone, DateTime.UtcNow - TimeSpan.FromMinutes(30));
+        MarkExited(recent, DateTime.UtcNow);
+        detached.Model.State = ProcessModelState.Detached;
+
+        var reaped = SessionManagerInstance.ReapExitedProcesses(
+            processes, cutoff: DateTime.UtcNow - TimeSpan.FromMinutes(5));
+
+        Assert.Equal(1, reaped);
+        Assert.Equal(new[] { "pipe-detached", "pipe-recent" }, processes.Keys.Order());
+        Assert.True(gonePty.Disposed);
+        Assert.False(recentPty.Disposed);
+        Assert.False(detachedPty.Disposed);
+    }
+
     [Fact]
     public void Reap_IsIdempotent()
     {
@@ -79,7 +126,7 @@ public class ExitedProcessReapTests
     // ---- helpers -----------------------------------------------------------
 
     private static (RecordingPty Pty, ManagedProcess Process) AddProcess(
-        ConcurrentDictionary<string, ManagedProcess> processes, string id)
+        ConcurrentDictionary<string, ManagedProcess> processes, string id, bool hasScreen = true)
     {
         var pty = new RecordingPty();
         var model = new ProcessModel
@@ -91,7 +138,7 @@ public class ExitedProcessReapTests
             Name = "x",
             StartedAt = DateTime.UtcNow
         };
-        var process = new ManagedProcess(model, pty, onExited: null);
+        var process = new ManagedProcess(model, pty, onExited: null, hasScreen);
         processes[id] = process;
         return (pty, process);
     }
