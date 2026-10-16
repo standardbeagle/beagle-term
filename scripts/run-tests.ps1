@@ -291,6 +291,71 @@ try {
     if ($exit -eq 0) { $exit = 1 }  # a run whose evidence is unreadable is not a green run
 }
 
+# --- timings -------------------------------------------------------------------------------
+#
+# Where the time goes, kept for EVERY run. The artifacts that hold per-test durations are deleted
+# when a run is green (above), and a green run is exactly the one whose timings are worth
+# trending, so the slowest tests and slowest classes/files are summarised into one compact line
+# per run before that happens: test-results/timings.jsonl. `scripts/test-timings.ps1` reads it.
+# Never fatal — timing is evidence, not a verdict.
+function Get-RunTimings {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return $null }
+    $tests = @()
+    if ($Runner -eq 'dotnet') {
+        [xml]$doc = Get-Content $Path -Raw
+        foreach ($r in $doc.SelectNodes("//*[local-name()='UnitTestResult']")) {
+            if (-not $r.duration) { continue }
+            $name = [string]$r.testName
+            # Class = the name up to the method: strip a theory's "(args)" first, then the method.
+            $bare = ($name -split '\(', 2)[0]
+            $tests += [pscustomobject]@{
+                test  = $name
+                group = $bare.Substring(0, [Math]::Max(0, $bare.LastIndexOf('.')))
+                ms    = [int][TimeSpan]::Parse($r.duration).TotalMilliseconds
+            }
+        }
+    } else {
+        $report = Get-Content $Path -Raw | ConvertFrom-Json
+        foreach ($suite in @($report.testResults)) {
+            $file = ([string]$suite.name) -replace '^.*?[\\/]src[\\/]', 'src/'
+            foreach ($t in @($suite.assertionResults)) {
+                $tests += [pscustomobject]@{
+                    test  = "$file > $(if ($t.fullName) { $t.fullName } else { $t.title })"
+                    group = $file
+                    ms    = [int]$t.duration
+                }
+            }
+        }
+    }
+    if ($tests.Count -eq 0) { return $null }
+    $groups = $tests | Group-Object group | ForEach-Object {
+        [ordered]@{ name = $_.Name; ms = [int](($_.Group | Measure-Object ms -Sum).Sum); count = $_.Count }
+    } | Sort-Object { $_.ms } -Descending
+    return [ordered]@{
+        runId     = $runId
+        at        = $startedAt.ToString('o')
+        runner    = $Runner
+        label     = $Label
+        commit    = $commit
+        dirty     = $dirty
+        exitCode  = $exit
+        wallMs    = [int]($finishedAt - $startedAt).TotalMilliseconds
+        testCount = $tests.Count
+        sumMs     = [int](($tests | Measure-Object ms -Sum).Sum)
+        slowest   = @($tests | Sort-Object ms -Descending | Select-Object -First 40 | ForEach-Object { [ordered]@{ test = $_.test; ms = $_.ms } })
+        groups    = @($groups | Select-Object -First 40)
+    }
+}
+try {
+    $timings = Get-RunTimings $artifacts[0]
+    if ($timings) {
+        Add-Content -Path (Join-Path $resultsDir 'timings.jsonl') -Value ($timings | ConvertTo-Json -Compress -Depth 5)
+    }
+} catch {
+    Write-Host "Could not record timings: $($_.Exception.Message)" -ForegroundColor DarkGray
+}
+
 $inFlight = @(Get-InFlightTests)
 if ($watchdogFired) {
     $failures += [pscustomobject]@{

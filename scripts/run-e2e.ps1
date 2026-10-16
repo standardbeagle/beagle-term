@@ -510,6 +510,18 @@ function Get-FailedTests($Suite, [string]$File) {
     foreach ($child in @($Suite.suites | Where-Object { $null -ne $_ })) { Get-FailedTests $child $file }
 }
 
+function Get-TestTimings($Suite, [string]$File) {
+    # Same walk as Get-FailedTests, every spec: the last attempt's duration and status.
+    if ($null -eq $Suite) { return }
+    $file = if ($Suite.file) { $Suite.file } else { $File }
+    foreach ($spec in @($Suite.specs | Where-Object { $null -ne $_ })) {
+        $result = @($spec.tests | ForEach-Object { $_.results } | Where-Object { $_ }) | Select-Object -Last 1
+        if ($null -eq $result) { continue }
+        [pscustomobject]@{ file = $file; title = $spec.title; status = $result.status; durationMs = [int]$result.duration }
+    }
+    foreach ($child in @($Suite.suites | Where-Object { $null -ne $_ })) { Get-TestTimings $child $file }
+}
+
 # ── Run ──────────────────────────────────────────────────────────────────────────────────
 
 Write-DistroNotice
@@ -599,6 +611,15 @@ for ($n = 1; $n -le $totalBatches; $n++) {
                         file = $f.file; title = $f.title; durationMs = $f.durationMs; error = $f.error } |
                 ConvertTo-Json -Compress | Add-Content -Path (Join-Path $e2eRoot 'failures.jsonl') -Encoding utf8
         }
+        # Timings survive the report: one line per test into test-results/e2e/timings.jsonl, green
+        # batches included — the green ones are the trend worth reading (scripts/test-timings.ps1).
+        try {
+            foreach ($t in @($report.suites | Where-Object { $null -ne $_ } | ForEach-Object { Get-TestTimings $_ $null })) {
+                [ordered]@{ runId = $run.runId; commit = $run.commit; batch = $n; file = $t.file; title = $t.title
+                            status = $t.status; durationMs = $t.durationMs } |
+                    ConvertTo-Json -Compress | Add-Content -Path (Join-Path $e2eRoot 'timings.jsonl') -Encoding utf8
+            }
+        } catch { Write-Host "[e2e] could not record timings: $($_.Exception.Message)" -ForegroundColor DarkGray }
         # Retention by outcome, as for the unit tiers: a green batch's report is noise, a red
         # one's is the evidence.
         if ($exit -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
