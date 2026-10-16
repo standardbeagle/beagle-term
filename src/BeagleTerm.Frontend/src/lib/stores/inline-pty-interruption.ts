@@ -57,8 +57,8 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
         const live = deps.liveSession(e.id);
         const sessionId = live && wanted.has(live)
           ? live
-          : e.outputs.find((o) => o.type === 'pty' && !!o.attachSessionId && wanted.has(o.attachSessionId))
-            ?.attachSessionId;
+          : e.outputs.flatMap((o) =>
+            o.type === 'pty' && o.attachSessionId && wanted.has(o.attachSessionId) ? [o.attachSessionId] : [])[0];
         if (!sessionId) continue;
         deps.completePtyExecution(e.id, null);
         const list = byOwner.get(ownerProcessId) ?? [];
