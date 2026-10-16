@@ -72,6 +72,24 @@ public sealed class SessionServer : IAsyncDisposable
     /// <summary>How many "kept abandoned" lines the sweep has emitted in total. Test seam.</summary>
     internal int KeptAbandonedLogEmissions { get; private set; }
 
+    /// <summary>
+    /// Every method this daemon dispatches: its own (<c>health</c>, <c>auth</c>,
+    /// <c>server.shutdown</c>) and every handler's. Test seam — the dispatch-ordering coverage
+    /// test holds <see cref="DispatchOrdering"/> to it.
+    /// </summary>
+    internal IEnumerable<string> RegisteredMethodsForTest()
+    {
+        RpcHandlerBase[] handlers =
+        [
+            _sessionHandler, _psHandler, _smRuntimeHandler, _smHandler, _fileHandler,
+            _processHandler, _aiHandler, _copilotHandler, _acpHandler, _netHandler,
+            _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
+            _capabilities.Db, _capabilities.ProcessInfo,
+        ];
+        return new[] { "health", "auth", "server.shutdown" }
+            .Concat(handlers.SelectMany(h => h.RegisteredMethods));
+    }
+
     // Idle self-shutdown: when the client count has been 0 continuously for _idleShutdown, the
     // server invokes _onIdleShutdown (cancels the run loop) and exits. Guards a persistent local
     // daemon against being orphaned by a hard GUI crash, and keeps tests from leaving daemons.
