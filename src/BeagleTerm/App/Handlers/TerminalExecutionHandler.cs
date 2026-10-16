@@ -66,13 +66,19 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("createSession", HandleCreateSessionAsync);
-        register("closeSession", p => { HandleCloseSession(p); return Task.CompletedTask; });
+        register("closeSession", HandleCloseSessionAsync);
         register("closeAllSessions", HandleCloseAllSessionsAsync);
-        register("bashMode:status", p => { HandleBashModeStatus(p); return Task.CompletedTask; });
+        register("bashMode:status", HandleBashModeStatusAsync);
     }
 
     private async Task HandleCreateSessionAsync(JsonElement payload)
     {
+        // First, before anything: the await on the bridge below completes synchronously once the
+        // local bridge is up, so without this everything after it — building the in-process
+        // companion Session, a whole PowerShellHost (seconds cold), plus the PATH lookup — ran on
+        // the transport read thread. An installed build logged it holding that thread 10.4s.
+        await HandlerYield.OffReadThread();
+
         // Carries processId (and any correlation id) onto session:error / session:created so the
         // frontend can tie the outcome to the process tile that asked.
         var ids = RequestIds.From(payload);
@@ -139,8 +145,10 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         });
     }
 
-    private void HandleCloseSession(JsonElement payload)
+    private async Task HandleCloseSessionAsync(JsonElement payload)
     {
+        // Closing disposes the companion's runspace — not something to do on the read thread.
+        await HandlerYield.OffReadThread();
         var sessionId = payload.GetProperty("sessionId").GetString()!;
 
         _sessionContextManager.UnregisterSession(sessionId);
@@ -232,8 +240,10 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     /// is an error, not <c>loaded = false</c>: "cannot tell" must not raise a load-failure warning.
     /// </para>
     /// </summary>
-    private void HandleBashModeStatus(JsonElement payload)
+    private async Task HandleBashModeStatusAsync(JsonElement payload)
     {
+        // With no sessionId this BUILDS the default session (a PowerShellHost) on first use.
+        await HandlerYield.OffReadThread();
         const string method = "bashMode:status";
         var ids = RequestIds.From(payload);
         var sessionId = payload.TryGetProperty("sessionId", out var sidEl)

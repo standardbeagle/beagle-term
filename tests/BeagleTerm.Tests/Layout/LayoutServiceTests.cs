@@ -336,22 +336,6 @@ public class LayoutServiceTests : IDisposable
         Assert.Equal("exited", p.State);
     }
 
-    // -- Events ---------------------------------------------------------------
-
-    [Fact]
-    public void Mutations_RaiseLayoutChanged()
-    {
-        var svc = new LayoutService(_store);
-        svc.GetLayout();
-        LayoutSnapshot? last = null;
-        svc.LayoutChanged += (_, s) => last = s;
-
-        svc.CreateDesktop("X");
-
-        Assert.NotNull(last);
-        Assert.Contains(last!.Desktops, d => d.Name == "X");
-    }
-
     // -- Durability -----------------------------------------------------------
 
     [Fact]

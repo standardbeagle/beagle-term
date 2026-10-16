@@ -186,7 +186,7 @@ describe('desktop-level PTY restore', () => {
 
     emit('sm:processes', { sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [] });
 
-    expect(sent('desktop:removeProcess')).toContainEqual({ processId: 'tile' });
+    expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
     expect(tile()).toBeUndefined();
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile');
     expect(mockAdoptProcess).not.toHaveBeenCalled();
@@ -315,7 +315,7 @@ describe('desktop-level PTY restore', () => {
 
     desktopStore.dismissLostSession('p-htop');
 
-    expect(sent('desktop:removeProcess')).toContainEqual({ processId: 'tile' });
+    expect(sent('desktop:removeProcess')).toContainEqual(expect.objectContaining({ processId: 'tile' }));
     expect(tile()).toBeUndefined();
   });
 

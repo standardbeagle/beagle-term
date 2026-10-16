@@ -450,11 +450,14 @@ public class SmProcessHandlerTests : IAsyncLifetime
         Assert.DoesNotContain(aliveProcessId, exited); // still alive -> untouched
     }
 
+    /// <summary>
+    /// A session manager the (real) daemon does not hold means it is not the daemon the processes
+    /// were started on: they are casualties of a restart, reported as ONE process:interrupted —
+    /// never as clean exits, which made the frontend forget their layout records.
+    /// </summary>
     [Fact]
-    public async Task SessionReconcile_UnknownSessionManager_MarksAllClaimedExited()
+    public async Task SessionReconcile_UnknownSessionManager_ReportsADaemonRestart_NotExits()
     {
-        // sm.reconcile for an SM the daemon doesn't track returns empty alive/exited,
-        // so every claimed process is treated as lost.
         var handler = new SessionReconcileHandler(_sender, new StubBridgeManager(_bridge));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((type, h) => routes[type] = h);
@@ -468,13 +471,31 @@ public class SmProcessHandlerTests : IAsyncLifetime
         });
         await routes["session:reconcile"](JsonDocument.Parse(json).RootElement);
 
-        var exited = GetMessages()
-            .Where(m => m.Type == "process:exited")
-            .Select(m => m.Payload.GetProperty("processId").GetString())
-            .ToHashSet();
+        Assert.DoesNotContain(GetMessages(), m => m.Type == "process:exited");
+        var interrupted = Assert.Single(GetMessages(), m => m.Type == "process:interrupted").Payload;
+        Assert.Equal("sm-gone", interrupted.GetProperty("sessionManagerId").GetString());
+        Assert.Equal("daemon-restarted", interrupted.GetProperty("reason").GetString());
+        Assert.Equal(["p1", "p2"], interrupted.GetProperty("processIds").EnumerateArray().Select(e => e.GetString()));
+        Assert.False(string.IsNullOrEmpty(interrupted.GetProperty("daemonInstanceId").GetString()));
+    }
 
-        Assert.Contains("p1", exited);
-        Assert.Contains("p2", exited);
+    /// <summary>
+    /// End to end against the real daemon: its "process not found" carries the structured data
+    /// the GUI reads as proof, so a kill of a process the named host does not hold settles as
+    /// not-found instead of failing.
+    /// </summary>
+    [Fact]
+    public async Task ProcessKill_OfAProcessTheDaemonDoesNotHold_IsTaggedNotFound()
+    {
+        await Dispatch("sm:connect", new { connectionKind = "local" });
+        var smId = FindMessage("sm:connected")!.Value.Payload.GetProperty("sessionManagerId").GetString();
+
+        await Dispatch("process:kill", new { sessionManagerId = smId, processId = "no-such-process", correlationId = "k-real" });
+
+        var error = FindMessage("process:error");
+        Assert.NotNull(error);
+        Assert.Equal("not-found", error.Value.Payload.GetProperty("code").GetString());
+        Assert.Equal("k-real", error.Value.Payload.GetProperty("correlationId").GetString());
     }
 
     [Fact]

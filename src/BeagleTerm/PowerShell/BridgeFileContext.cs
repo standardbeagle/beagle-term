@@ -9,7 +9,7 @@ namespace BeagleTerm.PowerShell;
 /// Handles ServeFile, ReadFile, WriteFile, GetChildren, ProbeFile, and ReadFileContent
 /// via JSON-RPC calls through a shared bridge accessor.
 /// </summary>
-internal sealed class BridgeFileContext
+internal sealed class BridgeFileContext : ISessionFiles
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
     /// <summary>Lazily resolved — see BridgeEnvContext for why this cannot be a captured value.</summary>
@@ -133,34 +133,6 @@ internal sealed class BridgeFileContext
         {
             return (false, null, ex.Message);
         }
-    }
-
-    public List<ObjectData> GetChildren(string directoryPath)
-    {
-        return GetChildrenInternalAsync(directoryPath).GetAwaiter().GetResult();
-    }
-
-    private async Task<List<ObjectData>> GetChildrenInternalAsync(string directoryPath)
-    {
-        try
-        {
-            var bridge = await _getBridge(default);
-            var response = await bridge.SendRequestAsync("ps.getChildren",
-                new { sessionId = _sessionId(), path = directoryPath });
-
-            if (!response.IsError && response.Result is { } resultEl
-                && resultEl.TryGetProperty("children", out var childrenEl)
-                && childrenEl.ValueKind == JsonValueKind.Array)
-            {
-                return childrenEl.Deserialize<List<ObjectData>>(_jsonOptions) ?? [];
-            }
-        }
-        catch
-        {
-            // Return empty on any failure
-        }
-
-        return [];
     }
 
     /// <summary>

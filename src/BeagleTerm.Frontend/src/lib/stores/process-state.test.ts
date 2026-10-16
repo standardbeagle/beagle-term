@@ -560,7 +560,7 @@ describe('closing the last desktop', () => {
     expect(desktopStore.detachedDesktops.map((d) => d.id)).toEqual(['only']);
 
     const close = mockSend.mock.calls.find((c) => c[0] === 'desktop:close')![1];
-    expect(close).toEqual({ id: 'only', replacementId: replacement.id, replacementName: replacement.name });
+    expect(close).toEqual(expect.objectContaining({ id: 'only', replacementId: replacement.id, replacementName: replacement.name }));
   });
 });
 
@@ -630,5 +630,29 @@ describe('killProcess kills the server-side PTY', () => {
     desktopStore.killProcess('d1', tile.id);
 
     expect(desktopStore.desktops.find((d) => d.id === 'd1')!.processes).toHaveLength(0);
+  });
+});
+
+describe('renaming a process', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    handlers.get('desktop:restored')?.forEach((h) => h({
+      desktops: [{ id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, processes: [
+        { id: 'p1', name: 'PowerShell', type: 'powershell', state: 'running', sortOrder: 0 }
+      ] }]
+    }));
+  });
+
+  // The rename lived in the frontend alone, so the process came back under its old name on reload.
+  it('persists the new name to the backend layout', () => {
+    desktopStore.renameProcess('d1', 'p1', 'build box');
+
+    const update = mockSend.mock.calls.find((c) => c[0] === 'desktop:updateProcess');
+    expect(update, 'the rename was never sent to the backend').toBeDefined();
+    expect(update![1]).toEqual(expect.objectContaining({ processId: 'p1', name: 'build box' }));
+    expect(desktopStore.desktops[0].processes.find((p) => p.id === 'p1')?.name).toBe('build box');
   });
 });

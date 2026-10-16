@@ -34,6 +34,8 @@ import { createProcessSessions } from './process-session';
 import { createDesktopMembership } from './desktop-membership';
 import { createProcessRuntime } from './process-runtime';
 import { createInlinePtyDock } from './inline-pty-dock';
+import { sendLayoutCommand } from './layout-commands';
+import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { dockStore } from './dock.svelte';
 import { produce } from '$lib/utils/copy-on-write';
 
@@ -209,7 +211,7 @@ function createDesktopStore() {
     });
     retireProcessRuntime(processId);
     sessions.forgetProcess(processId);
-    send('desktop:removeProcess', { processId });
+    sendLayoutCommand('desktop:removeProcess', { processId });
     // The backend picks its own fallback on removal (the first process); tell it ours.
     if (fallback) send('desktop:setForeground', { desktopId, processId: fallback });
   }
@@ -292,7 +294,7 @@ function createDesktopStore() {
     }));
     if (!processStates.has(process.id)) processStates.set(process.id, createDefaultTabState());
     sessions.noteCreatedThisPage(process.id);
-    send('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
+    sendLayoutCommand('desktop:addProcess', { desktopId, process: backendProcessPayload(process) });
   }
 
   /** Sets a desktop's foreground process (optimistic local + backend command). */
@@ -892,6 +894,11 @@ function createDesktopStore() {
         if (!payload.processId) return;
         if (settleExitedInlinePty(payload.processId, payload.exitCode ?? null)) flushSync();
       }),
+      // The daemon restarted under these processes: NOT an exit, so not the path above (which
+      // forgets the layout record). See inline-pty-interruption.ts.
+      on<ProcessInterruptedPayload>('process:interrupted', (payload) => {
+        if (inlinePtyInterruption.handle(payload)) flushSync();
+      }),
       on<{ correlationId?: string; code?: string; error?: string }>('process:error', (payload) => {
         if (!payload.correlationId) return;
         for (const [executionId, correlationId] of [...pendingInlineSpawns]) {
@@ -931,6 +938,48 @@ function createDesktopStore() {
     for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
     forgetInlinePtySession(sessionId);
     return true;
+  }
+
+  const inlinePtyInterruption = createInlinePtyInterruption({
+    processStates: () => processStates,
+    liveSession: (executionId) => runtime.liveSession(executionId),
+    completePtyExecution: (executionId, exitCode) => exec.completePtyExecution(executionId, exitCode),
+    dropFromReverify: (sessionId) => restore.dropInlinePty(sessionId),
+    forgetRecord: (sessionId) => forgetInlinePtySession(sessionId),
+    spawnInline: (ownerProcessId, commandLine, sessionManagerId) => {
+      const line = commandLine.replace(/^\/x\s*/, '').trim();
+      const parts = line.length > 0 ? line.split(/\s+/) : [];
+      exec.createPtyExecutionForProcess(ownerProcessId, commandLine || '(shell)', {
+        command: parts[0], args: parts.slice(1), sessionManagerId
+      });
+    }
+  });
+
+  /**
+   * Adds a tile for a PTY the backend created that no pending tile was waiting for — an
+   * uncorrelated `pty:created`, or the attach dialog handing over its own correlated reply.
+   */
+  function adoptCreatedPty(payload: PtyCreatedPayload): string | null {
+    const targetDesktopId = payload.desktopId || activeDesktopId;
+    if (!targetDesktopId || !payload.sessionId) return null;
+    const processId = crypto.randomUUID();
+    const process: DesktopProcess = {
+      id: processId, sessionId: payload.sessionId, type: 'pty',
+      name: payload.name || payload.command, command: payload.command,
+      state: 'running',
+      source: {
+        kind: payload.transport === 'ssh' ? 'ssh' :
+               payload.transport === 'wsl' ? 'wsl' :
+               payload.transport === 'workspace' ? 'workspace' : 'local',
+        hostname: payload.host !== 'local' ? payload.host : undefined,
+        cwd: payload.cwd
+      },
+      startedAt: new Date().toISOString(), pid: payload.pid
+    };
+    addProcess(targetDesktopId, process);
+    // Called from a WS handler or an awaited reply, both outside a Svelte event (flush-sync rule).
+    flushSync();
+    return processId;
   }
 
   /** See ProcessStateDeps.endInlinePtys. */
@@ -1056,6 +1105,11 @@ function createDesktopStore() {
         alive: { sessionId: string; host: string; type: string }[];
         lost: string[];
         exited: { sessionId: string; exitCode: number | null; type: string }[];
+        // Deliberately not acted on here: a daemon restart is a casualty the reconnect's rebind
+        // re-establishes (and restore reports), and an unverified session is left exactly as it is.
+        // Only `lost` / `exited` are proven ends (SessionReconciler on the backend).
+        restarted?: string[];
+        unverified?: string[];
       }>('session:reconciled', (payload) => {
         const { connectionKey, alive, lost, exited } = payload;
 
@@ -1186,26 +1240,12 @@ function createDesktopStore() {
           }
         }
 
-        if (targetDesktopId) {
-          const processId = crypto.randomUUID();
-          const process: DesktopProcess = {
-            id: processId, sessionId: payload.sessionId, type: 'pty',
-            name: payload.name || payload.command, command: payload.command,
-            state: 'running',
-            source: {
-              kind: payload.transport === 'ssh' ? 'ssh' :
-                     payload.transport === 'wsl' ? 'wsl' :
-                     payload.transport === 'workspace' ? 'workspace' : 'local',
-              hostname: payload.host !== 'local' ? payload.host : undefined,
-              cwd: payload.cwd
-            },
-            startedAt: new Date().toISOString(), pid: payload.pid
-          };
-          // flushSync: adds a new PTY process from a WS handler — paint now.
-          flushSync(() => {
-            addProcess(targetDesktopId, process);
-          });
-        }
+        // A reply to a correlated request that no pending tile here claimed is another window's
+        // (or this window's attach dialog's, which adopts its own reply). The reply is a
+        // broadcast; adopting it from the bus added the same terminal as a tile in EVERY window.
+        if (payload.correlationId) return;
+
+        adoptCreatedPty(payload);
       })
     );
 
@@ -1464,6 +1504,7 @@ function createDesktopStore() {
     dockTerminal: ptyDock.dockTerminal,
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
     adoptAttachedSession: sessions.adoptAttachedSession,
+    adoptAttachedPty: adoptCreatedPty,
     findDesktopForNotificationSource
   };
 }

@@ -1,0 +1,344 @@
+using System.Text.Json;
+using BeagleTerm.App.Capabilities;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Store;
+using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// <c>sm:connect</c>: opens (or reattaches) a session manager on the host a URI names, records
+/// which transport serves it, and answers <c>sm:connected</c> — riding the manager's reconnect
+/// when the bridge it was handed dies under the request. Split out of <see cref="SmHandler"/>,
+/// whose other routes are plain relays; this one owns the dead-bridge retry.
+/// </summary>
+internal sealed class SmConnectHandler : IMessageHandler
+{
+    private readonly MessageSender _sender;
+    private readonly ITransportResolver _transportResolver;
+    private readonly SessionTransportRegistry _registry;
+    private readonly SessionManagerBridgeResolver _routes;
+    private readonly SessionStore? _store;
+    private readonly Action<ISessionBridge, string?> _wire;
+
+    public SmConnectHandler(MessageSender sender, ITransportResolver transportResolver,
+        SessionTransportRegistry registry, SessionManagerBridgeResolver routes, SessionStore? store,
+        Action<ISessionBridge, string?> wire)
+    {
+        _sender = sender;
+        _transportResolver = transportResolver;
+        _registry = registry;
+        _routes = routes;
+        _store = store;
+        _wire = wire;
+    }
+
+    public void Register(Action<string, Func<JsonElement, Task>> register)
+        => register("sm:connect", HandleSmConnectAsync);
+
+    /// <summary>
+    /// How long a connect that landed on a dying bridge waits for the manager to reconnect it
+    /// before re-acquiring on its own. Generous: a WSL redeploy is measured at ~10s and the
+    /// reconnect loop backs off between attempts; the request's own heartbeat keeps the
+    /// frontend's silence deadline alive throughout. Internal so tests can shorten it.
+    /// </summary>
+    internal TimeSpan DeadBridgeReconnectWait { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Reads the user's default-.psbashrc setting from the store and resolves its content on
+    /// this (GUI) host. Returns null when no store is wired or no default is configured.
+    /// </summary>
+    private string? ResolveDefaultPsBashRc()
+    {
+        if (_store is null) return null;
+        var mode = _store.GetUiPreference(PsBashRcDefaults.ModeKey);
+        var path = _store.GetUiPreference(PsBashRcDefaults.PathKey);
+        return PsBashRcDefaults.ResolveContent(mode, path);
+    }
+
+    private async Task HandleSmConnectAsync(JsonElement payload)
+    {
+        var connectionKind = payload.TryGetProperty("connectionKind", out var ckEl)
+            ? ckEl.GetString() : null;
+        var connectionUri = payload.TryGetProperty("connectionUri", out var cuEl)
+            ? cuEl.GetString() : null;
+        var requestedCwd = payload.TryGetProperty("requestedCwd", out var cwdEl)
+            ? cwdEl.GetString() : null;
+        var sessionKey = payload.TryGetProperty("sessionKey", out var skEl)
+            ? skEl.GetString() : null;
+        // One parse, one echo policy: every sm:connect failure goes out on the same scope.
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.On(_sender, "sm:error", ids, resultType: "sm:connected");
+        var correlationId = ids.CorrelationId;
+
+        // Determine the transport config for this connection kind
+        TransportConfig? transportConfig = connectionKind?.ToLowerInvariant() switch
+        {
+            "local" => new LocalTransportConfig(),
+            _ when !string.IsNullOrEmpty(connectionUri) &&
+                   _transportResolver.TryParse(connectionUri, out var parsedConfig)
+                => parsedConfig,
+            _ => new LocalTransportConfig()
+        };
+
+        // A URI that explicitly names a remote host must never end up local. Two ways it used
+        // to: the URI failed to parse and fell through to the LocalTransportConfig default
+        // above, or it parsed to a transport with no bridge manager (SshTransportConfig — the
+        // `ssh://` scheme is raw-PTY-only, unlike `workspace://`). Either way the user asked
+        // for another machine and silently got their own, with the UI still showing connected.
+        // Everything downstream then runs in the wrong place: /acp and /claude spawn agents
+        // locally, tool calls touch the local filesystem.
+        if (!string.IsNullOrEmpty(connectionUri)
+            && !connectionUri.StartsWith("local", StringComparison.OrdinalIgnoreCase)
+            && (transportConfig is LocalTransportConfig or null
+                || _routes.ManagerFor(transportConfig) is null))
+        {
+            var reason = _transportResolver.TryParse(connectionUri, out _)
+                ? $"'{connectionUri}' names a transport with no session server. " +
+                  "Use workspace:// (SSH + session server) or wsl:// — ssh:// and docker:// are raw PTY only."
+                : $"'{connectionUri}' is not a recognized connection URI.";
+
+            scope.Error(reason);
+            DiagnosticLog.Log($"sm:connect refused: {reason}");
+            return;
+        }
+
+        // Get the appropriate bridge for the connection.
+        // Note: do NOT wire here — we wire after the sm.connect response so we can pass the
+        // sessionManagerId for DESIGN-1a correlation tuple injection.
+        //
+        // A local function, because it may have to run TWICE. The bridge a shared connection
+        // hands out can be dying: another client's daemon was just killed (a redeploy, a
+        // `--stop-local`, a reset), and for the ~10s until the health watchdog notices, the
+        // manager still answers with the old connection. A connect that arrived in that window
+        // got its `sm.connect` failed with "Session bridge disconnected" — and the dispatcher's
+        // catch-all answered on a channel the connect request does not listen on, so the tab
+        // sat out its whole silence deadline and then reported a failure that the very next
+        // attempt would not have had. Re-acquiring goes through the manager's connect lock,
+        // which the reconnect loop holds, so the retry lands on the NEW daemon.
+        ISessionBridgeManager? managerUsed = null;
+        async Task<ISessionBridge?> AcquireBridgeAsync()
+        {
+            // One path for every transport: the config names its manager, and the manager reports
+            // whatever progress its connect has (the local one has none to report).
+            var manager = transportConfig is null ? null : _routes.ManagerFor(transportConfig);
+            if (manager == null)
+            {
+                scope.Error($"No bridge manager available for {connectionKind} connections");
+                return null;
+            }
+
+            try
+            {
+                var progress = correlationId is not null
+                    ? new SyncProgress<ConnectionProgress>(p =>
+                        _sender.Send("sm:connecting", new { correlationId, stage = p.Stage, message = p.Message }))
+                    : (IProgress<ConnectionProgress>?)null;
+                managerUsed = manager;
+                return await manager.GetOrCreateBridgeAsync(transportConfig!, progress: progress);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[SmHandler] sm:connect bridge failed ({transportConfig!.Kind}): {ex}");
+                DiagnosticLog.Log($"[SmHandler] sm:connect bridge failed ({transportConfig.Kind}): {ex}");
+                // A cancellation is a connect that did not finish — an inner stage deadline (SSH
+                // connect), this request's budget, or the user's cancel — and this handler cannot
+                // tell which (see the same reasoning in WorkspaceMessageHandler). Say that, with
+                // the host: the generic text read "Session bridge not available: The request was
+                // cancelled or timed out", which named neither the host nor what was being done,
+                // while connection:stateChanged carried the precise cause for the same failure.
+                scope.Error(ex is OperationCanceledException
+                    ? $"Connection to {transportConfig.HostLabel} was cancelled or timed out while connecting"
+                    : $"Session bridge not available: {ErrorSanitizer.ForClient(ex)}");
+                return null;
+            }
+        }
+
+        var bridge = await AcquireBridgeAsync();
+        if (bridge is null) return;
+
+        var rpcParams = new Dictionary<string, object?>();
+        // When routing through a remote bridge (workspace/WSL), the bridge itself
+        // is the remote connection. Ask the remote session server for a local session.
+        if (_transportResolver.IsRemoteDaemon(transportConfig))
+        {
+            rpcParams["connectionKind"] = "local";
+        }
+        else
+        {
+            if (connectionKind is not null) rpcParams["connectionKind"] = connectionKind;
+            if (connectionUri is not null) rpcParams["connectionUri"] = connectionUri;
+        }
+        if (requestedCwd is not null) rpcParams["requestedCwd"] = requestedCwd;
+        // Per-desktop local isolation: a unique sessionKey makes the server create
+        // a fresh runspace instead of reattaching to the shared local://localhost one.
+        if (sessionKey is not null) rpcParams["sessionKey"] = sessionKey;
+
+        // Push the configured default .psbashrc content so a session opened on a machine that
+        // has no ~/.psbashrc of its own still gets the user's default. Resolved here on the GUI
+        // host (the only place the config + the source file live); the target machine's own
+        // file always wins on the far side. Null when no default is configured.
+        var defaultRc = ResolveDefaultPsBashRc();
+        if (defaultRc is not null) rpcParams["defaultPsBashRc"] = defaultRc;
+
+        JsonRpcResponse response;
+        try
+        {
+            response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+        }
+        catch (IOException ex)
+        {
+            // The bridge died under us — see AcquireBridgeAsync. Ride the manager's reconnect
+            // rather than re-acquiring at once: the read loop reports the death a few
+            // milliseconds before the manager has processed it, and an immediate re-acquire
+            // (measured: 40ms later) was handed the SAME dead connection. Then the request is
+            // answered on the connect's own error channel either way; never left to the
+            // dispatcher's catch-all, which the frontend cannot match to this request.
+            DiagnosticLog.Log($"[SmHandler] sm.connect hit a dead bridge; riding the reconnect: {ex.Message}");
+            _sender.Send("sm:connecting", new { correlationId, stage = "bridge:reacquire", message = "The session server went away; reconnecting" });
+            bridge = await WaitForReplacementBridgeAsync(managerUsed, transportConfig!, bridge) ?? await AcquireBridgeAsync();
+            if (bridge is null) return;
+            try
+            {
+                response = await bridge.SendRequestAsync("sm.connect", rpcParams);
+            }
+            catch (IOException retryEx)
+            {
+                DiagnosticLog.Log($"[SmHandler] sm.connect failed again after re-acquire: {retryEx}");
+                scope.Error("The session server went away while connecting; try again");
+                return;
+            }
+        }
+
+        if (response.IsError)
+        {
+            scope.Error(response.Error?.Message ?? "sm.connect failed");
+            return;
+        }
+
+        if (response.Result is not { } result)
+        {
+            // A shape the handler did not anticipate must not be indistinguishable from silence:
+            // sending nothing left the caller waiting out its silence deadline and reporting a
+            // connect failure that never happened.
+            scope.Error(BridgeRefusals.NoResult("sm.connect"));
+            return;
+        }
+
+        // Track default session manager ID for backward-compat routing.
+        // Wire the bridge with the sessionManagerId so DESIGN-1a correlation
+        // tuple injection fires on all subsequent sm.output / sm.object notifications.
+        string? connectedSmId = null;
+        if (result.TryGetProperty("sessionManagerId", out var smIdEl))
+        {
+            connectedSmId = smIdEl.GetString();
+            if (connectedSmId is not null)
+            {
+                _registry.Register(connectedSmId, transportConfig ?? new LocalTransportConfig());
+                // The daemon these sessions were started under, so a later reconcile can tell
+                // that daemon restarting from a session ending (SessionReconciler).
+                _registry.Daemons.Note((transportConfig ?? new LocalTransportConfig()).ConnectionKey,
+                    BridgeRefusals.DaemonInstanceId(result));
+                // DESIGN-1a: wire with session ID so every forwarded notification carries it.
+                _wire(bridge, connectedSmId);
+            }
+        }
+
+        var merged = MessageSenderReplyExtensions.Flatten(result);
+        // The config's own answers. The page used to re-derive both from the URI it had sent,
+        // which cannot know what the backend filled in: a default-distro wsl:// keyed as local,
+        // and a workspace URI without a port or user never matched its connection's state.
+        var connectedConfig = transportConfig ?? new LocalTransportConfig();
+        merged["connectionKey"] = connectedConfig.ConnectionKey;
+        merged["hostLabel"] = connectedConfig.HostLabel;
+
+        // The request's ids (correlation id among them) so the frontend can match the answer.
+        scope.Result(merged);
+
+        // Capability plane: on connect success the GUI negotiates the host's advertised
+        // set so feature UI can enable/disable per session (tmux-style, survives reconnect).
+        // NegotiateCapabilitiesAsync rethrows OperationCanceledException so the reconnect
+        // loop can observe cancellation; the initial connect path has no such loop, so catch
+        // it here to avoid an unobserved task exception if the connect is cancelled
+        // mid-negotiation (consistent with the logged-not-fatal policy above).
+        try
+        {
+            await NegotiateCapabilitiesAsync(_sender, bridge, connectedSmId);
+        }
+        catch (OperationCanceledException)
+        {
+            DiagnosticLog.Log($"[SmHandler] capability negotiation cancelled for {connectedSmId}");
+        }
+    }
+
+    /// <summary>
+    /// Negotiates the capability plane for a session and forwards the advertised set to the
+    /// frontend as <c>capabilities:listed</c>. Failures are logged, not fatal — a session
+    /// with no negotiated capabilities simply greys every plane feature. Shared with the
+    /// reconnect path (tmux detach/reattach re-negotiates).
+    /// </summary>
+    internal static async Task NegotiateCapabilitiesAsync(MessageSender sender, ISessionBridge bridge,
+        string? sessionManagerId)
+    {
+        if (sessionManagerId is null) return;
+
+        try
+        {
+            var caps = await new CapabilityProxy(bridge).ListAsync();
+            sender.Send("capabilities:listed", new
+            {
+                sessionManagerId,
+                capabilities = caps.Capabilities
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SmHandler] capability negotiation failed for {sessionManagerId}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="manager"/> to announce a replacement for <paramref name="dead"/>
+    /// (matched by host), or for it to give up. Returns null on give-up or timeout so the caller
+    /// falls back to a plain re-acquire — the reconnect may also have finished before this
+    /// subscribed, which the probe after subscribing catches: without it, a reconnect that landed
+    /// in the window between the IOException and the subscription stalled the connect for the
+    /// whole <see cref="DeadBridgeReconnectWait"/>.
+    /// </summary>
+    private async Task<ISessionBridge?> WaitForReplacementBridgeAsync(
+        ISessionBridgeManager? manager, TransportConfig config, ISessionBridge dead)
+    {
+        if (manager is null) return null;
+
+        var replaced = new TaskCompletionSource<ISessionBridge?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler<SessionBridgeReconnectedEventArgs> onReconnected = (_, e) =>
+        {
+            if (string.Equals(e.NewBridge.Host, dead.Host, StringComparison.Ordinal))
+                replaced.TrySetResult(e.NewBridge);
+        };
+        EventHandler<SessionBridgeReconnectFailedEventArgs> onFailed = (_, _) => replaced.TrySetResult(null);
+
+        using var tracker = new EventSubscriptionTracker();
+        tracker.Track(() => manager.BridgeReconnected += onReconnected, () => manager.BridgeReconnected -= onReconnected);
+        tracker.Track(() => manager.BridgeReconnectFailed += onFailed, () => manager.BridgeReconnectFailed -= onFailed);
+
+        // The probe — AFTER subscribing, so a reconnect cannot slip between the two: either it
+        // published before this line (the probe sees it) or after the subscription (the event
+        // does). Never initiates a connect; a manager that cannot answer returns null.
+        if (manager.TryGetConnectedBridge(config) is { } live
+            && !ReferenceEquals(live, dead)
+            && string.Equals(live.Host, dead.Host, StringComparison.Ordinal))
+            return live;
+
+        var completed = await Task.WhenAny(replaced.Task, Task.Delay(DeadBridgeReconnectWait));
+        if (completed == replaced.Task) return await replaced.Task;
+
+        DiagnosticLog.Log($"[SmHandler] no reconnect announced for {dead.Host} within {DeadBridgeReconnectWait.TotalSeconds:F0}s; re-acquiring");
+        return null;
+    }
+}

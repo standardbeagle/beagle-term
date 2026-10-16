@@ -61,7 +61,7 @@ internal sealed class EventBridge : IDisposable
         WireConnectionEvents();
         WireJobManagerEvents();
         WireNotificationEvents();
-        WireLayoutEvents();
+        // No layout wiring: the `desktop:layout` broadcast had no consumer (see LayoutService).
 
         BeagleTrace.Emit(BeagleTrace.Category.Bridge, "wire_all_complete");
     }
@@ -428,18 +428,6 @@ internal sealed class EventBridge : IDisposable
             catch (Exception ex) { DiagnosticLog.Log($"[EventBridge] Event handler error: {ex}"); }
         };
         _tracker.Track(() => jobManager.JobOutputAvailable += onOutput, () => jobManager.JobOutputAvailable -= onOutput);
-    }
-
-    private void WireLayoutEvents()
-    {
-        var layout = _services.LayoutService;
-
-        EventHandler<BeagleTerm.Layout.LayoutSnapshot> onLayout = (_, snapshot) =>
-        {
-            try { _sender.Send("desktop:layout", LayoutWire.ToLayoutPayload(snapshot)); }
-            catch (Exception ex) { DiagnosticLog.Log($"Failed to send desktop:layout: {ex.Message}"); }
-        };
-        _tracker.Track(() => layout.LayoutChanged += onLayout, () => layout.LayoutChanged -= onLayout);
     }
 
     private void WireNotificationEvents()

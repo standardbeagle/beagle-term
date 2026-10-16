@@ -1,0 +1,220 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.App.Handlers;
+
+/// <summary>
+/// What a reconcile proved about one recorded id. There are four answers, not two, and the
+/// difference is the whole point: only <see cref="Exited"/> may end anything.
+///
+/// <list type="bullet">
+/// <item><see cref="Alive"/> — the daemon lists it running.</item>
+/// <item><see cref="Exited"/> — the SAME daemon that owned it says it is gone (with the code when
+/// it kept one). The one verdict a caller may turn into <c>exited</c>.</item>
+/// <item><see cref="DaemonRestarted"/> — a different daemon is answering, so the id is a casualty
+/// of the restart, not an exit. It is reported as an interruption and its record is KEPT
+/// (AGENTS.md: "A restart is not an exit", "Never make a failed reattach delete state").</item>
+/// <item><see cref="Unverified"/> — the question could not be answered (the RPC failed, the reply
+/// was malformed, an older daemon could not say whether it knew the manager, or nothing recorded
+/// which daemon owned it). Never deletes and never ends anything.</item>
+/// </list>
+///
+/// Before this the two GUI-side reconciles each had their own two-valued answer: the local one
+/// read <c>sm.reconcile</c>'s <c>known: false</c> as "nothing alive" and sent a clean
+/// <c>process:exited</c> for every process of a restarted daemon (so the frontend forgot their
+/// layout records), and the workspace one marked everything <c>session.list</c> did not name as
+/// lost — including ids from another id-space that the list could never have named.
+/// </summary>
+internal abstract record ReconcileVerdict
+{
+    private ReconcileVerdict() { }
+
+    public sealed record Alive : ReconcileVerdict;
+    public sealed record Exited(int? ExitCode) : ReconcileVerdict;
+    public sealed record DaemonRestarted(string? DaemonInstanceId) : ReconcileVerdict;
+    public sealed record Unverified(string Reason) : ReconcileVerdict;
+
+    public static readonly ReconcileVerdict IsAlive = new Alive();
+}
+
+/// <summary>
+/// Which daemon-side registry an id lives in. The daemon has three, and a reconcile that asks one
+/// about another's ids gets "not found" for everything — which is exactly how the workspace
+/// reconcile came to mark live sessions lost.
+/// </summary>
+internal enum ReconcileIdSpace
+{
+    /// <summary><c>session.*</c> — <c>ManagedSession</c>, listed by <c>session.list</c>.</summary>
+    PtySession,
+    /// <summary><c>process.*</c> under one session manager — answered by <c>sm.reconcile</c>.</summary>
+    Process,
+    /// <summary>PowerShell session managers — listed by <c>session.list</c> as <c>type: "ps"</c>.</summary>
+    SessionManager,
+}
+
+/// <summary>
+/// The one place a daemon's reconcile answer becomes a <see cref="ReconcileVerdict"/>. Pure: the
+/// callers own the RPC and what to send the frontend; this owns what the answer MEANS.
+/// </summary>
+internal static class SessionReconciler
+{
+    /// <summary>
+    /// True when the daemon answering is provably not the one that was recorded; false when it is
+    /// provably the same; null when either side is unknown — which proves nothing, so the caller
+    /// must not treat it as either (it is <see cref="ReconcileVerdict.Unverified"/>).
+    /// </summary>
+    public static bool? DaemonRestartedSince(string? recorded, string? current)
+    {
+        if (string.IsNullOrEmpty(recorded) || string.IsNullOrEmpty(current)) return null;
+        return !string.Equals(recorded, current, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Verdicts for <paramref name="processIds"/> (<see cref="ReconcileIdSpace.Process"/>) from one
+    /// <c>sm.reconcile</c> reply. <paramref name="failure"/> is set when the RPC itself threw.
+    /// </summary>
+    public static IReadOnlyDictionary<string, ReconcileVerdict> FromSmReconcile(
+        JsonRpcResponse? response, IReadOnlyCollection<string> processIds, string? failure = null)
+    {
+        if (failure is not null || response is null)
+            return All(processIds, new ReconcileVerdict.Unverified(failure ?? "no reply"));
+        if (response.IsError || response.Result is not { ValueKind: JsonValueKind.Object } result)
+            return All(processIds, new ReconcileVerdict.Unverified(
+                response.Error?.Message ?? "no result"));
+
+        var daemonInstanceId = ReadString(result, "daemonInstanceId");
+        bool? known = result.TryGetProperty("known", out var knownEl)
+            ? knownEl.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
+            : null;
+
+        // The daemon does not hold this manager at all: it is not the daemon the processes were
+        // started on. Every one of them is a casualty of that, never an exit.
+        if (known == false)
+            return All(processIds, new ReconcileVerdict.DaemonRestarted(daemonInstanceId));
+
+        var alive = ReadIds(result, "alive");
+        var exited = ReadExitCodes(result, "exited");
+        var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
+        foreach (var id in processIds)
+        {
+            if (alive.Contains(id)) verdicts[id] = ReconcileVerdict.IsAlive;
+            else if (exited.TryGetValue(id, out var code)) verdicts[id] = new ReconcileVerdict.Exited(code);
+            // The same manager on the same daemon no longer tracks it: it ended and was pruned.
+            else if (known == true) verdicts[id] = new ReconcileVerdict.Exited(null);
+            // An older daemon answers an unknown manager with three empty arrays and no `known`,
+            // which is indistinguishable from a restart. Unproven either way.
+            else verdicts[id] = new ReconcileVerdict.Unverified("the daemon did not say whether it knows the manager");
+        }
+        return verdicts;
+    }
+
+    /// <summary>
+    /// Verdicts for ids recorded against one host, from its <c>session.list</c> reply
+    /// (<see cref="ReconcileIdSpace.PtySession"/> and <see cref="ReconcileIdSpace.SessionManager"/>
+    /// both appear there). <paramref name="recordedDaemonInstanceId"/> is the daemon the ids were
+    /// last seen under; without it an id the list does not name is unverified, never lost.
+    /// </summary>
+    public static SessionListReconcile FromSessionList(JsonRpcResponse? response,
+        IReadOnlyCollection<string> ids, string? recordedDaemonInstanceId, string? failure = null)
+    {
+        if (failure is not null || response is null)
+            return new(All(ids, new ReconcileVerdict.Unverified(failure ?? "no reply")), null, new());
+        if (response.IsError || response.Result is not { } result)
+            return new(All(ids, new ReconcileVerdict.Unverified(response.Error?.Message ?? "no result")), null, new());
+
+        JsonElement array = default;
+        string? daemonInstanceId = null;
+        if (result.ValueKind == JsonValueKind.Array) array = result;
+        else if (result.ValueKind == JsonValueKind.Object)
+        {
+            daemonInstanceId = ReadString(result, "daemonInstanceId");
+            if (result.TryGetProperty("sessions", out var s) && s.ValueKind == JsonValueKind.Array) array = s;
+        }
+
+        var listed = new Dictionary<string, Pty.RemoteSessionInfo>(StringComparer.Ordinal);
+        if (array.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in array.EnumerateArray())
+            {
+                var info = Pty.RemoteSessionInfo.FromJson(item);
+                if (!string.IsNullOrEmpty(info.Id)) listed[info.Id] = info;
+            }
+        }
+
+        var restarted = DaemonRestartedSince(recordedDaemonInstanceId, daemonInstanceId);
+        var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
+        foreach (var id in ids)
+        {
+            if (listed.TryGetValue(id, out var info))
+            {
+                verdicts[id] = info.Running ? ReconcileVerdict.IsAlive : new ReconcileVerdict.Exited(info.ExitCode);
+                continue;
+            }
+            verdicts[id] = restarted switch
+            {
+                true => new ReconcileVerdict.DaemonRestarted(daemonInstanceId),
+                // Same daemon, and it does not list the id: it ended while we were away.
+                false => new ReconcileVerdict.Exited(null),
+                null => new ReconcileVerdict.Unverified("no record of which daemon owned it"),
+            };
+        }
+        return new(verdicts, daemonInstanceId, listed);
+    }
+
+    private static Dictionary<string, ReconcileVerdict> All(IEnumerable<string> ids, ReconcileVerdict v)
+        => ids.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => v, StringComparer.Ordinal);
+
+    private static string? ReadString(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+            && el.GetString() is { Length: > 0 } s ? s : null;
+
+    private static HashSet<string> ReadIds(JsonElement result, string name)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var item in arr.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.Object && ReadString(item, "id") is { } id) ids.Add(id);
+        return ids;
+    }
+
+    private static Dictionary<string, int?> ReadExitCodes(JsonElement result, string name)
+    {
+        var codes = new Dictionary<string, int?>(StringComparer.Ordinal);
+        if (result.TryGetProperty(name, out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || ReadString(item, "id") is not { } id) continue;
+                codes[id] = item.TryGetProperty("exitCode", out var ec) && ec.ValueKind == JsonValueKind.Number
+                    ? ec.GetInt32() : null;
+            }
+        }
+        return codes;
+    }
+}
+
+/// <summary>A <c>session.list</c> reconcile: the verdicts, the daemon that answered, and what it listed.</summary>
+internal sealed record SessionListReconcile(
+    IReadOnlyDictionary<string, ReconcileVerdict> Verdicts,
+    string? DaemonInstanceId,
+    Dictionary<string, Pty.RemoteSessionInfo> Listed);
+
+/// <summary>
+/// Which daemon instance last answered for each connection key. A reconcile needs the daemon its
+/// ids were recorded under to tell a restart from an exit, and no transport but the local one
+/// keeps it. Fed by every answer that carries an instance id (sm:connect, each reconcile).
+/// </summary>
+internal sealed class DaemonInstanceLedger
+{
+    private readonly ConcurrentDictionary<string, string> _byConnectionKey = new(StringComparer.Ordinal);
+
+    public void Note(string? connectionKey, string? daemonInstanceId)
+    {
+        if (string.IsNullOrEmpty(connectionKey) || string.IsNullOrEmpty(daemonInstanceId)) return;
+        _byConnectionKey[connectionKey] = daemonInstanceId;
+    }
+
+    public string? For(string? connectionKey)
+        => connectionKey is not null && _byConnectionKey.TryGetValue(connectionKey, out var id) ? id : null;
+}

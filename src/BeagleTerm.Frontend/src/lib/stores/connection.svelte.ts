@@ -37,7 +37,9 @@ export type ConnectionFailureReason =
   | 'deployfailed'
   | 'daemonstartfailed'
   | 'bridgefailed'
-  | 'disconnected';
+  | 'disconnected'
+  /** The local SSH config uses something this client cannot apply — retrying will not help. */
+  | 'configinvalid';
 
 export interface ConnectionState {
   state: ConnectionStateName;
@@ -568,6 +570,8 @@ export function formatFailureReason(state: ConnectionState): string {
       return 'Cancelled';
     case 'disconnected':
       return err || 'Disconnected';
+    case 'configinvalid':
+      return err || 'The SSH config for this host could not be applied';
     case 'unknown':
     default:
       return err || 'Connection failed';

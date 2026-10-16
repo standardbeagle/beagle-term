@@ -4,6 +4,7 @@ using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
@@ -51,6 +52,8 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     private readonly ConcurrentDictionary<string, int?> _deferredPtyExits;
     private readonly ConcurrentDictionary<string, long> _deferredPtyExitTimes;
     private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
+    private readonly SessionTransportRegistry _registry;
+    private readonly BackgroundDoctorGate _doctorGate = new();
 
     // WorkspaceConnectionManager.Default is a static singleton that outlives this handler: a GUI
     // reconnect builds a new MessageRouter and a new handler, so subscriptions must be reversible
@@ -65,8 +68,10 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
         ITransportResolver transportResolver,
         ConcurrentDictionary<string, int?> deferredPtyExits,
         ConcurrentDictionary<string, long> deferredPtyExitTimes,
-        ConcurrentDictionary<string, byte> ptyCreatedSent)
+        ConcurrentDictionary<string, byte> ptyCreatedSent,
+        SessionTransportRegistry? registry = null)
     {
+        _registry = registry ?? new SessionTransportRegistry();
         _sender = sender;
         _ptySessionManager = ptySessionManager;
         _sessionContextManager = sessionContextManager;
@@ -147,19 +152,33 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     }
 
     private void OnManagerBootstrapFailed(object? sender, WorkspaceBootstrapFailedEventArgs e)
+        => _ = RunBackgroundDoctorAsync(e.Key, e.Config);
+
+    /// <summary>
+    /// Background diagnostics after a failed bootstrap: single-flight per key with a cooldown
+    /// (<see cref="BackgroundDoctorGate"/>). Without it the doctor's own bridge probe — a failed
+    /// bootstrap on the same host — re-triggered it, and one host ran it ~11 times a second.
+    /// </summary>
+    internal async Task RunBackgroundDoctorAsync(string key, WorkspaceTransportConfig config)
     {
-        _ = Task.Run(async () =>
+        if (!_doctorGate.TryBegin(key)) return;
+        try
         {
-            try
-            {
-                await RunDoctorAsync(e.Key, e.Config);
-            }
-            catch (Exception ex)
-            {
-                DiagnosticLog.Log($"[WorkspaceMessageHandler] Background doctor failed for {e.Key}: {ex.Message}");
-            }
-        });
+            await HandlerYield.OffReadThread();
+            await (DoctorRunner ?? RunDoctorAsync)(key, config);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] Background doctor failed for {key}: {ex.Message}");
+        }
+        finally
+        {
+            _doctorGate.End(key);
+        }
     }
+
+    /// <summary>Test seam: replaces the real diagnostics run.</summary>
+    internal Func<string, WorkspaceTransportConfig, Task>? DoctorRunner { get; set; }
 
     /// <summary>
     /// Reverses this handler's singleton subscriptions. Called by MessageRouter.Dispose so a GUI
@@ -698,79 +717,77 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
-        Dictionary<string, RemoteSessionInfo> remoteSessionMap;
+        JsonRpcResponse? response = null;
+        string? failure = null;
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var response = await connection.SendRequestAsync("session.list", null, cts.Token);
-
-            if (response.IsError)
-            {
-                DiagnosticLog.Log($"[WorkspaceMessageHandler] session.list failed for {connectionKey}: " +
-                    $"{response.Error?.Message ?? "unknown error"} — skipping reconciliation");
-                return;
-            }
-
-            remoteSessionMap = new Dictionary<string, RemoteSessionInfo>();
-            JsonElement sessionsArray = default;
-
-            if (response.Result is { } result)
-            {
-                if (result.ValueKind == JsonValueKind.Array)
-                    sessionsArray = result;
-                else if (result.TryGetProperty("sessions", out var sessionsEl) &&
-                         sessionsEl.ValueKind == JsonValueKind.Array)
-                    sessionsArray = sessionsEl;
-            }
-
-            if (sessionsArray.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in sessionsArray.EnumerateArray())
-                {
-                    var info = RemoteSessionInfo.FromJson(item);
-                    if (!string.IsNullOrEmpty(info.Id))
-                        remoteSessionMap[info.Id] = info;
-                }
-            }
+            response = await connection.SendRequestAsync("session.list", null, cts.Token);
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"[WorkspaceMessageHandler] session.list call failed for {connectionKey}: {ex.Message} — skipping reconciliation");
+            failure = ex.Message;
+        }
+
+        // The daemon these sessions were recorded under, read BEFORE this answer replaces it.
+        var recordedDaemon = _registry.Daemons.For(connectionKey);
+        var ids = knownSessions.Select(s => s.Id).ToList();
+        var reconcile = SessionReconciler.FromSessionList(response, ids, recordedDaemon, failure);
+        _registry.Daemons.Note(connectionKey, reconcile.DaemonInstanceId);
+
+        if (failure is not null || response is null || response.IsError)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] session.list failed for {connectionKey}: " +
+                $"{failure ?? response?.Error?.Message ?? "no reply"} — nothing reconciled");
             return;
         }
 
         var alive = new List<object>();
         var lost = new List<string>();
         var exited = new List<object>();
+        var restarted = new List<string>();
+        var unverified = new List<string>();
         var exitedPtySessions = new List<(string SessionId, int? ExitCode)>();
 
         foreach (var session in knownSessions)
         {
-            if (remoteSessionMap.TryGetValue(session.Id, out var remoteInfo))
+            reconcile.Listed.TryGetValue(session.Id, out var remoteInfo);
+            switch (reconcile.Verdicts[session.Id])
             {
-                if (remoteInfo.Running)
-                {
-                    alive.Add(new { sessionId = session.Id, host = session.Host, type = remoteInfo.Type });
-                }
-                else
-                {
-                    exited.Add(new { sessionId = session.Id, exitCode = remoteInfo.ExitCode, type = remoteInfo.Type });
+                case ReconcileVerdict.Alive:
+                    alive.Add(new { sessionId = session.Id, host = session.Host, type = remoteInfo?.Type ?? "pty" });
+                    break;
+                case ReconcileVerdict.Exited e when remoteInfo is not null:
+                    exited.Add(new { sessionId = session.Id, exitCode = e.ExitCode, type = remoteInfo.Type });
                     if (remoteInfo.Type == "pty")
-                        exitedPtySessions.Add((session.Id, remoteInfo.ExitCode));
-                }
-            }
-            else
-            {
-                lost.Add(session.Id);
+                        exitedPtySessions.Add((session.Id, e.ExitCode));
+                    break;
+                case ReconcileVerdict.Exited:
+                    // Not listed by the very daemon that owned it: gone, code unknown.
+                    lost.Add(session.Id);
+                    break;
+                case ReconcileVerdict.DaemonRestarted:
+                    // A casualty, not an exit: the reconnect's rebind brings the session manager
+                    // back on the new daemon and restore reports what could not come back.
+                    restarted.Add(session.Id);
+                    break;
+                case ReconcileVerdict.Unverified:
+                    unverified.Add(session.Id);
+                    break;
             }
         }
 
         DiagnosticLog.Log($"[WorkspaceMessageHandler] Session reconciliation for {connectionKey}: " +
-            $"{alive.Count} alive, {exited.Count} exited, {lost.Count} lost");
+            $"{alive.Count} alive, {exited.Count} exited, {lost.Count} lost, {restarted.Count} lost to a daemon restart, " +
+            $"{unverified.Count} unverified");
 
         foreach (var (sessionId, exitCode) in exitedPtySessions)
             _sender.Send("pty:exited", new { sessionId, exitCode });
 
-        _sender.Send("session:reconciled", new { connectionKey, alive, lost, exited });
+        _sender.Send("session:reconciled", new
+        {
+            connectionKey, alive, lost, exited, restarted, unverified,
+            daemonInstanceId = reconcile.DaemonInstanceId
+        });
     }
 }

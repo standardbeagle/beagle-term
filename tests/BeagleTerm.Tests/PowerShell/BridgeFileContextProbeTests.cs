@@ -24,7 +24,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = false, isDirectory = false, size = 0 });
 
-        var (exists, size, error) = await context.ProbeFileAsync("/no/such/file");
+        var (exists, size, error) = await context.Files.ProbeFileAsync("/no/such/file");
 
         Assert.False(exists);
         Assert.Equal(0, size);
@@ -37,7 +37,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { exists = true, isDirectory = false, size = 4096 });
 
-        var (exists, size, _) = await context.ProbeFileAsync("/tmp/big.log");
+        var (exists, size, _) = await context.Files.ProbeFileAsync("/tmp/big.log");
 
         Assert.True(exists);
         Assert.Equal(4096, size);
@@ -51,7 +51,7 @@ public sealed class BridgeFileContextProbeTests
         bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, null,
             new JsonRpcError(JsonRpcProtocol.InternalError, "Internal error")));
 
-        var (exists, _, error) = await context.ProbeFileAsync("/tmp/x");
+        var (exists, _, error) = await context.Files.ProbeFileAsync("/tmp/x");
 
         Assert.False(exists);
         Assert.Equal("Internal error", error);
@@ -63,7 +63,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         Enqueue(bridge, new { content = "prefix", isNew = false, size = 999_999, truncated = true });
 
-        var (content, truncated, totalSize, error) = await context.ReadFileContentAsync("/tmp/big.log", 6);
+        var (content, truncated, totalSize, error) = await context.Files.ReadFileContentAsync("/tmp/big.log", 6);
 
         Assert.Null(error);
         Assert.Equal("prefix", content);
@@ -92,7 +92,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         var bytes = Enumerable.Range(0, length).Select(i => (byte)i).ToArray();
         Enqueue(bridge, new { content = Convert.ToBase64String(bytes), mimeType = "application/octet-stream" });
-        var (content, _, error) = await ((ISessionContext)context).ServeFileAsync("binary.bin");
+        var (content, _, error) = await context.Files.ServeFileAsync("binary.bin");
         Assert.Null(error);
         Assert.Equal(bytes, content);
         Assert.Equal("file.serve", Assert.Single(bridge.SentRequests).Method);
@@ -104,7 +104,7 @@ public sealed class BridgeFileContextProbeTests
         var (context, bridge) = Build();
         byte[] bytes = [0, 255, 128, 192, 175];
         Enqueue(bridge, new { success = true, path = "/tmp/renamed.bin" });
-        var (success, _, error) = await ((ISessionContext)context).WriteFileBytesAsync("renamed.bin", "/tmp", bytes);
+        var (success, _, error) = await context.Files.WriteFileBytesAsync("renamed.bin", "/tmp", bytes);
         Assert.True(success);
         Assert.Null(error);
         var (method, parameters) = Assert.Single(bridge.SentRequests);

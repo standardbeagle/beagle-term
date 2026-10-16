@@ -599,6 +599,27 @@ function createProcessStore() {
       })
     );
 
+    // The daemon restarted under these processes (session:reconcile's `known: false`). They are
+    // gone — nothing may be typed into them — but they did not exit: no exit code is invented, and
+    // the casualty itself is reported by the desktop store (inline-pty-interruption.ts).
+    unsubscribes.push(
+      on<{ processIds?: string[]; reason?: string }>('process:interrupted', (payload) => {
+        if (payload.reason !== 'daemon-restarted' || !payload.processIds?.length) return;
+        let next: Map<string, ProcessModel> | null = null;
+        for (const processId of payload.processIds) {
+          const existing = processes.get(processId);
+          if (!existing) continue;
+          const newState = tryTransition(existing, 'exited');
+          if (!newState) continue;
+          next ??= new Map(processes);
+          next.set(processId, { ...existing, state: newState, exitedAt: new Date().toISOString() });
+        }
+        if (!next) return;
+        processes = next;
+        flushSync();
+      })
+    );
+
     // Reconcile against the daemon whenever the backend link comes back after a drop
     // (a genuine reconnect, not the first connect). See reconcileLocalSessions.
     unsubscribes.push(

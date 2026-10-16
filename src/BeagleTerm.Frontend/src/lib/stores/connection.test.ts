@@ -607,6 +607,11 @@ describe('connectionStore', () => {
       expect(
         formatFailureReason({ state: 'failed', failureReason: 'cancelled' })
       ).toBe('Cancelled');
+      // The transport reports an unusable ssh config as ConfigInvalid; it has its own label, not
+      // the generic "Connection failed".
+      expect(
+        formatFailureReason({ state: 'failed', failureReason: 'configinvalid' })
+      ).toBe('The SSH config for this host could not be applied');
       expect(formatFailureReason({ state: 'failed' })).toBe('Connection failed');
     });
 

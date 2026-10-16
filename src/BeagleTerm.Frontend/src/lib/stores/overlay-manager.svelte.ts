@@ -13,6 +13,7 @@ import {
 import type { PendingAgentRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { send } from './messages';
+import { sendLayoutCommand } from './layout-commands';
 import type { AiChatSession } from './ai-chat.svelte';
 
 /**
@@ -250,7 +251,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
   function recordOverlay(
     desktopId: string, kind: 'editor' | 'viewer', path: string, draft?: string
   ): void {
-    send('desktop:recordAttachment', {
+    sendLayoutCommand('desktop:recordAttachment', {
       desktopId,
       id: `${kind}:${desktopId}`,
       kind,
