@@ -74,6 +74,18 @@ public class EscapeSequenceParser
     public event PrintAsciiRunHandler? PrintAsciiRun;
 
     /// <summary>
+    /// When true, <see cref="Csi"/> handlers receive the parser's own <see cref="Params"/>
+    /// instance rather than a copy, valid only for the duration of the call: the parser resets
+    /// and refills it for the next sequence. Off by default, so a handler that keeps the
+    /// parameters is safe; turn it on only when every handler is done with them on return.
+    /// </summary>
+    /// <remarks>
+    /// The copy is a <see cref="Params"/> and two lists per sequence — more than half of what a
+    /// colour-heavy stream allocates.
+    /// </remarks>
+    public bool ShareCsiParams { get; set; }
+
+    /// <summary>
     /// Parses input data byte by byte.
     /// </summary>
     public void Parse(string data) => Parse(data.AsSpan());
@@ -372,12 +384,27 @@ public class EscapeSequenceParser
 
     private void DispatchCsi(int code)
     {
-        var finalChar = ((char)code).ToString();
-        // Clone params so handlers get their own copy
-        var paramsClone = _params.Clone();
-        // Collected characters come BEFORE the final character (e.g., "?" before "h" gives "?h")
-        var identifier = _collect.ToString() + finalChar;
+        // Clone params so handlers get their own copy — unless the owner has said its handlers
+        // never keep them (ShareCsiParams).
+        var paramsClone = ShareCsiParams ? _params : _params.Clone();
+        // Collected characters come BEFORE the final character (e.g., "?" before "h" gives "?h").
+        // With nothing collected — nearly every sequence: SGR, cursor movement, erase — the
+        // identifier is the final character alone, and that string is cached rather than built.
+        var identifier = _collect.Length == 0 && code < FinalCharStrings.Length
+            ? FinalCharStrings[code]
+            : _collect.ToString() + (char)code;
         OnCsi(identifier, paramsClone);
+    }
+
+    /// <summary>One cached string per possible CSI final character (0x40-0x7E).</summary>
+    private static readonly string[] FinalCharStrings = CreateFinalCharStrings();
+
+    private static string[] CreateFinalCharStrings()
+    {
+        var strings = new string[0x7F];
+        for (var c = 0; c < strings.Length; c++)
+            strings[c] = ((char)c).ToString();
+        return strings;
     }
 
     /// <summary>

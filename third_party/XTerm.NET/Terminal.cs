@@ -183,7 +183,9 @@ public class Terminal
         _usingAltBuffer = false;
 
         // Initialize parser and input handler
-        _parser = new EscapeSequenceParser();
+        // InputHandler.HandleCsi reads its parameters and returns; nothing keeps them, so the
+        // per-sequence copy buys nothing here.
+        _parser = new EscapeSequenceParser { ShareCsiParams = true };
         _inputHandler = new InputHandler(this);
         _keyboardInput = new KeyboardInputGenerator(this);
         _mouseTracker = new MouseTracker(this);

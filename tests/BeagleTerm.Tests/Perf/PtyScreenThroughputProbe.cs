@@ -30,6 +30,10 @@ namespace BeagleTerm.Tests.Perf;
 public class PtyScreenThroughputProbe
 {
     private const int ChunkSize = 4096; // a PTY read
+
+    // Each measured run feeds the workload this many times. Process CPU time ticks at 15.6 ms on
+    // Windows; a run has to be long enough that one tick is noise, not the answer.
+    private const int Repeats = 4;
     private readonly ITestOutputHelper _out;
 
     public PtyScreenThroughputProbe(ITestOutputHelper output) => _out = output;
@@ -45,23 +49,30 @@ public class PtyScreenThroughputProbe
         };
 
         _out.WriteLine($"build: {(IsOptimized() ? "Release (optimized)" : "Debug (NOT representative)")}");
+        _out.WriteLine("MB/s is input consumed per second of process CPU (best of 7; wall time on a loaded " +
+                       "machine measures the machine). alloc = bytes allocated per input byte.");
         foreach (var (name, data) in workloads)
         {
             var chunks = Split(data);
-            var screen = Best(() =>
+            var screen = Measure(() =>
             {
                 var s = new PtyScreen("perf", 120, 40);
-                foreach (var c in chunks) s.Feed(c);
+                for (var r = 0; r < Repeats; r++)
+                    foreach (var c in chunks) s.Feed(c);
             });
-            var pump = Best(() =>
+            var pump = Measure(() =>
             {
                 var p = new PtyOutputPump("perf", hasScreen: true, 120, 40,
                     DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks, d => d);
-                foreach (var c in chunks) p.Append(c, c.Length);
+                for (var r = 0; r < Repeats; r++)
+                    foreach (var c in chunks) p.Append(c, c.Length);
             });
-            var mb = data.Length / (1024.0 * 1024.0);
-            _out.WriteLine($"{name,-18} {mb,5:F1} MB  screen {mb / screen.TotalSeconds,7:F1} MB/s" +
-                           $"   pump(base64+ring+screen) {mb / pump.TotalSeconds,7:F1} MB/s");
+            var mb = Repeats * data.Length / (1024.0 * 1024.0);
+            var bytes = (double)Repeats * data.Length;
+            _out.WriteLine($"{name,-18} {mb,4:F1} MB  screen {mb / screen.Cpu.TotalSeconds,6:F1} MB/s " +
+                           $"(wall {mb / screen.Wall.TotalSeconds,6:F1}, alloc {screen.Alloc / bytes,5:F1} B/B)" +
+                           $"   pump(base64+ring+screen) {mb / pump.Cpu.TotalSeconds,6:F1} MB/s " +
+                           $"(wall {mb / pump.Wall.TotalSeconds,6:F1}, alloc {pump.Alloc / bytes,5:F1} B/B)");
         }
     }
 
@@ -69,17 +80,31 @@ public class PtyScreenThroughputProbe
         !(typeof(PtyScreen).Assembly.GetCustomAttributes(typeof(DebuggableAttribute), false)
             is [DebuggableAttribute { IsJITOptimizerDisabled: true }]);
 
-    /// <summary>One warm-up, then the best of five: the floor is the number that means something.</summary>
-    private static TimeSpan Best(Action run)
+    /// <summary>
+    /// One warm-up, then the best of seven by process CPU time — the run is single-threaded, so
+    /// CPU time is its cost plus the GC's, without the wait for a core that contention adds to wall
+    /// time. Allocation is per-thread and deterministic, so it is the noise-free signal.
+    /// </summary>
+    private static (TimeSpan Cpu, TimeSpan Wall, long Alloc) Measure(Action run)
     {
         run();
-        var best = TimeSpan.MaxValue;
-        for (var i = 0; i < 5; i++)
+        var process = Process.GetCurrentProcess();
+        var best = (Cpu: TimeSpan.MaxValue, Wall: TimeSpan.MaxValue, Alloc: long.MaxValue);
+        for (var i = 0; i < 7; i++)
         {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            process.Refresh();
+            var cpu0 = process.TotalProcessorTime;
+            var alloc0 = GC.GetAllocatedBytesForCurrentThread();
             var sw = Stopwatch.StartNew();
             run();
             sw.Stop();
-            if (sw.Elapsed < best) best = sw.Elapsed;
+            var alloc = GC.GetAllocatedBytesForCurrentThread() - alloc0;
+            process.Refresh();
+            var cpu = process.TotalProcessorTime - cpu0;
+            best = (cpu < best.Cpu ? cpu : best.Cpu, sw.Elapsed < best.Wall ? sw.Elapsed : best.Wall,
+                Math.Min(alloc, best.Alloc));
         }
         return best;
     }

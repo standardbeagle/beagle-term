@@ -95,6 +95,15 @@ a fix that disappears on the next sync and never reaches upstream.
     cases plus a seeded differential fuzz); measured by
     `tests/BeagleTerm.Tests/Perf/PtyScreenThroughputProbe.cs`.
 
+- **CSI dispatch allocates less** (2026-10-16, performance). `EscapeSequenceParser.ShareCsiParams`
+  (new, public, default off) hands `Csi` handlers the parser's own `Params` instead of a clone —
+  a `Params` and two lists per sequence, more than half of what a colour-heavy stream allocated
+  (14.8 -> 6.2 bytes per input byte). `Terminal` turns it on: `InputHandler.HandleCsi` only reads
+  its parameters. The one way to break that: a handler of an event a CSI sequence raises (a
+  device-status reply, a window op) that synchronously writes back into the SAME terminal
+  re-enters the parser and overwrites the outer sequence's parameters. Nothing here does —
+  `PtyScreen` subscribes to no terminal events. The CSI identifier for a sequence with no intermediates is a cached
+  one-character string instead of a concatenation.
 - **Scrollback recycles evicted lines** (2026-10-16, performance). Once scrollback is full,
   `TerminalBuffer.ScrollUp` reuses the line the push is about to evict
   (`BufferLine.ResetToBlank`, internal) instead of allocating a fresh cell array per scrolled
