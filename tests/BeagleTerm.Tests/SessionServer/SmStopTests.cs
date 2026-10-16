@@ -68,6 +68,24 @@ public sealed class SmStopTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Disconnect_OfAManagerThisDaemonDoesNotKnow_IsAnIdempotentSuccess()
+    {
+        // After a daemon restart the GUI still holds the previous daemon's manager ids, and it
+        // unregisters one only when its disconnect succeeds. An error here meant closing that
+        // process failed forever and the dead id stayed listed and emitting state.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var reply = await Call("sm.disconnect", new { sessionManagerId = "from-a-previous-daemon" });
+            Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+            var result = reply.GetProperty("result");
+            Assert.True(result.GetProperty("disconnected").GetBoolean());
+            Assert.False(result.GetProperty("found").GetBoolean());
+            Assert.Equal(BeagleTerm.SessionServer.SessionServer.InstanceId,
+                result.GetProperty("daemonInstanceId").GetString());
+        }
+    }
+
+    [Fact]
     public async Task Stop_WaitingOnARetiredConnectGate_WaitsForItsReplacement()
     {
         // The re-check sm.connect has (EnterConnectGateAsync): a gate retired and replaced while

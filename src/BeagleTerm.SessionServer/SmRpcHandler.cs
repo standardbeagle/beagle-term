@@ -1226,6 +1226,13 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         _registry.TryRemove(sm);
     }
 
+    /// <summary>
+    /// <c>sm.disconnect { sessionManagerId }</c> — ends the session: stops and forgets the manager.
+    /// Idempotent: a manager this daemon does not know (it restarted, or the manager was already
+    /// stopped or swept) answers <c>{ disconnected: true, found: false }</c>, not an error. The GUI
+    /// keeps a manager registered until its disconnect succeeds, so an error here left a dead id
+    /// listed and emitting state forever after a daemon restart, and closing it failed every time.
+    /// </summary>
     private async Task HandleSmDisconnect(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1239,10 +1246,16 @@ internal sealed class SmRpcHandler : RpcHandlerBase
             return;
         }
 
+        Task ReplyAsync(bool found) => client.WriteResponseAsync(request.Id, new
+        {
+            disconnected = true,
+            found,
+            daemonInstanceId = SessionServer.InstanceId
+        }, cancellationToken);
+
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"Session manager '{sessionManagerId}' not found", cancellationToken);
+            await ReplyAsync(found: false);
             return;
         }
 
@@ -1262,7 +1275,7 @@ internal sealed class SmRpcHandler : RpcHandlerBase
                 await StopAndForgetAsync(sm, cancellationToken, releaseKeyLock: keyLock.Release);
                 stopped = true;
             }
-            await client.WriteResponseAsync(request.Id, new { disconnected = true }, cancellationToken);
+            await ReplyAsync(found: stopped);
         }
         finally
         {
