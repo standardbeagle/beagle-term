@@ -21,7 +21,11 @@ public class FileTreeNativeCapacityTests
     public async Task TimeoutReleasesDispatchAndTheDeadlineReclaimsTheWedgedSlot(bool fault)
     {
         using var nativeSlots = new SemaphoreSlim(1, 1);
-        using var handler = new FileTreeRpcHandler(nativeSlots, TimeSpan.FromMilliseconds(50));
+        // Long enough that the dedicated thread is certain to START before it: the work's first
+        // act is to honour the deadline, so with 50ms a loaded gate (thread creation is slow then)
+        // cancelled the work before it began, `started` never fired, and the test timed out at
+        // line 48. The work still parks on release.Wait(), so the deadline must still reclaim it.
+        using var handler = new FileTreeRpcHandler(nativeSlots, TimeSpan.FromSeconds(1));
         using var reconnectedHandler = new FileTreeRpcHandler(nativeSlots, TimeSpan.FromSeconds(30));
         using var output = new MemoryStream();
         using var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
