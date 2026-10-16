@@ -302,6 +302,15 @@
       const unsubError = on<{ correlationId?: string }>('acp:error', refused);
       const unsubExited = on<{ correlationId?: string }>('acp:exited', refused);
       return () => { unsubCreated(); unsubError(); unsubExited(); };
+    },
+    /**
+     * This chat's create was answered while it was unmounted (a tab or desktop switch in the
+     * second a create takes). The agent is running; record it on the desktop now, under the chat
+     * slot's own owner, so a reload restores it even if this chat is never shown again. The
+     * remount binds it (`takeAnswered`) — the same gap /claude had.
+     */
+    recordUnmountedBinding(sessionId) {
+      if (desktopId) recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
     }
   }, {
     onSilent(kind, retry) {
@@ -332,6 +341,14 @@
       // is closed in the same step this chat's own record is written below, so a reload never
       // restores both.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      bindCreated(payload.sessionId);
+    });
+
+    /**
+     * The answer to this chat's own create or attach, once the lifecycle has bound it. Reached from
+     * `acp:created`, and from a remount whose create was answered while it was unmounted.
+     */
+    function bindCreated(sessionId: string) {
       reattachFailure = null;
       // Tell the backend which desktop owns this agent, so a reload can reattach rather than
       // stranding a running agent nobody can reach. Same linkage inline PTYs record.
@@ -344,12 +361,12 @@
       // daemon it then reaches: without it a daemon restart is indistinguishable from the agent
       // having exited, and the record is deleted instead of reported.
       if (desktopId) {
-        recordAgentAttachment(desktopId, payload.sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
+        recordAgentAttachment(desktopId, sessionId, 'acp', command ?? '', ownerProcessId, sessionManagerId);
       }
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
       flushSync(() => {
-        sess.sessionId = payload.sessionId;
+        sess.sessionId = sessionId;
         sess.isConnected = true;
         sess.updateStatus('Connected', sess.lastResponse);
 
@@ -367,7 +384,7 @@
           }];
         }
       });
-    });
+    }
 
     const unsubDelta = on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
@@ -730,6 +747,11 @@
       // live stream — every token arrives twice ("**KeyKey features features**"). `acp:create`
       // was guarded against re-running from the start; `acp:attach` was not, and it is the more
       // damaging of the two because the daemon answers it with a whole conversation.
+    } else if (sess.pendingStart?.kind === 'answered') {
+      // This chat's create was answered while it was unmounted: the agent is running and already
+      // recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
+      const sessionId = lifecycle.takeAnswered();
+      if (sessionId) bindCreated(sessionId);
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own create or attach is still out: wait for ITS answer.
       // Sending it again started a second agent that nothing would ever close.
