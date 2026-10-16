@@ -524,6 +524,15 @@ if (-not (Start-FrontendIfDown)) {
     Stop-Run "frontend (:5273) could not be started (2 min). Log: .tman\frontend.log. By hand: $frontendCommand"
 }
 
+# Before anything slow. A checkout whose tests/playwright was never installed (any fresh
+# worktree) spent ~20 minutes on fixture setup and then aborted batch 1 with "playwright exited
+# 1 ... without writing a report" — the cause, "playwright is not recognized", was only on the
+# console of a detached run.
+$playwrightBin = Join-Path $playwrightDir 'node_modules/.bin/playwright'
+if (-not ((Test-Path $playwrightBin) -or (Test-Path "$playwrightBin.cmd"))) {
+    Stop-Run "playwright is not installed in $playwrightDir - install it once with: cd tests/playwright; npm ci"
+}
+
 [void](Initialize-Fixtures (-not $modes.Contains('resume')))
 
 Set-Location $playwrightDir
