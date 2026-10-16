@@ -289,3 +289,52 @@ describe('CopilotChat remounted while starting', () => {
     expect(sent('desktop:forgetAttachment')).toEqual([]);
   });
 });
+
+/** What streams while the chat is unmounted — see the same suite in AcpChat.mounted.test.ts. */
+describe('CopilotChat remounted while its session streams', () => {
+  function assistantText(session: AiChatSession): string[] {
+    return session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+  }
+
+  it('shows what streamed during the unmount exactly once, and the question it asked', async () => {
+    const { session } = await liveChat('cp-1');
+    deliver('copilot:delta', { sessionId: 'cp-1', content: 'Hello ' });
+    await settle();
+
+    await destroy();
+    deliver('copilot:delta', { sessionId: 'cp-1', content: 'world' });
+    deliver('copilot:inputRequest', { sessionId: 'cp-1', question: 'Which branch?' });
+    deliver('copilot:delta', { sessionId: 'cp-other', content: 'NOT MINE' });
+    await settle();
+
+    const el = mountChat(session);
+    await settle();
+
+    expect(assistantText(session)).toEqual(['Hello world']);
+    expect(session.messages.filter((m) => m.content === 'Which branch?')).toHaveLength(1);
+    expect(sent('copilot:attach')).toEqual([]);
+    expect(session.pendingInputRequest).toEqual({ question: 'Which branch?' });
+    expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
+
+    deliver('copilot:delta', { sessionId: 'cp-1', content: '!' });
+    await settle();
+    expect(assistantText(session)).toEqual(['Hello world!']);
+  });
+
+  it('an idle sent during the unmount ends the turn', async () => {
+    const { session } = await liveChat('cp-1');
+    deliver('copilot:delta', { sessionId: 'cp-1', content: 'Done' });
+    await settle();
+    expect(session.isProcessing).toBe(true);
+
+    await destroy();
+    deliver('copilot:idle', { sessionId: 'cp-1' });
+    await settle();
+
+    const el = mountChat(session);
+    await settle();
+    expect(session.isProcessing).toBe(false);
+    expect(session.messages.filter((m) => m.isStreaming)).toEqual([]);
+    expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('ready');
+  });
+});

@@ -6,7 +6,7 @@
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
-  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
@@ -211,7 +211,8 @@
       };
       flushSync();
     },
-    renewCorrelationId() { session.renewCorrelationId(); }
+    renewCorrelationId() { session.renewCorrelationId(); },
+    onHeldDropped(count) { noteHeldDropped(session, count); }
   }, {
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
@@ -244,7 +245,7 @@
     const restartOf = sess.init?.restartOf;
     lifecycle.setSuperseded(!sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
       ? restartOf : null);
-    const unsubCreated = on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
+    const unsubCreated = lifecycle.on<CopilotCreatedPayload & { correlationId?: string }>('copilot:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once — and closes the recovered chat a
       // restart replaced in the same step this chat's own record is written below. See AcpChat.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
@@ -288,7 +289,7 @@
       });
     }
 
-    const unsubDelta = on<CopilotDeltaPayload>('copilot:delta', (payload) => {
+    const unsubDelta = lifecycle.on<CopilotDeltaPayload>('copilot:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // The user stopped this turn and was told so: its late output must not revive it.
       if (sess.turnAbandoned) return;
@@ -315,7 +316,7 @@
       });
     });
 
-    const unsubIdle = on<CopilotIdlePayload>('copilot:idle', (payload) => {
+    const unsubIdle = lifecycle.on<CopilotIdlePayload>('copilot:idle', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
       sess.endAbandonedTurn();
@@ -337,7 +338,7 @@
       });
     });
 
-    const unsubExited = on<{ sessionId: string }>('copilot:exited', (payload) => {
+    const unsubExited = lifecycle.on<{ sessionId: string }>('copilot:exited', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // A LIVE exit means the session is gone, so there is nothing left to restore: drop the
       // desktop linkage now rather than leaving a record a future reload would try (and fail) to
@@ -360,7 +361,7 @@
      * transcript replays exactly like a live one, so this is the only way the chat learns the
      * session it just watched is a previous daemon's record with no agent behind it.
      */
-    const unsubAttached = on<{
+    const unsubAttached = lifecycle.on<{
       sessionId: string; exited?: boolean; recovered?: boolean;
       busy?: boolean; pendingInput?: boolean; agentSessionId?: string | null;
     }>('copilot:attached', (payload) => {
@@ -421,7 +422,7 @@
       });
     });
 
-    const unsubDisplaced = on<{ sessionId: string }>('copilot:displaced', (payload) => {
+    const unsubDisplaced = lifecycle.on<{ sessionId: string }>('copilot:displaced', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // The session is alive and now answers to another window; nothing here is forgotten or
       // closed. flushSync: state mutated from a WS handler — paint now.
@@ -440,7 +441,7 @@
       });
     });
 
-    const unsubError = on<CopilotErrorPayload & { correlationId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
+    const unsubError = lifecycle.on<CopilotErrorPayload & { correlationId?: string; code?: string; holderClientId?: string }>('copilot:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
       // A refused reattach, matched by the session it named or by the request it answers (the
       // error may name only the latter) — the same rule as AcpChat's. The lifecycle reads it:
@@ -482,7 +483,7 @@
       });
     });
 
-    const unsubToolStart = on<CopilotToolStartPayload>('copilot:toolStart', (payload) => {
+    const unsubToolStart = lifecycle.on<CopilotToolStartPayload>('copilot:toolStart', (payload) => {
       if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
@@ -491,7 +492,7 @@
       });
     });
 
-    const unsubToolComplete = on<CopilotToolCompletePayload>('copilot:toolComplete', (payload) => {
+    const unsubToolComplete = lifecycle.on<CopilotToolCompletePayload>('copilot:toolComplete', (payload) => {
       if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
@@ -499,7 +500,7 @@
       });
     });
 
-    const unsubReasoning = on<CopilotReasoningPayload>('copilot:reasoning', (payload) => {
+    const unsubReasoning = lifecycle.on<CopilotReasoningPayload>('copilot:reasoning', (payload) => {
       if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: streamed reasoning text mutated from a WS handler — paint live.
       flushSync(() => {
@@ -507,7 +508,7 @@
       });
     });
 
-    const unsubCompactionStart = on<CopilotCompactionStartPayload>('copilot:compactionStart', (payload) => {
+    const unsubCompactionStart = lifecycle.on<CopilotCompactionStartPayload>('copilot:compactionStart', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // flushSync: compaction indicator mutated from a WS handler — paint now.
       flushSync(() => {
@@ -516,7 +517,7 @@
       });
     });
 
-    const unsubCompactionComplete = on<CopilotCompactionCompletePayload>('copilot:compactionComplete', (payload) => {
+    const unsubCompactionComplete = lifecycle.on<CopilotCompactionCompletePayload>('copilot:compactionComplete', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // flushSync: compaction indicator mutated from a WS handler — paint now.
       flushSync(() => {
@@ -525,7 +526,7 @@
       });
     });
 
-    const unsubInputRequest = on<CopilotInputRequestPayload>('copilot:inputRequest', (payload) => {
+    const unsubInputRequest = lifecycle.on<CopilotInputRequestPayload>('copilot:inputRequest', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // Asked by a turn the user stopped: not raised. The abort was sent; the next prompt the
       // user types is delivered as the answer if the agent is in fact still waiting (the service
@@ -580,7 +581,8 @@
     if (sess.sessionId) {
       // Already bound — see the same guard in AcpChat. setup() re-runs on any remount, and a
       // second copilot:attach would replay the whole transcript into a chat that already holds
-      // it, doubling every token. Re-registering the handlers above is all a live session needs.
+      // it, doubling every token. Re-registering the handlers above is all a live session needs —
+      // with what it sent while no chat was mounted, which the lifecycle held (below).
     } else if (sess.pendingStart?.kind === 'answered') {
       // This chat's create was answered while it was unmounted: the session is running and
       // already recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
@@ -594,6 +596,8 @@
     } else {
       lifecycle.create();
     }
+    // What arrived for this chat's session while it was unmounted, in order, once — see AcpChat.
+    lifecycle.deliverHeld();
     send('copilot:listModels', listModelsRequest);
 
     return () => {

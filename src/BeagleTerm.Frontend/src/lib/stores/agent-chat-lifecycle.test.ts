@@ -351,3 +351,115 @@ describe('a create answered while no chat is mounted', () => {
     expect(closed.closed).toEqual(['s-3']);
   });
 });
+
+describe('session events while no chat is mounted', () => {
+  function deliver(type: string, payload: unknown) {
+    for (const h of [...(handlers.get(type) ?? [])]) h(payload);
+  }
+
+  /** A mount: a fresh lifecycle over the same session (slot), its handlers registered through it. */
+  function mount(h: ReturnType<typeof harness>, onHeldDropped?: (count: number) => void) {
+    const seen: { type: string; payload: unknown }[] = [];
+    const lifecycle = createAgentChatLifecycle(h.adapter, { onSilent: () => {}, onHeldDropped }, h.slot);
+    const unsubs = ['x:created', 'x:delta'].map((type) =>
+      lifecycle.on<{ correlationId?: string; sessionId: string }>(type, (payload) => {
+        if (type === 'x:created' && !lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+        seen.push({ type, payload });
+      }));
+    /** As a chat's teardown does it: its handlers go, then the lifecycle decides what to hold. */
+    const unmount = (closing = false) => {
+      for (const unsub of unsubs) unsub();
+      lifecycle.teardown(closing);
+    };
+    return { lifecycle, seen, unmount };
+  }
+
+  it('a bound chat\'s are held and handed to the remount, in order, once', () => {
+    const h = harness();
+    const first = mount(h);
+    first.lifecycle.adopt('held-1');
+    first.unmount();
+
+    deliver('x:delta', { sessionId: 'held-1', content: 'a' });
+    deliver('x:delta', { sessionId: 'someone-else', content: 'x' });
+    deliver('x:delta', { sessionId: 'held-1', content: 'b' });
+
+    const next = mount(h);
+    next.lifecycle.adopt('held-1');
+    expect(next.seen).toEqual([]);
+    next.lifecycle.deliverHeld();
+    expect(next.seen.map((e) => (e.payload as { content: string }).content)).toEqual(['a', 'b']);
+
+    // Released: live from here, through the mounted handler alone.
+    deliver('x:delta', { sessionId: 'held-1', content: 'c' });
+    next.lifecycle.deliverHeld();
+    expect(next.seen.map((e) => (e.payload as { content: string }).content)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('an attach answered and replayed while unmounted binds on the remount and replays as history', () => {
+    const h = harness();
+    const first = mount(h);
+    first.lifecycle.attach('held-2');
+    const { correlationId } = h.attaches[0];
+    first.unmount();
+
+    deliver('x:created', { sessionId: 'held-2', correlationId });
+    deliver('x:delta', { sessionId: 'held-2', content: 'replayed' });
+
+    const next = mount(h);
+    expect(next.lifecycle.resumePending()).toBe(true);
+    next.lifecycle.deliverHeld();
+    expect(next.lifecycle.boundSessionId).toBe('held-2');
+    expect(next.seen.map((e) => e.type)).toEqual(['x:created', 'x:delta']);
+    // Still inside the replay: the host's closing statement says what is live.
+    expect(next.lifecycle.replaying).toBe(true);
+    expect(h.attaches).toHaveLength(1);
+  });
+
+  it('what a create answered while unmounted says next is the remount\'s too', () => {
+    const h = harness({ recordUnmounted: true });
+    const first = mount(h);
+    first.lifecycle.create();
+    first.unmount();
+
+    h.answerCreate(h.creates[0], 'held-3');
+    deliver('x:delta', { sessionId: 'held-3', content: 'answer to the initial prompt' });
+
+    const next = mount(h);
+    expect(next.lifecycle.takeAnswered()).toBe('held-3');
+    next.lifecycle.deliverHeld();
+    expect(next.seen.map((e) => (e.payload as { content: string }).content)).toEqual(['answer to the initial prompt']);
+  });
+
+  it('an overflowing hold keeps the newest and says how many it lost, before delivering', () => {
+    const h = harness();
+    const first = mount(h);
+    first.lifecycle.adopt('held-4');
+    first.unmount();
+    for (let i = 0; i < 20_005; i++) deliver('x:delta', { sessionId: 'held-4', content: String(i) });
+
+    const order: string[] = [];
+    const next = mount(h, (count) => order.push(`dropped ${count}`));
+    next.lifecycle.adopt('held-4');
+    next.lifecycle.deliverHeld();
+    order.push(`first ${(next.seen[0].payload as { content: string }).content}`);
+    expect(order).toEqual(['dropped 5', 'first 5']);
+    expect(next.seen).toHaveLength(20_000);
+    expect((next.seen.at(-1)!.payload as { content: string }).content).toBe('20004');
+  });
+
+  it('nothing is held for a chat that was closed, or whose session is gone', () => {
+    const closed = harness();
+    const a = mount(closed);
+    a.lifecycle.adopt('held-5');
+    a.unmount(true);
+
+    const gone = harness();
+    const b = mount(gone);
+    b.lifecycle.adopt('held-6');
+    b.lifecycle.markGone();
+    b.unmount();
+
+    expect(handlers.get('x:delta')?.size ?? 0).toBe(0);
+  });
+});
