@@ -672,19 +672,26 @@ internal sealed class ProcessRpcHandler : RpcHandlerBase
         // process.exited must reach whoever currently holds the process, not a dead connection.
         _processOwners[processId] = client.Id;
 
-        if (!request.IsNotification)
+        // The claim holds live delivery until the resume, so the resume runs whatever happens to
+        // the reply: a write that throws must not leave the process's output held forever.
+        try
         {
-            await client.WriteResponseAsync(request.Id, new
+            if (!request.IsNotification)
             {
-                processId,
-                state = managed.Model.State.ToString(),
-                cols = managed.Model.Cols,
-                rows = managed.Model.Rows,
-                daemonInstanceId = SessionServer.InstanceId
-            }, cancellationToken);
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    processId,
+                    state = managed.Model.State.ToString(),
+                    cols = managed.Model.Cols,
+                    rows = managed.Model.Rows,
+                    daemonInstanceId = SessionServer.InstanceId
+                }, cancellationToken);
+            }
         }
-
-        await managed.ResumeAfterAttachAsync(client);
+        finally
+        {
+            await managed.ResumeAfterAttachAsync(client);
+        }
     }
 
     private void OnProcessExited(string sessionManagerId, string processId, int exitCode)

@@ -323,21 +323,28 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!request.IsNotification)
+        // Attach held live delivery for the paint, so the paint runs whatever happens to the
+        // reply: a write that throws must not leave the session's output held forever.
+        try
         {
-            await client.WriteResponseAsync(request.Id, new
+            if (!request.IsNotification)
             {
-                sessionId,
-                attached = true,
-                alive = session.IsRunning,
-                name = session.Name,
-                pid = session.Pid,
-                command = session.Command,
-                exitCode = session.ExitCode
-            }, cancellationToken);
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    sessionId,
+                    attached = true,
+                    alive = session.IsRunning,
+                    name = session.Name,
+                    pid = session.Pid,
+                    command = session.Command,
+                    exitCode = session.ExitCode
+                }, cancellationToken);
+            }
         }
-
-        await session.ReplayBufferedOutputAsync();
+        finally
+        {
+            await session.ReplayBufferedOutputAsync();
+        }
     }
 
     private async Task HandleSessionDetach(ServerClient client, JsonRpcRequest request,

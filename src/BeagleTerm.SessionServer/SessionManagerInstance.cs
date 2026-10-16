@@ -2187,9 +2187,14 @@ internal sealed class ManagedProcess : IDisposable
 
             _attachedClient = client;
             _forwarding = true;
-            // Hold live delivery until ResumeDeliveryAsync has painted (screen mode only — a pipe
-            // has nothing to paint, and its replay IS the drain).
-            _paintPending = _hasScreen;
+            // Hold live delivery until ResumeDeliveryAsync runs — in BOTH modes. A screen must be
+            // painted before anything live follows it; a pipe has nothing to paint, but its replay
+            // from the top must not overtake the attach reply. Without the hold, a chunk arriving
+            // while process.attach wrote its reply woke the read loop's drain, which replayed the
+            // transcript from seq 0 to a client that had not bound the processId yet: the GUI
+            // dropped it, the watermark advanced anyway, and the head of a /claude conversation
+            // (its init line, with the session_id Resume needs) was gone.
+            _paintPending = true;
         }
 
         if (displaced is not null)
