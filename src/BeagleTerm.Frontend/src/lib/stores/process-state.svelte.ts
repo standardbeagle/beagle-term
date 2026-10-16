@@ -353,7 +353,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         send('sm:disconnect', { sessionManagerId: proc.sessionManagerId });
       }
       // sm:disconnect stops the DAEMON-side manager only. A local powershell tile also owns
-      // a GUI-side companion (in-process Session + bridge context) that nothing else closes:
+      // a GUI-side registration (its bridge context) that nothing else closes:
       // page reloads and tile kills both used to leak it. closeSession is the same
       // last-user guard because a shared remote context must outlive a sibling's kill.
       if (proc.sessionId && lastUser) {

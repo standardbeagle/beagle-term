@@ -143,7 +143,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
    * A reconnect rebind resends the open for a process that already has a session from before. A
    * daemon restart mints a new session id (remote: sessionId === sessionManagerId), so a reply
    * naming a different session is this process's own rebind, not a stale race — the new id is
-   * adopted, and the superseded LOCAL GUI-side companion is closed (a remote id going stale means
+   * adopted, and the superseded LOCAL GUI-side registration is closed (a remote id going stale means
    * its daemon already restarted, so there is nothing live left to close there).
    */
   function bindCreatedSession(processId: string, sessionId: string) {

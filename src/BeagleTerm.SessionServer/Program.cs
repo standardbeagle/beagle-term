@@ -451,7 +451,10 @@ static async Task<int> RunScriptAsync(string[] args)
 /// </para>
 /// <para>
 /// Lowest thread priority so it never competes with an early real request, and every failure is
-/// swallowed: this is an optimisation, and a daemon that cannot warm must still serve.
+/// swallowed: this is an optimisation, and a daemon that cannot warm must still serve. A session
+/// that has to WAIT for it is not competing with it, so the gate raises it to the waiter's priority
+/// for the rest of its build (<see cref="HostConstructionGate"/>) — otherwise the first connect
+/// waited on a Lowest-priority build (measured: 6.2s, the prewarm itself 8.7s, 21.7s under load).
 /// </para>
 /// </summary>
 static void WarmPowerShellInBackground()
