@@ -88,4 +88,33 @@ public static class BeagleTermPaths
 
     public static string SessionDatabasePathFor(string? instance)
         => Path.Combine(DataDirectoryFor(instance), "sessions.db");
+
+    /// <summary>
+    /// The session server's own directory under the home of the account it runs as:
+    /// <c>.beagle-term</c> for the default instance (the historical path), <c>.beagle-term-&lt;name&gt;</c>
+    /// for a named one. On a WSL/SSH host it is the install directory (payload, version markers);
+    /// everywhere it holds the daemon's log (<see cref="ServerLogFileName"/>).
+    ///
+    /// <para>
+    /// The rule lives here, not in <c>RemoteHostLayout</c> that publishes it to host scripts, because
+    /// the daemon has to apply it to itself — it is what decides where the daemon logs, and the
+    /// daemon cannot see the GUI's layout. One rule, two readers: they cannot drift apart.
+    /// </para>
+    /// </summary>
+    public static string ServerDirNameFor(string? instance)
+    {
+        var name = Normalize(instance);
+        return string.Equals(name, DefaultInstance, StringComparison.Ordinal)
+            ? DefaultServerDirName
+            : $"{DefaultServerDirName}-{name}";
+    }
+
+    /// <summary>The default instance's <see cref="ServerDirNameFor"/>.</summary>
+    public const string DefaultServerDirName = ".beagle-term";
+
+    /// <summary>
+    /// The daemon's log, inside <see cref="ServerDirNameFor"/> — the same name for every instance,
+    /// because the directory is already the instance's own.
+    /// </summary>
+    public const string ServerLogFileName = "server.log";
 }

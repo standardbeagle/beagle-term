@@ -38,6 +38,17 @@ public class RemoteDeployScriptQuotingTests
     }
 
     [Fact]
+    public void WslExtract_ClearsTheInstall_ButKeepsTheDaemonsLogs()
+    {
+        // The daemon logs into its install directory (ServerLog / RemoteHostLayout.ServerLogPath);
+        // a whole-directory rm -rf took the log of the daemon the redeploy was replacing.
+        var script = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
+
+        Assert.DoesNotContain("rm -rf ~/.beagle-term", script);
+        Assert.Contains("find ~/.beagle-term -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' -exec rm -rf {} +", script);
+    }
+
+    [Fact]
     public void WslExtract_WritesTheVersionMarkerLast_AndOnlyOnSuccess()
     {
         var script = WslConnection.BuildExtractScript("C:/x.tar.gz", "abc123", "~/.beagle-term/.version");
@@ -137,8 +148,8 @@ public class RemoteDeployScriptQuotingTests
         var clear = script.IndexOf("find . -mindepth 1 -maxdepth 1", StringComparison.Ordinal);
         var unpack = script.IndexOf("tar xzf", StringComparison.Ordinal);
         Assert.True(clear > 0 && unpack > clear, script);
-        // The clear spares logs and the upload it is about to unpack, and nothing else.
-        Assert.Contains("! -name '*.log' ! -name '.workspace-server-deploy*' -exec rm -rf {} +", script[clear..unpack]);
+        // The clear spares logs (and the rotated backup) and the upload it is about to unpack, and nothing else.
+        Assert.Contains("! -name '*.log' ! -name '*.log.1' ! -name '.workspace-server-deploy*' -exec rm -rf {} +", script[clear..unpack]);
         Assert.DoesNotContain(";", script[clear..unpack]);
     }
 
@@ -200,7 +211,7 @@ public class RemoteDeployScriptQuotingTests
 
         var record = script.IndexOf(RemoteConnectionBase.RecordDeployerScript, StringComparison.Ordinal);
         var kill = script.IndexOf(RemoteConnectionBase.KillDaemonByPidFileScript, StringComparison.Ordinal);
-        var extract = script.IndexOf("rm -rf ~/.beagle-term", StringComparison.Ordinal);
+        var extract = script.IndexOf("find ~/.beagle-term ", StringComparison.Ordinal);
         var clear = script.IndexOf(RemoteConnectionBase.ClearDeployerScript, StringComparison.Ordinal);
         Assert.True(record >= 0 && record < kill && kill < extract && extract < clear, script);
         Assert.EndsWith(RemoteConnectionBase.ClearDeployerScript, script);

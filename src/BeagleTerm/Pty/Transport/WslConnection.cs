@@ -567,7 +567,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
     }
 
     /// <summary>
-    /// The deploy step that replaces <c>~/.beagle-term</c> with the payload in
+    /// The deploy step that replaces <c>~/.beagle-term</c> (this instance's directory; its logs are
+    /// kept) with the payload in
     /// <paramref name="tarPath"/> (a Windows path, translated inside the distro by
     /// <c>wslpath</c>).
     ///
@@ -587,8 +588,11 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader
         var dir = $"~/{ServerDirName}";
         return
             $"{{ _TAR=$(wslpath {tar}) && [ -n \"$_TAR\" ] && [ -f \"$_TAR\" ] && " +
-            $"rm -rf {dir} && " +
+            // Everything in the directory goes except the daemon's logs (server.log, its rotated
+            // .log.1), as in WorkspaceConnection.BuildExtractScript: a whole-directory rm -rf
+            // took the log of the daemon whose failure the redeploy was often answering.
             $"mkdir -p {dir} && " +
+            $"find {dir} -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' -exec rm -rf {{}} + && " +
             $"tar xzf \"$_TAR\" -C {dir} && " +
             $"{{ if [ -f {dir}/BeagleTerm.SessionServer ]; then mv {dir}/BeagleTerm.SessionServer {dir}/{ServerBinaryName}; fi; }} && " +
             $"chmod +x {dir}/{ServerBinaryName} && " +

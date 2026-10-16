@@ -43,7 +43,7 @@ public class RemoteHostLayoutTests
 
         Assert.StartsWith(HistoricPrologue, RemoteConnectionBase.RemoteSocketPathPrologue, StringComparison.Ordinal);
         Assert.Equal(".beagle-term", RemoteConnectionBase.RemoteServerDirName);
-        Assert.Contains("rm -rf ~/.beagle-term && ", WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term/.version"));
+        Assert.Contains("find ~/.beagle-term -mindepth 1 ", WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term/.version"));
         Assert.Contains("cat ~/.beagle-term/.version ", WslConnection.ProbeScript);
         Assert.Contains("cat ~/.beagle-term/.version-fd ", WorkspaceConnection.ProbeScript);
     }
@@ -62,6 +62,9 @@ public class RemoteHostLayoutTests
         Assert.Contains("${XDG_RUNTIME_DIR}/beagle-term-dev}", layout.SocketPathPrologue);
         Assert.Contains("/tmp/beagle-term-$(id -un)-dev}", layout.SocketPathPrologue);
         Assert.Contains("-dev.log", layout.DaemonLogPath);
+        // The daemon's own log is inside its own directory, not the default instance's.
+        Assert.Equal("$HOME/.beagle-term-dev/server.log", layout.ServerLogPath);
+        Assert.Equal("$HOME/.beagle-term/server.log", RemoteHostLayout.For(null).ServerLogPath);
     }
 
     [Fact]
@@ -93,7 +96,7 @@ public class RemoteHostLayoutTests
         using var _ = RemoteHostLayout.UseForTest("dev");
 
         var extract = WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term-dev/.version");
-        Assert.Contains("rm -rf ~/.beagle-term-dev && ", extract);
+        Assert.Contains("find ~/.beagle-term-dev -mindepth 1 ", extract);
         Assert.DoesNotContain("~/.beagle-term ", extract);
         Assert.DoesNotContain("~/.beagle-term/", extract);
 

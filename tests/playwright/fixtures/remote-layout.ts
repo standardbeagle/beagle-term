@@ -19,3 +19,12 @@ export const REMOTE_SOCKET_SUFFIX = `-${E2E_INSTANCE}`;
 
 /** The SSH fixtures' test user's install directory. */
 export const FIXTURE_SERVER_DIR = `/home/testuser/${REMOTE_SERVER_DIR}`;
+
+/**
+ * The E2E daemon's own log on a host, relative to the remote home: inside the instance's install
+ * directory (RemoteHostLayout.ServerLogPath), never the default instance's ~/.beagle-term.
+ */
+export const REMOTE_SERVER_LOG = `${REMOTE_SERVER_DIR}/server.log`;
+
+/** The SSH fixtures' test user's E2E daemon log. */
+export const FIXTURE_SERVER_LOG = `/home/testuser/${REMOTE_SERVER_LOG}`;

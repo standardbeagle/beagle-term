@@ -37,10 +37,11 @@ public sealed class ConnectionDoctorSshRouteTests : IDisposable
     [InlineData(true)]
     public async Task Doctor_ConnectsByTheConfigsRoute_LikeTheConnectItDiagnoses(bool viaMatchExec)
     {
-        // The connect pins the port from its own config (SshDestinationBuilder), so the route the
-        // ssh config decides here is the HOST: an alias only the config can resolve, and — through
-        // Match exec, whose first-value-wins HostName precedes the Host block's — a host that is
-        // only right when the preprocessor evaluated the exec.
+        // A config built by hand names its port, and a named port is pinned (SshDestinationBuilder),
+        // so the route the ssh config decides here is the HOST: an alias only the config can
+        // resolve, and — through Match exec, whose first-value-wins HostName precedes the Host
+        // block's — a host that is only right when the preprocessor evaluated the exec. The PORT
+        // the config decides is the next test's.
         var port = ClosedPort();
         var config = Path.Combine(_dir, "config");
         File.WriteAllText(config,
@@ -62,6 +63,50 @@ public sealed class ConnectionDoctorSshRouteTests : IDisposable
         var (host, attemptedPort) = Attempted(ex);
         Assert.Equal("127.0.0.1", host);
         Assert.Equal(port, attemptedPort);
+    }
+
+    /// <summary>
+    /// A <c>workspace://</c> URI that names no port connects to the port <c>~/.ssh/config</c> gives,
+    /// wherever in the config it is — including where <see cref="TransportConfig.Parse(string?)"/>
+    /// does not read (an <c>Include</c>d file; a <c>Match</c> block, here one whose <c>exec</c> the
+    /// preprocessor decides). It used to connect to 22: the parse found no Port, wrote the
+    /// placeholder 22 into the destination, and a destination's port beats the config's. A port the
+    /// URI does name still wins.
+    /// </summary>
+    [Theory]
+    [InlineData("include", false)]
+    [InlineData("match-exec", false)]
+    [InlineData("include", true)]
+    [InlineData("match-exec", true)]
+    public async Task Connect_TakesThePortFromTheConfig_UnlessTheUriNamesOne(string where, bool uriNamesPort)
+    {
+        var configPort = ClosedPort();
+        var uriPort = ClosedPort();
+        var config = Path.Combine(_dir, "config");
+        if (where == "include")
+        {
+            // Relative, so it resolves against the config's own directory.
+            File.WriteAllText(Path.Combine(_dir, "fleet.conf"),
+                $"Host port-fixture\n    HostName 127.0.0.1\n    Port {configPort}\n    User nobody\n");
+            File.WriteAllText(config, "Include fleet.conf\n");
+        }
+        else
+        {
+            File.WriteAllText(config,
+                "Host port-fixture\n    HostName 127.0.0.1\n    User nobody\n" +
+                $"Match host 127.0.0.1 exec \"exit 0\"\n    Port {configPort}\n");
+        }
+        Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, config);
+
+        var target = Assert.IsType<WorkspaceTransportConfig>(
+            TransportConfig.Parse(uriNamesPort ? $"workspace://nobody@port-fixture:{uriPort}" : "workspace://nobody@port-fixture"));
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(
+            () => ConnectionDoctor.ConnectSshAsync(target, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        var (host, attemptedPort) = Attempted(ex);
+        Assert.Equal("127.0.0.1", host);
+        Assert.Equal(uriNamesPort ? uriPort : configPort, attemptedPort);
     }
 
     /// <summary>The host and port Tmds.Ssh's connect failure names (its ConnectionInfo), read reflectively.</summary>

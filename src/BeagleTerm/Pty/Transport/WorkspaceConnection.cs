@@ -964,7 +964,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
         var tar = PosixShell.Quote(tarName);
         return
             $"{{ cd {PosixShell.Quote(remoteDir)} && " +
-            $"find . -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '{UploadNamePrefix}*' -exec rm -rf {{}} + && " +
+            $"find . -mindepth 1 -maxdepth 1 ! -name '*.log' ! -name '*.log.1' ! -name '{UploadNamePrefix}*' -exec rm -rf {{}} + && " +
             $"tar xzf {tar} && " +
             $"{{ if [ -f BeagleTerm.SessionServer ]; then mv BeagleTerm.SessionServer {RemoteServerBinary}; fi; }} && " +
             $"chmod +x {RemoteServerBinary} && " +

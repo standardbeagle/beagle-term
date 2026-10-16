@@ -584,6 +584,9 @@ internal static class SshSettingsBuilder
             // Every prompt on this path has already been answered above, so the library's connect
             // ceiling bounds machine work only.
             ConnectTimeout = TmdsConnectTimeout,
+            // Explicit settings read no config, so this path connects to the parse-time
+            // resolution (TransportConfig.Parse: HostName and Port of the alias's Host blocks),
+            // not the full evaluation the config path gets through SshDestinationBuilder.
             HostName = hostname,
             Port = port,
             UserName = username ?? Environment.UserName,
@@ -711,19 +714,42 @@ internal static class SshSettingsBuilder
 }
 
 /// <summary>
-/// Builds the SSH destination string (user@host:port) from transport config.
+/// The destination (<c>[user@]host[:port]</c>) the SSH client is asked to connect to, beside the
+/// <c>~/.ssh/config</c> files <see cref="SshSettingsBuilder"/> hands it. This is where the
+/// connect's port is decided — for the session-server connect, the raw PTY transport and the
+/// connection doctor alike.
+///
+/// <para>
+/// OpenSSH's order: a port that was named — in the URI, or by the alias's <c>Host</c> block as
+/// <see cref="TransportConfig.Parse(string?)"/> read it — is given, and wins (as <c>ssh -p</c>
+/// does). A port nothing named (<see cref="WorkspaceTransportConfig.PortIsDefaulted"/>) is left
+/// out, so the client takes it from its own evaluation of the config — <c>Match</c> (with
+/// <c>exec</c> decided by <see cref="SshConfigPreprocessor"/>), <c>Include</c> — else 22.
+/// </para>
+/// <para>
+/// It used to give <c>{Port}</c> always, and a URI that named no port parsed to 22 whenever the
+/// one-file parse found no Port: so a Port in an <c>Include</c>d file or a <c>Match</c> block was
+/// overridden by 22 on every connect, though the client had read it.
+/// </para>
+/// <para>
+/// The host stays <see cref="WorkspaceTransportConfig.Hostname"/> — the alias already resolved
+/// through its HostName — so the client does not apply the alias's own <c>Host</c> block itself.
+/// That is deliberate: Tmds.Ssh throws on directives it does not implement (<c>HostKeyAlias</c>,
+/// <c>ForwardAgent</c>, <c>LocalForward</c> …), and handing it the alias would make every such
+/// block, the E2E fixture's included, fail to connect. What it needs from that block, the parse
+/// already supplies (HostName, Port, User, IdentityFile).
+/// </para>
 /// </summary>
 internal static class SshDestinationBuilder
 {
     public static string Build(SshTransportConfig config)
-    {
-        var username = config.Username ?? Environment.UserName;
-        return $"{username}@{config.Hostname}:{config.Port}";
-    }
+        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
 
     public static string Build(WorkspaceTransportConfig config)
-    {
-        var username = config.Username ?? Environment.UserName;
-        return $"{username}@{config.Hostname}:{config.Port}";
-    }
+        => Format(config.Username ?? Environment.UserName, config.Hostname, config.PortIsDefaulted ? null : config.Port);
+
+    // An IPv6 literal is bracketed: Tmds.Ssh takes the LAST colon as the port separator, so a bare
+    // "::1" with no port would read as host "::" port 1.
+    private static string Format(string username, string host, int? port)
+        => $"{username}@{(host.Contains(':') ? $"[{host}]" : host)}{(port is { } p ? $":{p}" : "")}";
 }

@@ -41,6 +41,8 @@ Selection: if `dotnet --version` >= 10 AND FD binaries exist, use FD. Otherwise 
 - PID file: `{socket_dir}/session-server.pid`
 - Auth key: `{socket_dir}/session-server.sock.key`
 - Version hash: `~/.beagle-term/.version` (SC) or `~/.beagle-term/.version-fd` (FD)
+- Daemon log: `~/.beagle-term/server.log` (`~/.beagle-term-<name>/server.log` for a named instance;
+  `RemoteHostLayout.ServerLogPath`). A redeploy clears the directory but keeps `*.log`.
 - PsBash module: `~/.local/share/powershell/Modules/PsBash/0.1.0/`
 
 ## Pre-Change Checklist
