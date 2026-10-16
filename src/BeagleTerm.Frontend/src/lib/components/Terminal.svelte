@@ -21,6 +21,7 @@
   import { runAiCommand } from '$lib/terminal/ai-command';
   import { parseCommandLine } from '$lib/utils/command-line';
   import { parseTileCommand, type TileArgv } from '$lib/utils/desktop-pty-tile';
+  import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
 
@@ -171,37 +172,22 @@
   }
 
   /**
-   * Resolve a session target string to a PTY process.
-   * Resolution order: exact sessionId match -> case-insensitive name match -> unique prefix match.
-   * Returns the process or null with a reason string.
+   * Brings a PTY tile to the front: its desktop becomes the active tab and the tile its
+   * foreground process. What `/attach` and `/fg` mean for a tile — it already has its own
+   * terminal, so attaching a second block to the same process would take the pipe from it.
+   * The confirmation lands in the tab the command was typed into, before the switch.
    */
-  function resolveSessionTarget(target: string): { session: typeof desktopStore.ptyProcesses[0] | null; error?: string } {
-    const all = desktopStore.ptyProcesses;
-    if (all.length === 0) return { session: null, error: 'No sessions available' };
+  function bringTileForward(command: string, ref: TileRef) {
+    desktopStore.addSystemInfo(command, `Foregrounded "${ref.tile.name}"`);
+    desktopStore.setActiveDesktop(ref.desktopId);
+    desktopStore.foregroundProcess(ref.desktopId, ref.tile.id);
+  }
 
-    // Exact sessionId match
-    const byId = all.find((p) => p.sessionId === target);
-    if (byId) return { session: byId };
-
-    // Case-insensitive name match
-    const lower = target.toLowerCase();
-    const byName = all.filter((p) => p.name.toLowerCase() === lower);
-    if (byName.length === 1) return { session: byName[0] };
-    if (byName.length > 1) {
-      return { session: null, error: `Ambiguous name "${target}": ${byName.map((p) => p.name).join(', ')}` };
-    }
-
-    // Unique prefix match (sessionId or name)
-    const prefixMatches = all.filter(
-      (p) => p.sessionId?.startsWith(target) || p.name.toLowerCase().startsWith(lower)
-    );
-    if (prefixMatches.length === 1) return { session: prefixMatches[0] };
-    if (prefixMatches.length > 1) {
-      const candidates = prefixMatches.map((p) => `${p.name} (${p.sessionId?.slice(0, 8)})`).join(', ');
-      return { session: null, error: `Ambiguous target "${target}": ${candidates}` };
-    }
-
-    return { session: null, error: `No session matching "${target}"` };
+  /** The PTY tile in front on the active desktop, with its desktop — the "current session". */
+  function activeTile(): TileRef | null {
+    const desktopId = desktopStore.activeDesktopId;
+    const tile = desktopStore.activePtyProcess;
+    return desktopId && tile ? { desktopId, tile } : null;
   }
 
   /**
@@ -254,7 +240,7 @@
           desktopStore.addSystemInfo(command, 'No sessions');
         } else {
           const lines = all.map((p, i) => {
-            const active = p.sessionId === desktopStore.activePtySessionId ? ' *' : '';
+            const active = p.id === desktopStore.activePtyProcess?.id ? ' *' : '';
             const host = getHostname(p.sessionManagerId) ? ` [${getHostname(p.sessionManagerId)}]` : '';
             return `  ${i}: ${p.name} (${p.state})${host} pid=${p.pid ?? 'N/A'}${active}`;
           });
@@ -263,14 +249,21 @@
         return true;
       }
 
+      // These resolve a tile by what a current tile actually carries (utils/tile-target.ts): its
+      // own id, its daemon process, its name. They resolved on the legacy `sessionId`, which a
+      // tile from process:spawn or restore never has — so each one failed, and a by-name match
+      // was refused with `undefined` as the reason.
       case '/detach': {
-        const activeId = desktopStore.activePtySessionId;
-        if (!activeId) {
-          desktopStore.addSystemInfo(command, 'No active PTY session to detach');
+        const ref = activeTile();
+        if (!ref) {
+          desktopStore.addSystemError(command, 'No active PTY session to detach');
           return true;
         }
-        desktopStore.detachPtySession(activeId);
-        desktopStore.addSystemInfo(command, `Detached session`);
+        // Detaching keeps the process running and takes it off screen. A legacy pty:* session
+        // is detached in its own id-space; a tile is backgrounded, which is the same act.
+        if (ref.tile.sessionId) desktopStore.detachPtySession(ref.tile.sessionId);
+        else desktopStore.backgroundProcess(ref.desktopId, ref.tile.id);
+        desktopStore.addSystemInfo(command, `Detached "${ref.tile.name}"`);
         return true;
       }
 
@@ -279,15 +272,12 @@
           desktopStore.addSystemInfo(command, 'Usage: /attach <name|id>');
           return true;
         }
-        const resolved = resolveSessionTarget(rest);
-        if (!resolved.session || !resolved.session.sessionId) {
-          desktopStore.addSystemInfo(command, resolved.error!);
+        const resolved = resolveTileTarget(desktopStore.desktops, rest);
+        if (!resolved.ok) {
+          desktopStore.addSystemError(command, resolved.error);
           return true;
         }
-        createInlinePtyExecution(command, {
-          attachSessionId: resolved.session.sessionId,
-          args: [],
-        });
+        bringTileForward(command, resolved.ref);
         return true;
       }
 
@@ -296,13 +286,15 @@
           desktopStore.addSystemInfo(command, 'Usage: /kill <name|id>');
           return true;
         }
-        const resolved = resolveSessionTarget(rest);
-        if (!resolved.session || !resolved.session.sessionId) {
-          desktopStore.addSystemInfo(command, resolved.error!);
+        const resolved = resolveTileTarget(desktopStore.desktops, rest);
+        if (!resolved.ok) {
+          desktopStore.addSystemError(command, resolved.error);
           return true;
         }
-        desktopStore.closePtySession(resolved.session.sessionId);
-        desktopStore.addSystemInfo(command, `Killed session "${resolved.session.name}"`);
+        // killProcess ends the tile's daemon process (by its session manager), releases its
+        // session, and removes the tile.
+        desktopStore.killProcess(resolved.ref.desktopId, resolved.ref.tile.id);
+        desktopStore.addSystemInfo(command, `Killed session "${resolved.ref.tile.name}"`);
         return true;
       }
 
@@ -311,12 +303,13 @@
           desktopStore.addSystemInfo(command, 'Usage: /rename <new-name>');
           return true;
         }
-        const activeId = desktopStore.activePtySessionId;
-        if (!activeId) {
-          desktopStore.addSystemInfo(command, 'No active PTY session to rename');
+        const ref = activeTile();
+        if (!ref) {
+          desktopStore.addSystemError(command, 'No active PTY session to rename');
           return true;
         }
-        desktopStore.renamePtySession(activeId, rest);
+        if (ref.tile.sessionId) desktopStore.renamePtySession(ref.tile.sessionId, rest);
+        else desktopStore.renameProcess(ref.desktopId, ref.tile.id, rest);
         desktopStore.addSystemInfo(command, `Renamed session to "${rest}"`);
         return true;
       }
@@ -422,30 +415,22 @@
 
       case '/fg': {
         if (rest) {
-          const resolved = resolveSessionTarget(rest);
-          if (!resolved.session || !resolved.session.sessionId) {
-            desktopStore.addSystemInfo(command, resolved.error!);
+          const resolved = resolveTileTarget(desktopStore.desktops, rest);
+          if (!resolved.ok) {
+            desktopStore.addSystemError(command, resolved.error);
             return true;
           }
-          createInlinePtyExecution(command, {
-            attachSessionId: resolved.session.sessionId,
-            args: [],
-          });
-        } else {
-          // Foreground first backgrounded session
-          const bg = desktopStore.backgroundedPtyProcesses;
-          if (bg.length === 0) {
-            desktopStore.addSystemInfo(command, 'No backgrounded sessions');
-            return true;
-          }
-          const first = bg[0];
-          if (first.sessionId) {
-            createInlinePtyExecution(command, {
-              attachSessionId: first.sessionId,
-              args: [],
-            });
-          }
+          bringTileForward(command, resolved.ref);
+          return true;
         }
+        // The first backgrounded tile. It used to do nothing at all — not even say so — for a
+        // tile with no legacy session id, which is every current one.
+        const first = ptyTiles(desktopStore.desktops).find((r) => r.tile.state === 'backgrounded');
+        if (!first) {
+          desktopStore.addSystemInfo(command, 'No backgrounded sessions');
+          return true;
+        }
+        bringTileForward(command, first);
         return true;
       }
 
