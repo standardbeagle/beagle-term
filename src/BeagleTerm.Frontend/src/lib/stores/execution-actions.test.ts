@@ -42,6 +42,7 @@ function emit(type: string, payload: unknown) {
 }
 
 import { send } from '$lib/stores/messages';
+import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
 import { createExecutionActions, STOP_ESCALATION_MS } from './execution-actions.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
@@ -781,6 +782,27 @@ describe('sm:exec:started handler', () => {
     actions.subscribeTerminalEvents();
     return { ctx, actions };
   }
+
+  it('measures fe.cmd.started from the keypress, so the routing lookup before sm:exec is counted', () => {
+    // The submit mark used to be taken in submit(), AFTER pty:resolveCommand had come back — so
+    // the round trip every non-fast-path command pays before sm:exec was invisible to fe.cmd.*.
+    const { actions } = setup();
+    setPerfEnabled(true);
+    perfReset();
+    try {
+      const keypressAt = performance.now() - 250; // the lookup took 250ms
+      const desktop = { desktopId, processId };
+      actions.executeOn(desktop, 'Get-Process', true, keypressAt);
+      emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'server-exec-perf' });
+
+      const [started] = perfEvents('fe.cmd.started');
+      expect(started).toBeDefined();
+      expect(started.durationMs).toBeGreaterThanOrEqual(250);
+    } finally {
+      perfReset();
+      setPerfEnabled(false);
+    }
+  });
 
   it('remaps pending execution to server executionId', () => {
     const { ctx, actions } = setup();

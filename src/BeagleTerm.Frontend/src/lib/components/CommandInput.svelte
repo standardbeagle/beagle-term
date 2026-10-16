@@ -78,6 +78,9 @@
     // active tab after it sent the command to whatever the user had switched to in the meantime
     // — possibly a different host.
     const target = desktopStore.captureExecutionTarget();
+    // The keypress is when the user submitted, and what fe.cmd.* measure from: the routing below
+    // can await a backend round trip before the command is sent.
+    const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
     // reason. If no overlay exists (no active desktop), default to false (pure PowerShell)
     // rather than silently enabling bash transpilation.
@@ -97,7 +100,7 @@
 
     // Normal execution, on the captured tab. executeOn drops the command with a notice if that
     // tab closed while the handler was out; it never reroutes it.
-    if (target) desktopStore.executeOn(target, command, bashMode);
+    if (target) desktopStore.executeOn(target, command, bashMode, submittedAt);
   }
 
   let inputElement: HTMLTextAreaElement;

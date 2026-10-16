@@ -164,10 +164,15 @@ const submitQueue: number[] = [];
 const commandStarts = new Map<string, number>();
 const sawFirstOutput = new Set<string>();
 
-/** Call immediately before the execute message is sent. */
-export function perfCommandSubmitted(): void {
+/**
+ * Call immediately before the execute message is sent, with the moment the user SUBMITTED the
+ * command (the Enter keypress) when that was earlier. A command whose routing had to ask the
+ * backend first (`pty:resolveCommand`) reaches `sm:exec` a round trip after the keypress; marking
+ * submit at send time hid that round trip from every `fe.cmd.*` number.
+ */
+export function perfCommandSubmitted(submittedAtMs: number = performance.now()): void {
   if (!enabled) return;
-  submitQueue.push(performance.now());
+  submitQueue.push(submittedAtMs);
 }
 
 /** Call on `terminal:started`. Records submit→ack, the "did it register?" latency. */

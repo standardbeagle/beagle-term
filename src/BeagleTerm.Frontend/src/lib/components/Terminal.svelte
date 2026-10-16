@@ -3,6 +3,7 @@
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { ptyStore } from '$lib/stores/pty.svelte';
+  import { perfSpan } from '$lib/perf/perf';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -608,11 +609,13 @@
     // Pass the session manager id: routing is a Get-Command lookup, and it must run in the
     // runspace the command will actually execute in, or the user's own aliases and functions
     // are invisible to it.
+    const endResolve = perfSpan('fe.cmd.resolve');
     const outcome = await ptyStore.resolveCommand(
       command,
       ctx.process?.sessionId ?? undefined,
       ctx.sessionManagerId
     );
+    endResolve();
 
     // resolveCommand waits behind a running command (up to 30s). Everything below acts on the
     // tab the command was typed into — never on whichever is in front now. If that tab closed

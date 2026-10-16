@@ -255,17 +255,21 @@ export function createExecutionActions(ctx: DesktopContext) {
    * Runs `command` on the process `target` names — wherever the user has since gone. Returns
    * false when nothing was sent: the target is gone (reported), or its session is not up yet.
    */
-  function executeOn(target: ExecutionTarget, command: string, bashMode = true): boolean {
+  function executeOn(target: ExecutionTarget, command: string, bashMode = true, submittedAtMs?: number): boolean {
     if (!command.trim()) return false;
     const proc = resolveTarget(target);
     if (!proc) {
       reportDroppedCommand(command);
       return false;
     }
-    return submit(proc, command, bashMode);
+    return submit(proc, command, bashMode, submittedAtMs);
   }
 
-  function submit(proc: DesktopProcess, command: string, bashMode: boolean): boolean {
+  /**
+   * @param submittedAtMs `performance.now()` at the keypress, when the command was routed (an
+   *   awaited `pty:resolveCommand`) before reaching here; the `fe.cmd.*` marks run from it.
+   */
+  function submit(proc: DesktopProcess, command: string, bashMode: boolean, submittedAtMs?: number): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
     // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
@@ -307,7 +311,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       s.historyIndex = s.history.length;
     });
 
-    perfCommandSubmitted();
+    perfCommandSubmitted(submittedAtMs);
     pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false });
     send('sm:exec', {
       sessionManagerId,
