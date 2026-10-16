@@ -37,6 +37,22 @@
  * even if the chat is never shown again — and leaves the answer on the slot (`answered`), where
  * the remount takes it (`takeAnswered`) and binds.
  *
+ * The same is true of everything the agent sends AFTER it is bound. An unmounted chat's agent
+ * keeps running on its host and its output keeps arriving, and the handlers that would have shown
+ * it went with the component: the remount showed a transcript with a hole in it, a turn that never
+ * ended (its idle went past too), and no sign of a permission prompt the agent was now blocked on.
+ * So a chat registers its session handlers through the lifecycle (`on`), and an incidental unmount
+ * of a chat that has a session — bound, attaching, or created while unmounted — holds that
+ * session's events at store level (`holdSessionEvents`); the remount hands them, in order, to its
+ * own freshly registered handlers (`deliverHeld`) and the hold is released. The same shape as the
+ * process store's early output for /claude: a hand-off of what the host already sent, never a
+ * second copy of the conversation — the chat's handlers stay the only interpreter.
+ *
+ * Re-attaching on remount (the host replays its journal) was the alternative and is wrong here:
+ * the journal holds the AGENT's side only — the user's prompts are this chat's — so rebuilding
+ * from it would erase the user's half of the conversation on every desktop switch, and its
+ * transcript is capped, so a long conversation would lose its head too.
+ *
  * Closing is the user's act and the only one that ends anything (`teardown(true)`); an incidental
  * unmount (`teardown(false)`) detaches and leaves the agent running — the tmux model.
  * `.claude/rules/cleanup-on-destroy`: the teardown reads plain fields only, never `$state`.
@@ -46,6 +62,7 @@ import {
 } from './agent-attempt';
 import { reportUnconfirmedStartClose } from './agent-close';
 import { interruptions } from './interruptions.svelte';
+import { on as onMessage } from '$lib/stores/messages';
 
 /**
  * A start this chat sent and has not yet BOUND. Kept on the chat's session across remounts.
@@ -70,6 +87,74 @@ function releaseUnmountedCreate(correlationId: string | undefined) {
   if (!dispose) return;
   unmountedCreates.delete(correlationId);
   dispose();
+}
+
+/**
+ * Session events that arrived while no chat for the session was mounted, by session id. Module
+ * scope for the same reason as {@link unmountedCreates}. `replaying`: the unmount came inside an
+ * attach's replay, so what is held up to its closing `*.attached` is history, not live.
+ */
+interface HeldSession {
+  events: { type: string; payload: unknown }[];
+  dropped: number;
+  replaying: boolean;
+  dispose: () => void;
+}
+const heldSessions = new Map<string, HeldSession>();
+
+/**
+ * Per held session. Generous next to any turn a user is away for (a streamed token is one event),
+ * and a ceiling for an agent that streams into a chat nobody ever shows again. On overflow the
+ * OLDEST go — what the host says last (idle, the closing `*.attached`, a prompt) is what the chat
+ * must not miss — and the remount says how many were not kept.
+ */
+const MAX_HELD_EVENTS = 20_000;
+
+/** How many sessions may be held at once; the oldest hold goes first, as in the process store. */
+const MAX_HELD_SESSIONS = 32;
+
+function releaseHeld(sessionId: string): HeldSession | undefined {
+  const held = heldSessions.get(sessionId);
+  if (!held) return undefined;
+  heldSessions.delete(sessionId);
+  held.dispose();
+  return held;
+}
+
+/**
+ * Holds `sessionId`'s events of `types` until a chat for it remounts. An event is the session's
+ * when it names the session, or — for an attach still in flight, whose refusal may name only its
+ * request — when it carries `correlationId`.
+ */
+function holdSessionEvents(
+  sessionId: string, types: readonly string[], correlationId: string | null, replaying: boolean
+) {
+  if (types.length === 0) return;
+  // Already held (a hold no remount took): this one replaces it, keeping what it had not yet
+  // delivered — those events arrived first.
+  const previous = releaseHeld(sessionId);
+  if (!previous && heldSessions.size >= MAX_HELD_SESSIONS) {
+    const oldest = heldSessions.keys().next().value;
+    if (oldest !== undefined) releaseHeld(oldest);
+  }
+  const held: HeldSession = {
+    events: previous?.events ?? [],
+    dropped: previous?.dropped ?? 0,
+    replaying: previous?.replaying || replaying,
+    dispose: () => {}
+  };
+  const unsubs = types.map((type) => onMessage<{ sessionId?: unknown; correlationId?: unknown } | null>(type, (payload) => {
+    const ours = payload?.sessionId === sessionId
+      || (!!correlationId && payload?.correlationId === correlationId);
+    if (!ours) return;
+    held.events.push({ type, payload });
+    if (held.events.length > MAX_HELD_EVENTS) {
+      held.events.shift();
+      held.dropped++;
+    }
+  }));
+  held.dispose = () => { for (const unsub of unsubs) unsub(); };
+  heldSessions.set(sessionId, held);
 }
 
 /** What a chat shows when its start failed, and how to try again. */
@@ -120,6 +205,11 @@ export interface AgentChatLifecycleHooks {
   onSilent(kind: 'create' | 'attach', retry: () => void): void;
   /** Mints a fresh id on the chat's session before a retry, when the protocol sends under it. */
   renewCorrelationId?(): void;
+  /**
+   * The hold of this chat's session events while it was unmounted overflowed: `count` of the
+   * oldest were not kept. Called on the remount, before what WAS kept is delivered.
+   */
+  onHeldDropped?(count: number): void;
 }
 
 export interface AgentChatSessionSlot {
@@ -150,6 +240,38 @@ export function createAgentChatLifecycle(
   let supersededSessionId: string | null = null;
   /** The session is PROVEN gone and its record already forgotten: a close has nothing to end. */
   let gone = false;
+  /**
+   * This mount's session-event handlers, by message type (`on`). What an unmount holds, and what
+   * the remount's handlers receive the held events through.
+   */
+  const sessionHandlers = new Map<string, (payload: unknown) => void>();
+
+  /**
+   * Registers a handler for one of this chat's SESSION events (deltas, tool calls, prompts, idle,
+   * the create/attach answers — anything that names the session). Registered here rather than
+   * with the bus directly so an incidental unmount can hold the session's events until the
+   * remount (see the module note). Returns the unsubscribe.
+   */
+  function on<T>(type: string, handler: (payload: T) => void): () => void {
+    sessionHandlers.set(type, handler as (payload: unknown) => void);
+    return onMessage<T>(type, handler);
+  }
+
+  /**
+   * Hands this mount's handlers what was held for its session while no chat was mounted, in the
+   * order it arrived, and releases the hold. Call at the end of setup, after the start decision
+   * (a resumed attach's held answer binds through the created handler like a live one would).
+   */
+  function deliverHeld() {
+    const sessionId = boundSessionId ?? attachingSessionId;
+    if (!sessionId) return;
+    const held = releaseHeld(sessionId);
+    if (!held) return;
+    // Unmounted inside an attach's replay: what follows up to its `*.attached` is history.
+    if (held.replaying) replaying = true;
+    if (held.dropped > 0) hooks.onHeldDropped?.(held.dropped);
+    for (const { type, payload } of held.events) sessionHandlers.get(type)?.(payload);
+  }
 
   function settle() {
     attempts.settle();
@@ -241,7 +363,7 @@ export function createAgentChatLifecycle(
    * Released when a remount takes the start back, the answer arrives, the start goes silent, or
    * the link drops — the same bounds as {@link closeWhenCreated}.
    */
-  function holdCreateForRemount(correlationId: string) {
+  function holdCreateForRemount(correlationId: string, sessionEventTypes: readonly string[]) {
     const record = adapter.recordUnmountedBinding?.bind(adapter);
     if (!record) return;
     releaseUnmountedCreate(correlationId);
@@ -262,6 +384,8 @@ export function createAgentChatLifecycle(
         }
         slot.pendingStart = { kind: 'answered', correlationId, sessionId };
         record(sessionId);
+        // What the new agent says next (its answer to the initial prompt) is the remount's too.
+        holdSessionEvents(sessionId, sessionEventTypes, null, false);
       },
       refused() { release(); }
     });
@@ -395,11 +519,17 @@ export function createAgentChatLifecycle(
   function teardown(closing: boolean) {
     settle();
     if (!closing) {
-      // An incidental unmount ends nothing — and with a create still out, the answer must not be
-      // lost with the handler that would have bound it.
-      if (!boundSessionId && pendingCreateId && slot.pendingStart?.kind === 'create'
+      // An incidental unmount ends nothing — and nothing the host sends meanwhile may be lost with
+      // the handlers that would have shown it: the bound session's output, an attach's answer and
+      // replay, or the answer to a create still out.
+      const types = [...sessionHandlers.keys()];
+      if (boundSessionId) {
+        if (!gone) holdSessionEvents(boundSessionId, types, null, replaying);
+      } else if (attachingSessionId && slot.pendingStart?.kind === 'attach') {
+        holdSessionEvents(attachingSessionId, types, slot.pendingStart.correlationId, true);
+      } else if (pendingCreateId && slot.pendingStart?.kind === 'create'
         && slot.pendingStart.correlationId === pendingCreateId) {
-        holdCreateForRemount(pendingCreateId);
+        holdCreateForRemount(pendingCreateId, types);
       }
       return;
     }
@@ -422,6 +552,8 @@ export function createAgentChatLifecycle(
   }
 
   return {
+    on,
+    deliverHeld,
     create,
     attach,
     resumePending,

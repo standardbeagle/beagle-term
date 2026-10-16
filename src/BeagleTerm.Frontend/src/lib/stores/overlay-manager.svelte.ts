@@ -47,7 +47,7 @@ const nullAiChatSession: AiChatSession = {
   init: null, isForeground: false,
   messages: [], sessionId: null, correlationId: '', inputValue: '',
   isConnected: false, isProcessing: false, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
-  scrollTop: 0, totalCost: 0,
+  providerState: null, scrollTop: 0, totalCost: 0,
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {},
   bridgeFailure: null,

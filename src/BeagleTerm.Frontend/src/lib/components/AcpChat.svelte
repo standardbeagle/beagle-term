@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { flushSync } from 'svelte';
+  import { flushSync, untrack } from 'svelte';
   import ProviderModelSelect from './ProviderModelSelect.svelte';
   import AcpActivity from './AcpActivity.svelte';
-  import { createAcpActivity } from '$lib/stores/acp-activity.svelte';
+  import { acpChatStateOf, type AcpConfigOption, type AcpPermissionOption } from '$lib/stores/acp-chat-state.svelte';
   import { isTwoStageSetting } from '$lib/utils/provider-model';
   import { send, on } from '$lib/stores/messages';
   import { DISPLACED_MESSAGE } from '$lib/stores/agent-attempt';
@@ -10,7 +10,7 @@
   import { summarizeToolArgs } from '$lib/utils/tools';
   import AiChat from '$lib/components/AiChat.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
-  import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
+  import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeAgentSession } from '$lib/stores/agent-close';
 
@@ -79,27 +79,23 @@
       : 'Ask the ACP agent (configure via BEAGLE_ACP_COMMAND).',
   });
 
-  let reasoningContent = $state('');
   let showReasoning = $state(false);
 
   /**
-   * Settings the agent reports about itself (opencode: model / mode / effort). Discovered at
-   * session/new and refreshed whenever the agent applies a change — the agent stays the source
-   * of truth, so the UI never assumes a requested value took effect.
+   * What this chat knows about its agent beyond the transcript — the permission prompt, the tool
+   * calls and plan, the agent's settings, its reasoning — kept on the SESSION, not here: a desktop
+   * switch unmounts this component while the agent runs on, and the remount must find them where
+   * it left them (see acp-chat-state.svelte.ts). The session prop never changes for a mounted chat
+   * (the overlay keys it by slot), so this is read once.
+   *
+   * Settings (`kept.configOptions`) are what the agent reports about itself (opencode: model /
+   * mode / effort), discovered at session/new and refreshed whenever the agent applies a change —
+   * the agent stays the source of truth, so the UI never assumes a requested value took effect.
    */
-  interface AcpConfigChoice { value: string; name?: string }
-  interface AcpConfigOption {
-    id: string;
-    name?: string;
-    category?: string;
-    type?: string;
-    currentValue?: string;
-    options?: AcpConfigChoice[];
-  }
-  let configOptions = $state<AcpConfigOption[]>([]);
+  const kept = acpChatStateOf(untrack(() => session));
 
   // Live view of the agent's work, built from the raw acp:update stream.
-  const activity = createAcpActivity();
+  const activity = kept.activity;
 
   /**
    * Puts a marker in the transcript the first time a batch produces a tool call, so the run
@@ -112,7 +108,7 @@
    * about causality.
    */
   // Batches already marked, so a long turn does not scan the whole transcript per update.
-  const placedBatches = new Set<string>();
+  const placedBatches = kept.placedBatches;
 
   function placeBatchMarker(sess: AiChatSession) {
     const batchId = activity.currentBatchId;
@@ -135,30 +131,20 @@
     send('acp:setConfigOption', { sessionId: session.sessionId, optionId, value });
   }
 
-  interface AcpPermissionOption { optionId: string; name?: string; kind?: string; }
-  interface AcpPermissionPrompt {
-    requestId: string;
-    title: string;
-    options: AcpPermissionOption[];
-    /** Set when an answer to this prompt was not delivered: shown on the card, with Dismiss. */
-    failure?: string;
-  }
-  let pendingPermission = $state<AcpPermissionPrompt | null>(null);
-
-  /**
-   * The prompt the user last answered, until the turn moves on. The card is dismissed on the
-   * click, so when the host reports that answer was not delivered (an `acp:error` carrying its
-   * `requestId`) this is what puts the question back — it used to simply vanish, leaving the agent
-   * blocked behind a panel that said "Responding...". Plain: only handlers read it.
+  /*
+   * `kept.pendingPermission` is the prompt on screen. `kept.answeredPermission` is the prompt the
+   * user last answered, until the turn moves on. The card is dismissed on the click, so when the
+   * host reports that answer was not delivered (an `acp:error` carrying its `requestId`) this is
+   * what puts the question back — it used to simply vanish, leaving the agent blocked behind a
+   * panel that said "Responding...". Plain: only handlers read it.
    */
-  let answeredPermission: AcpPermissionPrompt | null = null;
 
   // The prompt's details are this component's; the FACT that the agent is blocked on the user
   // belongs on the shared session, where the chat's own ring and the overlay's switcher tab
   // both read it (`session.blockedOnUser`). One write, here, so every path that sets or clears
   // the prompt is covered.
   $effect(() => {
-    session.providerNeedsInput = pendingPermission !== null;
+    session.providerNeedsInput = kept.pendingPermission !== null;
   });
 
   /**
@@ -174,9 +160,9 @@
 
   /** The shell settled the turn without the agent: drop this provider's own turn state. */
   function onStopSettled() {
-    pendingPermission = null;
-    answeredPermission = null;
-    reasoningContent = '';
+    kept.pendingPermission = null;
+    kept.answeredPermission = null;
+    kept.reasoningContent = '';
     activity.noteUserResponded();
     // Settled without the agent: what it left running will not report again.
     activity.noteTurnEnded();
@@ -188,23 +174,23 @@
    * is gone). If the agent is in fact still blocked, Stop releases it.
    */
   function dismissPermission() {
-    pendingPermission = null;
-    answeredPermission = null;
+    kept.pendingPermission = null;
+    kept.answeredPermission = null;
   }
 
   function respondPermission(optionId: string | null) {
-    if (!pendingPermission) return;
+    if (!kept.pendingPermission) return;
     if (!session.sessionId) {
       // Nothing to deliver it to. Say so on the card instead of leaving a dead button.
-      pendingPermission = { ...pendingPermission, failure: 'This chat is not connected to its agent.' };
+      kept.pendingPermission = { ...kept.pendingPermission, failure: 'This chat is not connected to its agent.' };
       return;
     }
-    const { failure: _previous, ...prompt } = pendingPermission;
-    answeredPermission = prompt;
+    const { failure: _previous, ...prompt } = kept.pendingPermission;
+    kept.answeredPermission = prompt;
     send('acp:permissionResponse', optionId
       ? { sessionId: session.sessionId, requestId: prompt.requestId, optionId }
       : { sessionId: session.sessionId, requestId: prompt.requestId, cancelled: true });
-    pendingPermission = null;
+    kept.pendingPermission = null;
     // The agent is unblocked as of now, so its silence clock starts here — not back when it
     // asked. Without this the wait the user just spent deciding would be reported as the
     // agent's own silence the instant they clicked.
@@ -215,12 +201,11 @@
     session.updateStatus('Responding...', session.lastResponse);
   }
 
-  /**
-   * The last permission request seen in a replay. Replayed events are HISTORY (see the lifecycle's
-   * `replaying`): the host says at the end of the replay (`acp:attached`) whether this one is still
-   * open. Plain: handlers only.
+  /*
+   * `kept.lastReplayedPermission`: the last permission request seen in a replay. Replayed events
+   * are HISTORY (see the lifecycle's `replaying`): the host says at the end of the replay
+   * (`acp:attached`) whether this one is still open. Plain: handlers only.
    */
-  let lastReplayedPermission: { requestId: string; title: string; options: AcpPermissionOption[] } | null = null;
 
   /**
    * Silence budget for a create. Generous, because `session/new` is where a real agent loads its
@@ -279,7 +264,7 @@
     },
     sendAttach(sessionId, takeover) {
       reattachFailure = null;
-      lastReplayedPermission = null;
+      kept.lastReplayedPermission = null;
       // The host answers a retry that overlaps its first replay without replaying again, and a
       // retry goes out under a fresh id, so the slow first attempt cannot bind this chat either.
       send('acp:attach', {
@@ -326,7 +311,8 @@
       };
       flushSync();
     },
-    renewCorrelationId() { session.renewCorrelationId(); }
+    renewCorrelationId() { session.renewCorrelationId(); },
+    onHeldDropped(count) { noteHeldDropped(session, count); }
   }, {
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
@@ -334,7 +320,7 @@
   });
 
   function setup(sess: AiChatSession, helpers: AiChatHelpers): () => void {
-    const unsubCreated = on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
+    const unsubCreated = lifecycle.on<{ sessionId: string; correlationId?: string }>('acp:created', (payload) => {
       // Binds only on the answer to the attempt in flight, once. Already bound: this is the answer
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
@@ -386,7 +372,7 @@
       });
     }
 
-    const unsubDelta = on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
+    const unsubDelta = lifecycle.on<{ sessionId: string; content: string }>('acp:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // The user stopped this turn and was told so: its late output must not revive it.
       if (sess.turnAbandoned) return;
@@ -413,39 +399,39 @@
       });
     });
 
-    const unsubReasoning = on<{ sessionId: string; content: string }>('acp:reasoning', (payload) => {
+    const unsubReasoning = lifecycle.on<{ sessionId: string; content: string }>('acp:reasoning', (payload) => {
       if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       activity.noteActivity();
       // flushSync: streamed reasoning text mutated from a WS handler — paint live.
       flushSync(() => {
-        reasoningContent += payload.content;
+        kept.reasoningContent += payload.content;
       });
     });
 
-    const unsubIdle = on<{ sessionId: string }>('acp:idle', (payload) => {
+    const unsubIdle = lifecycle.on<{ sessionId: string }>('acp:idle', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // A stopped turn the agent has now ended itself: nothing of it is left to ignore.
       sess.endAbandonedTurn();
       // The turn is over: an answer from it can no longer fail in a way worth re-asking.
-      answeredPermission = null;
+      kept.answeredPermission = null;
       // flushSync: finalizes streaming state + status from a WS handler — paint now.
       flushSync(() => {
         sess.isProcessing = false;
         helpers.setActiveTool(null);
         // Nothing the finished turn asked can be answered now (the same rule as Copilot's idle).
-        pendingPermission = null;
+        kept.pendingPermission = null;
         // The turn is over, so any outstanding block is over with it. A stale flag would
         // otherwise suppress the silence warning for the whole of the NEXT turn.
         activity.noteUserResponded();
         // Tool calls the finished turn left open stop their clocks (and the 1s tick) here.
         activity.noteTurnEnded();
-        reasoningContent = '';
+        kept.reasoningContent = '';
         sess.updateStatus(sess.isConnected ? 'Ready' : 'Disconnected', sess.lastResponse);
         sess.messages = sess.messages.map(m => m.isStreaming ? { ...m, isStreaming: false } : m);
       });
     });
 
-    const unsubExited = on<{ sessionId: string; correlationId?: string }>('acp:exited', (payload) => {
+    const unsubExited = lifecycle.on<{ sessionId: string; correlationId?: string }>('acp:exited', (payload) => {
       // By correlation too: an agent that dies during its handshake exits before this chat has
       // a session id, and matching on the id alone dropped the one event saying so.
       if (!sess.isOurReply(payload, attachSessionId)) return;
@@ -467,8 +453,8 @@
       sess.isProcessing = false;
       helpers.setActiveTool(null);
       // Nothing can answer it now; leaving it up invited a click into a dead session.
-      pendingPermission = null;
-      answeredPermission = null;
+      kept.pendingPermission = null;
+      kept.answeredPermission = null;
       // No agent left to finish what it was running.
       activity.noteTurnEnded();
       sess.updateStatus('Exited', sess.lastResponse);
@@ -488,7 +474,7 @@
      * it was history; this sets the state history cannot: whether a turn is running now, and
      * which permission request (if any) is genuinely still waiting on the user.
      */
-    const unsubAttached = on<{
+    const unsubAttached = lifecycle.on<{
       sessionId: string; correlationId?: string; exited?: boolean; busy?: boolean;
       pendingPermissionIds?: string[]; recovered?: boolean;
       recoveredFromDaemonInstanceId?: string | null;
@@ -496,8 +482,8 @@
     }>('acp:attached', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       lifecycle.endReplay();
-      const live = lastReplayedPermission;
-      lastReplayedPermission = null;
+      const live = kept.lastReplayedPermission;
+      kept.lastReplayedPermission = null;
       flushSync(() => {
         if (payload.recovered) {
           // The transcript above was read back from a previous daemon's store; the agent died
@@ -533,31 +519,31 @@
         // No turn running NOW: a replayed call left open is history that will never close.
         if (!payload.busy) activity.noteTurnEnded();
         if (live && payload.pendingPermissionIds?.includes(live.requestId)) {
-          pendingPermission = live;
+          kept.pendingPermission = live;
           sess.updateStatus('Permission requested...', sess.lastResponse);
           activity.noteAwaitingUser();
         } else {
-          pendingPermission = null;
+          kept.pendingPermission = null;
           activity.noteUserResponded();
           sess.updateStatus(payload.busy ? 'Responding...' : 'Ready', sess.lastResponse);
         }
       });
     });
 
-    const unsubConfigOptions = on<{ sessionId: string; options: AcpConfigOption[] }>(
+    const unsubConfigOptions = lifecycle.on<{ sessionId: string; options: AcpConfigOption[] }>(
       'acp:configOptions',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
         // flushSync: the picker is built from $state mutated in a WS handler — paint now.
         flushSync(() => {
-          configOptions = payload.options ?? [];
+          kept.configOptions = payload.options ?? [];
         });
       }
     );
 
     // Every session/update, raw. This is where a running tool call's status and streamed content
     // arrive — the information a spinner alone cannot convey.
-    const unsubUpdate = on<{ sessionId: string; kind: string; update: Record<string, unknown> }>(
+    const unsubUpdate = lifecycle.on<{ sessionId: string; kind: string; update: Record<string, unknown> }>(
       'acp:update',
       (payload) => {
         if (payload.sessionId !== sess.sessionId) return;
@@ -581,7 +567,7 @@
       }
     );
 
-    const unsubDisplaced = on<{ sessionId: string }>('acp:displaced', (payload) => {
+    const unsubDisplaced = lifecycle.on<{ sessionId: string }>('acp:displaced', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       // The agent is alive and now answers to another window; nothing here is forgotten or
       // closed. flushSync: state mutated from a WS handler — paint now.
@@ -591,8 +577,8 @@
         helpers.setActiveTool(null);
         // The question now belongs to the window that took the agent: an answer from here is
         // refused, and the refusal's handler left this chat stuck on "processing".
-        pendingPermission = null;
-        answeredPermission = null;
+        kept.pendingPermission = null;
+        kept.answeredPermission = null;
         sess.updateStatus('Open in another window', sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
@@ -603,7 +589,7 @@
       });
     });
 
-    const unsubError = on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
+    const unsubError = lifecycle.on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
       const unbound = !sess.sessionId;
       let heldOffer: typeof reattachFailure = null;
@@ -623,14 +609,14 @@
       // The answer to the prompt the user just dismissed did not land. Put the question back —
       // re-answerable, or dismissable if the request is gone for good — instead of letting it
       // vanish while the agent may still be blocked on it.
-      const failedAnswer = payload.requestId && answeredPermission?.requestId === payload.requestId
-        ? answeredPermission : null;
-      if (failedAnswer) answeredPermission = null;
+      const failedAnswer = payload.requestId && kept.answeredPermission?.requestId === payload.requestId
+        ? kept.answeredPermission : null;
+      if (failedAnswer) kept.answeredPermission = null;
 
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
         if (failedAnswer) {
-          pendingPermission = { ...failedAnswer, failure: payload.error };
+          kept.pendingPermission = { ...failedAnswer, failure: payload.error };
           activity.noteAwaitingUser();
         }
         // A failed permission answer leaves the agent blocked on the question the chat just
@@ -654,7 +640,7 @@
       });
     });
 
-    const unsubToolStart = on<{ sessionId: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
+    const unsubToolStart = lifecycle.on<{ sessionId: string; toolName: string; args: string }>('acp:toolStart', (payload) => {
       if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: tool-activity status mutated from a WS handler — paint now.
       flushSync(() => {
@@ -663,7 +649,7 @@
       });
     });
 
-    const unsubToolComplete = on<{ sessionId: string }>('acp:toolComplete', (payload) => {
+    const unsubToolComplete = lifecycle.on<{ sessionId: string }>('acp:toolComplete', (payload) => {
       if (payload.sessionId !== sess.sessionId || sess.turnAbandoned) return;
       // flushSync: status mutated from a WS handler — paint now.
       flushSync(() => {
@@ -671,7 +657,7 @@
       });
     });
 
-    const unsubPermission = on<{ sessionId: string; request: string }>('acp:permissionRequest', (payload) => {
+    const unsubPermission = lifecycle.on<{ sessionId: string; request: string }>('acp:permissionRequest', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
       let req: {
         requestId?: string;
@@ -705,7 +691,7 @@
       // History: answered long ago, or released. The host says at the end of the replay whether
       // the last one is still open — see acp:attached.
       if (lifecycle.replaying) {
-        lastReplayedPermission = prompt;
+        kept.lastReplayedPermission = prompt;
         return;
       }
       // Asked by a turn the user stopped. Not shown — the chat said that turn is over — but
@@ -718,7 +704,7 @@
       {
         // flushSync: permission prompt + status mutated from a WS handler — paint now.
         flushSync(() => {
-          pendingPermission = prompt;
+          kept.pendingPermission = prompt;
           sess.updateStatus('Permission requested...', sess.lastResponse);
           // Stop the silence clock: from here the agent is waiting on the human, and anything
           // it "fails" to produce is the prompt's fault, not the agent's.
@@ -740,7 +726,8 @@
       lifecycle.adopt(sess.sessionId);
       // Already bound. setup() re-runs whenever this component remounts (a reactive prop shifts,
       // a reconnect re-renders the overlay), and the handlers above have just been re-registered,
-      // which is all a live session needs.
+      // which is all a live session needs — with what the agent sent while no chat was mounted,
+      // which the lifecycle held and hands to them below.
       //
       // Emphatically NOT a second acp:attach: attach replays the agent's ENTIRE transcript, and
       // replaying it into a chat that already holds those messages merges the replay with the
@@ -760,6 +747,9 @@
     } else {
       lifecycle.create();
     }
+    // What arrived for this chat's session while it was unmounted (a desktop switch), in order,
+    // through the handlers above — once. The agent ran on; its output must not leave a hole.
+    lifecycle.deliverHeld();
 
     return () => {
       unsubAttached();
@@ -812,7 +802,7 @@
       config file the app reads. Rendering them generically means whatever an agent exposes
       (opencode: model / mode / effort) appears without this component knowing the names.
     -->
-    {#each configOptions as opt (opt.id)}
+    {#each kept.configOptions as opt (opt.id)}
       {#if opt.options?.length}
         {#if isTwoStageSetting(opt.options)}
           <!--
@@ -859,7 +849,7 @@
          inline in the transcript above, beside the text they produced. -->
     <AcpActivity {activity} processing={session.isProcessing} />
 
-    {#if reasoningContent}
+    {#if kept.reasoningContent}
       <button type="button" class="reasoning-toggle" onclick={() => showReasoning = !showReasoning}>
         {showReasoning ? 'Hide' : 'Show'} reasoning
       </button>
@@ -867,24 +857,24 @@
   {/snippet}
 
   {#snippet messagesExtra()}
-    {#if reasoningContent && showReasoning}
-      <div class="reasoning-block"><div class="reasoning-content">{reasoningContent}</div></div>
+    {#if kept.reasoningContent && showReasoning}
+      <div class="reasoning-block"><div class="reasoning-content">{kept.reasoningContent}</div></div>
     {/if}
   {/snippet}
 
   {#snippet overlays()}
-    {#if pendingPermission}
+    {#if kept.pendingPermission}
       <div class="acp-permission">
         <div class="acp-permission-card">
-          <div class="acp-permission-title">{pendingPermission.title}</div>
-          {#if pendingPermission.failure}
+          <div class="acp-permission-title">{kept.pendingPermission.title}</div>
+          {#if kept.pendingPermission.failure}
             <!-- The last answer did not land. Answer again, or Dismiss to drop the card locally. -->
             <div class="acp-permission-failure" role="alert" data-testid="acp-permission-failure">
-              Your answer was not delivered: {pendingPermission.failure}
+              Your answer was not delivered: {kept.pendingPermission.failure}
             </div>
           {/if}
           <div class="acp-permission-options">
-            {#each pendingPermission.options as opt (opt.optionId)}
+            {#each kept.pendingPermission.options as opt (opt.optionId)}
               <button type="button" class="acp-option-btn" onclick={() => respondPermission(opt.optionId)}>
                 {opt.name ?? opt.optionId}
               </button>
@@ -892,7 +882,7 @@
             <button type="button" class="acp-option-btn cancel" onclick={() => respondPermission(null)}>
               Cancel
             </button>
-            {#if pendingPermission.failure}
+            {#if kept.pendingPermission.failure}
               <button
                 type="button"
                 class="acp-option-btn dismiss"

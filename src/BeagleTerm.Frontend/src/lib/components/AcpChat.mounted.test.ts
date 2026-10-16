@@ -442,3 +442,103 @@ describe('AcpChat working directory', () => {
     expect(sent('acp:create')[0].cwd).toBeUndefined();
   });
 });
+
+/**
+ * A desktop switch unmounts a chat whose agent keeps running on its host. What the agent sent
+ * while no chat was mounted used to go past unheard — the handlers went with the component — so
+ * the remount showed a transcript with a hole in it, a turn that never ended, and no sign of a
+ * permission prompt the agent was now blocked on. The lifecycle holds a bound chat's session
+ * events while it is unmounted, and the remount hands them to its own handlers, once.
+ */
+describe('AcpChat remounted while its agent streams', () => {
+  const props = { desktopId: 'desk-1', ownerProcessId: 'owner-1', command: 'opencode' };
+
+  function assistantText(session: AiChatSession): string[] {
+    return session.messages.filter((m) => m.role === 'assistant').map((m) => m.content);
+  }
+
+  function permissionRequest(requestId = 'req-1') {
+    return {
+      sessionId: 'acp-1',
+      request: JSON.stringify({ requestId, toolCall: { title: 'Run rm' }, options: [{ optionId: 'allow', name: 'Allow' }] })
+    };
+  }
+
+  it('shows what streamed during the unmount exactly once, and the permission prompt it raised', async () => {
+    const { session } = await liveChat('acp-1', props);
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'Hello ' });
+    await settle();
+
+    await destroy();
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'world' });
+    deliver('acp:update', {
+      sessionId: 'acp-1', kind: 'tool_call',
+      update: { toolCallId: 'call-1', title: 'Read notes.md', kind: 'read', status: 'in_progress' }
+    });
+    deliver('acp:permissionRequest', permissionRequest());
+    // Another agent's events are not this chat's.
+    deliver('acp:delta', { sessionId: 'acp-other', content: 'NOT MINE' });
+    await settle();
+
+    const el = mountChat(session, props);
+    await settle();
+
+    // The gap is filled — once — and nothing was asked of the host to do it.
+    expect(assistantText(session)).toEqual(['Hello world']);
+    expect(sent('acp:attach')).toEqual([]);
+    expect(el.querySelector('.acp-permission-title')?.textContent).toBe('Run rm');
+    expect(session.blockedOnUser).toBe(true);
+    expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('needs-input');
+    // The tool call made in the gap is in the transcript where it happened.
+    expect(session.messages.filter((m) => m.role === 'tools')).toHaveLength(1);
+    expect(el.textContent).toContain('Read notes.md');
+
+    // Live again, once: the hold is released, so nothing arrives twice.
+    deliver('acp:delta', { sessionId: 'acp-1', content: '!' });
+    await settle();
+    expect(assistantText(session)).toEqual(['Hello world!']);
+  });
+
+  it('an idle sent during the unmount ends the turn', async () => {
+    const { session } = await liveChat('acp-1', props);
+    deliver('acp:delta', { sessionId: 'acp-1', content: 'Done' });
+    await settle();
+    expect(session.isProcessing).toBe(true);
+
+    await destroy();
+    deliver('acp:idle', { sessionId: 'acp-1' });
+    await settle();
+
+    const el = mountChat(session, props);
+    await settle();
+    expect(session.isProcessing).toBe(false);
+    expect(session.messages.filter((m) => m.isStreaming)).toEqual([]);
+    expect(el.querySelector('.state-ring')?.getAttribute('data-state')).toBe('ready');
+  });
+
+  it('a permission prompt open when the chat unmounts is still open on the remount', async () => {
+    const { session } = await liveChat('acp-1', props);
+    deliver('acp:permissionRequest', permissionRequest());
+    await settle();
+
+    await destroy();
+    const el = mountChat(session, props);
+    await settle();
+
+    expect(el.querySelector('.acp-permission-title')?.textContent).toBe('Run rm');
+    expect(session.blockedOnUser).toBe(true);
+    button(el, 'Allow')!.click();
+    await settle();
+    expect(sent('acp:permissionResponse')).toEqual([
+      expect.objectContaining({ sessionId: 'acp-1', requestId: 'req-1', optionId: 'allow' })
+    ]);
+  });
+
+  it('a closed chat holds nothing', async () => {
+    const { session } = await liveChat('acp-1', props);
+    session.close();
+    await settle();
+    await destroy();
+    expect(handlers.get('acp:delta')?.size ?? 0).toBe(0);
+  });
+});
