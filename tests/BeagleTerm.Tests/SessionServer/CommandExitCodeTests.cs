@@ -67,6 +67,34 @@ public class CommandExitCodeTests
         Assert.Equal(0, sm.LastExitCode);
     }
 
+    /// <summary>
+    /// A command that ends before the capture suffix runs — a top-level <c>exit N</c>,
+    /// <c>return</c> or <c>break</c> — must not report the PREVIOUS command's code. The snapshot
+    /// global was never reset, so <c>exit 3</c> after a success reported 0 (a failure shown as
+    /// success), and anything after a failed native command reported its code. A hosted runspace
+    /// has no host to receive <c>exit</c>'s code (no SetShouldExit, no $LASTEXITCODE), so "ended
+    /// early" is reported as a generic failure.
+    /// </summary>
+    [Fact]
+    public async Task LastExitCode_CommandEndingBeforeTheCapture_DoesNotReportThePreviousCommandsCode()
+    {
+        using var sm = new SessionManagerInstance("exit-early", "test");
+
+        await sm.ExecuteAsync("Write-Output 'ok'", _ => { }, _ => { }, _ => { });
+        Assert.Equal(0, sm.LastExitCode);
+        await sm.ExecuteAsync("exit 3", _ => { }, _ => { }, _ => { });
+        Assert.Equal(1, sm.LastExitCode);
+
+        await sm.ExecuteAsync(FailingNativeCommand(7), _ => { }, _ => { }, _ => { });
+        Assert.Equal(7, sm.LastExitCode);
+        await sm.ExecuteAsync("return", _ => { }, _ => { }, _ => { });
+        Assert.Equal(1, sm.LastExitCode);
+
+        // And the next ordinary command is read afresh.
+        await sm.ExecuteAsync("Write-Output 'again'", _ => { }, _ => { }, _ => { });
+        Assert.Equal(0, sm.LastExitCode);
+    }
+
     [Fact]
     public async Task SmComplete_FailedNativeCommand_CarriesRealExitCode()
     {

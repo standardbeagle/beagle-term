@@ -312,6 +312,9 @@ internal sealed class SessionManagerInstance : IDisposable
                 _host.SetCurrentDirectory(syncCwd);
                 RefreshCwd();
             }
+            // Cleared before every run, or a command that ends before the suffix (exit, return,
+            // break at the top level) reports the PREVIOUS command's code. See ReadCapturedExitCode.
+            _host.SetVariable(ExitCaptureVar, null);
             await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken);
             LastExitCode = ReadCapturedExitCode();
             RefreshCwd();
@@ -1180,11 +1183,20 @@ internal sealed class SessionManagerInstance : IDisposable
     /// authoritative success flag: a successful cmdlet reports 0 even when a prior native command
     /// left a stale nonzero $LASTEXITCODE. Only when $? is false do we surface a native failure's
     /// $LASTEXITCODE (when nonzero); otherwise a generic 1.
+    /// <para>
+    /// No snapshot (the variable is cleared before every run) means the command ended before its
+    /// own last statement completed — a top-level <c>exit N</c>, <c>return</c>, <c>break</c> or
+    /// <c>continue</c> — and the suffix never ran. That is reported as a generic 1, never as 0:
+    /// <c>exit N</c>'s code cannot be recovered here (a hosted runspace has no host to receive
+    /// SetShouldExit, and <c>exit</c> outside a script file does not set $LASTEXITCODE), and
+    /// reporting success for an <c>exit 3</c> is the worse error. It used to report whatever the
+    /// PREVIOUS command had left in the variable.
+    /// </para>
     /// </summary>
     private int ReadCapturedExitCode()
     {
         if (_host.GetVariable(ExitCaptureVar) is not System.Management.Automation.PSObject snapshot)
-            return 0;
+            return 1;
 
         var succeeded = snapshot.Properties["Ok"]?.Value is bool ok && ok;
         if (succeeded)
