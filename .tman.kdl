@@ -205,6 +205,12 @@ alias "demo" {
 // runner dies and takes the supervised server with it. From an agent, launch it
 // detached rather than backgrounded:
 //   Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend' -WindowStyle Hidden
+//
+// The dev backend runs as INSTANCE `dev` (start-backend.ps1 defaults BEAGLETERM_INSTANCE): its
+// own local daemon, sessions.db, debug logs (%APPDATA%\BeagleTerm\instances\dev) and, on every
+// WSL/SSH host, its own ~/.beagle-term-dev, socket directory and deploy lock — never the installed
+// app's (`default`). The first start copies the default sessions.db in once. To share the
+// installed app's daemon and desktops on purpose, start it with BEAGLETERM_INSTANCE=default.
 
 alias "backend" {
     command "pwsh"
@@ -213,10 +219,11 @@ alias "backend" {
     stall "24h"
 }
 
-// Backend for E2E: SSH fixture host aliases resolve, and the local daemon gets its own
-// socket namespace. Without the namespace every BeagleTerm on the machine shares one
-// discovery file, so an INSTALLED app's daemon can serve the tests instead of the dev
-// tree — which presents as a different test failing on each run.
+// Backend for E2E: SSH fixture host aliases resolve, and it runs as INSTANCE `e2e` — its own
+// local daemon namespace and database, and ~/.beagle-term-e2e (socket dir, deploy lock) on the
+// fixture containers and the dedicated distro. Without it an INSTALLED app's (or the dev
+// backend's) daemon can serve the tests instead of the tree under test — which presents as a
+// different test failing on each run.
 // Never touches user/system SSH files.
 // The flag set lives in scripts/start-backend-e2e.ps1 (single source; agnt's autostart
 // backend calls the same script).
@@ -289,9 +296,10 @@ alias "unlock" {
 //
 // --all-instances is passed deliberately, and it is no longer the default: this alias exists to
 // reap a daemon that will otherwise go on serving pre-rebuild code, and the one it most often has
-// to reach — an isolated E2E backend's — lives in a SIBLING runtime namespace that a scoped stop
-// cannot see. Note this stops every instance's daemon, including another checkout's; each is
-// asked to shut down gracefully first and is killed only if it does not go.
+// to reach — the dev backend's (`dev`) or an isolated E2E backend's (`e2e`) — lives in a SIBLING
+// runtime namespace that a scoped stop cannot see. Note this stops every instance's LOCAL daemon,
+// including the installed app's and another checkout's; each is asked to shut down gracefully
+// first and is killed only if it does not go. Remote (WSL/SSH) daemons are not touched.
 alias "stop-daemon" {
     command "dotnet"
     args "src/BeagleTerm.SessionServer/bin/Debug/net10.0/BeagleTerm.SessionServer.dll" "--stop-local" "--all-instances"
