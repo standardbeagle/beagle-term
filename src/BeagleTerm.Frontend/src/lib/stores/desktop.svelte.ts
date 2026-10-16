@@ -32,6 +32,7 @@ import { restoreStatus } from './restore-status.svelte';
 import { tryRequest, silenceDeadline } from './rpc';
 import { processStore } from './process.svelte';
 import { createProcessSessions } from './process-session';
+import { createDesktopMembership } from './desktop-membership';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
 // existing importers.
@@ -244,11 +245,10 @@ function createDesktopStore() {
    * Nothing is recorded when the session key is unknown: a verdict asked of the wrong session
    * manager would find the process "missing" on the same daemon and delete a live tile.
    */
-  function bindDesktopPtyDaemon(
-    desktopId: string, processId: string, daemonProcessId: string, sessionManagerId?: string
-  ) {
-    const proc = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
-    if (!proc || proc.type !== 'pty') return;
+  function bindDesktopPtyDaemon(processId: string, daemonProcessId: string, sessionManagerId?: string) {
+    const owner = membership.ownerOf(processId);
+    const proc = owner?.process;
+    if (!owner || !proc || proc.type !== 'pty') return;
     // A tile restore already verified by id was reconnected under `sessionKey ?? id`
     // (desktop-restore.ts verifyDesktopPty), so that key is known too.
     const sessionKey = proc.sessionKey ?? (proc.daemonProcessId ? proc.id : undefined);
@@ -258,7 +258,11 @@ function createDesktopStore() {
       ? sessionManagerStore.getSessionManager(smId)?.daemonInstanceId
       : undefined;
     if (proc.daemonProcessId === daemonProcessId && proc.daemonInstanceId === daemonInstanceId) return;
-    updateProcess(desktopId, processId, (p) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey }));
+    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey });
+    // A detached desktop's record is the backend's; the page's memory of it follows so a later
+    // lookup (another spawn, a reattach) sees the linkage.
+    if (owner.detached) membership.updateDetached(owner.desktopId, processId, bind);
+    else updateProcess(owner.desktopId, processId, bind);
     send('desktop:updateProcess', { processId, daemonProcessId, daemonInstanceId, sessionKey });
   }
 
@@ -294,12 +298,8 @@ function createDesktopStore() {
     processStates = next;
   }
 
-  function findDesktopIdByProcessId(processId: string): string | undefined {
-    for (const desktop of desktops) {
-      if (desktop.processes.some((p) => p.id === processId)) return desktop.id;
-    }
-    return undefined;
-  }
+  /** Which desktop owns a process — a tab, or one detached in this page (desktop-membership.ts). */
+  const membership = createDesktopMembership(() => desktops);
 
   function appendOutputToExecution(processId: string, executionId: string, items: TerminalOutput[]) {
     const current = processStates.get(processId);
@@ -307,7 +307,9 @@ function createDesktopStore() {
     const exec = current.executions.find((e) => e.id === executionId);
     if (!exec) return;
 
-    const ownerDesktopId = findDesktopIdByProcessId(processId);
+    // Unread is a TAB badge: output for a detached desktop has no tab to light.
+    const owner = membership.ownerOf(processId);
+    const ownerDesktopId = owner && !owner.detached ? owner.desktopId : undefined;
     if (ownerDesktopId && ownerDesktopId !== activeDesktopId) {
       const prev = desktopUnreadCounts.get(ownerDesktopId) ?? 0;
       const n = new Map(desktopUnreadCounts);
@@ -348,7 +350,8 @@ function createDesktopStore() {
    * rather than making the caller guess which space the id came from.
    */
   function findDesktopForNotificationSource(sourceId: string): string | undefined {
-    return findProcessBySessionId(sourceId)?.desktopId ?? findDesktopIdByProcessId(sourceId);
+    const owner = membership.ownerOf(sourceId);
+    return findProcessBySessionId(sourceId)?.desktopId ?? (owner && !owner.detached ? owner.desktopId : undefined);
   }
 
   // --- Build shared context for sub-stores ---
@@ -434,13 +437,16 @@ function createDesktopStore() {
       if (sessionId !== undefined) liveInlinePtySessions.delete(executionId);
       return sessionId;
     },
-    findDesktopIdByProcessId,
+    ownerOf: membership.ownerOf,
     appendOutputToExecution,
     findProcessBySessionId,
     findProcessBySessionManagerId,
     // Lazy: `restore` is built below, after the sub-stores that need `ctx` first.
-    renderReattachedDesktop: (id, reattached) =>
-      restore.renderRestoredLayout({ desktops: reattached }, { only: id })
+    renderReattachedDesktop: (id, reattached) => {
+      restore.renderRestoredLayout({ desktops: reattached }, { only: id });
+      // A tab again (when it rendered): its processes are found among the tabs from now on.
+      if (desktops.some((d) => d.id === id)) membership.forgetDetached(id);
+    }
   };
 
   // --- Create sub-stores ---
@@ -484,7 +490,10 @@ function createDesktopStore() {
    */
   function closeDesktop(id: string) {
     const desktop = desktops.find((d) => d.id === id);
-    if (desktop) restore.rememberDetached(desktop);
+    if (desktop) {
+      restore.rememberDetached(desktop);
+      membership.rememberDetached(desktop);
+    }
     attentionStore.forgetDesktop(id);
     core.closeDesktop(id);
   }
@@ -516,6 +525,7 @@ function createDesktopStore() {
     // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
     attentionStore.forgetDesktop(id);
     restore.forgetDetached(id);
+    membership.forgetDetached(id);
     core.forgetDesktop(id);
     return true;
   }
@@ -569,12 +579,12 @@ function createDesktopStore() {
 
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return;
-    const desktopId = ctx.findDesktopIdByProcessId(processId);
-    if (!desktopId) return;
-
-    const owner = desktops
-      .find((d) => d.id === desktopId)
-      ?.processes.find((p) => p.id === processId);
+    // Tab OR detached: a spawn answered after the user detached the desktop still belongs to it.
+    // A tab-only lookup skipped the record, and a reload then spawned the terminal again.
+    const ownership = membership.ownerOf(processId);
+    if (!ownership) return;
+    const desktopId = ownership.desktopId;
+    const owner = ownership.process;
 
     // A terminal rendered inside a desktop-level PTY tile IS that tile's PTY (restore reattaches
     // it there; a restart respawns it there). Its linkage belongs on the desktop process record,
@@ -591,7 +601,7 @@ function createDesktopStore() {
         const pty = s.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
         if (pty && pty.type === 'pty' && pty.attachSessionId !== sessionId) pty.attachSessionId = sessionId;
       });
-      bindDesktopPtyDaemon(desktopId, processId, sessionId);
+      bindDesktopPtyDaemon(processId, sessionId);
       return;
     }
 
@@ -1229,6 +1239,7 @@ function createDesktopStore() {
     pendingAgentRestores = new Map();
     pendingOverlayRestores = new Map();
     restore.reset();
+    membership.reset();
     unverified.reset();
     restoreStatus.reset();
   }

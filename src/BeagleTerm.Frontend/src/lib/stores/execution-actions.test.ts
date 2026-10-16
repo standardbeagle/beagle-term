@@ -106,7 +106,13 @@ function createMockContext(): DesktopContext & {
     registerInlinePtyCorrelation: () => {},
     consumeInlinePtyCorrelation: () => false,
     persistDesktops: () => {},
-    findDesktopIdByProcessId: () => undefined,
+    ownerOf: (processId) => {
+      for (const d of desktops) {
+        const process = d.processes.find((p) => p.id === processId);
+        if (process) return { desktopId: d.id, detached: false, process };
+      }
+      return undefined;
+    },
     appendOutputToExecution: (processId, executionId, items) => {
       const state = processStates.get(processId);
       if (!state) return;

@@ -725,11 +725,12 @@ export function createExecutionActions(ctx: DesktopContext) {
     // live cwd is exactly the bug this avoids. Render it inline only.
     if (typeof repoPath !== 'string' || repoPath.length === 0) return;
 
-    const desktop = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId));
-    if (!desktop) return;
+    // Tab or detached: a command still running on a detached desktop keeps its panels.
+    const owner = ctx.ownerOf(processId);
+    if (!owner) return;
 
     widgetPanelStore.spawnOrRefresh(
-      desktop.id,
+      owner.desktopId,
       kind,
       { sessionManagerId: sessionId, repoPath },
       object.properties ?? {},

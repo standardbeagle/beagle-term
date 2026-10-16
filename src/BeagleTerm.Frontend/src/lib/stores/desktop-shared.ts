@@ -311,7 +311,11 @@ export interface DesktopContext {
   renderReattachedDesktop(id: string, desktops: unknown[]): void;
 
   // Output append (fast path)
-  findDesktopIdByProcessId(processId: string): string | undefined;
+  /**
+   * The desktop a process belongs to, tab or detached (desktop-membership.ts). Detaching keeps a
+   * desktop's work running, so what lands for its processes meanwhile still has an owner.
+   */
+  ownerOf(processId: string): import('./desktop-membership').ProcessOwner | undefined;
   appendOutputToExecution(processId: string, executionId: string, items: import('$lib/types').TerminalOutput[]): void;
   findProcessBySessionId(sessionId: string): { desktopId: string; processId: string } | undefined;
   findProcessBySessionManagerId(sessionManagerId: string): { desktopId: string; processId: string } | undefined;

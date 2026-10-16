@@ -567,3 +567,44 @@ describe('one-shot restore subscriptions', () => {
     expect(desktopStore.trackedSubscriptionCount).toBe(baseline);
   });
 });
+
+/**
+ * A spawn is the component's act, but it is answered whenever the daemon answers — and the user
+ * can detach the desktop in between. Detaching keeps the desktop's work running by design, so a
+ * spawn landing then still belongs to it: it must be recorded against the detached desktop.
+ * Resolving the owner among the TABS only skipped the record, and a reload then spawned the
+ * terminal a second time (or lost the inline one).
+ */
+describe('a spawn that lands while its desktop is detached', () => {
+  it('is still recorded against that desktop', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.closeDesktop('d1');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:htop', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(desktopStore.getLiveInlinePtySession(executionId)).toBe('process:htop');
+    expect(sent('desktop:recordAttachment')).toEqual([
+      expect.objectContaining({ id: 'process:htop', kind: 'pty', desktopId: 'd1', ownerProcessId: 'd1-p0' })
+    ]);
+  });
+
+  it('binds a PTY tile\'s daemon process on its record', () => {
+    emit('desktop:restored', { desktops: [desktop('d1', true), desktop('d2', false)] });
+    const tileId = desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile-1', 'tile-1');
+    const executionId = desktopStore.executionsForDesktop('d1')
+      .find((e) => e.outputs.some((o) => o.type === 'pty'))!.id;
+    desktopStore.registerInlineSpawn(executionId, 'corr-tile');
+
+    desktopStore.closeDesktop('d1');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-tile', processId: 'process:tile', pid: 1, sessionManagerId: 'sm-tile' });
+
+    expect(tileId).toBe('tile-1');
+    expect(sent('desktop:updateProcess')).toEqual([
+      expect.objectContaining({ processId: 'tile-1', daemonProcessId: 'process:tile', sessionKey: 'tile-1' })
+    ]);
+  });
+});
