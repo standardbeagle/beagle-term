@@ -29,7 +29,7 @@ public sealed class SmExecOwnershipTests : IAsyncLifetime
     {
         _client = new ServerClient(new StreamReader(new MemoryStream()),
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
-        _handler = new SmRpcHandler(_managers, _clients, _index);
+        _handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index));
     }
 
     private async Task<JsonElement> Call(string method, object payload)

@@ -131,6 +131,13 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         return infos;
     }
 
+    /// <summary>Public (allowlisted) text for a <c>session.create</c> whose PTY would not start.</summary>
+    internal const string SpawnFailedMessage = "The terminal could not be started";
+
+    /// <summary>The PTY spawn. Test seam, as <see cref="SessionManagerInstance.SpawnPtyAsync"/>.</summary>
+    internal Func<Porta.Pty.PtyOptions, CancellationToken, Task<IPtyConnection>> SpawnPtyAsync { get; set; }
+        = async (options, ct) => await PtyProvider.SpawnAsync(options, ct);
+
     private async Task HandleSessionCreate(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -199,7 +206,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         IPtyConnection ptyConnection;
         try
         {
-            ptyConnection = await PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
+            ptyConnection = await SpawnPtyAsync(new Porta.Pty.PtyOptions
             {
                 App = executable,
                 CommandLine = commandLine,
@@ -217,6 +224,18 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             if (!request.IsNotification)
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
                     new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+            return;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Any other start failure (a refused cwd, an exhausted pty pool, a ConPTY fault) used
+            // to escape to the dispatcher's catch-all: answered, but not as a session.create
+            // failure the client could tell apart. Fixed text — the exception names host paths
+            // (security rule 3) — and the request's id.
+            RpcErrorScrub.LogFault("session.create", ex);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, SpawnFailedMessage,
+                    new { command, reason = "spawn-failed" }, cancellationToken);
             return;
         }
         // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked

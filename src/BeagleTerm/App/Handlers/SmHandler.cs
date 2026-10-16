@@ -926,10 +926,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
+        // Success includes { found: false }: the daemon no longer knows the manager (it restarted,
+        // or the manager was already stopped). That is the end state a disconnect asks for, so the
+        // id is unregistered either way — kept, it stayed listed and emitting state forever.
         _registry.Unregister(sessionManagerId);
 
-        _sender.ReplyAs("sm:disconnected", ids,
-            new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagerId"] = sessionManagerId });
+        var fields = new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionManagerId"] = sessionManagerId };
+        if (response.Result is { ValueKind: JsonValueKind.Object } result
+            && result.TryGetProperty("found", out var foundEl)
+            && foundEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            fields["found"] = foundEl.GetBoolean();
+        _sender.ReplyAs("sm:disconnected", ids, fields);
     }
 
     private async Task HandleSmCompletionsAsync(JsonElement payload)

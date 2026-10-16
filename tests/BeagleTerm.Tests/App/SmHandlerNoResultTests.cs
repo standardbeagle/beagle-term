@@ -512,6 +512,24 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.False(_registry.TryGet("sm-1", out _));
     }
 
+    [Fact]
+    public async Task Disconnect_OfAManagerTheDaemonForgot_UnregistersAndSaysItWasNotFound()
+    {
+        // After a daemon restart the id is the previous daemon's. The daemon answers the
+        // disconnect as an idempotent success with found:false; the dead id must not stay
+        // registered (listed by sm:list-active, emitting state forever).
+        _registry.Register("sm-dead", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true, "found": false, "daemonInstanceId": "d2" }""";
+
+        await Dispatch("sm:disconnect", """{ "sessionManagerId": "sm-dead", "correlationId": "c1" }""");
+
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:disconnected", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        Assert.False(payload.GetProperty("found").GetBoolean());
+        Assert.False(_registry.TryGet("sm-dead", out _));
+    }
+
     // --- The reconnect controls answer ---------------------------------------------------------
 
     [Fact]

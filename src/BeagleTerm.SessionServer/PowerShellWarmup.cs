@@ -39,7 +39,7 @@ internal static class PowerShellWarmup
     /// relative to the ~6.5s cold cost, because waiting is cheaper than duplicating it, but finite
     /// so a wedged prewarm degrades to "slow" rather than "dead".
     /// </summary>
-    private static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Runs <paramref name="build"/> with at most one PowerShell host under construction at a time.
