@@ -53,6 +53,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     private readonly ConcurrentDictionary<string, long> _deferredPtyExitTimes;
     private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent;
     private readonly SessionTransportRegistry _registry;
+    private readonly BackgroundDoctorGate _doctorGate = new();
 
     // WorkspaceConnectionManager.Default is a static singleton that outlives this handler: a GUI
     // reconnect builds a new MessageRouter and a new handler, so subscriptions must be reversible
@@ -151,19 +152,33 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     }
 
     private void OnManagerBootstrapFailed(object? sender, WorkspaceBootstrapFailedEventArgs e)
+        => _ = RunBackgroundDoctorAsync(e.Key, e.Config);
+
+    /// <summary>
+    /// Background diagnostics after a failed bootstrap: single-flight per key with a cooldown
+    /// (<see cref="BackgroundDoctorGate"/>). Without it the doctor's own bridge probe — a failed
+    /// bootstrap on the same host — re-triggered it, and one host ran it ~11 times a second.
+    /// </summary>
+    internal async Task RunBackgroundDoctorAsync(string key, WorkspaceTransportConfig config)
     {
-        _ = Task.Run(async () =>
+        if (!_doctorGate.TryBegin(key)) return;
+        try
         {
-            try
-            {
-                await RunDoctorAsync(e.Key, e.Config);
-            }
-            catch (Exception ex)
-            {
-                DiagnosticLog.Log($"[WorkspaceMessageHandler] Background doctor failed for {e.Key}: {ex.Message}");
-            }
-        });
+            await HandlerYield.OffReadThread();
+            await (DoctorRunner ?? RunDoctorAsync)(key, config);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[WorkspaceMessageHandler] Background doctor failed for {key}: {ex.Message}");
+        }
+        finally
+        {
+            _doctorGate.End(key);
+        }
     }
+
+    /// <summary>Test seam: replaces the real diagnostics run.</summary>
+    internal Func<string, WorkspaceTransportConfig, Task>? DoctorRunner { get; set; }
 
     /// <summary>
     /// Reverses this handler's singleton subscriptions. Called by MessageRouter.Dispose so a GUI
