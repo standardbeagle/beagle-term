@@ -160,6 +160,48 @@ public sealed class CopilotAttachOrderingTests
         Assert.Equal("copilot.delta", lines[2].GetProperty("method").GetString());
         Assert.Contains("while-away", lines[2].GetProperty("params").GetProperty("content").GetString());
     }
+
+    /// <summary>
+    /// The copilot half of <c>AcpJournalRegressionTests.AnAttachAfterAnAbandonedReplay_…</c>: an
+    /// attach that finds this client's earlier replay window still open (abandoned — attaches are
+    /// serialised, so it is not running) is announced under its own id, replays, states what is
+    /// live, and reopens live delivery.
+    /// </summary>
+    [Fact]
+    public async Task AnAttachAfterAnAbandonedReplay_IsAnnouncedReplayedAndReopensLiveDelivery()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        handler.SeedDetachedJournalSessionForTest("att-2", "gpt-4.1", JsonRpcProtocol.SerializeNotification(
+            "copilot.delta", new { sessionId = "att-2", content = "history" }));
+        var output = new MemoryStream();
+        var writer = new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), writer);
+        clients[client.Id] = client;
+        handler.OpenAbandonedReplayForTest("att-2", client.Id);
+
+        var request = JsonRpcProtocol.TryParseRequest(
+            """{"jsonrpc":"2.0","id":1,"method":"copilot.attach","params":{"sessionId":"att-2","correlationId":"corr-retry"}}""")!;
+        await handler.HandleAsync("copilot.attach", client, request, CancellationToken.None);
+        handler.SendToOwnerForTest("att-2", "copilot.delta", new { sessionId = "att-2", content = "live" });
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        List<string> lines;
+        while (true)
+        {
+            lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (lines.Any(l => l.Contains("\"live\"", StringComparison.Ordinal))) break;
+            Assert.True(DateTime.UtcNow < deadline, "never delivered:\n" + string.Join("\n", lines));
+            await Task.Delay(20);
+        }
+        var created = lines.FindIndex(l => l.Contains("copilot.created", StringComparison.Ordinal)
+                                           && l.Contains("corr-retry", StringComparison.Ordinal));
+        var history = lines.FindIndex(l => l.Contains("\"history\"", StringComparison.Ordinal));
+        var attached = lines.FindIndex(l => l.Contains("copilot.attached", StringComparison.Ordinal));
+        var live = lines.FindIndex(l => l.Contains("\"live\"", StringComparison.Ordinal));
+        Assert.True(created >= 0 && created < history && history < attached && attached < live,
+            string.Join("\n", lines));
+    }
 }
 
 /// <summary>

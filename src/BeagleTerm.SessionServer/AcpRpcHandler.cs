@@ -695,7 +695,6 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         var claim = await AgentSessionAttach.ClaimAsync(_journal, _clients, client, request, sessionId, "acp", ct);
         if (claim.HeldBy is not null) return;
         var entry = claim.Entry;
-        var replayAlreadyInFlight = claim.ReplayAlreadyInFlight;
         if (entry is null)
         {
             await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),
@@ -710,35 +709,37 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         var correlationId = request.GetStringParam("correlationId");
         var summary = entry.Summarize();
-        await client.WriteResponseAsync(request.Id, new
+        try
         {
-            sessionId,
-            correlationId,
-            command = summary.Command,
-            cwd = summary.Cwd,
-            exited = summary.Exited,
-            recovered = summary.Recovered,
-            replayCount = replayAlreadyInFlight ? 0 : summary.BufferedNotifications,
-            droppedNotifications = summary.DroppedNotifications,
-        }, ct);
+            await client.WriteResponseAsync(request.Id, new
+            {
+                sessionId,
+                correlationId,
+                command = summary.Command,
+                cwd = summary.Cwd,
+                exited = summary.Exited,
+                recovered = summary.Recovered,
+                replayCount = summary.BufferedNotifications,
+                droppedNotifications = summary.DroppedNotifications,
+            }, ct);
 
-        // A retry from the same client while its first replay is still draining: the chat is
-        // about to receive (or is receiving) the transcript once, and a second copy would be
-        // merged into it token by token. Announce, and let the first drain finish.
-        if (replayAlreadyInFlight)
-        {
-            ServerLog.Log($"ACP session attach repeated mid-replay: id={sessionId}; not replaying twice");
-            return;
+            // A synthesized created, carrying THIS attach's correlation id, ahead of the replay.
+            // The GUI binds its sessionId on created and drops notifications for sessions it has
+            // not heard of, so the backlog must not overtake it. The transcript's own original
+            // created is replayed too, but with the previous correlation id, which the GUI ignores.
+            // Every attach is announced and replayed — a retry included: attaches are serialised
+            // per (client, session), so no earlier replay is still running (see Entry.Attach).
+            await client.WriteLineAsync(
+                JsonRpcProtocol.SerializeNotification("acp.created", new { sessionId, correlationId }), ct);
+
+            await AgentSessionAttach.ReplayAsync(entry, client, claim.ReplayWindow, ct);
         }
-
-        // A synthesized created, carrying THIS attach's correlation id, ahead of the replay.
-        // The GUI binds its sessionId on created and drops notifications for sessions it has not
-        // heard of, so the backlog must not overtake it. The transcript's own original created is
-        // replayed too, but with the previous correlation id, which the GUI ignores.
-        await client.WriteLineAsync(
-            JsonRpcProtocol.SerializeNotification("acp.created", new { sessionId, correlationId }), ct);
-
-        await AgentSessionAttach.ReplayAsync(entry, client, ct);
+        finally
+        {
+            // A failure before the drain must not leave its window open: live sends stay held
+            // while one is, and nothing else would ever close it.
+            entry.CancelReplay(claim.ReplayWindow);
+        }
 
         // What is live NOW, after the history. Not recorded in the transcript: it describes this
         // moment, and replaying it later would be exactly the stale claim it exists to correct.

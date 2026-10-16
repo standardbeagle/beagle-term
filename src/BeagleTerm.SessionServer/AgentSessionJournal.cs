@@ -304,28 +304,18 @@ internal sealed class AgentSessionJournal
     /// session is unknown — a caller must answer "not found" rather than inventing one.
     /// </summary>
     public AgentSessionEntry? Attach(string sessionId, string clientId)
-        => Attach(sessionId, clientId, out _);
-
-    /// <summary>
-    /// <see cref="Attach(string,string)"/>, also reporting whether a replay to this SAME client
-    /// was still draining. That is a retry of an attach whose reply was slow, not a second
-    /// client, and it must not be answered with a second copy of the transcript — the first is
-    /// still arriving, and both land in the one chat. The caller replies and skips the replay.
-    /// </summary>
-    public AgentSessionEntry? Attach(string sessionId, string clientId, out bool replayAlreadyInFlight)
     {
         lock (_entries)
         {
-            replayAlreadyInFlight = false;
             if (_reservedCreates.ContainsKey(sessionId)
                 || !_entries.TryGetValue(sessionId, out var entry)) return null;
-            replayAlreadyInFlight = entry.Attach(clientId);
+            entry.Attach(clientId);
             return entry;
         }
     }
 
     /// <summary>
-    /// <see cref="Attach(string,string,out bool)"/> under the takeover contract PTY attach has
+    /// <see cref="Attach(string,string)"/> under the takeover contract PTY attach has
     /// (<see cref="AttachTakeover"/>): a session a DIFFERENT live client holds is not handed over
     /// unless the caller names that holder.
     ///
@@ -354,12 +344,12 @@ internal sealed class AgentSessionJournal
             if (holder is not null && holder != clientId && (isLive?.Invoke(holder) ?? true))
             {
                 if (!string.Equals(takeover, holder, StringComparison.Ordinal))
-                    return new AgentAttachResult(null, false, holder, null);
+                    return new AgentAttachResult(null, 0, holder, null);
                 displaced = holder;
             }
 
-            var replayAlreadyInFlight = entry.Attach(clientId);
-            return new AgentAttachResult(entry, replayAlreadyInFlight, null, displaced);
+            var window = entry.Attach(clientId);
+            return new AgentAttachResult(entry, window, null, displaced);
         }
     }
 
@@ -484,9 +474,10 @@ internal sealed class AgentSessionJournal
 /// The outcome of <see cref="AgentSessionJournal.TryAttach"/>. <see cref="Entry"/> null with
 /// <see cref="HeldBy"/> null means the session is unknown; with <see cref="HeldBy"/> set, a live
 /// client holds it and was not named. <see cref="Displaced"/> is the holder a takeover removed.
+/// <see cref="ReplayWindow"/> is the replay window the claim opened (<see cref="AgentSessionEntry.Attach"/>).
 /// </summary>
 internal readonly record struct AgentAttachResult(
-    AgentSessionEntry? Entry, bool ReplayAlreadyInFlight, string? HeldBy, string? Displaced);
+    AgentSessionEntry? Entry, long ReplayWindow, string? HeldBy, string? Displaced);
 
 /// <summary>One agent chat session's ownership and buffered transcript.</summary>
 internal sealed class AgentSessionEntry
@@ -619,19 +610,79 @@ internal sealed class AgentSessionEntry
     }
 
     /// <summary>
-    /// Claims the session for a client and opens a replay window. Returns true when a replay to
-    /// this same client was already open — the window is left as it is, so the in-flight drain
-    /// finishes exactly once rather than being restarted alongside a second copy.
+    /// Claims the session for a client and opens a NEW replay window, returning its id. Every
+    /// attach gets its own window: a drain holding an older id stops at its next batch.
+    ///
+    /// <para>
+    /// This used to leave an open window alone when the same client attached again ("a retry while
+    /// the first replay drains") and the caller skipped the replay. But attaches are serialised per
+    /// (client, session) by the dispatcher, so a window still open for the same client is never a
+    /// replay that is running — it is one an earlier attach opened and abandoned (its handler failed
+    /// between the claim and the drain). Leaving it meant nobody would ever drain or close it: the
+    /// retry got no transcript and no <c>*.created</c> under its own id, and every live notification
+    /// from then on was buffered and never sent.
+    /// </para>
     /// </summary>
-    public bool Attach(string clientId)
+    public long Attach(string clientId)
     {
         lock (_lock)
         {
-            var alreadyReplaying = _replayingFor == clientId && OwnerClientId == clientId;
             OwnerClientId = clientId;
             DetachedAt = null;
-            if (!alreadyReplaying) _replayingFor = clientId;
-            return alreadyReplaying;
+            _replayingFor = clientId;
+            return ++_replayWindow;
+        }
+    }
+
+    /// <summary>Id of the replay window most recently opened by <see cref="Attach"/>.</summary>
+    private long _replayWindow;
+
+    /// <summary>
+    /// The next batch of the replay window <paramref name="window"/>, advancing
+    /// <paramref name="cursor"/>. Null when that window is no longer the open one (a later attach
+    /// superseded it, or its client detached) — the caller stops. Empty when everything recorded so
+    /// far has been taken; the window stays OPEN (live sends stay held) until
+    /// <see cref="TryEndReplay"/>, so the caller can still write its closing statement inside it.
+    /// </summary>
+    public IReadOnlyList<string>? TakeReplayBatch(long window, ref long cursor, int max = 256)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow != window || _replayingFor is null) return null;
+            List<string>? batch = null;
+            foreach (var (seq, json, _) in _transcript)
+            {
+                if (seq < cursor) continue;
+                (batch ??= []).Add(json);
+                cursor = seq + 1;
+                if (batch.Count >= max) break;
+            }
+            return batch ?? (IReadOnlyList<string>)[];
+        }
+    }
+
+    /// <summary>
+    /// Closes the replay window <paramref name="window"/> if nothing was recorded past
+    /// <paramref name="cursor"/>; otherwise leaves it open and returns false, and the caller sends
+    /// what arrived first. True too when the window is no longer the open one (nothing to close).
+    /// </summary>
+    public bool TryEndReplay(long window, long cursor)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow != window || _replayingFor is null) return true;
+            if (_seqCounter > cursor) return false;
+            _replayingFor = null;
+            return true;
+        }
+    }
+
+    /// <summary>Abandons replay window <paramref name="window"/> if it is still the open one.</summary>
+    public void CancelReplay(long window)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow == window) _replayingFor = null;
         }
     }
 
@@ -748,9 +799,48 @@ internal static class AgentSessionAttach
     }
 
     /// <summary>
-    /// Hands <paramref name="client"/> the notifications it missed, oldest first, then closes the
-    /// replay window so live events resume. Stops on a faulted transport rather than spinning
-    /// through a backlog nobody is receiving.
+    /// Hands <paramref name="client"/> the notifications it missed in replay window
+    /// <paramref name="window"/> (the one its claim opened), oldest first, then closes it so live
+    /// events resume. Stops when a later attach supersedes the window, and on a faulted transport
+    /// rather than spinning through a backlog nobody is receiving.
+    /// </summary>
+    public static async Task ReplayAsync(
+        AgentSessionEntry entry, ServerClient client, long window, CancellationToken ct)
+    {
+        long cursor = 0;
+        try
+        {
+            while (true)
+            {
+                var batch = entry.TakeReplayBatch(window, ref cursor);
+                if (batch is null) return;
+                if (batch.Count == 0)
+                {
+                    if (entry.TryEndReplay(window, cursor)) return;
+                    continue;
+                }
+
+                foreach (var json in batch)
+                {
+                    await client.WriteLineAsync(json, ct).ConfigureAwait(false);
+                    if (client.IsFaulted)
+                    {
+                        entry.CancelReplay(window);
+                        return;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            entry.CancelReplay(window);
+            ServerLog.Log($"Agent transcript replay for {entry.SessionId} failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The client-id form of <see cref="ReplayAsync(AgentSessionEntry,ServerClient,long,CancellationToken)"/>,
+    /// for <c>ai.attach</c>, which has no production caller and was left on it.
     /// </summary>
     public static async Task ReplayAsync(
         AgentSessionEntry entry, ServerClient client, CancellationToken ct)

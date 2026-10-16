@@ -223,10 +223,8 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         _journal.Attach("s", "owner");
         var entry = _journal.ReserveCreate("s", "owner", "command", "cwd", out var previous);
         Assert.NotNull(entry);
-        Assert.Null(_journal.Attach("s", "owner", out var ownerReplay));
-        Assert.Null(_journal.Attach("s", "other", out var otherReplay));
-        Assert.False(ownerReplay);
-        Assert.False(otherReplay);
+        Assert.Null(_journal.Attach("s", "owner"));
+        Assert.Null(_journal.Attach("s", "other"));
         Assert.Equal("owner", _journal.OwnerOf("s"));
         Assert.Equal("owner", recovered.OwnerClientId);
 
@@ -463,6 +461,56 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.Equal(new[] { "A1", "A2", "B", "C" }, replay.Select(Content));
         Assert.Equal(new[] { "A1", "A2", "B", "C" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(Content));
+    }
+
+    /// <summary>
+    /// Attaches are serialised per (client, session) by the dispatcher, so a "replay already in
+    /// flight" for the SAME client is never a replay still running — it is one an earlier attach
+    /// opened and abandoned (its handler failed between the claim and the drain). That branch
+    /// answered without an <c>acp.created</c> for the retry's correlation id, so the chat stayed
+    /// on "Starting…", and left the replay window open, so every live notification after it was
+    /// buffered and never sent. A retried attach is announced under its own id, replays, states
+    /// what is live, and closes the window.
+    /// </summary>
+    [Fact]
+    public async Task AnAttachAfterAnAbandonedReplay_IsAnnouncedReplayedAndReopensLiveDelivery()
+    {
+        var client = Client(out var output);
+        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+        _handler.MarkCreatedForTest("s");
+        _journal.DetachClient(client.Id);
+        _journal.RecordAndResolveOwner("s",
+            JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "s", content = "history" }));
+        // The abandoned attempt: claimed, window opened, never drained.
+        _journal.Attach("s", client.Id);
+
+        await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(7, "acp.attach", new { sessionId = "s", correlationId = "corr-retry" }))!,
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        _handler.SendToOwnerForTest("s", "acp.delta", new { sessionId = "s", content = "live" });
+
+        var methods = await WaitForLinesAsync(output, lines => lines.Any(l => l.Contains("\"live\"", StringComparison.Ordinal)));
+        var created = methods.FindIndex(l => l.Contains("acp.created", StringComparison.Ordinal)
+                                             && l.Contains("corr-retry", StringComparison.Ordinal));
+        Assert.True(created >= 0, "the retry must be announced under its own correlation id");
+        var history = methods.FindIndex(l => l.Contains("\"history\"", StringComparison.Ordinal));
+        var attached = methods.FindIndex(l => l.Contains("acp.attached", StringComparison.Ordinal));
+        var live = methods.FindIndex(l => l.Contains("\"live\"", StringComparison.Ordinal));
+        Assert.True(created < history && history < attached && attached < live,
+            string.Join("\n", methods));
+    }
+
+    private static async Task<List<string>> WaitForLinesAsync(MemoryStream output, Func<List<string>, bool> done)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (true)
+        {
+            var lines = Encoding.UTF8.GetString(output.ToArray())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries).ToList();
+            if (done(lines)) return lines;
+            Assert.True(DateTime.UtcNow < deadline, "never delivered:\n" + string.Join("\n", lines));
+            await Task.Delay(20);
+        }
     }
 
     [Fact]

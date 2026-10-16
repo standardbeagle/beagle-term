@@ -86,6 +86,13 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
         _sessions[sessionId] = new SessionWrapper(sessionId) { Ephemeral = ephemeral };
     }
 
+    /// <summary>Test seam: an attach's claim whose replay was never drained (its handler failed).</summary>
+    internal void OpenAbandonedReplayForTest(string sessionId, string clientId) => _journal.Attach(sessionId, clientId);
+
+    /// <summary>Test seam: routes one notification the way a live SDK event does.</summary>
+    internal void SendToOwnerForTest(string sessionId, string method, object payload)
+        => SendToOwner(sessionId, method, payload);
+
     /// <summary>Test seam: whether a live handle and a journal entry exist for the session.</summary>
     internal (bool Live, bool Journaled, string? Owner) SessionStateForTest(string sessionId)
         => (_sessions.ContainsKey(sessionId), _journal.TryGet(sessionId, out _), _journal.OwnerOf(sessionId));
@@ -824,28 +831,36 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
         var correlationId = request.GetStringParam("correlationId");
         var summary = entry.Summarize();
-        await client.WriteResponseAsync(request.Id, new
+        try
         {
-            sessionId,
-            correlationId,
-            model = summary.Command,
-            exited = summary.Exited,
-            recovered = summary.Recovered,
-            recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
-            replayCount = summary.BufferedNotifications,
-            droppedNotifications = summary.DroppedNotifications,
-        }, cancellationToken);
+            await client.WriteResponseAsync(request.Id, new
+            {
+                sessionId,
+                correlationId,
+                model = summary.Command,
+                exited = summary.Exited,
+                recovered = summary.Recovered,
+                recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
+                replayCount = summary.BufferedNotifications,
+                droppedNotifications = summary.DroppedNotifications,
+            }, cancellationToken);
 
-        // A synthesized created, carrying THIS attach's correlation id, ahead of the replay —
-        // the same ordering AcpRpcHandler.HandleAttach guarantees. The GUI binds its sessionId
-        // on created and drops notifications for sessions it has not heard of, so the backlog
-        // must not overtake it. The transcript's own original created is replayed too, but with
-        // the previous correlation id, which the GUI ignores.
-        await client.WriteLineAsync(
-            JsonRpcProtocol.SerializeNotification("copilot.created", new { sessionId, correlationId }),
-            cancellationToken);
+            // A synthesized created, carrying THIS attach's correlation id, ahead of the replay —
+            // the same ordering AcpRpcHandler.HandleAttach guarantees. The GUI binds its sessionId
+            // on created and drops notifications for sessions it has not heard of, so the backlog
+            // must not overtake it. The transcript's own original created is replayed too, but with
+            // the previous correlation id, which the GUI ignores.
+            await client.WriteLineAsync(
+                JsonRpcProtocol.SerializeNotification("copilot.created", new { sessionId, correlationId }),
+                cancellationToken);
 
-        await AgentSessionAttach.ReplayAsync(entry, client, cancellationToken);
+            await AgentSessionAttach.ReplayAsync(entry, client, claim.ReplayWindow, cancellationToken);
+        }
+        finally
+        {
+            // See AcpRpcHandler.HandleAttach: a failure before the drain must not leave it open.
+            entry.CancelReplay(claim.ReplayWindow);
+        }
 
         // What is live NOW, after the history — the same closing statement acp.attach makes. A
         // recovered transcript replays like a live one, so without this the chat has no way to
