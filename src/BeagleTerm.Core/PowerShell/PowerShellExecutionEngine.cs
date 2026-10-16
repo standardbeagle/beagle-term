@@ -165,21 +165,42 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 });
             };
 
-            var asyncResult = _currentPipeline.BeginInvoke<PSObject, PSObject>(null, outputCollection);
+            var pipeline = _currentPipeline;
+            var asyncResult = pipeline.BeginInvoke<PSObject, PSObject>(null, outputCollection);
 
             try
             {
-                while (!asyncResult.IsCompleted)
+                // Completion is AWAITED, not polled. This used to check IsCompleted every 50 ms —
+                // a ~62 ms tick on Windows — so every command, `$null` included, took at least one
+                // tick, and every command queued behind it started that much later. FromAsync
+                // waits on the async result's handle and resumes the moment the pipeline ends.
+                var completion = Task.Factory.FromAsync(asyncResult, pipeline.EndInvoke);
+
+                // Cancellation asks the pipeline to stop and then waits for it to have stopped, as
+                // Stop() did. BeginStop, not Stop: the callback runs on whichever thread cancels
+                // (Cancel() holds _lock), and a synchronous Stop there would block it until the
+                // pipeline unwound.
+                using (linkedCts.Token.Register(
+                    static p => { try { ((System.Management.Automation.PowerShell)p!).BeginStop(null, null); } catch { } },
+                    pipeline))
                 {
-                    if (linkedCts.Token.IsCancellationRequested)
+                    try
                     {
-                        _currentPipeline.Stop();
+                        await completion.ConfigureAwait(false);
+                    }
+                    catch (PipelineStoppedException) when (linkedCts.IsCancellationRequested)
+                    {
                         throw new OperationCanceledException(linkedCts.Token);
                     }
-                    await Task.Delay(50, CancellationToken.None);
                 }
 
-                _currentPipeline.EndInvoke(asyncResult);
+                // A stop that landed as the pipeline was finishing can end it without the
+                // exception; it was still cancelled, and the caller must hear so.
+                if (linkedCts.IsCancellationRequested
+                    && pipeline.InvocationStateInfo.State == PSInvocationState.Stopped)
+                {
+                    throw new OperationCanceledException(linkedCts.Token);
+                }
             }
             finally
             {

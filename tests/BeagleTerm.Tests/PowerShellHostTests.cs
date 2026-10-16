@@ -92,6 +92,63 @@ public class PowerShellHostTests : IDisposable
         await Assert.ThrowsAsync<OperationCanceledException>(() => task);
     }
 
+    /// <summary>
+    /// Completion of a pipeline is observed when it happens, not on the next poll. The engine
+    /// used to check <c>IsCompleted</c> every 50 ms (a ~62 ms tick on Windows), so even
+    /// <c>$null</c> took at least one tick — added to every command and to the start of every
+    /// command queued behind it. The MINIMUM over several runs is the mechanism's floor, and is
+    /// robust to a loaded box: only one run of twenty has to be unhindered. (Serial collection:
+    /// it is an elapsed-time upper bound, test-hygiene R3.)
+    /// </summary>
+    [Fact]
+    public async Task ExecuteAsync_TrivialCommand_IsNotHeldForAPollingTick()
+    {
+        // Warm the runspace: the first pipelines pay JIT and type-table costs.
+        for (var i = 0; i < 3; i++)
+            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+
+        var fastest = TimeSpan.MaxValue;
+        for (var i = 0; i < 20; i++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await _host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
+            if (sw.Elapsed < fastest) fastest = sw.Elapsed;
+        }
+
+        Assert.True(fastest < TimeSpan.FromMilliseconds(40),
+            $"the fastest of 20 trivial commands took {fastest.TotalMilliseconds:F1} ms; " +
+            "completion is being polled rather than awaited");
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CancelledWhileRunning_StopsThePipelinePromptly()
+    {
+        using var host = new PowerShellHost("CancelPromptTest");
+        using var cts = new CancellationTokenSource();
+        var outputs = new List<string>();
+
+        var task = host.ExecuteAsync(
+            "1..1000 | ForEach-Object { Write-Output $_; Start-Sleep -Milliseconds 20 }",
+            o => { lock (outputs) outputs.Add(o.Content); }, _ => { }, _ => { }, cts.Token);
+
+        // Cancel only once the pipeline is demonstrably running.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (outputs) if (outputs.Count > 0) break;
+            await Task.Delay(10);
+        }
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.WaitAsync(TimeSpan.FromSeconds(15)));
+
+        // The runspace is usable again: the cancelled pipeline really stopped.
+        var after = new List<string>();
+        await host.ExecuteAsync("Write-Output 'after'", o => after.Add(o.Content), _ => { }, _ => { })
+            .WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Contains("after", after);
+    }
+
     [Fact]
     public void GetCurrentDirectory_ReturnsPath()
     {
