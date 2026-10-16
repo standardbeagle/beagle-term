@@ -166,8 +166,10 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         {
             object sessions = Array.Empty<object>();
             string? daemonInstanceId = null;
+            JsonElement listResult = default;
             if (remote is not null && await remote.Agents.ListCopilotSessionsAsync() is { } result)
             {
+                listResult = result;
                 if (result.TryGetProperty("sessions", out var sessionsEl))
                     sessions = JsonSerializer.Deserialize<object>(sessionsEl.GetRawText())!;
                 daemonInstanceId = SmHandler.DaemonInstanceId(result);
@@ -181,6 +183,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
             // Verbatim when the host sent it, absent otherwise — see acp:sessions for why an
             // unknown id must not be read as a mismatch.
             if (daemonInstanceId is not null) fields["daemonInstanceId"] = daemonInstanceId;
+            // Restore's records, each with the reconcile rule's verdict — see acp:sessions.
+            if (SessionReconciler.ReadRecords(payload) is { Count: > 0 } records)
+                fields["verdicts"] = SessionReconciler.ToWire(SessionReconciler.FromAgentList(listResult, records));
             ids.MergeInto(fields);
             _sender.Send("copilot:sessions", fields);
         }

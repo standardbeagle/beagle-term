@@ -348,6 +348,35 @@ public sealed class AgentSessionResolutionTests : IDisposable
     }
 
     /// <summary>
+    /// Restore's question about the agent chats it recorded — exited, lost to a daemon restart, or
+    /// unproven — is answered by the backend's reconcile rule, per record, not re-decided by the
+    /// frontend from the raw list (see <see cref="RestoreVerdictTests"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("acp:list", "acp:sessions")]
+    [InlineData("copilot:list", "copilot:sessions")]
+    public async Task List_WithRecords_CarriesTheBackendsVerdicts(string method, string reply)
+    {
+        AnswerNextRpc("""
+            { "daemonInstanceId": "d2", "sessions": [
+                { "sessionId": "p-live" },
+                { "sessionId": "p-done", "exited": true } ] }
+            """);
+
+        var (type, payload) = await SingleReplyFor(method, """
+            { "sessionManagerId": "wsl-1", "verify": [
+                { "id": "p-live", "daemonInstanceId": "d2" },
+                { "id": "p-done", "daemonInstanceId": "d2" },
+                { "id": "p-gone", "daemonInstanceId": "d2" },
+                { "id": "p-casualty", "daemonInstanceId": "d1" },
+                { "id": "p-unknown" } ] }
+            """);
+
+        Assert.Equal(reply, type);
+        RestoreVerdictTests.AssertVerdicts(payload, listsExitCodes: false);
+    }
+
+    /// <summary>
     /// A daemon older than the field omits it, and the reply must omit it too. An absent id means
     /// "cannot prove a restart", which keeps the pre-migration behaviour; a null one would compare
     /// equal to another null and read as proof of the same daemon.

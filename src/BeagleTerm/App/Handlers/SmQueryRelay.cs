@@ -161,6 +161,16 @@ internal sealed class SmQueryRelay : IMessageHandler
         if (BridgeRefusals.DaemonInstanceId(result) is { } daemonInstanceId)
             fields["daemonInstanceId"] = daemonInstanceId;
 
+        // Restore's question — which of the processes it recorded survived, and what a missing one
+        // MEANS — answered by the reconcile rule, per record (SessionReconciler.ForRecords). For a
+        // list that does not name its daemon, the daemon this GUI last saw on the connection.
+        if (SessionReconciler.ReadRecords(payload) is { Count: > 0 } records)
+        {
+            var lastSeen = sessionManagerId is not null && _registry.TryGet(sessionManagerId, out var config)
+                ? _registry.Daemons.For(config.ConnectionKey) : null;
+            fields["verdicts"] = SessionReconciler.ToWire(SessionReconciler.FromProcessList(result, records, lastSeen));
+        }
+
         // The request's ids, as sm:history does. Without them two concurrent lists of one manager
         // both took the first reply.
         scope.ResultAs("sm:processes", fields);

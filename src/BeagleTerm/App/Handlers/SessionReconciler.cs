@@ -142,25 +142,148 @@ internal static class SessionReconciler
             }
         }
 
-        var restarted = DaemonRestartedSince(recordedDaemonInstanceId, daemonInstanceId);
-        var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
-        foreach (var id in ids)
-        {
-            if (listed.TryGetValue(id, out var info))
-            {
-                verdicts[id] = info.Running ? ReconcileVerdict.IsAlive : new ReconcileVerdict.Exited(info.ExitCode);
-                continue;
-            }
-            verdicts[id] = restarted switch
-            {
-                true => new ReconcileVerdict.DaemonRestarted(daemonInstanceId),
-                // Same daemon, and it does not list the id: it ended while we were away.
-                false => new ReconcileVerdict.Exited(null),
-                null => new ReconcileVerdict.Unverified("no record of which daemon owned it"),
-            };
-        }
+        var states = listed.ToDictionary(kv => kv.Key, kv => new ListedState(kv.Value.Running, kv.Value.ExitCode),
+            StringComparer.Ordinal);
+        var verdicts = ForRecords(ids.Select(id => new RecordedSession(id, recordedDaemonInstanceId)),
+            states, daemonInstanceId);
         return new(verdicts, daemonInstanceId, listed);
     }
+
+    /// <summary>
+    /// THE rule for a recorded session, given what one daemon's live list says: listed running is
+    /// alive, listed ended is exited (with its code); NOT listed is exited only when the daemon
+    /// answering is provably the one that recorded it, a restart casualty when it is provably
+    /// another, and unverified when either side is unknown. Every reconcile and every restore
+    /// verification goes through here — the frontend used to keep its own copy of the unlisted
+    /// half (<c>daemonRestartedSince</c>) and resolved "unknown" the opposite way.
+    /// </summary>
+    public static IReadOnlyDictionary<string, ReconcileVerdict> ForRecords(
+        IEnumerable<RecordedSession> records, IReadOnlyDictionary<string, ListedState> listed,
+        string? currentDaemonInstanceId)
+    {
+        var verdicts = new Dictionary<string, ReconcileVerdict>(StringComparer.Ordinal);
+        foreach (var record in records)
+        {
+            if (string.IsNullOrEmpty(record.Id) || verdicts.ContainsKey(record.Id)) continue;
+            if (listed.TryGetValue(record.Id, out var state))
+            {
+                verdicts[record.Id] = state.Running ? ReconcileVerdict.IsAlive : new ReconcileVerdict.Exited(state.ExitCode);
+                continue;
+            }
+            verdicts[record.Id] = DaemonRestartedSince(record.DaemonInstanceId, currentDaemonInstanceId) switch
+            {
+                true => new ReconcileVerdict.DaemonRestarted(currentDaemonInstanceId),
+                // Same daemon, and it does not list the id: it ended while we were away.
+                false => new ReconcileVerdict.Exited(null),
+                null => new ReconcileVerdict.Unverified(
+                    string.IsNullOrEmpty(record.DaemonInstanceId)
+                        ? "no record of which daemon owned it"
+                        : "the host did not say which daemon answered"),
+            };
+        }
+        return verdicts;
+    }
+
+    /// <summary>
+    /// Restore's verification of <paramref name="records"/> against an <c>sm.listProcesses</c>
+    /// result (<c>{ processes: [{ id, state, exitCode? }], daemonInstanceId? }</c>). A process in
+    /// state <c>exited</c> or <c>stopped</c> is listed ended. <paramref name="fallbackDaemonInstanceId"/>
+    /// answers for a list that does not name its daemon (an older host).
+    /// </summary>
+    public static IReadOnlyDictionary<string, ReconcileVerdict> FromProcessList(
+        JsonElement result, IReadOnlyCollection<RecordedSession> records, string? fallbackDaemonInstanceId)
+    {
+        var listed = new Dictionary<string, ListedState>(StringComparer.Ordinal);
+        if (result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("processes", out var processes) && processes.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var p in processes.EnumerateArray())
+            {
+                if (p.ValueKind != JsonValueKind.Object || ReadString(p, "id") is not { } id) continue;
+                var state = ReadString(p, "state");
+                listed[id] = new ListedState(state is not ("exited" or "stopped"), ReadInt(p, "exitCode"));
+            }
+        }
+        return ForRecords(records, listed, ListDaemon(result) ?? fallbackDaemonInstanceId);
+    }
+
+    /// <summary>
+    /// Restore's verification of recorded agent chats against an agent journal's list
+    /// (<c>acp.list</c> / <c>copilot.list</c>: <c>{ sessions: [{ sessionId, exited? }], daemonInstanceId? }</c>).
+    /// </summary>
+    public static IReadOnlyDictionary<string, ReconcileVerdict> FromAgentList(
+        JsonElement result, IReadOnlyCollection<RecordedSession> records, string? fallbackDaemonInstanceId = null)
+    {
+        var listed = new Dictionary<string, ListedState>(StringComparer.Ordinal);
+        if (result.ValueKind == JsonValueKind.Object
+            && result.TryGetProperty("sessions", out var sessions) && sessions.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var s in sessions.EnumerateArray())
+            {
+                if (s.ValueKind != JsonValueKind.Object || ReadString(s, "sessionId") is not { } id) continue;
+                var exited = s.TryGetProperty("exited", out var ex) && ex.ValueKind == JsonValueKind.True;
+                listed[id] = new ListedState(!exited, null);
+            }
+        }
+        return ForRecords(records, listed, ListDaemon(result) ?? fallbackDaemonInstanceId);
+    }
+
+    /// <summary>
+    /// The records a restore asks about, from a request's <c>verify</c> array
+    /// (<c>[{ id, daemonInstanceId? }]</c>). Empty when the request carried none.
+    /// </summary>
+    public static IReadOnlyList<RecordedSession> ReadRecords(JsonElement payload, string name = "verify")
+    {
+        var records = new List<RecordedSession>();
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return records;
+        foreach (var item in arr.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object && ReadString(item, "id") is { } id)
+                records.Add(new RecordedSession(id, ReadString(item, "daemonInstanceId")));
+        }
+        return records;
+    }
+
+    /// <summary>
+    /// The wire form the frontend switches on: <c>{ verdict: "alive" | "exited" |
+    /// "daemon-restarted" | "unverified", exitCode?, daemonInstanceId?, reason? }</c>.
+    /// </summary>
+    public static Dictionary<string, object?> ToWire(ReconcileVerdict verdict)
+    {
+        var wire = new Dictionary<string, object?>(StringComparer.Ordinal);
+        switch (verdict)
+        {
+            case ReconcileVerdict.Alive:
+                wire["verdict"] = "alive";
+                break;
+            case ReconcileVerdict.Exited e:
+                wire["verdict"] = "exited";
+                if (e.ExitCode is { } code) wire["exitCode"] = code;
+                break;
+            case ReconcileVerdict.DaemonRestarted r:
+                wire["verdict"] = "daemon-restarted";
+                if (r.DaemonInstanceId is { } daemon) wire["daemonInstanceId"] = daemon;
+                break;
+            case ReconcileVerdict.Unverified u:
+                wire["verdict"] = "unverified";
+                wire["reason"] = u.Reason;
+                break;
+        }
+        return wire;
+    }
+
+    /// <summary>Every verdict in its wire form, keyed by id.</summary>
+    public static Dictionary<string, object?> ToWire(IReadOnlyDictionary<string, ReconcileVerdict> verdicts)
+        => verdicts.ToDictionary(kv => kv.Key, kv => (object?)ToWire(kv.Value), StringComparer.Ordinal);
+
+    private static string? ListDaemon(JsonElement result)
+        => result.ValueKind == JsonValueKind.Object ? ReadString(result, "daemonInstanceId") : null;
+
+    private static int? ReadInt(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var v)
+            ? v : null;
 
     private static Dictionary<string, ReconcileVerdict> All(IEnumerable<string> ids, ReconcileVerdict v)
         => ids.Distinct(StringComparer.Ordinal).ToDictionary(id => id, _ => v, StringComparer.Ordinal);
@@ -193,6 +316,12 @@ internal static class SessionReconciler
         return codes;
     }
 }
+
+/// <summary>A session restore or a reconcile asks about: its id and the daemon it was recorded under.</summary>
+internal readonly record struct RecordedSession(string Id, string? DaemonInstanceId);
+
+/// <summary>What a daemon's live list says about one id it names.</summary>
+internal readonly record struct ListedState(bool Running, int? ExitCode);
 
 /// <summary>A <c>session.list</c> reconcile: the verdicts, the daemon that answered, and what it listed.</summary>
 internal sealed record SessionListReconcile(

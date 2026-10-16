@@ -37,28 +37,13 @@ import type {
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
 import { fallbackForegroundProcessId, isLastUserOfSessionManager, processPresence } from './desktop-shared';
+import { verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
 import {
   rebuildExecutionsFromHistory,
   isStillRunning,
   type HistoryEntryWire,
   type HistoryRecoveryWire
 } from '$lib/utils/transcript-restore';
-
-/**
- * Can we PROVE the daemon that owned a recorded session is not the one we are talking to now?
- *
- * A recorded session missing from the live list means one of two opposite things: it exited
- * while the GUI was away (forget it, or dead tiles accumulate), or the daemon that owned it is
- * gone and took every session with it (keep it, and say so). Unknown on either side means a
- * restart cannot be proven, which keeps the old forget-on-missing behaviour for pre-migration
- * rows rather than resurrecting stale tiles.
- */
-export function daemonRestartedSince(
-  owningDaemon: string | null | undefined,
-  currentDaemon: string | null | undefined
-): boolean {
-  return owningDaemon != null && currentDaemon != null && owningDaemon !== currentDaemon;
-}
 
 /**
  * Places `desktop` among `tabs` by the backend's sortOrder — before the first tab whose order is
@@ -1144,43 +1129,48 @@ export function createDesktopRestore(deps: RestoreDeps) {
   }
 
   /**
-   * Sorts recorded agent chats that are NOT in the live list into exits and casualties.
+   * Sorts recorded agent chats that are NOT in the live list by the backend's verdict for each
+   * (`restore-verdict.ts`): exited, lost to a daemon restart, or unverified.
    *
-   * Same split as the inline-PTY path (see reattachPtySessions): on the same daemon a missing
-   * session exited, so its record is forgotten; on a different daemon it died with the daemon,
-   * so the record is KEPT and the loss is reported — through the interruptions store only. An
+   * Same split as the inline-PTY path (see reattachPtySessions): an exit's record is forgotten; a
+   * restart casualty's is KEPT and the loss is reported — through the interruptions store only. An
    * agent chat is a per-DESKTOP overlay with no owning process, so there is no pane it belongs
    * in: the tombstone this used to append to the foreground process's transcript sat in a tab
    * the record never named, with prose explaining as much. The banner names the loss instead.
+   * An unverified one is kept too, and reported as such: nothing proved it gone.
    */
   function reportDeadAgentRecords(
     sessionManagerId: string,
     kind: string,
     dead: RecordedAgentSession[],
-    listDaemonInstanceId?: string | null,
+    verdicts: RestoreVerdicts,
     /**
-     * Claims recovery before classifying a missing live session as an exit. The caller must
-     * verify a transcript or require a proven restart for the Claude transcript lookup.
-     * A recovered chat can be recorded against the current daemon on a previous reload.
+     * Claims recovery before the verdict is acted on. The caller must verify a transcript or
+     * require a proven restart for the Claude transcript lookup. A recovered chat can be recorded
+     * against the current daemon on a previous reload.
      */
-    recover?: (record: RecordedAgentSession) => boolean
+    recover?: (record: RecordedAgentSession) => boolean,
+    /** Verifies the unverified records again — only those. */
+    retry?: (records: RecordedAgentSession[]) => void
   ) {
     if (dead.length === 0) return;
-    // The list's own daemon id is the authoritative one (contract C3): it is the daemon that
-    // just answered this very question. The session manager's is the fallback for a host that
-    // does not carry it yet, and unknown on either side still means "cannot prove a restart".
-    const currentDaemon = listDaemonInstanceId
-      ?? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId;
     const lost: string[] = [];
+    const unverifiedRecords: RecordedAgentSession[] = [];
 
     for (const r of dead) {
       if (recover?.(r)) continue;
-      if (!daemonRestartedSince(r.daemonInstanceId, currentDaemon)) {
+      const v = verdictFor(verdicts, r.sessionId);
+      if (v.verdict === 'exited') {
         deps.forgetAgentSession(r.sessionId);
-        continue;
+      } else if (v.verdict === 'daemon-restarted') {
+        lost.push(r.sessionId);
+      } else {
+        // Unverified — or 'alive' for a record the list did not show running, a reply that
+        // contradicts itself and so proves nothing either. Same answer as the PTY paths.
+        unverifiedRecords.push(r);
       }
-      lost.push(r.sessionId);
     }
+    const unverified = unverifiedRecords.map((r) => r.sessionId);
 
     if (lost.length > 0) {
       interruptions.report({
@@ -1193,9 +1183,20 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // again — forever, once per reload, with no UI that could ever stop it.
         retire: (sessionId) => deps.forgetAgentSession(sessionId)
       });
-      // Called from a list reply's callback: flush after the write (flush-sync rule).
-      flushSync();
     }
+    if (unverified.length > 0) {
+      // Could not VERIFY is not dead: kept, and said so. The user may retry or retire it.
+      interruptions.report({
+        sessionManagerId,
+        sessionIds: unverified,
+        reason: 'unverified',
+        what: `/${kind} agent chat`,
+        retry: retry ? () => retry(unverifiedRecords) : undefined,
+        retire: (sessionId) => deps.forgetAgentSession(sessionId)
+      });
+    }
+    // Called from a list reply's callback: flush after the write (flush-sync rule).
+    if (lost.length > 0 || unverified.length > 0) flushSync();
   }
 
   /**
@@ -1304,8 +1305,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     listRequest<{
       processes: Array<{ id: string; state: string }> | null;
-      daemonInstanceId?: string | null;
-    }>('sm:list-processes', 'sm:processes', ['sm:error'], { sessionManagerId }, sessionManagerId,
+      verdicts?: RestoreVerdicts;
+    }>('sm:list-processes', 'sm:processes', ['sm:error'],
+      { sessionManagerId, verify: verifyRecords(records.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
+      sessionManagerId,
     (outcome) => {
       if (!outcome.ok) {
         // Could not VERIFY, which is not the same as dead. The records are KEPT and the failure
@@ -1335,15 +1338,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const recovered: RecordedAgentSession[] = [];
       reportDeadAgentRecords(
         sessionManagerId, 'claude', records.filter((r) => !alive.has(r.sessionId)),
-        outcome.value.daemonInstanceId,
+        outcome.value.verdicts,
         (r) => {
-          // Unlike journal lists, the process list does not verify a saved transcript.
-          const currentDaemon = outcome.value.daemonInstanceId
-            ?? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId;
-          if (!daemonRestartedSince(r.daemonInstanceId, currentDaemon)) return false;
+          // Unlike journal lists, the process list does not verify a saved transcript: only a
+          // proven restart reopens the chat over the one the daemon persisted.
+          if (verdictFor(outcome.value.verdicts, r.sessionId).verdict !== 'daemon-restarted') return false;
           recovered.push(r);
           return true;
-        });
+        },
+        (again) => queueClaudeRestores(desktopId, ownerProcessId, again, sessionManagerId));
       publishAgentRestores(desktopId, ownerProcessId, 'claude', sessionManagerId, live, recovered);
       flushSync();
     });
@@ -1360,8 +1363,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     listRequest<{
       sessions: Array<{ sessionId: string; exited?: boolean; recovered?: boolean }> | null;
-      daemonInstanceId?: string | null;
-    }>(`${kind}:list`, `${kind}:sessions`, [`${kind}:error`], { sessionManagerId }, sessionManagerId,
+      verdicts?: RestoreVerdicts;
+    }>(`${kind}:list`, `${kind}:sessions`, [`${kind}:error`],
+      { sessionManagerId, verify: verifyRecords(records.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
+      sessionManagerId,
     (outcome) => {
       if (!outcome.ok) {
         // A failure means we could not VERIFY, not that the agents are dead. KEEP the records —
@@ -1397,12 +1402,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const recovered: RecordedAgentSession[] = [];
       reportDeadAgentRecords(
         sessionManagerId, kind, records.filter((r) => !alive.has(r.sessionId)),
-        outcome.value.daemonInstanceId,
+        outcome.value.verdicts,
         (r) => {
           if (!recoverable.has(r.sessionId)) return false;
           recovered.push(r);
           return true;
-        });
+        },
+        (again) => queueKindRestores(desktopId, ownerProcessId, again, sessionManagerId, kind));
       publishAgentRestores(desktopId, ownerProcessId, kind, sessionManagerId, live, recovered);
       flushSync();
     });
@@ -1545,8 +1551,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     listRequest<{
       processes: Array<{ id: string; kind?: string; state: string; name?: string }> | null;
-      daemonInstanceId?: string | null;
-    }>('sm:list-processes', 'sm:processes', ['sm:error'], { sessionManagerId }, sessionManagerId,
+      verdicts?: RestoreVerdicts;
+    }>('sm:list-processes', 'sm:processes', ['sm:error'],
+      { sessionManagerId, verify: verifyRecords(mine.map((r) => ({ id: r.sessionId, daemonInstanceId: r.daemonInstanceId }))) },
+      sessionManagerId,
     (outcome) => {
     if (!outcome.ok) {
       // A failure means we could not VERIFY, which is not the same as "dead". Keep every record
@@ -1571,31 +1579,34 @@ export function createDesktopRestore(deps: RestoreDeps) {
       processes.filter((p) => p.state !== 'exited' && p.state !== 'stopped').map((p) => p.id)
     );
 
-    // Which daemon are we actually talking to now? A recorded session that is not alive means
-    // one of two opposite things, and only this can separate them:
-    //   - same daemon  -> the process really exited while we were away. Forget it, or dead
-    //                     tiles accumulate forever.
-    //   - different    -> the daemon restarted and took EVERY session with it. These are
-    //                     casualties, not exits. Keeping them is the whole point: the previous
-    //                     behaviour deleted the linkage row for each one, so a restart silently
-    //                     erased the desktop's contents and they eroded to nothing over time.
-    // Unknown on either side means we cannot prove a restart, so we keep the old behaviour
-    // rather than resurrect tiles we have no evidence for. The list's own id wins over the
-    // session manager's (contract C3) — it is the daemon that just answered.
-    const currentDaemon = outcome.value.daemonInstanceId
-      ?? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId;
+    // A recorded session that is not alive means one of three things, and the backend's verdict
+    // (restore-verdict.ts — SessionReconciler, the one owner of the rule) says which:
+    //   - exited           -> the daemon that owned it says it is gone. Forget it, or dead tiles
+    //                         accumulate forever.
+    //   - daemon-restarted -> a different daemon answered, and it took EVERY session with it.
+    //                         Casualties, not exits. Keeping them is the whole point: the previous
+    //                         behaviour deleted the linkage row for each one, so a restart silently
+    //                         erased the desktop's contents and they eroded to nothing over time.
+    //   - unverified       -> nothing proves either. Kept and reported, never ended.
     const lost: string[] = [];
+    const unverified: RecordedPtySession[] = [];
     const settled = new Set<string>();
 
     // Written directly, flushed once at the end (flush-sync rule: `flushSync(fn)` never runs fn
     // under vitest's server build, so the wrapped form hid these writes from every unit test).
     for (const rec of mine) {
       if (!alive.has(rec.sessionId)) {
-        const restarted = daemonRestartedSince(rec.daemonInstanceId, currentDaemon);
-        // A terminal started in this page that the SAME daemon does not list is left to its own
-        // `process:exited`: the block on screen is the live view, and only a proven restart is
-        // evidence enough to end it from here.
+        const verdict = verdictFor(outcome.value.verdicts, rec.sessionId).verdict;
+        const restarted = verdict === 'daemon-restarted';
+        // A terminal started in this page that is not proven a restart casualty is left to its
+        // own `process:exited`: the block on screen is the live view, and only a proven restart
+        // is evidence enough to end it from here.
         if (rec.inPage && !restarted) continue;
+        if (verdict === 'unverified' || verdict === 'alive') {
+          // Not settled: the record stays, and a reconnect verifies it again.
+          unverified.push(rec);
+          continue;
+        }
         settled.add(rec.sessionId);
         if (restarted) {
           lost.push(rec.sessionId);
@@ -1675,6 +1686,21 @@ export function createDesktopRestore(deps: RestoreDeps) {
             sessionManagerId
           });
         }
+      });
+    }
+
+    if (unverified.length > 0) {
+      // Could not VERIFY is not dead (AGENTS.md: never make a failed reattach delete state). The
+      // records stay; the user is told, and can retry or retire them.
+      interruptions.report({
+        sessionManagerId,
+        sessionIds: unverified.map((r) => r.sessionId),
+        reason: 'unverified',
+        what: 'terminal',
+        ownerProcessId,
+        retry: () => reattachPtySessions(
+          ownerProcessId, sessionManagerId, unverified, isDesktopFallbackOwner, desktopId),
+        retire: (sessionId) => deps.forgetInlinePtySession(sessionId)
       });
     }
 
@@ -1872,8 +1898,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
       listRequest<{
         processes: Array<{ id: string; state: string }> | null;
-        daemonInstanceId?: string | null;
-      }>('sm:list-processes', 'sm:processes', ['sm:error'], { sessionManagerId }, sessionManagerId,
+        verdicts?: RestoreVerdicts;
+      }>('sm:list-processes', 'sm:processes', ['sm:error'],
+        { sessionManagerId, verify: verifyRecords([{ id: daemonProcessId, daemonInstanceId: p.daemonInstanceId }]) },
+        sessionManagerId,
       (outcome) => {
         if (!outcome.ok) {
           // Could not VERIFY is not dead: the tile stays, and the failure is offered a retry.
@@ -1919,16 +1947,41 @@ export function createDesktopRestore(deps: RestoreDeps) {
           return;
         }
 
-        // The list's own daemon id wins over the session manager's (contract C3).
-        const currentDaemon = outcome.value.daemonInstanceId
-          ?? sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId;
+        // The backend's verdict on the tile's process (restore-verdict.ts). The record verified is
+        // the one sent above; a tile rebound meanwhile returned already (daemonProcessId check).
+        const verdict = verdictFor(outcome.value.verdicts, daemonProcessId);
 
-        if (!daemonRestartedSince(current.daemonInstanceId, currentDaemon)) {
-          // Proven exited on this daemon (or a restart cannot be proven): forget the row, or a
-          // dead tile comes back on every reload. The session this verify just connected holds a
-          // runspace for nothing, so it is released with it.
+        if (verdict.verdict === 'exited') {
+          // Proven exited on the daemon that owned it: forget the row, or a dead tile comes back
+          // on every reload. The session this verify just connected holds a runspace for nothing,
+          // so it is released with it.
           ctx.removeProcess(desktopId, processId);
           releaseIfLastUser(sessionManagerId, processId);
+          flushSync();
+          return;
+        }
+
+        if (verdict.verdict !== 'daemon-restarted') {
+          // Unverified (or a list that disagreed with itself): nothing proves the tile gone, so it
+          // stays — never removed on an unproven answer — and the user is told, with a retry and
+          // the choice to retire it.
+          interruptions.report({
+            sessionManagerId,
+            sessionIds: [daemonProcessId],
+            reason: 'unverified',
+            what: 'terminal',
+            ownerProcessId: processId,
+            detail: verdict.verdict === 'unverified' ? verdict.reason ?? undefined : undefined,
+            retry: () => verifyDesktopPty(desktopId, processId),
+            retire: (sessionId) => {
+              const still = ctx.getDesktops().find((d) => d.id === desktopId)
+                ?.processes.find((x) => x.id === processId);
+              if (!still || still.daemonProcessId !== sessionId) return;
+              ctx.removeProcess(desktopId, processId);
+              releaseIfLastUser(sessionManagerId, processId);
+              flushSync();
+            }
+          });
           flushSync();
           return;
         }
