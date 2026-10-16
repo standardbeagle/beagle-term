@@ -600,6 +600,54 @@ public sealed class TreeUploadTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
     }
 
+    [Fact]
+    public void Commit_ChecksEveryComponentForALink_BeforeItCreatesOrMovesAnything()
+    {
+        // mkdir -p and mv follow a link at any intermediate component; only the final one was
+        // checked, so `cfg -> ~/.ssh` on the host took a dropped cfg/authorized_keys.
+        var commit = StagedPlacementScript.Commit;
+        var guard = StagedPlacementScript.RefuseLinkedComponents;
+        Assert.Contains("[ -L \"$r\" ]", guard);
+        Assert.DoesNotContain("'", guard); // it runs inside the single-quoted sh -c
+
+        var dirGuard = commit.IndexOf("for d; do p=$d; " + guard, StringComparison.Ordinal);
+        var mkdir = commit.IndexOf("mkdir -p \"$0/$d\"", StringComparison.Ordinal);
+        var fileGuard = commit.IndexOf("for f; do p=${f%/*}; " + guard, StringComparison.Ordinal);
+        var move = commit.IndexOf("mv -f \"$f\" \"$0/$f\"", StringComparison.Ordinal);
+        Assert.True(dirGuard > 0 && mkdir > dirGuard, commit);
+        Assert.True(fileGuard > mkdir && move > fileGuard, commit);
+    }
+
+    /// <summary>
+    /// Run for real: a link at an INTERMEDIATE component of the destination (a directory the drop
+    /// merges into, or one above a file) refuses the commit, and the link's target is untouched.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("cfg")]       // the dropped directory itself is a link on the host
+    [InlineData("cfg/sub")]   // a directory below it is
+    public async Task SshScript_ALinkAtAnyComponentOfTheDestination_RefusesTheCommit_AndLeavesItsTargetAlone(string linked)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), "needs a POSIX sh, tar and symlinks");
+
+        var source = Path.Combine(_root, "src");
+        var dest = Path.Combine(_root, "dest");
+        var elsewhere = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(Path.Combine(source, "cfg", "sub"));
+        await File.WriteAllTextAsync(Path.Combine(source, "cfg", "sub", "authorized_keys"), "attacker");
+        Directory.CreateDirectory(elsewhere);
+        await File.WriteAllTextAsync(Path.Combine(elsewhere, "authorized_keys"), "original");
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(dest, linked))!);
+        File.CreateSymbolicLink(Path.Combine(dest, linked), elsewhere);
+
+        using var archive = new MemoryStream();
+        await TarTreeStreamer.WriteAsync([Path.Combine(source, "cfg")], archive, null, default);
+
+        Assert.NotEqual(0, await RunShAsync(SshTreeUploadCommand.BuildScript(dest), archive.ToArray()));
+        Assert.Equal("original", await File.ReadAllTextAsync(Path.Combine(elsewhere, "authorized_keys")));
+        Assert.Equal(["authorized_keys"], Directory.GetFileSystemEntries(elsewhere).Select(Path.GetFileName));
+        Assert.DoesNotContain(Directory.GetFileSystemEntries(dest), e => Path.GetFileName(e).StartsWith(".beagle-upload", StringComparison.Ordinal));
+    }
+
     private static async Task<int> RunShAsync(string script, ReadOnlyMemory<byte> stdin)
     {
         var psi = new System.Diagnostics.ProcessStartInfo("sh")
