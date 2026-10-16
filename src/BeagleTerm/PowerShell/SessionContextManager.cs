@@ -86,7 +86,13 @@ public sealed class SessionContextManager : IDisposable
     /// Register a session routed through a session bridge (local, workspace, or WSL).
     /// Creates and caches a <see cref="BridgeSessionContext"/> for the session.
     /// </summary>
-    public void RegisterBridgeSession(string sessionId, TransportConfig config)
+    /// <param name="daemonListedId">
+    /// The id the host's daemon lists this session under, when that is not
+    /// <paramref name="sessionId"/>: an attached PTY is registered under the GUI's own PTY id, and
+    /// the daemon knows it by the <c>session.*</c> id it was attached from. Null means the two
+    /// agree (a PowerShell session registered under its session-manager id).
+    /// </param>
+    public void RegisterBridgeSession(string sessionId, TransportConfig config, string? daemonListedId = null)
     {
         ArgumentNullException.ThrowIfNull(sessionId);
         ArgumentNullException.ThrowIfNull(config);
@@ -118,6 +124,7 @@ public sealed class SessionContextManager : IDisposable
         var context = new BridgeSessionContext(bridgeManager, config, sessionId)
         {
             SessionManagerId = sessionId,
+            DaemonListedId = string.IsNullOrEmpty(daemonListedId) ? sessionId : daemonListedId,
         };
         _bridgeSessions[sessionId] = context;
     }

@@ -348,6 +348,17 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
             if (listing.DaemonInstanceId is { } daemonInstanceId)
                 fields["daemonInstanceId"] = daemonInstanceId;
 
+            // Restore's records, each with the reconcile rule's verdict (SessionReconciler.ForRecords):
+            // the frontend no longer decides what a missing chat means.
+            if (SessionReconciler.ReadRecords(payload) is { Count: > 0 } records)
+            {
+                var listed = listing.Sessions
+                    .GroupBy(x => x.SessionId, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => new ListedState(!g.First().Exited, null), StringComparer.Ordinal);
+                fields["verdicts"] = SessionReconciler.ToWire(
+                    SessionReconciler.ForRecords(records, listed, listing.DaemonInstanceId));
+            }
+
             ids.MergeInto(fields);
             _sender.Send("acp:sessions", fields);
         }

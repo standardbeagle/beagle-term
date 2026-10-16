@@ -156,8 +156,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     /// <summary>
     /// Background diagnostics after a failed bootstrap: single-flight per key with a cooldown
-    /// (<see cref="BackgroundDoctorGate"/>). Without it the doctor's own bridge probe — a failed
-    /// bootstrap on the same host — re-triggered it, and one host ran it ~11 times a second.
+    /// (<see cref="BackgroundDoctorGate"/>). Without it every failed bootstrap on the host — the
+    /// doctor's own bridge probe was one, until that probe stopped connecting — re-triggered it,
+    /// and one host ran it ~11 times a second.
     /// </summary>
     internal async Task RunBackgroundDoctorAsync(string key, WorkspaceTransportConfig config)
     {
@@ -407,7 +408,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
             var session = await _ptySessionManager.AttachRemoteSessionAsync(
                 transport!, remoteSessionId, cols, rows);
 
-            _sessionContextManager.RegisterBridgeSession(session.Id, transport!);
+            // Registered under the GUI's local PTY id; the daemon lists it under the id it was
+            // attached from, which is what a reconcile must ask about.
+            _sessionContextManager.RegisterBridgeSession(session.Id, transport!, daemonListedId: remoteSessionId);
 
             _ptyCreatedSent.TryAdd(session.Id, 0);
 
@@ -708,7 +711,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
     /// and reconciles against our known remote sessions. Sends a session:reconciled
     /// message to the frontend with alive/lost session lists.
     /// </summary>
-    private async Task ReconcileSessionsAsync(string connectionKey, WorkspaceConnection connection)
+    internal async Task ReconcileSessionsAsync(string connectionKey, ISessionBridge connection)
     {
         var knownSessions = _sessionContextManager.GetSessionsByConnectionKey(connectionKey);
         if (knownSessions.Count == 0)
@@ -731,7 +734,13 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         // The daemon these sessions were recorded under, read BEFORE this answer replaces it.
         var recordedDaemon = _registry.Daemons.For(connectionKey);
-        var ids = knownSessions.Select(s => s.Id).ToList();
+        // Each registration is asked about under the id the DAEMON lists it by. Those are not the
+        // registration ids for an attached PTY: it is registered under the GUI's local PTY id,
+        // which no session.list can name, so asking about that id reported a PTY the daemon was
+        // listing running as unverified — or, against the same daemon, as LOST. The verdict is
+        // reported back under the registration id, the one the frontend knows the session by.
+        string ListedId(BridgeSessionContext s) => string.IsNullOrEmpty(s.DaemonListedId) ? s.Id : s.DaemonListedId;
+        var ids = knownSessions.Select(ListedId).Distinct(StringComparer.Ordinal).ToList();
         var reconcile = SessionReconciler.FromSessionList(response, ids, recordedDaemon, failure);
         _registry.Daemons.Note(connectionKey, reconcile.DaemonInstanceId);
 
@@ -751,8 +760,9 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
         foreach (var session in knownSessions)
         {
-            reconcile.Listed.TryGetValue(session.Id, out var remoteInfo);
-            switch (reconcile.Verdicts[session.Id])
+            var listedId = ListedId(session);
+            reconcile.Listed.TryGetValue(listedId, out var remoteInfo);
+            switch (reconcile.Verdicts[listedId])
             {
                 case ReconcileVerdict.Alive:
                     alive.Add(new { sessionId = session.Id, host = session.Host, type = remoteInfo?.Type ?? "pty" });

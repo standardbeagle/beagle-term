@@ -176,19 +176,71 @@ describe('inline PTY reattach on restore', () => {
     expect((ptyOutput as any)?.attachSessionId).toBe('p-orphan');
   });
 
-  // Back-compat: rows written before daemons reported an instance id carry no owner, so a
-  // restart cannot be proven and the original forget-on-missing behaviour stands.
-  it('forgets a recorded PTY with no known owning daemon whose process is gone', async () => {
+  // Rows written before daemons reported an instance id carry no owner, so neither an exit nor a
+  // restart can be proven. The backend says `unverified`, and an unverified record is KEPT and
+  // reported — it used to be forgotten here, which deleted state on an unproven answer.
+  it('keeps and reports as unverified a recorded PTY with no known owning daemon whose process is gone', async () => {
     restoreWslDesktopWithPtys([{ sessionId: 'p-gone', command: 'top', ownerProcessId: 'proc-ps' }]);
     await Promise.resolve();
     await Promise.resolve();
 
-    emit('sm:processes', { sessionManagerId: 'sm-wsl', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-gone': { verdict: 'unverified', reason: 'the record names no daemon' } }
+    });
 
-    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'p-gone' });
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
     expect(mockAdoptProcess).not.toHaveBeenCalled();
     const executions = desktopStore.executionsForDesktop('d1');
     expect(executions.flatMap((e) => e.outputs).some((o: any) => o.type === 'pty')).toBe(false);
+    // Not a restart casualty: no tombstone, only the report.
+    expect(executions.some((e) => e.lostSessionId === 'p-gone')).toBe(false);
+    expect(interruptions.reasonFor('p-gone')).toBe('unverified');
+    expect(interruptions.entryFor('p-gone')).toMatchObject({
+      sessionManagerId: 'sm-wsl', ownerProcessId: 'proc-ps', what: 'terminal'
+    });
+  });
+
+  it('sends each recorded PTY, with the daemon it was recorded under, on the list request', async () => {
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-a', command: 'top', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' },
+      { sessionId: 'p-old', command: 'htop', ownerProcessId: 'proc-ps' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The backend owns the exited / restarted / unverified rule, so it must be told what to rule
+    // on. A record with no recorded daemon goes without one — never with a guessed id.
+    const [request] = sent('sm:list-processes');
+    expect(request.sessionManagerId).toBe('sm-wsl');
+    expect(request.verify).toEqual(expect.arrayContaining([
+      { id: 'p-a', daemonInstanceId: 'daemon-A' },
+      { id: 'p-old' }
+    ]));
+    expect(request.verify).toHaveLength(2);
+  });
+
+  it('keeps a not-listed PTY the reply gives no verdict for — a missing answer is never an exit', async () => {
+    restoreWslDesktopWithPtys([
+      { sessionId: 'p-quiet', command: 'top', ownerProcessId: 'proc-ps', daemonInstanceId: 'daemon-A' }
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // A host or backend that predates `verdicts`: even on the recorded daemon, the bare list is
+    // not read as an exit any more.
+    emit('sm:processes', { sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-A', processes: [] });
+
+    expect(sent('desktop:forgetAttachment')).toHaveLength(0);
+    expect(desktopStore.executionsForDesktop('d1').some((e) => e.lostSessionId === 'p-quiet')).toBe(false);
+    expect(interruptions.reasonFor('p-quiet')).toBe('unverified');
+
+    // Not settled: a retry asks about it again.
+    const listsBefore = sent('sm:list-processes').length;
+    interruptions.entryFor('p-quiet')?.retry?.();
+    await Promise.resolve();
+    expect(sent('sm:list-processes').length).toBe(listsBefore + 1);
+    expect(sent('sm:list-processes').at(-1)?.verify).toEqual([{ id: 'p-quiet', daemonInstanceId: 'daemon-A' }]);
   });
 
   it('ignores another session manager\'s process list', async () => {
@@ -216,7 +268,10 @@ describe('inline PTY reattach on restore', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    emit('sm:processes', { sessionManagerId: 'sm-wsl', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-A', processes: [],
+      verdicts: { 'p-exited': { verdict: 'exited' } }
+    });
 
     // Same daemon, session absent => it really exited. Forgetting is correct; otherwise dead
     // tiles accumulate on every restore.
@@ -232,7 +287,10 @@ describe('inline PTY reattach on restore', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    emit('sm:processes', { sessionManagerId: 'sm-wsl', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-lost': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     // Different daemon => every session died with the old one. Deleting the linkage here is what
     // silently eroded a desktop's contents to nothing across restarts.
@@ -264,7 +322,13 @@ describe('inline PTY reattach on restore', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    emit('sm:processes', { sessionManagerId: 'sm-wsl', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: {
+        'p-lost': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' },
+        'p-exited': { verdict: 'exited' }
+      }
+    });
 
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'p-exited' }]);
     expect(interruptions.reasonFor('p-lost')).toBe('daemon-restarted');
@@ -329,7 +393,10 @@ describe('inline PTY reattach on restore', () => {
     await Promise.resolve();
 
     // The list answers first: p-top is gone, and the daemon that answers is a different one.
-    emit('sm:processes', { sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
     const afterList = desktopStore.executionsForDesktop('d1');
     expect(afterList.map((e) => e.lostSessionId)).toEqual(['p-top']);
     expect(interruptions.entryFor('p-top')?.ownerProcessId).toBe('proc-ps');
@@ -357,7 +424,10 @@ describe('inline PTY reattach on restore', () => {
     ]);
     await Promise.resolve();
     await Promise.resolve();
-    emit('sm:processes', { sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [] });
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl', daemonInstanceId: 'daemon-B', processes: [],
+      verdicts: { 'p-top': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+    });
 
     interruptions.entryFor('p-top')?.restart?.('p-top');
 

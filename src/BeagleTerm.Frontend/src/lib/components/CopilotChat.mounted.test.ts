@@ -234,6 +234,47 @@ describe('CopilotChat remounted while starting', () => {
     expect(session.sessionId).toBe('cp-1');
   });
 
+  /** The unmounted-create gap /claude had (see AcpChat.mounted.test.ts for the full story). */
+  it('a create answered while the chat is unmounted is recorded at once, and the remount binds it', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = createAiChatSession();
+      session.open({});
+      const props = { desktopId: 'desk-1', ownerProcessId: 'owner-1' };
+      mountChat(session, props);
+      await settle();
+      const { correlationId } = sent('copilot:create')[0];
+
+      await destroy();
+      deliver('copilot:created', { sessionId: 'cp-1', correlationId });
+      await settle();
+
+      expect(sent('desktop:recordAttachment')).toEqual([
+        expect.objectContaining({ desktopId: 'desk-1', id: 'cp-1', kind: 'copilot', ownerProcessId: 'owner-1' })
+      ]);
+      expect(sent('copilot:close')).toEqual([]);
+
+      const el = mountChat(session, props);
+      await settle();
+
+      expect(sent('copilot:create')).toHaveLength(1);
+      expect(session.sessionId).toBe('cp-1');
+      expect(session.isConnected).toBe(true);
+      expect(session.pendingStart).toBeNull();
+
+      typeAndSend(el, session, 'hello');
+      await settle();
+      expect(sent('copilot:input')).toEqual([expect.objectContaining({ sessionId: 'cp-1', content: 'hello' })]);
+
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(el.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+      expect(sent('copilot:create')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a refused attach matched only by its request id still offers the way back', async () => {
     const session = createAiChatSession();
     session.open({});

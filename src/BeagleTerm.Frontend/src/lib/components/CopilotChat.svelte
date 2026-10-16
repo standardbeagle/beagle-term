@@ -185,6 +185,16 @@
       const unsubError = on<{ correlationId?: string }>('copilot:error', refused);
       const unsubBridgeFailed = on<{ correlationId?: string }>('copilot:bridgeFailed', refused);
       return () => { unsubCreated(); unsubError(); unsubBridgeFailed(); };
+    },
+    /**
+     * This chat's create was answered while it was unmounted: record the session on the desktop
+     * now, under the chat slot's own owner, so a reload restores it even if this chat is never
+     * shown again. The remount binds it (`takeAnswered`). See AcpChat.
+     */
+    recordUnmountedBinding(sessionId) {
+      if (desktopId) {
+        recordAgentAttachment(desktopId, sessionId, 'copilot', selectedModel || model || '', ownerProcessId, sessionManagerId);
+      }
     }
   }, {
     onSilent(kind, retry) {
@@ -238,18 +248,26 @@
       // Binds only on the answer to the attempt in flight, once — and closes the recovered chat a
       // restart replaced in the same step this chat's own record is written below. See AcpChat.
       if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      bindCreated(payload.sessionId);
+    });
+
+    /**
+     * The answer to this chat's own create or attach, once the lifecycle has bound it. Reached from
+     * `copilot:created`, and from a remount whose create was answered while it was unmounted.
+     */
+    function bindCreated(sessionId: string) {
       reattachFailure = null;
       // Tell the backend which desktop owns this chat, so a reload can reattach rather than
       // stranding a running session nobody can reach — the same linkage AcpChat records.
       // Preserve the actual owner and host for restore and shutdown.
       // daemonInstanceId: the owning daemon, read as the PTY recorder reads it — see AcpChat.
       if (desktopId) {
-        recordAgentAttachment(desktopId, payload.sessionId, 'copilot', selectedModel || model || '', ownerProcessId, sessionManagerId);
+        recordAgentAttachment(desktopId, sessionId, 'copilot', selectedModel || model || '', ownerProcessId, sessionManagerId);
       }
 
       // flushSync: new-session readiness + initial-prompt message from a WS handler — paint now.
       flushSync(() => {
-        sess.sessionId = payload.sessionId;
+        sess.sessionId = sessionId;
         sess.isConnected = true;
         sess.updateStatus('Connected', sess.lastResponse);
 
@@ -268,7 +286,7 @@
           }];
         }
       });
-    });
+    }
 
     const unsubDelta = on<CopilotDeltaPayload>('copilot:delta', (payload) => {
       if (payload.sessionId !== sess.sessionId) return;
@@ -563,6 +581,11 @@
       // Already bound — see the same guard in AcpChat. setup() re-runs on any remount, and a
       // second copilot:attach would replay the whole transcript into a chat that already holds
       // it, doubling every token. Re-registering the handlers above is all a live session needs.
+    } else if (sess.pendingStart?.kind === 'answered') {
+      // This chat's create was answered while it was unmounted: the session is running and
+      // already recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
+      const sessionId = lifecycle.takeAnswered();
+      if (sessionId) bindCreated(sessionId);
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own create or attach is still out: wait for ITS answer
       // rather than start a second session nothing would ever close.

@@ -489,8 +489,12 @@ missing from the live list means one of two opposite things: it exited while the
 (forget it, or dead tiles accumulate), or the daemon that owned it is gone (keep it, and say so).
 `SessionServer.InstanceId` — a fresh GUID per daemon process, returned by `health` and `sm.connect`
 — is what separates them; it is stamped onto each `desktop_attachments` row as
-`daemon_instance_id`. Unknown on either side means "cannot prove a restart", which keeps the old
-forget-on-missing behaviour for pre-migration rows rather than resurrecting stale tiles.
+`daemon_instance_id`. Unknown on either side proves neither: the verdict is `unverified`, and the
+record is kept and reported (an `unverified` interruption, whose Dismiss is what retires it).
+The rule has ONE owner, `SessionReconciler.ForRecords` in the GUI backend: restore sends the
+records it is verifying with its list request (`verify`) and switches on the typed verdict each
+reply carries (`verdicts`; `restore-verdict.ts`). The frontend used to keep its own copy
+(`daemonRestartedSince`), which resolved "unknown" the opposite way — it forgot the record.
 
 Before this, restore resolved every casualty by DELETING the linkage row, so each daemon restart
 silently erased the desktop's contents and they eroded to nothing — the observable symptom being

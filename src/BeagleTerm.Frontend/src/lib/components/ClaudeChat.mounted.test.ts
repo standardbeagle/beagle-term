@@ -137,6 +137,82 @@ afterEach(async () => {
   toasts.length = 0;
 });
 
+/**
+ * The backend's reconcile reports a daemon that restarted under a process as `process:interrupted`
+ * (reason `daemon-restarted`) — a casualty, not an exit. Inline terminals got the treatment
+ * (inline-pty-interruption.ts); a /claude chat ignored it and sat "connected" on a pipe that no
+ * longer existed, taking input nothing would ever read. It now becomes what restore makes of the
+ * same casualty after a reload: read-only history with a standing notice and a Restart that
+ * resumes the CLI's own conversation — and its record is KEPT.
+ */
+describe('ClaudeChat whose daemon restarted', () => {
+  function interrupt(processId: string, extra: Record<string, unknown> = {}) {
+    deliver('process:interrupted', {
+      sessionManagerId: 'sm-1', processIds: [processId], reason: 'daemon-restarted', daemonInstanceId: 'd2', ...extra
+    });
+  }
+
+  it('turns into a read-only casualty with a Resume, and keeps its record', async () => {
+    const onRestart = vi.fn();
+    const session = await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    expect(session.isConnected).toBe(true);
+
+    interrupt('proc-1');
+    await settle();
+
+    expect(session.isConnected).toBe(false);
+    expect(session.isProcessing).toBe(false);
+    const notice = host!.querySelector('[data-testid="recovered-transcript"]');
+    expect(notice?.textContent).toContain('session daemon restarted');
+    // Not an exit: nothing forgets the record a reload restores from.
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+
+    // Restart resumes the CLI's own conversation (its init named it cli-1).
+    const restart = host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement;
+    expect(restart.textContent?.trim()).toBe('Resume');
+    restart.click();
+    await settle();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ resumeSessionId: 'cli-1' }));
+  });
+
+  it('ignores an interruption of another process, and a reason that is not a restart', async () => {
+    const session = await liveChat('proc-1');
+    interrupt('proc-OTHER');
+    deliver('process:interrupted', { sessionManagerId: 'sm-1', processIds: ['proc-1'], reason: 'something-else' });
+    await settle();
+    expect(session.isConnected).toBe(true);
+    expect(host!.querySelector('[data-testid="recovered-transcript"]')).toBeNull();
+  });
+
+  it('closing it discards the persisted stream instead of killing a process that is gone', async () => {
+    const session = await liveChat('proc-1');
+    interrupt('proc-1');
+    await settle();
+
+    session.close();
+    await destroy();
+    await settle();
+
+    expect(sent('process:kill')).toEqual([]);
+    expect(sent('process:transcript')).toEqual([
+      expect.objectContaining({ processId: 'proc-1', sessionManagerId: 'sm-1', forget: true })
+    ]);
+  });
+
+  it('a remount shows it as it is, rather than rebinding a pipe that no longer exists', async () => {
+    const session = await liveChat('proc-1', { onRestart: vi.fn() });
+    interrupt('proc-1');
+    await settle();
+
+    await destroy();
+    mountChat(session, { onRestart: vi.fn() });
+    await settle();
+
+    expect(session.isConnected).toBe(false);
+    expect(host!.querySelector('[data-testid="recovered-transcript"]')?.textContent).toContain('session daemon restarted');
+  });
+});
+
 describe('ClaudeChat close', () => {
   it('forgets the desktop record only once the kill is confirmed', async () => {
     const session = await liveChat('proc-1');

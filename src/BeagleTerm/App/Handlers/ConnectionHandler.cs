@@ -374,7 +374,8 @@ internal sealed class ConnectionHandler : IMessageHandler
                 var session = await _ptySessionManager.AttachRemoteSessionAsync(
                     config, sessionId, cols, rows);
 
-                _sessionContextManager.RegisterBridgeSession(session.Id, config);
+                // The daemon lists it under the id it was attached from, not the local PTY id.
+                _sessionContextManager.RegisterBridgeSession(session.Id, config, daemonListedId: sessionId);
 
                 DiagnosticLog.Log($"[ConnectionHandler] connection:attach PTY session={session.Id} connection={connectionKey}");
                 _ptyCreatedSent.TryAdd(session.Id, 0);

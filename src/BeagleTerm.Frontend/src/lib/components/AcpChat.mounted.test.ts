@@ -352,6 +352,57 @@ describe('AcpChat remounted while starting', () => {
     expect(session.sessionId).toBe('acp-1');
   });
 
+  /**
+   * The answer to the create may arrive while NO chat is mounted (a tab or desktop switch in the
+   * second a create takes). The handler that would have bound it went with the component, and
+   * the agent ran on its host — never recorded on the desktop, never bound — while the remount
+   * waited for an answer that had already gone past, and its silence offered a Retry that started
+   * a second agent. The same gap /claude had; the lifecycle hands such a create to the store.
+   */
+  it('a create answered while the chat is unmounted is recorded at once, and the remount binds it', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      const props = { desktopId: 'desk-1', ownerProcessId: 'owner-1', command: 'opencode' };
+      mountChat(session, props);
+      await settle();
+      const { correlationId } = sent('acp:create')[0];
+
+      await destroy();
+      deliver('acp:created', { sessionId: 'acp-1', correlationId });
+      await settle();
+
+      // Recorded on the desktop now, under the chat slot's own owner — a reload restores it even
+      // if this chat is never shown again — and running: an incidental unmount ends nothing.
+      expect(sent('desktop:recordAttachment')).toEqual([
+        expect.objectContaining({ desktopId: 'desk-1', id: 'acp-1', kind: 'acp', ownerProcessId: 'owner-1' })
+      ]);
+      expect(sent('acp:close')).toEqual([]);
+
+      const el = mountChat(session, props);
+      await settle();
+
+      // Bound to the agent that was started — not a second one.
+      expect(sent('acp:create')).toHaveLength(1);
+      expect(session.sessionId).toBe('acp-1');
+      expect(session.isConnected).toBe(true);
+      expect(session.pendingStart).toBeNull();
+
+      session.inputValue = 'hello';
+      el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await settle();
+      expect(sent('acp:input')).toEqual([expect.objectContaining({ sessionId: 'acp-1', content: 'hello' })]);
+
+      // No create silence fires against a chat that is up.
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(el.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+      expect(sent('acp:create')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a retried attach binds on the retry\'s created, never the abandoned attempt\'s', async () => {
     vi.useFakeTimers();
     try {
