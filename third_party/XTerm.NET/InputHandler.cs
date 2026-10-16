@@ -145,8 +145,9 @@ public class InputHandler
         // Insert mode handling
         if (_terminal.InsertMode)
         {
-            // Shift cells right
-            line?.CopyCellsFrom(line, _buffer.X, _buffer.X + width, _terminal.Cols - _buffer.X - width, false);
+            // Shift cells right. Back to front: the ranges overlap, and a forward copy smears the
+            // cell under the cursor across the rest of the line.
+            line?.CopyCellsFrom(line, _buffer.X, _buffer.X + width, _terminal.Cols - _buffer.X - width, applyInReverse: true);
         }
 
         // Set the cell
@@ -1060,9 +1061,9 @@ public class InputHandler
         if (line == null)
             return;
 
-        // Shift cells right from cursor position
+        // Shift cells right from cursor position — back to front, as the ranges overlap.
         line.CopyCellsFrom(line, _buffer.X, _buffer.X + count,
-            _terminal.Cols - _buffer.X - count, false);
+            _terminal.Cols - _buffer.X - count, applyInReverse: true);
 
         // Blank the inserted cells at cursor position
         var emptyCell = BufferCell.Space;

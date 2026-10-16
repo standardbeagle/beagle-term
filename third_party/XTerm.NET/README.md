@@ -95,4 +95,12 @@ a fix that disappears on the next sync and never reaches upstream.
     cases plus a seeded differential fuzz); measured by
     `tests/BeagleTerm.Tests/Perf/PtyScreenThroughputProbe.cs`.
 
-For the fork's `EMULATOR-GAPS.md`: none of these close or open a gap.
+- **Insert no longer smears the line** (2026-10-16, bug). Insert mode (IRM, `CSI 4 h`) in `Print`
+  and ICH (`CSI n @`) in `InsertChars` shifted the line right with a FORWARD copy over an
+  overlapping range, so every cell after the cursor became a copy of the one under it:
+  `abcdef`, cursor home, IRM, `XY` read `XYaaaaaaaa`. Both now copy back to front
+  (`applyInReverse: true`). Readline inserts with ICH when typing mid-line, so a reattach mid-edit
+  painted repeated characters. Covered by `tests/BeagleTerm.Tests/SessionServer/TerminalInsertTests.cs`.
+
+For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
+rendering defect that was not listed there (add it as fixed when porting).
