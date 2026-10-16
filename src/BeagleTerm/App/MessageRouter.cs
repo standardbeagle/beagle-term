@@ -237,18 +237,20 @@ public sealed class MessageRouter : IDisposable
         foreach (var handler in domainHandlers)
             handler?.Register(_dispatcher.RegisterHandler);
 
-        _dispatcher.SetFallbackHandler((type, payload) =>
+        _dispatcher.SetFallbackHandler(async (type, payload) =>
         {
             if (type.StartsWith("plugin:", StringComparison.Ordinal))
             {
+                // Off the read thread: a plugin message builds the default PowerShell session on
+                // first use and then runs pipelines on its runspace — the createSession trap.
+                await HandlerYield.OffReadThread();
                 _pluginsHandler.HandlePluginMessage(type, payload);
-                return Task.CompletedTask;
+                return;
             }
             // One behaviour for an unknown type, owned by the dispatcher (code + ids). This used
             // to compose a code-less error of its own, which is what the frontend actually saw
             // while the dispatcher's structured branch was dead in production.
             _dispatcher.ReplyUnknownType(type, payload);
-            return Task.CompletedTask;
         });
     }
 
