@@ -252,10 +252,14 @@ internal sealed class AgentSurface
             // per (client, session), so no earlier replay is still running (see Entry.Attach).
             await client.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
                 Name + ".created", new { sessionId, correlationId }), ct).ConfigureAwait(false);
-            await AgentSessionAttach.ReplayAsync(entry, client, window, ct).ConfigureAwait(false);
-            await client.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
+            await ReplayAndStateAsync(entry, client, window, () => JsonRpcProtocol.SerializeNotification(
                 Name + ".attached", attached(new AgentAttachView(sessionId, correlationId, entry.Summarize()))),
                 ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The reply has gone out (or the transport is gone); there is nobody to answer twice.
+            ServerLog.Log($"{Name} attach of {sessionId} failed mid-replay: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
@@ -266,7 +270,54 @@ internal sealed class AgentSurface
         ServerLog.Log($"{Name} session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
     }
 
+    /// <summary>
+    /// Replays window <paramref name="window"/>'s transcript, writes the closing statement INSIDE
+    /// the window, sends whatever was recorded meanwhile, and only then closes it.
+    ///
+    /// <para>
+    /// The closing statement used to be written after the window closed. Live sends resume the
+    /// moment it closes, on the session's own chain, so anything raised in that gap raced the
+    /// statement and could overtake it — a live idle arriving first was taken for history, and the
+    /// statement after it put the spinner back up for a turn that had already ended. Inside the
+    /// window, live sends are still held in the transcript, so they are flushed behind it here.
+    /// </para>
+    /// </summary>
+    private async Task ReplayAndStateAsync(AgentSessionEntry entry, ServerClient client, long window,
+        Func<string> statement, CancellationToken ct)
+    {
+        long cursor = 0;
+        var stated = false;
+        while (true)
+        {
+            var batch = entry.TakeReplayBatch(window, ref cursor);
+            if (batch is null) return; // superseded by a later attach (or the client detached)
+
+            if (batch.Count == 0)
+            {
+                if (!stated)
+                {
+                    BeforeAttachedForTest?.Invoke(entry.SessionId);
+                    await client.WriteLineAsync(statement(), ct).ConfigureAwait(false);
+                    stated = true;
+                    if (client.IsFaulted) return;
+                    continue; // anything recorded while the statement went out follows it
+                }
+                if (entry.TryEndReplay(window, cursor)) return;
+                continue;
+            }
+
+            foreach (var json in batch)
+            {
+                await client.WriteLineAsync(json, ct).ConfigureAwait(false);
+                if (client.IsFaulted) return; // the finally abandons the window
+            }
+        }
+    }
+
     // ---- test seams ---------------------------------------------------------------------------
+
+    /// <summary>Runs when an attach has replayed the transcript, before its closing statement.</summary>
+    internal Action<string>? BeforeAttachedForTest { get; set; }
 
     internal bool IsAnnouncedForTest(string sessionId)
     {

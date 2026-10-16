@@ -799,48 +799,10 @@ internal static class AgentSessionAttach
     }
 
     /// <summary>
-    /// Hands <paramref name="client"/> the notifications it missed in replay window
-    /// <paramref name="window"/> (the one its claim opened), oldest first, then closes it so live
-    /// events resume. Stops when a later attach supersedes the window, and on a faulted transport
-    /// rather than spinning through a backlog nobody is receiving.
-    /// </summary>
-    public static async Task ReplayAsync(
-        AgentSessionEntry entry, ServerClient client, long window, CancellationToken ct)
-    {
-        long cursor = 0;
-        try
-        {
-            while (true)
-            {
-                var batch = entry.TakeReplayBatch(window, ref cursor);
-                if (batch is null) return;
-                if (batch.Count == 0)
-                {
-                    if (entry.TryEndReplay(window, cursor)) return;
-                    continue;
-                }
-
-                foreach (var json in batch)
-                {
-                    await client.WriteLineAsync(json, ct).ConfigureAwait(false);
-                    if (client.IsFaulted)
-                    {
-                        entry.CancelReplay(window);
-                        return;
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            entry.CancelReplay(window);
-            ServerLog.Log($"Agent transcript replay for {entry.SessionId} failed: {ex.GetType().Name}: {ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// The client-id form of <see cref="ReplayAsync(AgentSessionEntry,ServerClient,long,CancellationToken)"/>,
-    /// for <c>ai.attach</c>, which has no production caller and was left on it.
+    /// Hands <paramref name="client"/> the notifications it missed, oldest first, then closes the
+    /// replay window so live events resume. The client-id form, for <c>ai.attach</c> (no production
+    /// caller, left as it was); <c>acp.attach</c> / <c>copilot.attach</c> replay through
+    /// <see cref="AgentSurface.AttachAsync"/>, which keeps the window open for its closing statement.
     /// </summary>
     public static async Task ReplayAsync(
         AgentSessionEntry entry, ServerClient client, CancellationToken ct)

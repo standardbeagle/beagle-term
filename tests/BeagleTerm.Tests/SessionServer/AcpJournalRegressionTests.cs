@@ -484,6 +484,37 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             string.Join("\n", methods));
     }
 
+    /// <summary>
+    /// The closing <c>acp.attached</c> is the one statement of what is live, and the chat treats
+    /// what precedes it as history. It was written after the replay window had closed, so a live
+    /// notification raised in between went straight out on the send chain and overtook it: a live
+    /// idle arriving first was taken for history, then <c>attached{busy:true}</c> put the spinner
+    /// back up for a turn that had already ended. It is written inside the window now, and what
+    /// arrived meanwhile follows it.
+    /// </summary>
+    [Fact]
+    public async Task ALiveNotificationRaisedAsTheReplayEnds_FollowsTheClosingAttached()
+    {
+        var client = Client(out var output);
+        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+        _handler.MarkCreatedForTest("s");
+        _journal.DetachClient(client.Id);
+        _journal.RecordAndResolveOwner("s",
+            JsonRpcProtocol.SerializeNotification("acp.delta", new { sessionId = "s", content = "history" }));
+        _handler.SurfaceForTest.BeforeAttachedForTest = sessionId =>
+            _handler.SendToOwnerForTest(sessionId, "acp.idle", new { sessionId });
+
+        await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c" }))!,
+            CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var lines = await WaitForLinesAsync(output, ls => ls.Any(l => l.Contains("acp.idle", StringComparison.Ordinal)));
+        var attached = lines.FindIndex(l => l.Contains("acp.attached", StringComparison.Ordinal));
+        var idle = lines.FindIndex(l => l.Contains("acp.idle", StringComparison.Ordinal));
+        Assert.True(attached >= 0 && attached < idle, string.Join("\n", lines));
+        Assert.Equal(1, lines.Count(l => l.Contains("acp.idle", StringComparison.Ordinal)));
+    }
+
     private static async Task<List<string>> WaitForLinesAsync(MemoryStream output, Func<List<string>, bool> done)
     {
         var deadline = DateTime.UtcNow.AddSeconds(5);
