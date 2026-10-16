@@ -2,6 +2,7 @@ import type { Page, Locator, Browser, BrowserContext } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
+import { FIXTURE_SERVER_DIR } from "./remote-layout";
 
 /**
  * Platform detection for test skip logic (WSL/Docker fixtures, etc.).
@@ -1208,7 +1209,8 @@ export async function checkWorkspaceServer(): Promise<boolean> {
     const { execSync } = await import("child_process");
     const dockerCmd = process.platform === "win32" ? "wsl docker" : "docker";
     const result = execSync(
-      `${dockerCmd} exec beagleterm-ssh-fixture test -x /home/testuser/.beagle-term/workspace-server && echo yes`,
+      // The E2E instance's install directory (remote-layout.ts), where setup.sh pre-deploys.
+      `${dockerCmd} exec beagleterm-ssh-fixture test -x ${FIXTURE_SERVER_DIR}/workspace-server && echo yes`,
       { encoding: "utf8", stdio: "pipe" }
     ).trim();
     return result === "yes";

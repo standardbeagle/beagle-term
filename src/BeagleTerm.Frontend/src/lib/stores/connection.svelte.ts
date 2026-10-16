@@ -65,6 +65,35 @@ export interface ConnectionState {
   stages?: ConnectionStageEntry[];
 }
 
+/**
+ * A connection that came up on a session server OLDER than this app's build, because nobody
+ * approved replacing it (`connection:olderServerAttached`). `unanswered`: the replace question timed
+ * out or could not be shown — the user never chose this, which is why it is said out loud and a
+ * replace is offered. `declined`: the user chose to keep it.
+ */
+export interface OlderServerNotice {
+  localVersion?: string | null;
+  remoteVersion?: string | null;
+  reason: 'unanswered' | 'declined';
+}
+
+interface OlderServerAttachedPayload extends Partial<OlderServerNotice> {
+  connectionKey?: string;
+}
+
+/** One line for the banner: what is running, what this app ships, and why it was kept. */
+export function describeOlderServer(connectionKey: string, notice: OlderServerNotice): string {
+  const short = (v?: string | null) => (v ? v.slice(0, 8) : 'unknown');
+  const why =
+    notice.reason === 'unanswered'
+      ? 'nobody answered whether to replace it'
+      : 'you chose to keep it';
+  return (
+    `${connectionKey} is running an older session server (${short(notice.remoteVersion)}; ` +
+    `this app is ${short(notice.localVersion)}) — ${why}. Replacing it ends the terminals and agent chats it holds.`
+  );
+}
+
 interface ConnectionStateChangedPayload {
   connectionKey: string;
   state: ConnectionStateName;
@@ -150,6 +179,10 @@ export function processConnectionKey(proc: { sessionManagerId?: string }): strin
 
 function createConnectionStore() {
   let connectionStates = $state<Map<string, ConnectionState>>(new Map());
+  // Connections attached to an older session server, by key. Shown until the key's next state
+  // change: the backend reports it right AFTER `connected`, so any other state means a new attempt
+  // (which reports again if it keeps an older server) or a connection that is gone.
+  let olderServers = $state<Map<string, OlderServerNotice>>(new Map());
   // Status of the GUI↔backend transport link itself (distinct from per-host remote state above).
   // This is the single subscribe point for "did the backend link drop?" — the UI reads it for a
   // disconnected indicator, and it seeds from the bridge's current status at construction.
@@ -253,6 +286,35 @@ function createConnectionStore() {
    */
   function reconnect(connectionKey: string): void {
     send('connection:reconnect', { connectionKey });
+  }
+
+  /** The older-server notice for a key, if its connection kept one. */
+  function getOlderServer(connectionKey: string): OlderServerNotice | undefined {
+    return olderServers.get(connectionKey);
+  }
+
+  function forgetOlderServer(connectionKey: string): void {
+    if (!olderServers.has(connectionKey)) return;
+    const next = new Map(olderServers);
+    next.delete(connectionKey);
+    olderServers = next;
+  }
+
+  /**
+   * "Replace it now": the backend reconnects the key as a replacement with the version question
+   * approved for that one connect (the click is the approval). Ends the sessions the old daemon
+   * holds. The outcome arrives as ordinary connection state.
+   */
+  function replaceOlderServer(connectionKey: string): void {
+    send('connection:replaceServer', { connectionKey });
+    forgetOlderServer(connectionKey);
+    flushSync();
+  }
+
+  /** Hide the notice without replacing anything (it comes back on the next connect that keeps one). */
+  function dismissOlderServer(connectionKey: string): void {
+    forgetOlderServer(connectionKey);
+    flushSync();
   }
 
   /**
@@ -363,7 +425,24 @@ function createConnectionStore() {
             stages
           });
           connectionStates = newStates;
+          if (payload.state !== 'connected') forgetOlderServer(payload.connectionKey);
         });
+      })
+    );
+
+    unsubscribes.push(
+      on<OlderServerAttachedPayload>('connection:olderServerAttached', (payload) => {
+        const key = payload?.connectionKey;
+        if (!key) return;
+        const next = new Map(olderServers);
+        next.set(key, {
+          localVersion: payload.localVersion ?? null,
+          remoteVersion: payload.remoteVersion ?? null,
+          reason: payload.reason === 'declined' ? 'declined' : 'unanswered'
+        });
+        // Mutate, then flush (see .claude/rules/flush-sync: the wrapped form never runs under vitest).
+        olderServers = next;
+        flushSync();
       })
     );
   }
@@ -379,6 +458,7 @@ function createConnectionStore() {
     for (const timer of cancelTimers) clearTimeout(timer);
     cancelTimers.clear();
     connectionStates = new Map();
+    olderServers = new Map();
   }
 
   /**
@@ -440,6 +520,9 @@ function createConnectionStore() {
     },
 
     getConnectionState,
+    getOlderServer,
+    replaceOlderServer,
+    dismissOlderServer,
     findConnectionStateForProfile,
     getProcessConnectionState,
     getAffectedProcessIds,

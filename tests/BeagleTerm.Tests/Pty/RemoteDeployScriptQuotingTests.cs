@@ -210,8 +210,11 @@ public class RemoteDeployScriptQuotingTests
     [Fact]
     public void WslOrphanKill_UsesTheBracketForm_SoItCannotMatchItsOwnShell()
     {
-        Assert.Contains("'[S]essionServer.dll --daemon'", WslConnection.KillOrphanDaemonsScript);
-        Assert.Contains("'[w]orkspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
+        // Bracketed AND scoped to this instance's install directory (RemoteHostLayoutTests covers
+        // the cross-instance and own-shell matching).
+        using var _ = RemoteHostLayout.UseForTest(null);
+        Assert.Contains("'[.]beagle-term/BeagleTerm[.]SessionServer[.]dll --daemon'", WslConnection.KillOrphanDaemonsScript);
+        Assert.Contains("'[.]beagle-term/workspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
     }
 
     /// <summary>A POSIX sh whose PATH reaches find/tar/gzip (Git's usr/bin on Windows).</summary>

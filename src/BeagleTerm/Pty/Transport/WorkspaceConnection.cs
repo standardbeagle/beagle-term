@@ -111,10 +111,11 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     internal static readonly TimeSpan TreeUploadPlacementTimeout = TimeSpan.FromMinutes(10);
 
-    private const string RemoteServerDir = RemoteServerDirName;
+    // Per instance (RemoteHostLayout): the default instance's are the historical ~/.beagle-term/….
+    private static string RemoteServerDir => RemoteServerDirName;
     private const string RemoteServerBinary = "workspace-server";
     private const string RemoteServerDll = "BeagleTerm.SessionServer.dll";
-    private const string RemoteServerPath = $"~/{RemoteServerDir}/{RemoteServerBinary}";
+    private static string RemoteServerPath => $"~/{RemoteServerDir}/{RemoteServerBinary}";
 
     /// <summary>Name prefix of the payload upload inside the server directory.</summary>
     internal const string UploadNamePrefix = ".workspace-server-deploy";
@@ -585,18 +586,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>Test seam: an SSH client built exactly as a connect builds one (no prompter).</summary>
     internal Task<SshClient> CreateSshClientForTestAsync(CancellationToken ct) => CreateSshClientAsync(null, ct);
 
-    private async Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct)
-    {
-        var destination = SshDestinationBuilder.Build(_config);
-        var explicitSettings = await SshSettingsBuilder.BuildExplicitClientSettingsIfNeededAsync(
-                _config, prompter, ct)
-            .ConfigureAwait(false);
-        if (explicitSettings is not null)
-            return new SshClient(explicitSettings);
-
-        var configSettings = SshSettingsBuilder.Build(_config, prompter);
-        return new SshClient(destination, configSettings);
-    }
+    private Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct)
+        => SshSettingsBuilder.CreateClientAsync(_config, prompter, ct);
 
     /// <summary>
     /// Result of the single SSH probe call.
@@ -1129,7 +1120,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// </summary>
     private async Task StartBridgeAsync(CancellationToken ct)
     {
-        var attachCmd = $"{RemoteServerCommand} --attach";
+        // With the instance: the relay computes the daemon's socket path itself.
+        var attachCmd = $"{RemoteHostLayout.Current.WithInstance(RemoteServerCommand)} --attach";
         Log($"Phase: Executing bridge command: {attachCmd}");
 
         try

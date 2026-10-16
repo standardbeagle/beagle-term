@@ -45,4 +45,10 @@ internal interface ITransportResolver
 
     /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
     void Disconnect(string connectionKey) { }
+
+    /// <summary>
+    /// The user's "replace it now" for a key attached to an older session server
+    /// (<see cref="ISessionBridgeManager.ReplaceOlderServer"/>), on whichever manager owns it.
+    /// </summary>
+    bool ReplaceOlderServer(string connectionKey) => false;
 }

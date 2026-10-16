@@ -7,9 +7,10 @@
  * channel — `auth:response` with a yes/no credential, or `auth:cancel` for a dismissal — because
  * that path already carries the requestId correlation and the backend's pending map.
  *
- * Every non-answer is a refusal on the backend (the prompter's human budget, then the connect
- * keeps the old daemon), so a prompt that is never rendered costs the user an upgrade, never
- * their sessions.
+ * Every non-answer keeps the old daemon on the backend (the prompter's human budget, then the
+ * connect attaches to what is running), so a prompt that is never rendered costs the user an
+ * upgrade, never their sessions. A timeout is NOT recorded as the user's "keep": the connection
+ * reports `connection:olderServerAttached` and the tab offers Replace now (connectionStore).
  * That is also why a second question does not overwrite the first: it queues, and each one gets
  * an explicit answer instead of being silently dropped into a timeout.
  */
@@ -139,9 +140,11 @@ function createServerReplacePromptStore() {
       if (!victim) return;
       queue = queue.filter((p) => p.requestId !== requestId);
       const host = payload?.connectionKey || victim.connectionKey;
+      // Nobody answered, which is not a "keep": the tab says it is on an older server and offers
+      // Replace now (connection:olderServerAttached).
       expiredNotice = host
-        ? `The connect to ${host} went ahead with the running server; reconnect to be asked again.`
-        : 'The connect went ahead with the running server; reconnect to be asked again.';
+        ? `Nobody answered in time, so ${host} kept its running (older) server; use Replace now on its tab, or reconnect to be asked again.`
+        : 'Nobody answered in time, so the running (older) server was kept; use Replace now on its tab, or reconnect to be asked again.';
     },
 
     /** Why the dialog vanished, or null. Cleared once the user has seen it. */

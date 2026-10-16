@@ -286,23 +286,44 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // remaining budget resumes with the answer. The caller's own token still cancels.
         using var suspension = ConnectDeadline?.Suspend();
 
-        var approved = await ReplacementConfirmer
-            .ConfirmReplaceAsync(
+        var answer = await ReplacementConfirmer
+            .AskReplaceAsync(
                 ConnectionKey,
                 new ServerReplacementContext(localHash, remoteHash),
                 ct)
             .ConfigureAwait(false);
 
-        if (!approved)
-        {
-            // Declining is not a failed connect. The daemon is up and its sessions are intact,
-            // so the caller attaches to what is already there and carries on against the older
-            // build — which is precisely what the user chose by keeping it.
-            LogBridge($"Deploy declined by user — attaching to the running session server on {Host}");
-        }
+        if (answer == Utilities.ServerReplacementAnswer.Approved)
+            return true;
 
-        return approved;
+        // Keeping the daemon is not a failed connect. It is up and its sessions are intact, so the
+        // caller attaches to what is already there and carries on against the OLDER build. Whose
+        // choice that was matters, and it used to be lost: a prompt nobody answered within its
+        // budget was logged "declined by user", and the user — who had never seen the question —
+        // was left on a stale daemon with nothing saying so. The connection now records it
+        // (OlderServer) and its manager reports it, with a way to replace the server later.
+        LogBridge(answer == Utilities.ServerReplacementAnswer.Unanswered
+            ? $"Nobody answered whether to replace the session server on {Host} " +
+              $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)}) — attaching to the " +
+              "OLDER running server; it can be replaced later from the connection's notice"
+            : $"Deploy declined by user — attaching to the running session server on {Host} " +
+              $"(running {ShortHash(remoteHash)}, this build {ShortHash(localHash)})");
+
+        OlderServer = new Utilities.OlderServerNotice(localHash, remoteHash, answer);
+        return false;
     }
+
+    private static string ShortHash(string? hash)
+        => string.IsNullOrEmpty(hash) ? "unknown" : hash[..Math.Min(8, hash.Length)];
+
+    /// <summary>
+    /// Set when this connection kept a running session server on a build other than the one this
+    /// GUI ships, because nobody approved replacing it (<see cref="ConfirmDeploymentAsync"/>);
+    /// null when it runs (or deployed) this GUI's build. The manager reports it once the
+    /// connection is up (<c>OlderServerAttached</c>), and offers a replace that is approved for
+    /// that one connect (<c>ReplaceOlderServer</c>).
+    /// </summary>
+    public Utilities.OlderServerNotice? OlderServer { get; private set; }
 
     /// <summary>
     /// What a bootstrap probe reports about the daemon on the host, reduced to what the deploy
@@ -834,19 +855,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
     protected abstract Task<bool?> ProbeSocketAliveAsync(CancellationToken ct);
 
     /// <summary>
-    /// Shell prologue that resolves the remote daemon's socket directory and socket path into
-    /// <c>$_BD</c> and <c>$SOCK</c>. The ONE copy of the remote socket layout: it mirrors
-    /// <c>SocketPathBuilder.GetBaseDir</c> for the default instance (<c>$XDG_RUNTIME_DIR/beagle-term</c>,
-    /// else <c>/tmp/beagle-term-&lt;user&gt;</c>), and every script that names the socket — probe,
-    /// liveness re-probe, daemon start, force-restart, socket poll — must start from here rather
-    /// than spelling it out again. Three transports had three hand-copied spellings; a change to
-    /// the layout in one would have left the other two probing a directory nothing binds in.
-    /// Remote daemons are always the default instance; instance suffixes are a local concept.
+    /// Shell prologue that resolves this instance's remote daemon socket directory and socket path
+    /// into <c>$_BD</c> and <c>$SOCK</c>. The ONE copy of the remote socket layout
+    /// (<see cref="RemoteHostLayout.SocketPathPrologue"/>): it mirrors <c>SocketPathBuilder</c> as
+    /// the daemon runs it for this GUI's instance (<c>$XDG_RUNTIME_DIR/beagle-term[-&lt;instance&gt;]</c>,
+    /// else <c>/tmp/beagle-term-&lt;user&gt;[-&lt;instance&gt;]</c>), and every script that names
+    /// the socket — probe, liveness re-probe, daemon start, force-restart, socket poll — must start
+    /// from here rather than spelling it out again. Three transports had three hand-copied
+    /// spellings; a change to the layout in one would have left the other two probing a directory
+    /// nothing binds in. The remote daemon runs as THIS GUI's instance (it is launched with
+    /// <c>BEAGLETERM_INSTANCE</c>), so a dev build and the installed app never share one.
     /// </summary>
-    internal const string RemoteSocketPathPrologue =
-        "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
-        "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
-        "SOCK=\"$_BD/session-server.sock\"";
+    internal static string RemoteSocketPathPrologue => RemoteHostLayout.Current.SocketPathPrologue;
 
     /// <summary>
     /// Shell snippet that reads the daemon PID into <c>$_PID</c> and removes a socket whose PID
@@ -906,8 +926,13 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
         "sleep 0.3";
 
-    /// <summary>The daemon's install directory under the remote user's home, on every transport.</summary>
-    internal const string RemoteServerDirName = ".beagle-term";
+    /// <summary>
+    /// This instance's install directory under the remote user's home, on every transport:
+    /// <c>.beagle-term</c> for the default instance, <c>.beagle-term-&lt;instance&gt;</c> otherwise
+    /// (<see cref="RemoteHostLayout"/>). The version markers live inside it, so they are per
+    /// instance too.
+    /// </summary>
+    internal static string RemoteServerDirName => RemoteHostLayout.Current.ServerDirName;
 
     /// <summary>
     /// Where a daemon start captures the daemon's own startup output on the host — a SHELL
@@ -925,7 +950,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
 
     /// <summary>This GUI instance's <see cref="DaemonLogPathFor"/>.</summary>
-    internal static string DaemonLogPath => DaemonLogPathFor(Utilities.BeagleTermPaths.InstanceName);
+    internal static string DaemonLogPath => RemoteHostLayout.Current.DaemonLogPath;
 
     /// <summary>Printed by <see cref="DaemonStartScript"/> when the socket bound.</summary>
     internal const string DaemonStartedMarker = "RUNNING";
@@ -964,15 +989,19 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <param name="setsid">The <c>setsid</c> to use, as a shell word (a probed path must be quoted).</param>
     internal static string DaemonStartScript(string serverCommand, string serverFile, int waitSeconds, string setsid = "setsid")
     {
-        var log = DaemonLogPath;
+        var layout = RemoteHostLayout.Current;
+        var log = layout.DaemonLogPath;
+        // The daemon is told its instance, so it binds the socket RemoteSocketPathPrologue names
+        // and keeps its data under that instance (see RemoteHostLayout.WithInstance).
+        var command = layout.WithInstance(serverCommand);
         return
             $"rm -f \"{log}\"; " +
             $"if command -v {setsid} >/dev/null 2>&1; then " +
-            $"{setsid} {serverCommand} --daemon </dev/null >>\"{log}\" 2>&1 & " +
+            $"{setsid} {command} --daemon </dev/null >>\"{log}\" 2>&1 & " +
             "else " +
-            $"(trap '' TERM HUP; nohup {serverCommand} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
+            $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
             "fi; " +
-            $"_EXP=\"$(cd ~ && pwd)/{RemoteServerDirName}/{serverFile}\"; " +
+            $"_EXP=\"$(cd ~ && pwd)/{layout.ServerDirName}/{serverFile}\"; " +
             "_i=0; _ng=0; " +
             $"while [ $_i -lt {Math.Max(1, waitSeconds) * 4} ]; do " +
             "[ -S \"$SOCK\" ] && break; " +
@@ -1089,7 +1118,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// A missing pid file is UNKNOWN, and "could not tell" never restarts anything.
     /// </para>
     /// </summary>
-    private protected const string SocketLivenessScript =
+    private protected static string SocketLivenessScript =>
         RemoteSocketPathPrologue + "; " +
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         // No socket is not the same as no daemon. A session-server process that is still alive
@@ -1159,10 +1188,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// deploy writes to: the WSL deploy does <c>rm -rf ~/.beagle-term</c> before extracting, which
     /// would delete the lock mid-hold and hand the host to the very second deployer the lock
     /// exists to keep out. <c>$HOME</c> always exists, survives the payload being replaced, and is
-    /// the same path for every GUI process running as this user — which is the arbitration domain
-    /// (remote daemons are always the default instance; instance suffixes are a local concept).
+    /// the same path for every GUI process of one INSTANCE running as this user — which is the
+    /// arbitration domain: two instances deploy into two directories and have nothing to arbitrate
+    /// (<see cref="RemoteHostLayout.DeployLockPathScript"/>; the default instance keeps
+    /// <c>~/.beagle-term.deploy.lock</c>).
     /// </summary>
-    internal const string DeployLockPathScript = "_LOCK=\"$HOME/.beagle-term.deploy.lock\"";
+    internal static string DeployLockPathScript => RemoteHostLayout.Current.DeployLockPathScript;
 
     /// <summary>
     /// Takes the remote deploy lock, or reports <see cref="DeployLockBusyMarker"/>.
@@ -1243,7 +1274,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// directory after the lock was released, under whatever deploy took the lock next. The
     /// release ends the recorded group first (<see cref="EndRecordedDeployerScript"/>).
     /// </summary>
-    internal const string RecordDeployerScript =
+    internal static string RecordDeployerScript =>
         DeployLockPathScript + "; [ -d \"$_LOCK\" ] && ps -o pgid= -p $$ 2>/dev/null | tr -d \" \" > \"$_LOCK/" +
         DeployerGroupFile + "\" 2>/dev/null";
 
@@ -1251,7 +1282,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// The deploy's writing is done: nothing is left to end, so the record goes. Only a deploy
     /// interrupted before this point leaves one — and its release, seconds later, ends it.
     /// </summary>
-    internal const string ClearDeployerScript =
+    internal static string ClearDeployerScript =>
         DeployLockPathScript + "; rm -f \"$_LOCK/" + DeployerGroupFile + "\" 2>/dev/null";
 
     /// <summary>

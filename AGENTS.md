@@ -101,17 +101,18 @@ is not its launcher's — from an agent, use that rather than a backgrounded she
 `BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset.
 
 **A backend killed mid-deploy leaves the host's deploy lock held for five minutes.** The lock
-(`~/.beagle-term.deploy.lock`, `RemoteConnectionBase.AcquireDeployLockScript`) is released by the
+(`~/.beagle-term[-<instance>].deploy.lock` — per instance, so E2E's is `~/.beagle-term-e2e.deploy.lock`;
+`RemoteConnectionBase.AcquireDeployLockScript`) is released by the
 deployer's own `finally`, and a kill runs none; it then ages out after `DeployLockStaleSeconds`
 (300). Until it does, a connect to that host fails with *"Another deploy is in progress ... no
 session server is running yet"* — or, when a daemon is up, attaches WITHOUT the deploy it needed,
 which is how `sc-deployment`'s "version file is written" read `stale-hash` for a reason that had
 nothing to do with deployment. The runner produced this itself: fixture setup restarts the SSH
 containers under the previous backend, whose reconnect loop starts a deploy, and the batch restart
-ends that backend seconds later. `run-e2e.ps1` therefore clears the lock on the hosts it owns (the
-fixture containers and the dedicated distro, never a default one) after every backend restart.
-Diagnose with `ls -la --time-style=+%s ~/.beagle-term.deploy.lock` on the host: a lock older than
-the backend that is running is an orphan.
+ends that backend seconds later. `run-e2e.ps1` therefore clears the e2e instance's lock on the hosts
+it owns (the fixture containers and the dedicated distro, never a default one) after every backend
+restart. Diagnose with `ls -la --time-style=+%s ~/.beagle-term-e2e.deploy.lock` on the host: a lock
+older than the backend that is running is an orphan.
 
 **The deploy lock answers to an owner** (`DeployLockOwner`, `RemoteConnectionBase.TakeDeployLockAsync`
 — one skeleton for both transports, which each had their own copy). The lock's `owner` file holds
@@ -161,7 +162,9 @@ matched the wrapper shell whose command line contained it, killed the shell, and
 never ran — the daemon survived, no redeploy happened, and the "version file is written" tests
 read MISSING for a reason that had nothing to do with deployment. Use the bracket form
 (`'[S]essionServer.dll --daemon'`), which the literal `[S]` in the shell's cmdline does not match;
-`WslConnection` already does this for the same reason. The version marker is the LAST thing the
+`WslConnection` does this for the same reason, and scopes it to ONE instance by matching the
+install directory (`'[.]beagle-term-dev/workspace-server --daemon'`, `RemoteHostLayout.KillOrphanDaemonsScript`)
+— a bare `[w]orkspace-server` pattern stopped every instance's daemon on the host. The version marker is the LAST thing the
 deploy chain writes and a connect can be answered from the shared session manager's reconnect
 while the deploy still runs beside it, so those tests poll for the marker rather than read it once.
 
@@ -242,20 +245,40 @@ declined, and attached to the stale daemon — the tests were green against last
 The switch is the documented headless auto-approve; never set it for a real user. `-SshTestState` points at `tests/playwright/.ssh-test-state/` so `beagle-test-ssh*`
 resolves — `playwright.config.ts` injects those vars only for the backend *it* starts (CI
 webServer) — and never touches user/system SSH files. `-IsolatedRuntime` gives the run its own
-**instance** (`BEAGLETERM_INSTANCE=e2e`), which is both its own socket namespace and its own
-database. By default the dev backend, an **installed app**, and any other checkout share one
-discovery file — and therefore one daemon — and one `sessions.db`. Symptom when they collide: a
-different E2E test fails on each run, because the tests are sometimes driving a daemon spawned by
-the installed Release build instead of the dev tree.
+**instance** (`BEAGLETERM_INSTANCE=e2e`), which is its own socket namespace, its own database, its
+own debug-log directory and, on every WSL/SSH host, its own `~/.beagle-term-e2e`. The dev backend
+is its own instance too (`dev`, defaulted by `start-backend.ps1`/`.sh`); only the **installed app**
+(and anything started with `BEAGLETERM_INSTANCE=default`) is `default`. Symptom when two copies
+share an instance: a different E2E test fails on each run, because the tests are sometimes driving
+a daemon spawned by another build instead of the tree under test.
 
-**Instance isolation is both halves or neither.** `BeagleTermPaths` scopes the database AND the
-socket namespace off one instance name, because isolating either alone leaves a hole: separate
-databases but a shared daemon means one instance can still reach the other's PTY sessions through
-ids it happened to learn; a separate socket but a shared database means two daemons writing the
-same desktop rows. Default (`default`) keeps the historical paths so an upgrade orphans nobody;
-naming an instance moves it to `~/.config/beagleterm/instances/<name>/` and suffixes the socket
-directory. Names are normalised before they become a path component — they also land in a Unix
-socket path, and `sun_path` is a hard 108 bytes that fails `bind()` rather than truncating.
+**Instance isolation is both halves or neither — locally AND on every remote host.**
+`BeagleTermPaths` scopes the database AND the socket namespace off one instance name, because
+isolating either alone leaves a hole: separate databases but a shared daemon means one instance can
+still reach the other's PTY sessions through ids it happened to learn; a separate socket but a
+shared database means two daemons writing the same desktop rows. Default (`default`) keeps the
+historical paths so an upgrade orphans nobody; naming an instance moves it to
+`~/.config/beagleterm/instances/<name>/` and suffixes the socket directory. Names are normalised
+before they become a path component — they also land in a Unix socket path, and `sun_path` is a
+hard 108 bytes that fails `bind()` rather than truncating.
+
+Remote daemons follow the GUI's instance (`RemoteHostLayout`, the one owner of the remote layout).
+They used to be "always the default instance", so the installed app and every dev build deployed
+into one `~/.beagle-term`, bound one socket and took one deploy lock — each found the other's
+daemon on a different build and asked to replace it, and an unanswered question left one running
+on the other's server. Now the default instance keeps exactly the historical remote paths
+(`~/.beagle-term`, `$XDG_RUNTIME_DIR/beagle-term` else `/tmp/beagle-term-<user>`,
+`~/.beagle-term.deploy.lock`), and a named one gets `~/.beagle-term-<name>` (payload, version
+markers), a `-<name>` socket directory (pid file, key), `~/.beagle-term-<name>.deploy.lock`, and a
+daemon + `--attach` relay launched with `env BEAGLETERM_INSTANCE=<name>` so the daemon scopes its
+socket, data and transcripts the same way. Every host script is built from it — never spell
+`.beagle-term` in a script again. The socket prologue mirrors `SocketPathBuilder`'s `sun_path`
+fallbacks with the digests computed GUI-side. `RemoteHostLayoutWslTests` runs the generated
+scripts in WSL against a temp `$HOME`.
+
+The first `dev` start copies the default `sessions.db` (and WAL) into `instances/dev` once — a copy,
+never a move. Debug logs follow the instance too: `%APPDATA%\BeagleTerm` for `default`,
+`%APPDATA%\BeagleTerm\instances\<name>` otherwise (`DiagnosticLog.DirectoryFor`).
 
 **Tests must never construct `SessionStore()` or `ServiceContainer(sm)` without a store.** The
 parameterless constructor opens the developer's REAL `~/.config/beagleterm/sessions.db` and runs
@@ -860,6 +883,18 @@ connection singletons need a serial collection or a bound — gated, with a shri
   supervisor capturing the dev backend's stdout loses it and a healthy process looks dead.
   If a console already exists (terminal launch, `dotnet run`) it is left alone: it is the user's.
 - Frontend bundle >500KB Vite warning is pre-existing.
+- **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
+  for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
+  `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
+  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
+- **A replace-the-server question nobody answered is not a decline.** `IServerReplacementConfirmer.AskReplaceAsync`
+  says who decided (`Approved` / `Declined` / `Unanswered`); a connection that kept an older daemon
+  records `OlderServer`, its manager raises `OlderServerAttached` after `Connected`
+  (`connection:olderServerAttached`), and the tab shows "Replace now" (`connection:replaceServer` →
+  `ReplaceOlderServer`, a replacement connect with the version question approved for that one
+  connect). The log says "Nobody answered…" for a timeout and "declined by user" only for a click.
 - **No unit test may import `@xterm/xterm`.** It was true of exactly one test
   (`pty-setup.test.ts`, for a pure geometry function), and that one file deadlocked
   `tman vitest` — two workers at zero CPU, no output, killed at the 10m cap — while passing

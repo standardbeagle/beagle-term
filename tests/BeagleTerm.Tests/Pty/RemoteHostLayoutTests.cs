@@ -1,0 +1,202 @@
+using System.Text.RegularExpressions;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
+using Xunit;
+
+namespace BeagleTerm.Tests.Pty;
+
+/// <summary>
+/// The remote layout is per instance: the default instance keeps every historical path (so the
+/// installed app upgrades onto the daemon it already runs), and a named instance — the dev backend,
+/// E2E — gets its own install directory, socket directory, deploy lock and daemon, none of which a
+/// script for another instance can touch.
+///
+/// <para>Uses <see cref="RemoteHostLayout.UseForTest"/> (an async-local override) rather than
+/// <c>BEAGLETERM_INSTANCE</c>, which is process-wide and would race every parallel test.</para>
+/// </summary>
+public class RemoteHostLayoutTests
+{
+    private const string HistoricPrologue =
+        "_BD=\"${XDG_RUNTIME_DIR:+${XDG_RUNTIME_DIR}/beagle-term}\"; " +
+        "_BD=\"${_BD:-/tmp/beagle-term-$(id -un)}\"; " +
+        "SOCK=\"$_BD/session-server.sock\"";
+
+    // ---- the default instance: exactly today's paths --------------------------------------
+
+    [Fact]
+    public void DefaultInstance_KeepsEveryHistoricalPath()
+    {
+        var layout = RemoteHostLayout.For(null);
+
+        Assert.True(layout.IsDefault);
+        Assert.Equal(".beagle-term", layout.ServerDirName);
+        Assert.Equal("_LOCK=\"$HOME/.beagle-term.deploy.lock\"", layout.DeployLockPathScript);
+        Assert.StartsWith(HistoricPrologue, layout.SocketPathPrologue, StringComparison.Ordinal);
+        Assert.Same(layout, RemoteHostLayout.For("default"));
+        Assert.Same(layout, RemoteHostLayout.For("  "));
+    }
+
+    [Fact]
+    public void DefaultInstance_ScriptsBuiltThroughTheConnectionAreUnchanged()
+    {
+        using var _ = RemoteHostLayout.UseForTest("default");
+
+        Assert.StartsWith(HistoricPrologue, RemoteConnectionBase.RemoteSocketPathPrologue, StringComparison.Ordinal);
+        Assert.Equal(".beagle-term", RemoteConnectionBase.RemoteServerDirName);
+        Assert.Contains("rm -rf ~/.beagle-term && ", WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term/.version"));
+        Assert.Contains("cat ~/.beagle-term/.version ", WslConnection.ProbeScript);
+        Assert.Contains("cat ~/.beagle-term/.version-fd ", WorkspaceConnection.ProbeScript);
+    }
+
+    // ---- a named instance: its own everything ---------------------------------------------
+
+    [Fact]
+    public void NamedInstance_HasItsOwnInstallDirectoryLockAndSocketDirectory()
+    {
+        var layout = RemoteHostLayout.For("Dev");
+
+        Assert.False(layout.IsDefault);
+        Assert.Equal("dev", layout.Instance);
+        Assert.Equal(".beagle-term-dev", layout.ServerDirName);
+        Assert.Equal("_LOCK=\"$HOME/.beagle-term-dev.deploy.lock\"", layout.DeployLockPathScript);
+        Assert.Contains("${XDG_RUNTIME_DIR}/beagle-term-dev}", layout.SocketPathPrologue);
+        Assert.Contains("/tmp/beagle-term-$(id -un)-dev}", layout.SocketPathPrologue);
+        Assert.Contains("-dev.log", layout.DaemonLogPath);
+    }
+
+    [Fact]
+    public void NamedInstance_IsNormalisedLikeEveryOtherPathComponent()
+    {
+        Assert.Equal(".beagle-term-etc", RemoteHostLayout.For("../../etc").ServerDirName);
+        Assert.Equal(BeagleTermPaths.Normalize("My Work!"), RemoteHostLayout.For("My Work!").Instance);
+    }
+
+    [Fact]
+    public void SocketPrologue_MirrorsTheDaemonsSunPathFallbacks()
+    {
+        // The daemon (SocketPathBuilder.Build) replaces the socket NAME with a digest when the path
+        // would not fit sun_path, and compacts a named instance's suffix after that. The host
+        // script must name the same file or it probes a socket nothing binds.
+        var digest = SocketPathBuilder.ShortSocketName("session-server");
+        var named = RemoteHostLayout.For("a-rather-long-instance-n");
+
+        Assert.Contains($"[ ${{#SOCK}} -le {SocketPathBuilder.MaxSocketPathBytes} ] || SOCK=\"$_BD/{digest}.sock\"",
+            RemoteHostLayout.For(null).SocketPathPrologue);
+        Assert.Contains($"beagle-term{SocketPathBuilder.CompactInstanceSuffixFor("a-rather-long-instance-n")}}}",
+            named.SocketPathPrologue);
+        Assert.DoesNotContain("beagle-term-", RemoteHostLayout.For(null).SocketPathPrologue.Replace("/tmp/beagle-term-$(id -un)", ""));
+    }
+
+    [Fact]
+    public void NamedInstance_DeployScriptsOnlyEverTouchItsOwnDirectory()
+    {
+        using var _ = RemoteHostLayout.UseForTest("dev");
+
+        var extract = WslConnection.BuildExtractScript("C:/x.tar.gz", "h", "~/.beagle-term-dev/.version");
+        Assert.Contains("rm -rf ~/.beagle-term-dev && ", extract);
+        Assert.DoesNotContain("~/.beagle-term ", extract);
+        Assert.DoesNotContain("~/.beagle-term/", extract);
+
+        var deploy = WslConnection.BuildDeployScript("C:/x.tar.gz", "h", "~/.beagle-term-dev/.version");
+        Assert.Contains("$HOME/.beagle-term-dev.deploy.lock", deploy);
+        Assert.Contains("beagle-term-dev}", deploy);
+    }
+
+    [Fact]
+    public void NamedInstance_ProbesReadItsOwnMarkersAndSocket()
+    {
+        using var _ = RemoteHostLayout.UseForTest("dev");
+
+        foreach (var probe in new[] { WslConnection.ProbeScript, WorkspaceConnection.ProbeScript })
+        {
+            Assert.Contains("cat ~/.beagle-term-dev/.version ", probe);
+            Assert.Contains("cat ~/.beagle-term-dev/.version-fd ", probe);
+            Assert.Contains("beagle-term-dev}", probe);
+            Assert.DoesNotContain("~/.beagle-term/", probe);
+        }
+
+        Assert.Contains("beagle-term-dev}", ConnectionDoctor.DaemonStatusScript);
+        Assert.Contains("beagle-term-dev}", ConnectionDoctor.CleanSocketScript);
+        Assert.Contains("beagle-term-dev}", RemoteConnectionBase.SocketLivenessScriptForTest);
+        Assert.Contains(".beagle-term-dev/BeagleTerm.SessionServer.dll", WslConnection.BuildSocketPollScript(useFdInvocation: true));
+    }
+
+    [Fact]
+    public void DaemonAndRelay_AreToldTheirInstance()
+    {
+        using var _ = RemoteHostLayout.UseForTest("dev");
+
+        var start = RemoteConnectionBase.DaemonStartScript(
+            "'/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll", "BeagleTerm.SessionServer.dll", 10);
+        // Both launch branches: setsid, and the nohup fallback (where an assignment prefix would
+        // have been taken for the command name).
+        Assert.Contains("then setsid env BEAGLETERM_INSTANCE=dev '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", start);
+        Assert.Contains("nohup env BEAGLETERM_INSTANCE=dev '/usr/bin/dotnet'", start);
+        Assert.Contains("_EXP=\"$(cd ~ && pwd)/.beagle-term-dev/BeagleTerm.SessionServer.dll\"", start);
+
+        Assert.Equal(
+            "exec env BEAGLETERM_INSTANCE=dev '/usr/bin/dotnet' ~/.beagle-term-dev/BeagleTerm.SessionServer.dll --attach",
+            WslConnection.BuildAttachCommand(useFdInvocation: true, "/usr/bin/dotnet"));
+        Assert.Equal(
+            "exec env BEAGLETERM_INSTANCE=dev ~/.beagle-term-dev/workspace-server --attach",
+            WslConnection.BuildAttachCommand(useFdInvocation: false, null));
+    }
+
+    [Fact]
+    public void DefaultInstance_IsPinnedToo_SoAHostProfileCannotMoveItsDaemon()
+    {
+        using var _ = RemoteHostLayout.UseForTest(null);
+        Assert.StartsWith("exec env BEAGLETERM_INSTANCE=default ~/.beagle-term/workspace-server",
+            WslConnection.BuildAttachCommand(useFdInvocation: false, null));
+    }
+
+    // ---- kill patterns: one instance never reaches another's daemon ------------------------
+
+    public static TheoryData<string, string, bool> KillPatternCases => new()
+    {
+        // (instance whose script runs, daemon cmdline, should match)
+        { "default", "/home/u/.beagle-term/workspace-server --daemon", true },
+        { "default", "/usr/bin/dotnet /home/u/.beagle-term/BeagleTerm.SessionServer.dll --daemon", true },
+        { "default", "/home/u/.beagle-term-dev/workspace-server --daemon", false },
+        { "default", "/usr/bin/dotnet /home/u/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", false },
+        { "dev", "/home/u/.beagle-term-dev/workspace-server --daemon", true },
+        { "dev", "/usr/bin/dotnet /home/u/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", true },
+        { "dev", "/home/u/.beagle-term/workspace-server --daemon", false },
+        { "dev", "/home/u/.beagle-term-dev2/workspace-server --daemon", false },
+        { "dev", "/home/u/.beagle-term-dev/workspace-server --attach", false },
+        { "e2e", "/usr/bin/dotnet /home/u/.beagle-term-dev/BeagleTerm.SessionServer.dll --daemon", false },
+    };
+
+    [Theory]
+    [MemberData(nameof(KillPatternCases))]
+    public void KillOrphans_MatchesOnlyItsOwnInstancesDaemons(string instance, string cmdline, bool expected)
+    {
+        var patterns = PkillPatterns(RemoteHostLayout.For(instance).KillOrphanDaemonsScript);
+        Assert.Equal(2, patterns.Count);
+        Assert.Equal(expected, patterns.Any(p => Regex.IsMatch(cmdline, p)));
+    }
+
+    [Theory]
+    [InlineData("default")]
+    [InlineData("dev")]
+    [InlineData("my.inst")]
+    public void KillOrphans_CannotMatchTheShellRunningIt(string instance)
+    {
+        // pkill -f matches the whole cmdline, and `sh -c "<script>"` carries the script there. The
+        // bracket form must not match its own text, or the deploy kills itself mid-way.
+        var script = RemoteHostLayout.For(instance).KillOrphanDaemonsScript;
+        var shellCmdline = "sh -c " + script;
+        foreach (var pattern in PkillPatterns(script))
+            Assert.False(Regex.IsMatch(shellCmdline, pattern), $"'{pattern}' matches its own shell");
+    }
+
+    [Fact]
+    public void KillOrphans_ThroughTheWslConnection_IsTheCurrentInstances()
+    {
+        using var _ = RemoteHostLayout.UseForTest("dev");
+        Assert.Contains("'[.]beagle-term-dev/workspace-server --daemon'", WslConnection.KillOrphanDaemonsScript);
+    }
+
+    private static List<string> PkillPatterns(string script) =>
+        Regex.Matches(script, "pkill -f '([^']+)'").Select(m => m.Groups[1].Value).ToList();
+}

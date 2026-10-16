@@ -39,6 +39,12 @@ SC 路：`~/.beagle-term/workspace-server --daemon`
 
 原因：FD 路之 apphost 依本地目錄解執行期。非系統裝置之 dotnet。故須顯式呼 `dotnet`。
 
+## 實例之目錄
+
+上列 `~/.beagle-term` 乃**默實例**之徑（裝之本）。命名之實例（開發 `dev`、E2E `e2e`）用
+`~/.beagle-term-<名>`。哈希、socket 域、部署鎖、pid 皆隨之。啟時前綴 `env BEAGLETERM_INSTANCE=<名>`。
+徑由 `RemoteHostLayout` 出。勿手書。E2E 治具預佈於 `~/.beagle-term-e2e`（`fixtures/remote-layout.ts`）。
+
 ## 哈希陳舊
 
 連時讀遠端哈希：FD 路讀 `.version-fd`，SC 路讀 `.version`。與本地內置 `.hash` 檔比對。不匹則重佈。匹則跳佈置步。即啟守護程序。兩路各有獨立哈希檔。勿混讀。

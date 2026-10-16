@@ -117,6 +117,23 @@ public interface ISessionBridgeManager
     /// <summary>A deliberate disconnect of the key, with no reconnect to follow.</summary>
     void Disconnect(string connectionKey) { }
 
+    /// <summary>
+    /// Fired when a connection comes up attached to a session server on an OLDER build than this
+    /// GUI ships, because nobody approved replacing it (declined, or the question went
+    /// unanswered). Raised after the connection's <c>Connected</c> state, so a subscriber can show
+    /// it until the key's next state change.
+    /// </summary>
+    event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached { add { } remove { } }
+
+    /// <summary>
+    /// The user's "replace it now" for a connection that kept an older server: reconnects the key
+    /// as a replacement (<see cref="ReplaceBridgeAsync"/>) with the version question approved for
+    /// that one connect — the click IS the approval, so it is not asked again. Runs in the
+    /// background; the outcome arrives as ordinary connection state. False when this manager does
+    /// not own the key or the key is not on an older server.
+    /// </summary>
+    bool ReplaceOlderServer(string connectionKey) => false;
+
     /// <summary>Fired when a connection is re-established after a drop.</summary>
     event EventHandler<SessionBridgeReconnectedEventArgs>? BridgeReconnected;
 
@@ -133,6 +150,13 @@ public interface ISessionBridgeManager
     /// connected (no loop was running, so nobody was waiting).</para>
     /// </summary>
     event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed;
+}
+
+/// <summary>A connection that came up on an older session server (<see cref="ISessionBridgeManager.OlderServerAttached"/>).</summary>
+public sealed class OlderServerAttachedEventArgs(string connectionKey, Utilities.OlderServerNotice notice) : EventArgs
+{
+    public string ConnectionKey { get; } = connectionKey;
+    public Utilities.OlderServerNotice Notice { get; } = notice;
 }
 
 /// <summary>Event args for bridge reconnection.</summary>

@@ -45,7 +45,9 @@ public sealed record DiagnosticResult(
 /// </summary>
 internal sealed class ConnectionDoctor
 {
-    private const string RemoteServerDir = ".beagle-term";
+    // This instance's install directory, as the connect path names it — the doctor kept a private
+    // ".beagle-term", so under any named instance it inspected a directory the connect never used.
+    private static string RemoteServerDir => RemoteConnectionBase.RemoteServerDirName;
     private const string RemoteServerBinary = "workspace-server";
 
     private static readonly TimeSpan SshConnectTimeout = TimeSpan.FromSeconds(10);
@@ -71,7 +73,7 @@ internal sealed class ConnectionDoctor
     /// known and provably dead), <c>UNVERIFIED</c> (socket present, no pid file — the absence of
     /// evidence, not evidence of a crash) or <c>STOPPED</c>.
     /// </summary>
-    internal const string DaemonStatusScript =
+    internal static string DaemonStatusScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
         "if [ ! -S \"$SOCK\" ]; then echo STOPPED; " +
@@ -84,7 +86,7 @@ internal sealed class ConnectionDoctor
     /// that is gone. It cannot remove a live daemon's socket whatever the caller believed when it
     /// asked — it prints <c>KEPT</c> instead.
     /// </summary>
-    internal const string CleanSocketScript =
+    internal static string CleanSocketScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
         RemoteConnectionBase.RemoteStaleSocketCleanupScript + "; " +
         "if [ -S \"$SOCK\" ]; then echo KEPT; " +
@@ -528,30 +530,22 @@ internal sealed class ConnectionDoctor
         }
     }
 
-    private static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct)
+    /// <summary>
+    /// Connects exactly as the connect being diagnosed does — the same builder
+    /// (<see cref="SshSettingsBuilder.CreateClientAsync"/>), so <c>~/.ssh/config</c>'s HostName,
+    /// User, ProxyJump and <c>Match exec</c> apply, with the same isolated known-hosts handling.
+    /// It built its own <c>user@host:port</c> settings and read no config at all, so it could probe
+    /// a different route than the connect it was diagnosing — or, for an alias, no host at all.
+    /// No prompter: a doctor run has nobody to ask.
+    /// </summary>
+    internal static async Task<SshClient> ConnectSshAsync(WorkspaceTransportConfig config, CancellationToken ct)
     {
-        var username = config.Username ?? Environment.UserName;
-        var credentials = await SshAuthBuilder.BuildAsync(
-            config.AuthMethod, config.IdentityFiles, null,
-            $"{username}@{config.Hostname}");
-
-        var settings = new SshClientSettings($"{username}@{config.Hostname}:{config.Port}")
-        {
-            ConnectTimeout = SshConnectTimeout,
-            AutoConnect = false,
-            // OpenSSH accept-new (TOFU): trust first-seen host keys, refuse changed ones.
-            HostAuthentication = SshHostKeyPolicy.AcceptNew,
-            UpdateKnownHostsFileAfterAuthentication = true
-        };
-        SshSettingsBuilder.ApplyIsolatedKnownHosts(settings);
-
-        if (credentials.Count > 0)
-            settings.Credentials = credentials;
-
-        var client = new SshClient(settings);
+        var client = await SshSettingsBuilder.CreateClientAsync(config, prompter: null, ct).ConfigureAwait(false);
         try
         {
-            await client.ConnectAsync(ct);
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connectCts.CancelAfter(SshConnectTimeout);
+            await client.ConnectAsync(connectCts.Token);
             return client;
         }
         catch
