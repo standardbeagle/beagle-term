@@ -345,33 +345,50 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// later. Until this existed nothing ever called <see cref="AgentSessionJournal.MarkExited"/>
     /// for Copilot, so <see cref="PruneExitedSessions"/> pruned nothing and dead chats lived as
     /// long as the daemon.
+    ///
+    /// <para>
+    /// The shutdown belongs to the wrapper whose session raised it, and only that wrapper is
+    /// removed. By id alone, the shutdown a session's own dispose raises during
+    /// <c>copilot.kill</c> (which already announced the exit) sent a second <c>copilot.exited</c>,
+    /// and a killed predecessor's late shutdown under an id a restart reused tore down the live
+    /// session that now held it. A wrapper no longer in the map has been ended by whoever removed
+    /// it, and that path announced its own exit.
+    /// </para>
     /// </summary>
-    private void OnSessionShutdown(string sessionId)
+    private void OnSessionShutdown(string sessionId, SessionWrapper wrapper)
     {
-        if (_sessions.TryRemove(sessionId, out var wrapper))
-        {
-            // A prompt the SDK is still awaiting would otherwise wait forever.
-            Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+        if (!_sessions.TryRemove(new KeyValuePair<string, SessionWrapper>(sessionId, wrapper))) return;
 
-            if (wrapper.Session is { } session)
+        // A prompt the SDK is still awaiting would otherwise wait forever.
+        Interlocked.Exchange(ref wrapper.PendingInputRequest, null)?.TrySetCanceled();
+
+        if (wrapper.Session is { } session)
+        {
+            // Off the event thread: this runs inside the session's own dispatcher.
+            _ = Task.Run(async () =>
             {
-                // Off the event thread: this runs inside the session's own dispatcher.
-                _ = Task.Run(async () =>
-                {
-                    try { await session.DisposeAsync().ConfigureAwait(false); }
-                    catch { /* best-effort */ }
-                });
-            }
+                try { await session.DisposeAsync().ConfigureAwait(false); }
+                catch { /* best-effort */ }
+            });
         }
 
-        // Send BEFORE marking: the journal records the notification for a detached owner.
-        SendToOwner(sessionId, "copilot.exited", new { sessionId });
+        // Marked first: the exit passes the created-gate either way, and the journal records it
+        // for a detached owner.
         _journal.MarkExited(sessionId);
+        SendToOwner(sessionId, "copilot.exited", new { sessionId });
         ServerLog.Log($"Copilot session exited: id={sessionId}");
     }
 
-    /// <summary>Test seam: drives the same path a <c>session.shutdown</c> SDK event does.</summary>
-    internal void SimulateSessionShutdownForTest(string sessionId) => OnSessionShutdown(sessionId);
+    /// <summary>
+    /// Test seam: drives the same path a <c>session.shutdown</c> SDK event does, for the id's live
+    /// wrapper — seeding a handle-less one when a test seeded the journal alone.
+    /// </summary>
+    internal void SimulateSessionShutdownForTest(string sessionId)
+        => OnSessionShutdown(sessionId, _sessions.GetOrAdd(sessionId, id => new SessionWrapper(id)));
+
+    /// <summary>Test seam: a shutdown raised by an SDK session that is no longer the id's live one.</summary>
+    internal void SimulateStaleSessionShutdownForTest(string sessionId)
+        => OnSessionShutdown(sessionId, new SessionWrapper(sessionId));
 
     private async Task HandleSend(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -768,7 +785,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                         break;
 
                     case SessionShutdownEvent:
-                        OnSessionShutdown(sessionId);
+                        OnSessionShutdown(sessionId, wrapper);
                         break;
                 }
             }

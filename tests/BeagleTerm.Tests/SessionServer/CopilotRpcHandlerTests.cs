@@ -248,6 +248,27 @@ public sealed class CopilotSessionExitTests
         Assert.Equal(0, handler.PruneExitedSessions(DateTime.UtcNow.AddMinutes(1)));
     }
 
+    /// <summary>
+    /// A shutdown belongs to the SDK session that raised it. It was handled by id alone, so the
+    /// late shutdown of a session already gone — the one its own dispose raises during
+    /// <c>copilot.kill</c>, or a killed predecessor's under an id a restart reused — tore down
+    /// whatever lived under that id now, and announced a second <c>copilot.exited</c>.
+    /// </summary>
+    [Fact]
+    public async Task AShutdownRaisedByASessionNoLongerLive_LeavesTheIdsCurrentSessionAlone()
+    {
+        var handler = new CopilotRpcHandler(new ConcurrentDictionary<string, ServerClient>());
+        handler.SeedOwnedNullSessionForTest("re-1", "window-a");
+
+        handler.SimulateStaleSessionShutdownForTest("re-1");
+
+        Assert.True(handler.SessionStateForTest("re-1").Live, "the current session's live handle was removed");
+        var list = await CallAsync(handler, """{"jsonrpc":"2.0","id":1,"method":"copilot.list"}""");
+        var entry = list[0].GetProperty("result").GetProperty("sessions").EnumerateArray().Single();
+        Assert.False(entry.GetProperty("exited").GetBoolean());
+        Assert.Equal(0, entry.GetProperty("bufferedNotifications").GetInt32());
+    }
+
     [Fact]
     public async Task ShutdownIsReplayedToADetachedOwnerOnAttach()
     {
