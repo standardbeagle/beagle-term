@@ -1519,12 +1519,27 @@ export function createDesktopRestore(deps: RestoreDeps) {
     isDesktopFallbackOwner: boolean,
     desktopId?: string
   ) {
-    // Claim only this process's records. A record with no owner (written before the
-    // owner was known) falls to the desktop's foreground process, so two PowerShell
-    // processes on one desktop can't both resurrect the same terminal.
-    const mine = recorded.filter((r) =>
-      r.ownerProcessId ? r.ownerProcessId === ownerProcessId : isDesktopFallbackOwner
-    );
+    // Claim this process's records, and — for the desktop's anchor — every record no process on
+    // the desktop can claim for itself: one with no owner (written before the owner was known),
+    // one whose owner is no longer on the desktop (`LayoutService.RemoveProcess` keeps attachment
+    // rows, so closing the PowerShell process a terminal came from left it naming nothing), and
+    // one owned by a PTY tile (only PowerShell processes verify inline terminals). The same
+    // adoption agent chats get (agentsForProcess). Exactly one process is the anchor, so two
+    // processes on one desktop can never both resurrect the same terminal; an adopted record is
+    // re-owned here, and re-recorded under its new owner when its block binds.
+    const desktop = desktopId ? ctx.getDesktops().find((d) => d.id === desktopId) : undefined;
+    const isAnchor = desktop
+      ? ptyAnchorOf(desktop) === ownerProcessId
+      : isDesktopFallbackOwner;
+    const mine = recorded
+      .filter((r) => {
+        if (r.ownerProcessId === ownerProcessId) return true;
+        if (!isAnchor) return false;
+        if (!r.ownerProcessId) return true;
+        const owner = desktop?.processes.find((p) => p.id === r.ownerProcessId);
+        return !owner || owner.type === 'pty';
+      })
+      .map((r) => (r.ownerProcessId === ownerProcessId ? r : { ...r, ownerProcessId }));
     if (mine.length === 0) return;
 
     listRequest<{
@@ -1666,6 +1681,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // user interaction.
     flushSync();
     });
+  }
+
+  /**
+   * The process that adopts a desktop's unclaimable inline-terminal records: its foreground
+   * process when that verifies inline terminals (a PowerShell process), else its first one that
+   * does. A PTY tile in front must not strand them.
+   */
+  function ptyAnchorOf(desktop: Desktop): string | null {
+    const fg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
+    if (fg && fg.type !== 'pty') return fg.id;
+    return desktop.processes.find((p) => p.type !== 'pty')?.id ?? null;
   }
 
   /**

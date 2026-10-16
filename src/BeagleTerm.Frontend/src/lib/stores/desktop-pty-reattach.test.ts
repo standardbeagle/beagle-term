@@ -154,6 +154,28 @@ describe('inline PTY reattach on restore', () => {
     expect((ptyOutput as any).sessionManagerId).toBe('sm-wsl');
   });
 
+  /**
+   * `LayoutService.RemoveProcess` keeps a desktop's attachment rows, so a terminal whose owning
+   * PowerShell process was closed keeps naming a process that no longer exists. Only live owners
+   * claimed their records, so it was never verified, never reattached and never reported. The
+   * desktop's foreground process adopts it, as it does an orphaned agent chat.
+   */
+  it('the foreground process adopts a terminal whose owner is no longer on the desktop', async () => {
+    restoreWslDesktopWithPtys([{ sessionId: 'p-orphan', command: 'htop', ownerProcessId: 'proc-closed' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    emit('sm:processes', {
+      sessionManagerId: 'sm-wsl',
+      processes: [{ id: 'p-orphan', kind: 'pty', state: 'running', name: 'htop' }]
+    });
+
+    expect(mockAdoptProcess).toHaveBeenCalledWith('p-orphan', 'sm-wsl', 'htop');
+    const ptyOutput = desktopStore.executionsForDesktop('d1')
+      .flatMap((e) => e.outputs).find((o: any) => o.type === 'pty');
+    expect((ptyOutput as any)?.attachSessionId).toBe('p-orphan');
+  });
+
   // Back-compat: rows written before daemons reported an instance id carry no owner, so a
   // restart cannot be proven and the original forget-on-missing behaviour stands.
   it('forgets a recorded PTY with no known owning daemon whose process is gone', async () => {

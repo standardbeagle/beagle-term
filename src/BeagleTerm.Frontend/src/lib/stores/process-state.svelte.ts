@@ -31,6 +31,12 @@ export interface ProcessStateDeps {
   ): string | null;
   /** Opens a PowerShell process's session as a correlated request (process-session.ts). */
   openSession(processId: string, request: OpenSessionRequest): void;
+  /**
+   * Ends the inline terminals a process's blocks hold: live ones are killed and their records
+   * forgotten, spawns still in flight are abandoned (a late reply is killed, not bound).
+   * `spawnsOnly` leaves live ones alone — a PTY tile's own process is killed by its tile.
+   */
+  endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -330,6 +336,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
+
+    // Closing a process is the user's end of everything it shows. Its blocks go with it, and an
+    // inline terminal in one of them used to run on unseen — its attachment row still naming the
+    // removed process, so no restore could claim it either.
+    deps.endInlinePtys(processId, { spawnsOnly: proc.type === 'pty' });
 
     if (proc.type === 'powershell') {
       // sm:disconnect routes through the bridge registry keyed by sessionManagerId,

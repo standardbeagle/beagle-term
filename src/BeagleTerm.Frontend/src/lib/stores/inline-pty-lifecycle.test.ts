@@ -198,6 +198,35 @@ describe('inline PTY lifecycle', () => {
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:old' }]);
   });
 
+  /**
+   * Closing the PowerShell process a terminal was started from removed the process and its
+   * blocks' route, but the PTY ran on unseen — its attachment row still naming the removed
+   * process, so no restore could ever claim it either.
+   */
+  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', () => {
+    restoreTwoDesktops();
+    startInlinePty('process:htop');
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', 'd1-p0');
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+    expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:htop' });
+  });
+
+  it('closing the owning process abandons a spawn still in flight, so its late reply is killed', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+
+    desktopStore.killProcess('d1', 'd1-p0');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-1' });
+
+    expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:late' })]);
+    expect(sent('desktop:recordAttachment')).toEqual([]);
+  });
+
   it('an exit for a process no block holds changes nothing', () => {
     restoreTwoDesktops();
     startInlinePty('process:htop');

@@ -1286,6 +1286,8 @@ export function createExecutionActions(ctx: DesktopContext) {
      * binding a command still running across the reload. Replays the frames held for it.
      */
     releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
+    /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
+    endInlinePty,
     /** Test seam: the retry map is private, and its leaks are inert to every public flow
      *  until the map has grown for the page's whole life. Same contract as the daemon's
      *  ClientDisconnectObservedForTest. */

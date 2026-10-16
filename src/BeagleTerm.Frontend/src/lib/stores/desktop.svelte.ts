@@ -459,7 +459,8 @@ function createDesktopStore() {
   // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
   const proc = createProcessState(ctx, {
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
-    openSession: sessions.openSession
+    openSession: sessions.openSession,
+    endInlinePtys: endProcessInlinePtys
   });
   const hist = createHistoryStore(ctx);
   // `pty:unverified` — freeze, never remove. Its own module rather than another block in
@@ -885,6 +886,18 @@ function createDesktopStore() {
     for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode);
     forgetInlinePtySession(sessionId);
     return true;
+  }
+
+  /** See ProcessStateDeps.endInlinePtys. */
+  function endProcessInlinePtys(processId: string, opts: { spawnsOnly?: boolean } = {}) {
+    const state = processStates.get(processId);
+    if (!state) return;
+    for (const e of state.executions) {
+      if (pendingInlineSpawns.has(e.id)) {
+        failInlineSpawn(e.id, 'The terminal was closed with its process before it started.');
+      }
+      if (!opts.spawnsOnly) exec.endInlinePty(e.id);
+    }
   }
 
   /** Drops a recorded inline PTY session once it exits, is killed, or fails to reattach. */
