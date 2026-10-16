@@ -460,6 +460,29 @@ internal static class SshSettingsBuilder
             new SshConfigPreprocessor.MatchContext(config.Hostname, config.Username, config.Port, Environment.UserName));
     }
 
+    /// <summary>
+    /// The SSH client a workspace (session-server) connection uses: the ONE place it is built.
+    /// Keys that need a passphrase go through explicit settings (asked up front through
+    /// <paramref name="prompter"/>); everything else through <c>~/.ssh/config</c> as
+    /// <see cref="SshConfigPreprocessor"/> prepares it — HostName, Port, User, ProxyJump,
+    /// <c>Match exec</c>. Not connected; the caller connects on its own budget.
+    ///
+    /// <para>The connection doctor used to build its own <c>user@host:port</c> settings and
+    /// ignore the config entirely, so for any host whose route lives in the config (an alias, a
+    /// jump host, a non-default port) it probed a different machine — or none — than the connect
+    /// it was diagnosing.</para>
+    /// </summary>
+    public static async Task<SshClient> CreateClientAsync(
+        WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct)
+    {
+        var explicitSettings = await BuildExplicitClientSettingsIfNeededAsync(config, prompter, ct)
+            .ConfigureAwait(false);
+        if (explicitSettings is not null)
+            return new SshClient(explicitSettings);
+
+        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter));
+    }
+
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>
     public static Task<SshClientSettings?> BuildExplicitClientSettingsIfNeededAsync(
         SshTransportConfig config,
