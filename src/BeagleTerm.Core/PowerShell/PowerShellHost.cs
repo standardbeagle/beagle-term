@@ -789,39 +789,19 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Read command history from the PSReadLine history file. Entries are joined back across
-    /// PSReadLine's continuation format (every line of a multi-line command but the last ends
-    /// with a backtick), so one command is one entry.
+    /// Read the last <paramref name="maxEntries"/> commands from the PSReadLine history file.
+    /// Entries are joined back across PSReadLine's continuation format (every line of a multi-line
+    /// command but the last ends with a backtick), so one command is one entry. Reads only the
+    /// file's tail and caches by length/mtime — see <see cref="HistoryFileReader"/>; the returned
+    /// list is shared and read-only.
     /// </summary>
     public static IReadOnlyList<string> ReadHistoryFile(int maxEntries = 1000, string? historyFilePath = null)
     {
         var historyPath = GetHistoryFilePath(historyFilePath);
 
-        if (!File.Exists(historyPath))
-        {
-            return [];
-        }
-
         try
         {
-            var entries = new List<string>();
-            var continuation = new StringBuilder();
-            foreach (var line in File.ReadAllLines(historyPath))
-            {
-                if (line.EndsWith('`'))
-                {
-                    continuation.Append(line[..^1]).Append('\n');
-                    continue;
-                }
-                continuation.Append(line);
-                if (continuation.Length > 0 && !string.IsNullOrWhiteSpace(continuation.ToString()))
-                    entries.Add(continuation.ToString());
-                continuation.Clear();
-            }
-            if (continuation.Length > 0)
-                entries.Add(continuation.ToString());
-
-            return entries.TakeLast(maxEntries).ToList();
+            return HistoryFileReader.Read(historyPath, maxEntries);
         }
         catch (Exception ex)
         {

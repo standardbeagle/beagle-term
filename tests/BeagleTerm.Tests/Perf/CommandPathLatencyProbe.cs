@@ -75,7 +75,16 @@ public class CommandPathLatencyProbe
                 Assert.Equal(500, entries.Count);
             }
 
-            Report(exec, completion, history, new FileInfo(historyFile).Length);
+            // Uncached: what the first call after any append pays.
+            var tail = new List<double>();
+            for (var i = 0; i < HistoryRuns; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                HistoryFileReader.ReadTail(historyFile, 500, HistoryFileReader.DefaultChunkBytes, out _);
+                tail.Add(sw.Elapsed.TotalMilliseconds);
+            }
+
+            Report(exec, completion, history, tail, new FileInfo(historyFile).Length);
         }
         finally
         {
@@ -98,7 +107,8 @@ public class CommandPathLatencyProbe
         }
     }
 
-    private void Report(List<double> exec, List<double> completion, List<double> history, long historyBytes)
+    private void Report(List<double> exec, List<double> completion, List<double> history,
+        List<double> tail, long historyBytes)
     {
         var lines = new List<string>
         {
@@ -106,6 +116,7 @@ public class CommandPathLatencyProbe
             Line($"exec trivial x{exec.Count}", exec),
             Line($"completion 'Get-Chi' x{completion.Count}", completion),
             Line($"history read 500 of {historyBytes / 1024} KB x{history.Count}", history),
+            Line($"  of which uncached tail read x{tail.Count}", tail),
         };
         foreach (var l in lines) _out.WriteLine(l);
 
