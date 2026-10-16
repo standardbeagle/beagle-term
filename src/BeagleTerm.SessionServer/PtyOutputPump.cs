@@ -280,6 +280,15 @@ internal sealed class PtyOutputPump
             _ring.Append(data, count);
             // A pipe has no screen to keep: running JSONL through a terminal emulator builds a
             // wrapped, unusable "screen" that a resume would refuse to serve anyway.
+            //
+            // The feed stays here, under the lock and on the read loop, on purpose. A resume's
+            // snapshot must reflect exactly the chunks through the watermark it drops, and feeding
+            // in step with the ring is what makes that true by construction; moving emulation off
+            // the read loop would need a feed-before-snapshot drain and the same for resize. It was
+            // made fast instead (PtyScreenThroughputProbe, Release, 120x40: 4-12 MB/s before the
+            // emulator's bulk ASCII path, ~40-90 MB/s after). If live throughput is ever capped here
+            // again, measure the delivery path beside it before decoupling — the snapshot contract
+            // is the cost of doing so.
             if (_hasScreen) _screen.Feed(buffer.AsSpan(0, count));
         }
         return data;
