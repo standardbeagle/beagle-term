@@ -229,6 +229,14 @@ internal sealed class AgentSurface
     {
         var claim = await AgentSessionAttach.ClaimAsync(Journal, _clients, client, request, sessionId, Name, ct)
             .ConfigureAwait(false);
+        // Unknown while the startup recovery is still reading: read this one transcript rather
+        // than answer from a partial inventory (see AgentSessionJournal.RecoveryComplete).
+        if (claim.Entry is null && claim.HeldBy is null
+            && await Journal.TryRecoverAsync(sessionId, ct).ConfigureAwait(false))
+        {
+            claim = await AgentSessionAttach.ClaimAsync(Journal, _clients, client, request, sessionId, Name, ct)
+                .ConfigureAwait(false);
+        }
         if (claim.HeldBy is not null) return;
         if (claim.Entry is not { } entry)
         {

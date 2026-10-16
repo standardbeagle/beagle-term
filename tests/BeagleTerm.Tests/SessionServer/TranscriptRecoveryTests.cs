@@ -615,6 +615,77 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Equal(2, s.BufferedNotifications);
     }
 
+    /// <summary>
+    /// Startup recovery is bounded, and a read that outlasts the bound returns what it had. The
+    /// ids it had not read yet were then answered on attach as "not found on this session server"
+    /// with the typed SessionGone — the one proof the frontend acts on by forgetting the chat's
+    /// desktop record for good. Until recovery completes, an unknown id is unverified, not gone;
+    /// and an attach that needs one particular transcript reads that one.
+    /// </summary>
+    [Fact]
+    public async Task Journal_ATimedOutRecovery_IsNotProofOfGone_AndAnAttachReadsTheTranscriptItNeeds()
+    {
+        var root = Path.Combine(_root, "slow-recovery");
+        await using (var writer = new TranscriptStore(root))
+        {
+            foreach (var id in new[] { "a", "b" })
+            {
+                writer.Begin("acp", id, new TranscriptHeader { Command = "agent", DaemonInstanceId = "previous" });
+                writer.Append("acp", id, $"{{\"method\":\"acp.delta\",\"params\":{{\"sessionId\":\"{id}\",\"content\":\"said-{id}\"}}}}");
+            }
+            await writer.FlushAsync();
+        }
+
+        using var release = new ManualResetEventSlim();
+        var armed = false;
+        await using var store = new TranscriptStore(root, openRead: path =>
+        {
+            // Every read blocks until released, so the bounded recovery read finds nothing in
+            // time — deterministically, however loaded the machine is.
+            if (Volatile.Read(ref armed)) release.Wait(TimeSpan.FromSeconds(10));
+            return File.OpenRead(path);
+        });
+        await store.FlushAsync(); // the writer is running, so the read below is not done inline
+        Volatile.Write(ref armed, true);
+        var journal = new AgentSessionJournal("acp", store);
+        const string unread = "b";
+        try
+        {
+            Assert.Equal(0, journal.RecoverFromStore(TimeSpan.FromMilliseconds(100)));
+            Assert.False(journal.RecoveryComplete);
+            Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, journal.MissingCode(unread));
+            Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams, journal.MissingCode("never-existed"));
+            Assert.Contains("still reading", journal.DescribeMissing(unread), StringComparison.Ordinal);
+        }
+        finally { release.Set(); }
+
+        // The attach of the unread chat reads its transcript rather than answering "gone".
+        var clients = new System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>();
+        var surface = new AgentSurface("acp", journal, clients);
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new System.Text.UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+        clients[client.Id] = client;
+        var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(BeagleTerm.Terminal.JsonRpcProtocol
+            .SerializeRequest(1, "acp.attach", new { sessionId = unread, correlationId = "c" }))!;
+        await surface.AttachAsync(client, request, unread,
+            response: v => new { v.SessionId }, attached: v => new { v.SessionId }, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        var lines = System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.True(JsonDocument.Parse(lines[0]).RootElement.TryGetProperty("result", out _), lines[0]);
+        Assert.Contains(lines, l => l.Contains($"said-{unread}", StringComparison.Ordinal));
+
+        // Once the read completes, an id it never found is proof again.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!journal.RecoveryComplete)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "recovery never completed");
+            await Task.Delay(20);
+        }
+        Assert.Equal(BeagleTerm.Terminal.JsonRpcProtocol.SessionGone, journal.MissingCode("never-existed"));
+        Assert.Equal(2, journal.Count);
+    }
+
     [Fact]
     public async Task Journal_WithoutAStore_IsMemoryOnly()
     {

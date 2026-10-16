@@ -193,11 +193,30 @@ internal sealed class AgentSessionJournal
     /// when the store's retention does.
     /// </para>
     /// </summary>
-    public int RecoverFromStore()
+    /// <param name="timeout">How long the read may take before what it has is used (tests).</param>
+    public int RecoverFromStore(TimeSpan? timeout = null)
     {
         if (_store is null) return 0;
+        var count = AddRecovered(_store.LoadAll(_kind, out var remainder, timeout));
+        if (count > 0)
+            ServerLog.Log($"Recovered {count} {_kind} transcript(s) from a previous session server");
+        if (remainder is not null)
+        {
+            lock (_entries) _recoveryIncomplete = true;
+            ServerLog.Log($"{_kind} transcript recovery is incomplete; unknown ids are unverified until it finishes");
+            _ = FinishRecoveryAsync(remainder);
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Adds what a read of the store found, skipping ids this daemon already holds and ids whose
+    /// fate was settled while the read was still running (see <see cref="_settledDuringRecovery"/>).
+    /// </summary>
+    private int AddRecovered(IEnumerable<RecoveredTranscript> transcripts)
+    {
         var count = 0;
-        foreach (var t in _store.LoadAll(_kind))
+        foreach (var t in transcripts)
         {
             var sessionId = t.Header.Key;
             if (string.IsNullOrEmpty(sessionId) || _entries.ContainsKey(sessionId)) continue;
@@ -210,11 +229,109 @@ internal sealed class AgentSessionJournal
                 ServerLog.Log($"Skipping unreadable {_kind} transcript: {ex.GetType().Name}: {ex.Message}");
                 continue;
             }
-            if (_entries.TryAdd(sessionId, entry)) count++;
+            lock (_entries)
+            {
+                if (_settledDuringRecovery.Contains(sessionId) || _reservedCreates.ContainsKey(sessionId)) continue;
+                if (_entries.TryAdd(sessionId, entry)) count++;
+            }
         }
-        if (count > 0)
-            ServerLog.Log($"Recovered {count} {_kind} transcript(s) from a previous session server");
         return count;
+    }
+
+    private async Task FinishRecoveryAsync(Task<IReadOnlyList<RecoveredTranscript>> remainder)
+    {
+        IReadOnlyList<RecoveredTranscript> all;
+        try { all = await remainder.ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            // Stays incomplete: unknown ids remain unverified, and an attach reads its own.
+            ServerLog.Log($"{_kind} transcript recovery did not finish: {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
+        var late = AddRecovered(all);
+        lock (_entries)
+        {
+            _recoveryIncomplete = false;
+            _settledDuringRecovery.Clear();
+            _provenAbsent.Clear();
+        }
+        ServerLog.Log($"{_kind} transcript recovery finished late; {late} more recovered");
+    }
+
+    /// <summary>
+    /// True once the startup read of the store is known to be complete (or there is no store).
+    ///
+    /// <para>
+    /// The read is bounded, and one that outlasts the bound returns what it had. An id missing
+    /// from a partial read is not missing from the store, so until the rest arrives an unknown id
+    /// is unverified rather than gone (<see cref="MissingCode"/>): answering the typed
+    /// <c>SessionGone</c> for it made the frontend forget that chat's desktop record for good.
+    /// </para>
+    /// </summary>
+    public bool RecoveryComplete
+    {
+        get { lock (_entries) return !_recoveryIncomplete; }
+    }
+
+    // All three guarded by _entries.
+    private bool _recoveryIncomplete;
+
+    /// <summary>
+    /// Ids decided while an incomplete recovery was still reading — forgotten (their file is
+    /// deleted, so the stale read must not resurrect them) or read individually. Cleared when it
+    /// completes.
+    /// </summary>
+    private readonly HashSet<string> _settledDuringRecovery = new(StringComparer.Ordinal);
+
+    /// <summary>Ids an individual read found no transcript for: gone, recovery or not.</summary>
+    private readonly HashSet<string> _provenAbsent = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// While recovery is incomplete, reads the one transcript <paramref name="sessionId"/> would
+    /// have, so an attach is answered from the store rather than from a partial inventory. True
+    /// when the id now has an entry it did not have before. A store that cannot answer leaves the
+    /// id unverified — a failed read is not evidence the transcript is gone.
+    /// </summary>
+    public async Task<bool> TryRecoverAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (_store is null) return false;
+        lock (_entries)
+        {
+            if (!_recoveryIncomplete || _entries.ContainsKey(sessionId)
+                || _reservedCreates.ContainsKey(sessionId) || _provenAbsent.Contains(sessionId)) return false;
+        }
+
+        RecoveredTranscript? transcript;
+        try { transcript = await _store.LoadAsync(_kind, sessionId, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"Reading the {_kind} transcript of {sessionId} failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+
+        AgentSessionEntry? entry = null;
+        if (transcript is not null)
+        {
+            try { entry = AgentSessionEntry.FromTranscript(sessionId, transcript); }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"Skipping unreadable {_kind} transcript: {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
+        }
+
+        lock (_entries)
+        {
+            if (entry is null)
+            {
+                // Read in queue order after every earlier write: there is no such transcript.
+                if (_recoveryIncomplete) _provenAbsent.Add(sessionId);
+                return false;
+            }
+            if (_entries.ContainsKey(sessionId) || _reservedCreates.ContainsKey(sessionId)) return false;
+            if (_recoveryIncomplete) _settledDuringRecovery.Add(sessionId);
+            return _entries.TryAdd(sessionId, entry);
+        }
     }
 
     public bool TryGet(string sessionId, out AgentSessionEntry entry)
@@ -236,8 +353,12 @@ internal sealed class AgentSessionJournal
     public string DescribeMissing(string sessionId)
     {
         lock (_entries)
+        {
             if (_reservedCreates.ContainsKey(sessionId))
                 return "The agent session is still being created; retry after creation finishes";
+            if (IsUnverifiedLocked(sessionId))
+                return "This session server is still reading the conversations a previous one saved; retry shortly";
+        }
         if (!_entries.TryGetValue(sessionId, out var entry))
             return $"{_kind} session '{sessionId}' not found on this session server — it belongs "
                  + "to an earlier one, or it was already closed";
@@ -260,12 +381,20 @@ internal sealed class AgentSessionJournal
     public int MissingCode(string sessionId)
     {
         lock (_entries)
-            if (_reservedCreates.ContainsKey(sessionId))
+        {
+            if (_reservedCreates.ContainsKey(sessionId) || _entries.ContainsKey(sessionId)
+                || IsUnverifiedLocked(sessionId))
                 return BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams;
-        return _entries.ContainsKey(sessionId)
-            ? BeagleTerm.Terminal.JsonRpcProtocol.InvalidParams
-            : BeagleTerm.Terminal.JsonRpcProtocol.SessionGone;
+        }
+        return BeagleTerm.Terminal.JsonRpcProtocol.SessionGone;
     }
+
+    /// <summary>
+    /// An id the startup recovery may simply not have read yet (see <see cref="RecoveryComplete"/>).
+    /// Caller holds the <c>_entries</c> lock.
+    /// </summary>
+    private bool IsUnverifiedLocked(string sessionId)
+        => _recoveryIncomplete && !_entries.ContainsKey(sessionId) && !_provenAbsent.Contains(sessionId);
 
     /// <summary>The client currently owning a session, or null when detached/unknown.</summary>
     public string? OwnerOf(string sessionId)
@@ -394,6 +523,8 @@ internal sealed class AgentSessionJournal
         lock (_entries)
         {
             _reservedCreates.Remove(sessionId);
+            // Its file is gone: a recovery read still running must not bring it back.
+            if (_recoveryIncomplete) _settledDuringRecovery.Add(sessionId);
             // Only the entry whose transcript was deleted: an id can be registered again while
             // the delete is in flight, and that session is not the one being closed.
             return entry is not null
