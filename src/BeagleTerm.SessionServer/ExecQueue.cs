@@ -88,10 +88,17 @@ internal sealed class ExecQueue
     public static long BytesOf(string? command, string? cwd = null) =>
         ((long)(command?.Length ?? 0) + (cwd?.Length ?? 0)) * sizeof(char);
 
-    /// <summary>The client-facing reason for a refused enqueue.</summary>
-    public static string RefusalMessage(EnqueueResult result) => result == EnqueueResult.TooLarge
-        ? "Command queue is full: the commands already waiting are too large"
-        : "Command queue is full";
+    /// <summary>
+    /// The client-facing reason for a refused enqueue. A queue is retired only when its manager
+    /// is stopping, so that refusal is the allowlisted stopping text — "Command queue is full"
+    /// told the user to wait and retry a session that was going away.
+    /// </summary>
+    public static string RefusalMessage(EnqueueResult result) => result switch
+    {
+        EnqueueResult.TooLarge => "Command queue is full: the commands already waiting are too large",
+        EnqueueResult.Retired => SessionManagerInstance.StoppingMessage,
+        _ => "Command queue is full",
+    };
 
     /// <param name="work">The item to run in its turn.</param>
     /// <param name="retainedBytes">
