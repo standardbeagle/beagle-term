@@ -550,6 +550,79 @@ describe('ClaudeChat start lifecycle', () => {
     expect(session.sessionId).toBe('proc-1');
   });
 
+  it('a spawn answered while the chat is unmounted is recorded at once, and the remount binds it', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      const props = { desktopId: 'desk-1', ownerProcessId: 'owner-1' };
+      mountChat(session, props);
+      await settle();
+      const { correlationId } = sent('process:spawn')[0];
+
+      // A desktop switch in the second the spawn takes: the answer arrives with no chat mounted,
+      // and the CLI announces itself before anyone is listening.
+      await destroy();
+      deliver('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+      await settle();
+
+      // Recorded on the desktop now, under the chat slot's own owner — a reload restores it even
+      // if this chat is never shown again.
+      expect(sent('desktop:recordAttachment')).toEqual([
+        expect.objectContaining({ desktopId: 'desk-1', id: 'proc-1', kind: 'claude', ownerProcessId: 'owner-1' })
+      ]);
+      // Running, and not killed: an incidental unmount ends nothing.
+      expect(sent('process:kill')).toEqual([]);
+
+      mountChat(session, props);
+      await settle();
+
+      // Bound to the CLI that was started — not a second one — and up, from the init the store held.
+      expect(sent('process:spawn')).toHaveLength(1);
+      expect(session.sessionId).toBe('proc-1');
+      expect(session.isConnected).toBe(true);
+      expect(session.pendingStart).toBeNull();
+
+      // Input reaches it.
+      session.inputValue = 'hello';
+      host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await settle();
+      expect(inputs('proc-1')).toEqual([expect.objectContaining({ type: 'user' })]);
+
+      // Neither a spawn silence nor a ready budget fires against a chat that is up.
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(host!.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+      expect(session.isConnected).toBe(true);
+      expect(sent('process:spawn')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a CLI whose init beat its spawn answer is not then failed as never ready', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      mountChat(session);
+      await settle();
+      const { correlationId } = sent('process:spawn')[0];
+
+      // Output before process:spawned is held by the store and replayed on bind.
+      output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+      deliver('process:spawned', { correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+      await settle();
+      expect(session.isConnected).toBe(true);
+
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(host!.querySelector('[data-testid="reattach-failure"]')).toBeNull();
+      expect(session.isConnected).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closed before the spawn is answered: the CLI it turns into is stopped', async () => {
     const session = openSession();
     mountChat(session);

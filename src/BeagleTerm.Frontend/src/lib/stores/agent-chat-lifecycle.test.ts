@@ -26,13 +26,14 @@ import { createAgentChatLifecycle, type AgentChatAdapter, type PendingStart } fr
 import { interruptions } from './interruptions.svelte';
 
 /** A protocol double: every send is recorded; abandoned creates are answered by `answerCreate`. */
-function harness(opts: { renew?: boolean } = {}) {
+function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
   let n = 0;
   let sessionCorrelation = 'c-0';
   const creates: string[] = [];
   const attaches: { sessionId: string; correlationId: string; takeover?: string }[] = [];
   const closed: string[] = [];
   const forgotten: string[] = [];
+  const recorded: string[] = [];
   const watchers = new Map<string, { created(id: string): void; refused(): void }>();
   const silent: { kind: string; retry: () => void }[] = [];
   const slot = { pendingStart: null as PendingStart | null };
@@ -58,7 +59,8 @@ function harness(opts: { renew?: boolean } = {}) {
     watchCreate: (correlationId, outcome) => {
       watchers.set(correlationId, outcome);
       return () => watchers.delete(correlationId);
-    }
+    },
+    ...(opts.recordUnmounted ? { recordUnmountedBinding: (id: string) => { recorded.push(id); } } : {})
   };
 
   const lifecycle = createAgentChatLifecycle(adapter, {
@@ -67,7 +69,7 @@ function harness(opts: { renew?: boolean } = {}) {
   }, slot);
 
   return {
-    lifecycle, adapter, slot, creates, attaches, closed, forgotten, watchers, silent,
+    lifecycle, adapter, slot, creates, attaches, closed, forgotten, recorded, watchers, silent,
     answerCreate: (correlationId: string, sessionId: string) => watchers.get(correlationId)?.created(sessionId)
   };
 }
@@ -240,5 +242,112 @@ describe('teardown', () => {
     expect(h.closed).toEqual([]);
     h.lifecycle.bind(h.creates[0], 's-new');
     expect(h.closed).toEqual(['s-recovered']);
+  });
+});
+
+describe('a create answered while no chat is mounted', () => {
+  /** The chat remounts: same session (and slot), a fresh lifecycle. */
+  const remount = (h: ReturnType<typeof harness>) =>
+    createAgentChatLifecycle(h.adapter, { onSilent: () => {} }, h.slot);
+
+  it('is recorded at once, kept on the slot, and bound by the remount — never sent again', () => {
+    const h = harness({ recordUnmounted: true });
+    h.lifecycle.create();
+    const [id] = h.creates;
+    h.lifecycle.teardown(false);
+
+    // The component is gone; the store still hears the answer to its create.
+    h.answerCreate(id, 's-1');
+    expect(h.recorded).toEqual(['s-1']);
+    expect(h.slot.pendingStart).toEqual({ kind: 'answered', correlationId: id, sessionId: 's-1' });
+    expect(h.watchers.size).toBe(0);
+    expect(h.closed).toEqual([]);
+
+    const next = remount(h);
+    // Not resumed (its answer has already arrived) — taken, and bound.
+    expect(next.resumePending()).toBe(false);
+    expect(next.takeAnswered()).toBe('s-1');
+    expect(next.boundSessionId).toBe('s-1');
+    expect(h.slot.pendingStart).toBeNull();
+    expect(h.creates).toHaveLength(1);
+    // Bound once: the same answer cannot bind it again.
+    expect(next.bind(id, 's-1')).toBe(false);
+  });
+
+  it('a remount before the answer takes the start back from the store, and binds it itself', () => {
+    const h = harness({ recordUnmounted: true });
+    h.lifecycle.create();
+    const [id] = h.creates;
+    h.lifecycle.teardown(false);
+    expect(h.watchers.has(id)).toBe(true);
+
+    const next = remount(h);
+    expect(next.takeAnswered()).toBeNull();
+    expect(next.resumePending()).toBe(true);
+    // The store's watcher is gone: the answer is the mounted chat's alone to bind.
+    expect(h.watchers.has(id)).toBe(false);
+    expect(next.bind(id, 's-1')).toBe(true);
+    expect(h.recorded).toEqual([]);
+  });
+
+  it('closed or reopened while unmounted: the session it turns into is closed, not recorded', () => {
+    const h = harness({ recordUnmounted: true });
+    h.lifecycle.create();
+    const [id] = h.creates;
+    h.lifecycle.teardown(false);
+
+    // AiChatSession.close() / open() reset the slot without any component to run a teardown.
+    h.slot.pendingStart = null;
+    h.answerCreate(id, 's-orphan');
+
+    expect(h.closed).toEqual(['s-orphan']);
+    expect(h.recorded).toEqual([]);
+    expect(h.slot.pendingStart).toBeNull();
+  });
+
+  it('a refusal or silence while unmounted leaves the start for the remount to report', () => {
+    const refused = harness({ recordUnmounted: true });
+    refused.lifecycle.create();
+    refused.lifecycle.teardown(false);
+    refused.watchers.get(refused.creates[0])!.refused();
+    expect(refused.slot.pendingStart).toEqual({ kind: 'create', correlationId: refused.creates[0] });
+    expect(refused.watchers.size).toBe(0);
+
+    const silent = harness({ recordUnmounted: true });
+    silent.lifecycle.create();
+    silent.lifecycle.teardown(false);
+    vi.advanceTimersByTime(1000);
+    expect(silent.watchers.size).toBe(0);
+    expect(silent.slot.pendingStart).toEqual({ kind: 'create', correlationId: silent.creates[0] });
+    expect(mockReport).not.toHaveBeenCalled();
+  });
+
+  it('an adapter that cannot record without its component keeps the old behaviour', () => {
+    const h = harness();
+    h.lifecycle.create();
+    h.lifecycle.teardown(false);
+    expect(h.watchers.size).toBe(0);
+    expect(remount(h).resumePending()).toBe(true);
+  });
+
+  it('nothing is handed over for a chat that is bound, attaching, or was closed', () => {
+    const bound = harness({ recordUnmounted: true });
+    bound.lifecycle.create();
+    bound.lifecycle.bind(bound.creates[0], 's-1');
+    bound.lifecycle.teardown(false);
+
+    const attaching = harness({ recordUnmounted: true });
+    attaching.lifecycle.attach('s-2');
+    attaching.lifecycle.teardown(false);
+
+    const closed = harness({ recordUnmounted: true });
+    closed.lifecycle.create();
+    closed.lifecycle.teardown(true);
+    // The close's own watcher (closeWhenCreated) — and it closes, it never records.
+    closed.answerCreate(closed.creates[0], 's-3');
+
+    expect(bound.watchers.size + attaching.watchers.size).toBe(0);
+    expect(closed.recorded).toEqual([]);
+    expect(closed.closed).toEqual(['s-3']);
   });
 });

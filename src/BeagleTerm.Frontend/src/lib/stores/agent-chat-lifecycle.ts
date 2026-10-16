@@ -26,6 +26,17 @@
  * and the host started a second agent nothing would ever close. The remount resumes the pending
  * start instead (`resumePending`).
  *
+ * And the ANSWER to that start may arrive while no chat is mounted to hear it — a tab or desktop
+ * switch in the second a spawn takes. The handler that would have bound it went with the
+ * component, and the remount then waited for an answer that had already gone past: the agent ran
+ * on its host, never recorded on the desktop and never bound, and the remount's silence offered a
+ * Retry that started a second one. An adapter that can record a binding without its component
+ * (`recordUnmountedBinding`) has the answer kept for it instead: an incidental unmount with a
+ * create out hands that create to a store-level watcher (`holdCreateForRemount`), which records
+ * the desktop linkage the moment it is answered — owned by the chat slot, so a reload restores it
+ * even if the chat is never shown again — and leaves the answer on the slot (`answered`), where
+ * the remount takes it (`takeAnswered`) and binds.
+ *
  * Closing is the user's act and the only one that ends anything (`teardown(true)`); an incidental
  * unmount (`teardown(false)`) detaches and leaves the agent running — the tmux model.
  * `.claude/rules/cleanup-on-destroy`: the teardown reads plain fields only, never `$state`.
@@ -36,10 +47,30 @@ import {
 import { reportUnconfirmedStartClose } from './agent-close';
 import { interruptions } from './interruptions.svelte';
 
-/** A start this chat sent and has not seen answered. Kept on the chat's session across remounts. */
+/**
+ * A start this chat sent and has not yet BOUND. Kept on the chat's session across remounts.
+ * `answered`: a create whose answer arrived while no chat was mounted — the session exists and its
+ * desktop record is written; the next mount binds it (`takeAnswered`).
+ */
 export type PendingStart =
   | { kind: 'create'; correlationId: string }
-  | { kind: 'attach'; correlationId: string; sessionId: string };
+  | { kind: 'attach'; correlationId: string; sessionId: string }
+  | { kind: 'answered'; correlationId: string; sessionId: string };
+
+/**
+ * Creates handed to the store while their chat is unmounted, by correlation id → disposer. Module
+ * scope on purpose: this is the part of a start that must outlive the component that sent it.
+ * A remount that takes the start back over cancels its entry.
+ */
+const unmountedCreates = new Map<string, () => void>();
+
+function releaseUnmountedCreate(correlationId: string | undefined) {
+  if (!correlationId) return;
+  const dispose = unmountedCreates.get(correlationId);
+  if (!dispose) return;
+  unmountedCreates.delete(correlationId);
+  dispose();
+}
 
 /** What a chat shows when its start failed, and how to try again. */
 export interface StartFailure {
@@ -75,6 +106,13 @@ export interface AgentChatAdapter {
    * it turned into a session after all, `refused` when the host refused it. Returns the unsubscribe.
    */
   watchCreate(correlationId: string, outcome: { created(sessionId: string): void; refused(): void }): () => void;
+  /**
+   * Records, without the component, what binding a session to this chat records — the desktop
+   * linkage a reload restores from, owned by the chat slot's `ownerProcessId`. Called when this
+   * chat's create is answered while it is unmounted. Optional: an adapter without it keeps the
+   * old behaviour (the remount waits for the answer itself).
+   */
+  recordUnmountedBinding?(sessionId: string): void;
 }
 
 export interface AgentChatLifecycleHooks {
@@ -164,7 +202,11 @@ export function createAgentChatLifecycle(
    */
   function resumePending(): boolean {
     const pending = slot.pendingStart;
-    if (!pending) return false;
+    // An answered create is not resumed — it is bound (`takeAnswered`), which the chat must ask
+    // for first: waiting on it here would wait for an answer that has already arrived.
+    if (!pending || pending.kind === 'answered') return false;
+    // This mount takes the start back over from the store.
+    releaseUnmountedCreate(pending.correlationId);
     currentCorrelationId = pending.correlationId;
     if (pending.kind === 'create') {
       pendingCreateId = pending.correlationId;
@@ -176,6 +218,58 @@ export function createAgentChatLifecycle(
       arm('attach', pending.correlationId, () => attach(sessionId));
     }
     return true;
+  }
+
+  /**
+   * A create of this chat's that was answered while no chat was mounted (see the module note):
+   * binds it, exactly as `bind` would have, and returns the session id for the chat to finish
+   * binding with — or null when there is none. Ask before `resumePending`.
+   */
+  function takeAnswered(): string | null {
+    const pending = slot.pendingStart;
+    if (pending?.kind !== 'answered') return null;
+    currentCorrelationId = pending.correlationId;
+    return bind(pending.correlationId, pending.sessionId) ? pending.sessionId : null;
+  }
+
+  /**
+   * Hands an unanswered create to the store for the time no chat is mounted. Its answer is then
+   * recorded on the slot (`answered`) and on the desktop (`recordUnmountedBinding`) — or, if the
+   * chat was closed or reopened for something else meanwhile (the slot no longer names this
+   * create), the session it turned into is closed, since nothing will ever bind it. A refusal
+   * leaves the slot as it is: nothing was started, and the remount reports the start as failed.
+   * Released when a remount takes the start back, the answer arrives, the start goes silent, or
+   * the link drops — the same bounds as {@link closeWhenCreated}.
+   */
+  function holdCreateForRemount(correlationId: string) {
+    const record = adapter.recordUnmountedBinding?.bind(adapter);
+    if (!record) return;
+    releaseUnmountedCreate(correlationId);
+    const ownsSlot = () => slot.pendingStart?.kind === 'create' && slot.pendingStart.correlationId === correlationId;
+    const release = () => releaseUnmountedCreate(correlationId);
+    let unwatch = () => {};
+    let disposeDeadline = () => {};
+    unmountedCreates.set(correlationId, () => {
+      unwatch();
+      disposeDeadline();
+    });
+    unwatch = adapter.watchCreate(correlationId, {
+      created(sessionId) {
+        release();
+        if (!ownsSlot()) {
+          adapter.close(sessionId);
+          return;
+        }
+        slot.pendingStart = { kind: 'answered', correlationId, sessionId };
+        record(sessionId);
+      },
+      refused() { release(); }
+    });
+    disposeDeadline = startPendingAttempt({
+      correlationId,
+      timeoutMs: adapter.createSilenceMs,
+      onSilence: release
+    });
   }
 
   /** The chat came up bound already (a setup re-run, a process bound before its attach). */
@@ -300,7 +394,15 @@ export function createAgentChatLifecycle(
    */
   function teardown(closing: boolean) {
     settle();
-    if (!closing) return;
+    if (!closing) {
+      // An incidental unmount ends nothing — and with a create still out, the answer must not be
+      // lost with the handler that would have bound it.
+      if (!boundSessionId && pendingCreateId && slot.pendingStart?.kind === 'create'
+        && slot.pendingStart.correlationId === pendingCreateId) {
+        holdCreateForRemount(pendingCreateId);
+      }
+      return;
+    }
     if (boundSessionId) {
       // Closed to be restarted, not discarded: the transcript and record stay until the
       // replacement's own session exists. Already gone: nothing left to end.
@@ -323,6 +425,7 @@ export function createAgentChatLifecycle(
     create,
     attach,
     resumePending,
+    takeAnswered,
     adopt,
     bind,
     unbind,

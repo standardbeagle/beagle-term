@@ -344,6 +344,17 @@
         if (payload.correlationId === correlationId) outcome.refused();
       });
       return () => { unsubSpawned(); unsubRefused(); };
+    },
+    /**
+     * This chat's spawn was answered while it was unmounted (a tab or desktop switch in the
+     * second a spawn takes). The CLI is running; record it on the desktop now, under the chat
+     * slot's own owner, so a reload restores it even if this chat is never shown again. The
+     * process store has already registered the process (its own `process:spawned` handler is
+     * store-level), and output the CLI writes meanwhile is held by the store until the remount
+     * subscribes. The remount binds it (`takeAnswered`).
+     */
+    recordUnmountedBinding(pid) {
+      if (desktopId) recordAgentAttachment(desktopId, pid, 'claude', 'claude', ownerProcessId, sessionManagerId);
     }
   }, {
     onSilent(kind, retry) {
@@ -665,6 +676,25 @@
       });
     }
 
+    /**
+     * The answer to this chat's own spawn: bind the process, and budget the CLI's init. Reached
+     * from `process:spawned`, and from a remount whose spawn was answered while it was unmounted.
+     */
+    function bindSpawned(pid: string) {
+      // The process exists; the CLI in it has not yet said it is ready. Budget that too — armed
+      // BEFORE the bind, because the bind replays whatever the CLI already wrote (output that
+      // beat this answer, or arrived while the chat was unmounted), and an init in there must
+      // settle the wait rather than be followed by a budget that then fails a ready CLI.
+      awaitingReady = true;
+      // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
+      // processId is a plain local (not $state); assign it outside flushSync.
+      bindProcess(pid);
+      flushSync(() => {
+        sess.sessionId = pid;
+      });
+      armReady();
+    }
+
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Never
     // with an attach target: a chat reattaching to its own process replaced nothing.
     const restartOf = sess.init?.restartOf;
@@ -759,6 +789,11 @@
       noteReplayActivity();
       // Likewise a CLI still owing its init: the teardown cleared that budget too.
       armReady();
+    } else if (sess.pendingStart?.kind === 'answered') {
+      // This chat's spawn was answered while it was unmounted: the CLI is running and already
+      // recorded on the desktop (recordUnmountedBinding). Bind it now — never spawn again.
+      const pid = lifecycle.takeAnswered();
+      if (pid) bindSpawned(pid);
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own spawn is still out: wait for ITS answer. Spawning again
       // here started a second CLI that nothing would ever bind or stop.
@@ -797,15 +832,7 @@
     const unsubSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string }>('process:spawned', (payload) => {
       // Binds only on the answer to the spawn in flight (its own correlation id), once.
       if (!lifecycle.bind(payload.correlationId, payload.processId)) return;
-      // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
-      // processId is a plain local (not $state); assign it outside flushSync.
-      bindProcess(payload.processId);
-      flushSync(() => {
-        sess.sessionId = payload.processId;
-      });
-      // The process exists; the CLI in it has not yet said it is ready. Budget that too.
-      awaitingReady = true;
-      armReady();
+      bindSpawned(payload.processId);
     });
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
