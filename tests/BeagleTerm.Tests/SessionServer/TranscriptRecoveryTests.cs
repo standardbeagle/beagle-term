@@ -251,6 +251,86 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.Null(history[3].ExecutionId);
     }
 
+    /// <summary>
+    /// Two appends racing: the one numbered first must be persisted first.
+    ///
+    /// <para>
+    /// <c>Append</c> took its seq under the timeline lock, serialized OUTSIDE it, and re-took the
+    /// lock to enqueue — so an appender whose payload was slow to serialize (a large object) was
+    /// overtaken by the next one, and the file held N+1 before N. Seed re-sequences in file order,
+    /// so a daemon restart made the swap permanent.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task Console_ConcurrentAppends_ArePersistedInSeqOrder()
+    {
+        var console = new ConsoleProcess("sm-order");
+        await console.BindPersistenceAsync(_store, "order", Header("d-1"));
+
+        var slow = new SlowToSerialize();
+        var first = Task.Run(() => console.AppendObject(slow, "x1"));
+        Assert.True(slow.Entered.Wait(TimeSpan.FromSeconds(5)), "the slow payload never began serializing");
+
+        console.AppendOutput("overtaker", "x1"); // lands while the first is mid-serialize
+        slow.Release.Set();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        await _store.FlushAsync();
+
+        var loaded = await _store.LoadAsync("console", "order");
+        var seqs = loaded!.Lines
+            .Select(l => JsonDocument.Parse(l).RootElement.GetProperty("seq").GetInt64())
+            .ToList();
+        Assert.Equal(2, seqs.Count);
+        Assert.Equal(seqs.OrderBy(s => s), seqs);
+        // And the in-memory timeline agrees with the file.
+        Assert.Equal(seqs, console.GetHistory().Select(h => h.Seq));
+    }
+
+    /// <summary>A file a previous build wrote out of order is recovered in seq order.</summary>
+    [Fact]
+    public async Task Console_TranscriptWrittenOutOfSeqOrder_IsRecoveredInSeqOrder()
+    {
+        static string Line(long seq, string kind, object data) => JsonSerializer.Serialize(new
+        {
+            id = "e" + seq, seq, timestamp = DateTime.UtcNow, kind, data, executionId = "x1"
+        });
+        _store.Reset("console", "swapped", Header("d-old"),
+        [
+            Line(1, "command", "Get-Date"),
+            Line(3, "complete", 0), // landed ahead of the output it follows
+            Line(2, "output", "Mon"),
+        ]);
+        await _store.FlushAsync();
+
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(_store, "swapped", Header("d-2"));
+
+        Assert.Equal(
+            new[] { HistoryEntryKind.Command, HistoryEntryKind.Output, HistoryEntryKind.Complete, HistoryEntryKind.System },
+            second.GetHistory().Select(h => h.Kind));
+    }
+
+    /// <summary>Blocks the first time its property is read — i.e. mid-serialization.</summary>
+    private sealed class SlowToSerialize
+    {
+        [System.Text.Json.Serialization.JsonIgnore] public ManualResetEventSlim Entered { get; } = new();
+        [System.Text.Json.Serialization.JsonIgnore] public ManualResetEventSlim Release { get; } = new();
+        private int _reads;
+
+        public string Value
+        {
+            get
+            {
+                if (Interlocked.Increment(ref _reads) == 1)
+                {
+                    Entered.Set();
+                    Release.Wait(TimeSpan.FromSeconds(10));
+                }
+                return "slow";
+            }
+        }
+    }
+
     [Fact]
     public async Task Console_RecoveredData_SurvivesAsJson()
     {

@@ -193,17 +193,32 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             : null;
         var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay());
         var (app, commandLine) = AiCliOverride.Resolve(command, args);
+        // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver).
+        var executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
 
-        var ptyConnection = await PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
+        IPtyConnection ptyConnection;
+        try
         {
-            App = app,
-            CommandLine = commandLine,
-            Cols = cols.Value,
-            Rows = rows.Value,
-            Cwd = cwd,
-            Name = $"beagle-session-{sessionId}",
-            Environment = ptyEnv
-        }, cancellationToken);
+            ptyConnection = await PtyProvider.SpawnAsync(new Porta.Pty.PtyOptions
+            {
+                App = executable,
+                CommandLine = commandLine,
+                Cols = cols.Value,
+                Rows = rows.Value,
+                Cwd = cwd,
+                Name = $"beagle-session-{sessionId}",
+                Environment = ptyEnv
+            }, cancellationToken);
+        }
+        catch (Exception ex) when (SpawnCommandResolver.TranslateStartFailure(ex, executable) is
+            ExecutableNotFoundException notFound)
+        {
+            RpcErrorScrub.LogFault("session.create", ex);
+            if (!request.IsNotification)
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, notFound.Message,
+                    new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+            return;
+        }
         // Mark the PTY master fd CLOEXEC so it is not inherited by shells forked
         // for other sessions (Porta.Pty omits this — see PtyCloexec).
         BeagleTerm.Utilities.PtyCloexec.TryMarkCloexec(ptyConnection.ReaderStream);
@@ -323,21 +338,28 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!request.IsNotification)
+        // Attach held live delivery for the paint, so the paint runs whatever happens to the
+        // reply: a write that throws must not leave the session's output held forever.
+        try
         {
-            await client.WriteResponseAsync(request.Id, new
+            if (!request.IsNotification)
             {
-                sessionId,
-                attached = true,
-                alive = session.IsRunning,
-                name = session.Name,
-                pid = session.Pid,
-                command = session.Command,
-                exitCode = session.ExitCode
-            }, cancellationToken);
+                await client.WriteResponseAsync(request.Id, new
+                {
+                    sessionId,
+                    attached = true,
+                    alive = session.IsRunning,
+                    name = session.Name,
+                    pid = session.Pid,
+                    command = session.Command,
+                    exitCode = session.ExitCode
+                }, cancellationToken);
+            }
         }
-
-        await session.ReplayBufferedOutputAsync();
+        finally
+        {
+            await session.ReplayBufferedOutputAsync();
+        }
     }
 
     private async Task HandleSessionDetach(ServerClient client, JsonRpcRequest request,

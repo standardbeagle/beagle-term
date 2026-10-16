@@ -204,18 +204,44 @@ internal sealed class ExecQueue
         return items.Count;
     }
 
+    private TaskCompletionSource? _idle;
+
+    /// <summary>
+    /// Completes when nothing is running and nothing is waiting (<see cref="IsIdle"/>). For a stop
+    /// that has failed the waiting items and must also let the item IN FLIGHT finish reporting
+    /// before its manager is disposed. The caller bounds the wait: an item that never ends (a
+    /// pipeline that would not stop) never makes the queue idle.
+    /// </summary>
+    public Task WhenIdleAsync()
+    {
+        lock (_lock)
+        {
+            if (!_draining && _waiting.Count == 0) return Task.CompletedTask;
+            return (_idle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     private async Task DrainAsync()
     {
         while (true)
         {
             (Func<Task> Work, long Bytes, string? Tag) next;
+            TaskCompletionSource? idle = null;
+            bool done;
             lock (_lock)
             {
-                if (!_waiting.TryDequeue(out next))
+                done = !_waiting.TryDequeue(out next);
+                if (done)
                 {
                     _draining = false;
-                    return;
+                    idle = _idle;
+                    _idle = null;
                 }
+            }
+            if (done)
+            {
+                idle?.TrySetResult(); // outside the lock
+                return;
             }
             try { await next.Work(); }
             catch (Exception ex)

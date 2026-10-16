@@ -190,9 +190,21 @@ public static class AgentExecutableResolver
     /// be tried as `opencode.exe`, `.cmd`, and the rest of PATHEXT, which is what the OS
     /// loader does when resolving a bare command itself.
     /// </summary>
+    /// <remarks>
+    /// On Windows a name WITHOUT an extension tries the PATHEXT suffixes before the bare file:
+    /// npm installs a CLI as an extensionless sh script beside its <c>.cmd</c> shim
+    /// (<c>%APPDATA%\npm\claude</c> + <c>claude.cmd</c>), and the extensionless one cannot be
+    /// started — preferring it turned a working shim into "not a valid Win32 application".
+    /// That is also what cmd does with a bare name. A name that HAS an extension is tried as
+    /// given first.
+    /// </remarks>
     internal static string? FindInDirectory(string command, string directory)
     {
-        foreach (var suffix in ExecutableSuffixes())
+        var suffixes = ExecutableSuffixes();
+        if (OperatingSystem.IsWindows() && !Path.HasExtension(command))
+            suffixes = suffixes.Where(s => s.Length > 0).Append(string.Empty);
+
+        foreach (var suffix in suffixes)
         {
             string candidate;
             try { candidate = Path.Combine(directory, command + suffix); }

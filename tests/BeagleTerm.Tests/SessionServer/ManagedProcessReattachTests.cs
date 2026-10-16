@@ -424,6 +424,48 @@ public class ManagedProcessReattachTests
     }
 
     /// <summary>
+    /// Live output that arrives between a pipes claim and its resume must wait for the resume.
+    ///
+    /// <para>
+    /// <c>TryClaim</c> held live delivery only in screen mode (<c>_paintPending = _hasScreen</c>),
+    /// so for a pipes process a chunk arriving while <c>process.attach</c> was still writing its
+    /// reply woke the read loop's drain, which replayed the transcript from the top (the claim had
+    /// reset the watermark) BEFORE the reply. The GUI drops <c>process.output</c> for a processId it
+    /// has not bound yet, the watermark advanced anyway, and the head of a restored <c>/claude</c>
+    /// conversation — including the init line carrying the <c>session_id</c> Resume needs — was
+    /// gone for good.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task PipesClaim_HoldsLiveOutputUntilResume_ThenReplaysContiguouslyFromTheTop()
+    {
+        using var h = Harness.Create(hasScreen: false);
+        Assert.True(h.Process.DetachIf(h.Client));
+
+        foreach (var n in new[] { 0, 1, 2 })
+        {
+            h.Pty.Reader.Emit(Bytes($"{{\"n\":{n}}}\n"));
+            await h.Pty.Reader.WaitDrainedAsync();
+        }
+
+        var (newClient, newSink) = Harness.NewClient();
+        Assert.True(h.Process.TryClaim(newClient, cols: null, rows: null));
+
+        // The process keeps talking while the handler writes its attach reply.
+        h.Pty.Reader.Emit(Bytes("{\"n\":3}\n"));
+        await h.Pty.Reader.WaitDrainedAsync();
+        await Task.Delay(150); // let the read loop append it and run its drain
+
+        Assert.Empty(Harness.Decode(newSink)); // nothing may precede the reply
+
+        await h.Process.ResumeAfterAttachAsync(newClient);
+        await WaitUntilAsync(() => Harness.Decode(newSink)
+            .Any(s => s.Contains("\"n\":3", StringComparison.Ordinal)));
+
+        Assert.Equal("{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n", string.Concat(Harness.Decode(newSink)));
+    }
+
+    /// <summary>
     /// A disposal must not strand a delivery parked on the deliver gate. Dispose used to dispose
     /// the gate: the holder's Release then threw on it and the waiter was abandoned, so a
     /// <c>process.attach</c> waiting behind a drain never answered and heartbeated forever.
@@ -432,9 +474,7 @@ public class ManagedProcessReattachTests
     public async Task Dispose_DoesNotStrandADeliveryWaitingOnTheGate()
     {
         using var h = Harness.Create(hasScreen: false);
-        var gate = (SemaphoreSlim)typeof(ManagedProcess)
-            .GetField("_deliverGate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .GetValue(h.Process)!;
+        var gate = h.Process.Pump.DeliverGateForTest;
 
         // Stand in for a drain that is mid-send when the process is torn down.
         Assert.True(await gate.WaitAsync(TimeSpan.FromSeconds(5)));
