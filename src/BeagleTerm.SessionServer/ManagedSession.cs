@@ -13,7 +13,7 @@ namespace BeagleTerm.SessionServer;
 /// <c>session.*</c> id-space used to keep its own copy, and the two drifted.
 /// </para>
 /// </summary>
-internal sealed class ManagedSession : IDisposable
+internal sealed class ManagedSession : IExitedPtyHolder
 {
     private readonly IPtyConnection _connection;
     private readonly PtyOutputPump _pump;
@@ -51,6 +51,15 @@ internal sealed class ManagedSession : IDisposable
     /// retained long enough for a reattaching GUI to learn the exit code before it is disposed.
     /// </summary>
     public DateTime? ExitedAt { get; private set; }
+
+    /// <summary>
+    /// The <c>session.*</c> spelling of a final exit: not running AND <see cref="ExitedAt"/>
+    /// stamped. <see cref="IsRunning"/> drops as soon as the child is seen to exit, but the exit is
+    /// finalised only once the read loop has drained the output and learnt the code — a session
+    /// mid-drain has <c>IsRunning == false</c> and no <see cref="ExitedAt"/>, and is not reaped.
+    /// </summary>
+    DateTime? IExitedPtyHolder.ExitFinalisedAt => IsRunning ? null : ExitedAt;
+
     public DateTime Created { get; } = DateTime.UtcNow;
     public DateTime LastAttached { get; private set; } = DateTime.UtcNow;
     public string? AttachedClientId => _pump.AttachedClientId;

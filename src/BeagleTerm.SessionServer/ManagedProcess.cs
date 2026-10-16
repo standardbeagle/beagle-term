@@ -15,7 +15,7 @@ namespace BeagleTerm.SessionServer;
 /// This class owns the process: its model and state transitions, input, resize, exit.
 /// </para>
 /// </summary>
-internal sealed class ManagedProcess : IDisposable
+internal sealed class ManagedProcess : IExitedPtyHolder
 {
     private readonly IPtyConnection _connection;
     private readonly Action<string, string, int>? _onExited;
@@ -54,6 +54,16 @@ internal sealed class ManagedProcess : IDisposable
     public ProcessModel Model { get; }
     public string Id => Model.Id;
     public bool IsRunning => Model.State == ProcessModelState.Running;
+
+    /// <summary>
+    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
+    /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
+    /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)
+    /// as for a PTY: disposing an exited pipe drops its in-memory ring, not its transcript file,
+    /// which <c>process.transcript</c> still reopens.
+    /// </summary>
+    DateTime? IExitedPtyHolder.ExitFinalisedAt =>
+        Model.State == ProcessModelState.Exited ? Model.ExitedAt : null;
 
     /// <summary>Decoded bytes currently held in the detach buffer (diagnostics/tests).</summary>
     internal long BufferedBytes => _pump.BufferedBytes;

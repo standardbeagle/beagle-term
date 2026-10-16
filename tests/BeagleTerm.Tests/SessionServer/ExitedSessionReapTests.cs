@@ -42,6 +42,30 @@ public class ExitedSessionReapTests
         sessions["running"].Dispose();
     }
 
+    /// <summary>
+    /// A detached session whose shell is still running is never swept, however old the cutoff:
+    /// detach releases ownership, it does not end the work ("ownership is not lifetime").
+    /// </summary>
+    [Fact]
+    public void Reap_NeverTakesADetachedRunningSession()
+    {
+        var sessions = new ConcurrentDictionary<string, ManagedSession>();
+        var (pty, session) = AddSession(sessions, "detached", keepRunning: true);
+        session.StartReading();
+        session.Detach();
+
+        var reaped = SessionRpcHandler.ReapExitedSessions(
+            sessions, cutoff: DateTime.UtcNow + TimeSpan.FromDays(365));
+
+        Assert.Equal(0, reaped);
+        Assert.Same(session, sessions["detached"]);
+        Assert.True(session.IsRunning);
+        Assert.Null(session.AttachedClientId);
+        Assert.False(pty.Disposed);
+
+        session.Dispose();
+    }
+
     [Fact]
     public async Task Reap_KeepsARecentlyExitedSession_SoAReattachingGuiStillLearnsTheExitCode()
     {

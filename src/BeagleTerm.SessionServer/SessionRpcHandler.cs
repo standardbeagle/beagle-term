@@ -81,32 +81,16 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         ReapExitedSessions(_sessions, cutoff, s => s.Exited -= OnSessionExited);
 
     /// <summary>
-    /// The reaping policy, over the session map directly so it is unit-testable without a server.
-    /// <paramref name="onRemoved"/> runs after a session has been won from the map and before it
-    /// is disposed (the caller unhooks its exit handler there).
+    /// The reaping policy over the session map directly, so it is unit-testable without a server:
+    /// the shared <see cref="ExitedPtyRetention.Reap{T}"/>, with "exited" as
+    /// <c>ManagedSession</c> spells it (see its <c>ExitFinalisedAt</c>). <paramref name="onRemoved"/>
+    /// runs after a session has been won from the map and before it is disposed (the caller
+    /// unhooks its exit handler there).
     /// </summary>
     internal static int ReapExitedSessions(
         ConcurrentDictionary<string, ManagedSession> sessions, DateTime cutoff,
         Action<ManagedSession>? onRemoved = null)
-    {
-        var reaped = 0;
-        foreach (var (id, session) in sessions)
-        {
-            if (session.IsRunning) continue;
-            // ExitedAt is stamped only once the exit is finalised (code known, Exited fired); a
-            // session mid-drain has IsRunning=false and no ExitedAt yet, and is left alone.
-            if (session.ExitedAt is not { } exitedAt || exitedAt >= cutoff) continue;
-
-            // Remove first: only the winner of the race disposes, so a concurrent sweep or
-            // session.close can't double-dispose the PTY connection.
-            if (!sessions.TryRemove(id, out var dead)) continue;
-
-            onRemoved?.Invoke(dead);
-            try { dead.Dispose(); } catch { /* best effort — the fd is going away regardless */ }
-            reaped++;
-        }
-        return reaped;
-    }
+        => ExitedPtyRetention.Reap(sessions, cutoff, onRemoved);
 
     /// <summary>
     /// Saves all session metadata to the provided list for crash recovery.
