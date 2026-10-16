@@ -54,9 +54,11 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             .Select(line => JsonDocument.Parse(line).RootElement.Clone())
             .Single(message => message.TryGetProperty("id", out var value) && value.GetInt32() == id);
 
-    private void SendGated(string content) => typeof(AcpRpcHandler)
-        .GetMethod("SendGated", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .Invoke(_handler, ["s", "acp.delta", new { sessionId = "s", content }]);
+    private void SendGated(string content)
+        => _handler.SurfaceForTest.SendGated("s", "acp.delta", new { sessionId = "s", content });
+
+    /// <summary>The tail of session "s"'s send chain, if it has one.</summary>
+    private Task? Chain() => _handler.SurfaceForTest.SendChainForTest("s");
 
     [Theory]
     [InlineData("owner")]
@@ -289,9 +291,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         {
             _handler.MarkCreatedForTest("s");
             Assert.True(writer.Entered.Task.IsCompleted);
-            var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-                .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-            Assert.True(chains.TryGetValue("s", out tail));
+            tail = Chain();
             Assert.NotNull(tail);
             Assert.False(tail.IsCompleted);
             Assert.False(_handler.IsAnnouncedForTest("s"));
@@ -326,15 +326,13 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         _handler.MarkCreatedForTest("s");
         SendGated("before-exit");
         _handler.SimulateAgentExitedForTest("s");
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        if (chains.TryGetValue("s", out var exitTail)) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } exitTail) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(_handler.IsAnnouncedForTest("s"));
 
         // The exit drain has returned before the stdout reader delivers this chunk.
         SendGated("late-buffered-output");
 
-        if (chains.TryGetValue("s", out var lateTail)) await lateTail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } lateTail) await lateTail.WaitAsync(TimeSpan.FromSeconds(5));
         var expected = new[] { "before-exit", "acp.exited", "late-buffered-output" };
         Assert.False(_handler.IsAnnouncedForTest("s"));
         Assert.NotNull(entry.ExitedAt);
@@ -357,17 +355,13 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             _journal.Register("s", client.Id, null, null);
             _handler.MarkCreatedForTest("s");
             _handler.SimulateAgentExitedForTest("s");
-            var exitChains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-                .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-            if (exitChains.TryGetValue("s", out var exitTail)) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
+            if (Chain() is { } exitTail) await exitTail.WaitAsync(TimeSpan.FromSeconds(5));
             await _journal.ForgetAsync("s");
             output.SetLength(0);
             output.Position = 0;
         }
         SendGated("obsolete-output");
-        var pending = (ConcurrentDictionary<string, List<(string Method, object Payload)>>)typeof(AcpRpcHandler)
-            .GetField("_pendingNotifications", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        Assert.False(pending.ContainsKey("s"));
+        Assert.False(_handler.SurfaceForTest.HasPendingForTest("s"));
         Assert.Empty(output.ToArray());
         Assert.Null(await _store.LoadAsync("acp", "s"));
 
@@ -379,9 +373,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.False(_handler.IsAnnouncedForTest("s"));
         _journal.CommitCreate(fresh, "new-provider");
         _handler.MarkCreatedForTest("s");
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        await chains["s"].WaitAsync(TimeSpan.FromSeconds(5));
+        await Chain()!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(new[] { "new-handshake" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
         Assert.Equal(new[] { "new-handshake" }, (await _store.LoadAsync("acp", "s"))!.Lines.Select(NotificationContent));
@@ -401,9 +393,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         Assert.Equal(summary, recovered.Summarize());
         Assert.Equal(new[] { "recovered-transcript" }, (await _store.LoadAsync("acp", "s"))!.Lines);
-        var pending = (ConcurrentDictionary<string, List<(string Method, object Payload)>>)typeof(AcpRpcHandler)
-            .GetField("_pendingNotifications", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        Assert.False(pending.ContainsKey("s"));
+        Assert.False(_handler.SurfaceForTest.HasPendingForTest("s"));
         Assert.False(_handler.IsAnnouncedForTest("s"));
     }
 
@@ -412,16 +402,12 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     {
         var client = Client(out var output);
         _journal.Register("s", client.Id, null, null);
-        var correlations = (ConcurrentDictionary<string, string>)typeof(AcpRpcHandler)
-            .GetField("_creatingCorrelation", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        correlations["s"] = "handshake-correlation";
+        _handler.SurfaceForTest.SetCreatingCorrelationForTest("s", "handshake-correlation");
         SendGated("held");
 
         _handler.SimulateAgentExitedForTest("s");
 
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        if (chains.TryGetValue("s", out var tail)) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+        if (Chain() is { } tail) await tail.WaitAsync(TimeSpan.FromSeconds(5));
         var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(new[] { "held", "acp.exited" }, lines.Select(NotificationContent));
         using var exit = JsonDocument.Parse(lines[1]);
@@ -449,9 +435,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         _handler.MarkCreatedForTest("s");
         if (producer is not null) await producer.WaitAsync(TimeSpan.FromSeconds(5));
-        var chains = (ConcurrentDictionary<string, Task>)typeof(AcpRpcHandler)
-            .GetField("_sendChains", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        await chains["s"].WaitAsync(TimeSpan.FromSeconds(5));
+        await Chain()!.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(producerFinished, "The drain must not hold a lock across notification delivery");
         entry.Attach(client.Id);
         long cursor = 0;

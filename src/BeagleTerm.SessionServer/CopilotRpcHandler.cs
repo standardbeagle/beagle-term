@@ -34,12 +34,20 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// releases the session instead of disposing it. See <see cref="AgentSessionJournal"/>.
     /// </summary>
     private readonly AgentSessionJournal _journal;
+
+    /// <summary>
+    /// The ordered send chain, the created-gate and the attach sequence, shared with ACP (see
+    /// <see cref="AgentSurface"/>). Copilot used to fire its writes and forget them — out of order
+    /// under contention for the client's write lock — and had no gate at all.
+    /// </summary>
+    private readonly AgentSurface _surface;
     private int _disposed;
 
     public CopilotRpcHandler(ConcurrentDictionary<string, ServerClient> clients, TranscriptStore? transcripts = null)
     {
         _clients = clients;
         _journal = new AgentSessionJournal("copilot", transcripts);
+        _surface = new AgentSurface("copilot", _journal, clients);
         // See AcpRpcHandler: a store that cannot be read costs the recovered chats, not the daemon.
         try { _journal.RecoverFromStore(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("copilot transcript recovery", ex); }
@@ -91,7 +99,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
 
     /// <summary>Test seam: routes one notification the way a live SDK event does.</summary>
     internal void SendToOwnerForTest(string sessionId, string method, object payload)
-        => SendToOwner(sessionId, method, payload);
+        => _surface.Send(sessionId, method, payload);
 
     /// <summary>Test seam: whether a live handle and a journal entry exist for the session.</summary>
     internal (bool Live, bool Journaled, string? Owner) SessionStateForTest(string sessionId)
@@ -140,6 +148,8 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 $"Session ID collision: {sessionId}", cancellationToken);
             return;
         }
+        // Gated afresh: what the SDK says before copilot.created goes out is held for it.
+        _surface.BeginCreate(sessionId, correlationId);
 
         CopilotSession? session = null;
         // Rollback below undoes only what THIS create did. Both maps are keyed by a
@@ -222,6 +232,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
                 session = null; // handed off; the catch below must not dispose it twice
                 await duplicate.DisposeAsync().ConfigureAwait(false);
                 _journal.RollbackCreate(registration, previous);
+                _surface.ForgetPending(sessionId);
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     $"Session ID collision: {sessionId}", cancellationToken);
                 return;
@@ -252,7 +263,11 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             }
             // Uncommitted: put back the entry this create displaced (exited or recovered, with
             // its transcript untouched on disk), or drop the reservation if there was none.
-            if (!committed) _journal.RollbackCreate(registration, previous);
+            if (!committed)
+            {
+                _journal.RollbackCreate(registration, previous);
+                _surface.ForgetPending(sessionId);
+            }
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "copilot.create", ex,
                 cancellationToken);
             return;
@@ -271,7 +286,7 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             RpcErrorScrub.LogFault("copilot.create response", ex);
         }
         if (client.IsFaulted) _journal.Detach(sessionId, client.Id);
-        if (ephemeral && (client.IsFaulted || client.DisconnectCleanupStarted))
+        if (ephemeral && !client.IsLiveHolder)
         {
             // Committed after its client's cleanup walked the journal: nobody will ever read or
             // close this one-shot, so end it now as that cleanup would have.
@@ -280,7 +295,9 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        SendToOwner(sessionId, "copilot.created", new { sessionId, correlationId });
+        _surface.Send(sessionId, "copilot.created", new { sessionId, correlationId });
+        // Release whatever the SDK said before the created went out, now that the GUI can bind it.
+        _surface.MarkCreated(sessionId);
 
         // A one-shot ends after its turn (the idle event) — but an agent that never finishes its
         // turn, after the page that asked was reloaded, would have nothing left to end it. Bound
@@ -763,17 +780,13 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     }
 
     /// <summary>
-    /// Records a notification in the session's transcript and delivers it to the attached client.
-    /// A detached session keeps buffering so a reconnecting GUI is replayed the stream it missed.
-    /// Never fanned out to other clients.
+    /// Records a notification in the session's transcript and delivers it to the attached client,
+    /// in order, behind the created-gate (<see cref="AgentSurface.SendGated"/>). A detached session
+    /// keeps buffering so a reconnecting GUI is replayed the stream it missed. Never fanned out to
+    /// other clients.
     /// </summary>
     private void SendToOwner(string sessionId, string method, object payload)
-    {
-        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var ownerId = _journal.RecordAndResolveOwner(sessionId, notification);
-        if (ownerId is not null && _clients.TryGetValue(ownerId, out var client))
-            _ = client.WriteLineAsync(notification, CancellationToken.None);
-    }
+        => _surface.SendGated(sessionId, method, payload);
 
     /// <summary>Lists every Copilot session on this host, attached or detached.</summary>
     private async Task HandleList(ServerClient client, JsonRpcRequest request,
@@ -818,76 +831,44 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
             return;
         }
 
-        var claim = await AgentSessionAttach.ClaimAsync(
-            _journal, _clients, client, request, sessionId, "copilot", cancellationToken);
-        if (claim.HeldBy is not null) return;
-        var entry = claim.Entry;
-        if (entry is null)
-        {
-            await client.WriteErrorAsync(request.Id, _journal.MissingCode(sessionId),
-                _journal.DescribeMissing(sessionId), cancellationToken);
-            return;
-        }
-
-        var correlationId = request.GetStringParam("correlationId");
-        var summary = entry.Summarize();
-        try
-        {
-            await client.WriteResponseAsync(request.Id, new
+        await _surface.AttachAsync(client, request, sessionId,
+            response: v => new
             {
                 sessionId,
-                correlationId,
-                model = summary.Command,
-                exited = summary.Exited,
-                recovered = summary.Recovered,
-                recoveredFromDaemonInstanceId = summary.RecoveredFromDaemonInstanceId,
-                replayCount = summary.BufferedNotifications,
-                droppedNotifications = summary.DroppedNotifications,
+                correlationId = v.CorrelationId,
+                model = v.Summary.Command,
+                exited = v.Summary.Exited,
+                recovered = v.Summary.Recovered,
+                recoveredFromDaemonInstanceId = v.Summary.RecoveredFromDaemonInstanceId,
+                replayCount = v.Summary.BufferedNotifications,
+                droppedNotifications = v.Summary.DroppedNotifications,
+            },
+            // What is live NOW, after the history — the same closing statement acp.attach makes. A
+            // recovered transcript replays like a live one, so without this the chat has no way to
+            // learn that the agent it just watched talk is gone with a previous daemon. Read when it
+            // is written: a session that exited while its backlog replayed is not running.
+            attached: v =>
+            {
+                var now = v.Summary;
+                _sessions.TryGetValue(sessionId, out var live);
+                return new
+                {
+                    sessionId,
+                    correlationId = v.CorrelationId,
+                    exited = now.Exited,
+                    recovered = now.Recovered,
+                    recoveredFromDaemonInstanceId = now.RecoveredFromDaemonInstanceId,
+                    // A turn the reattaching window did not start is still a turn: without these the
+                    // composer opened mid-answer, with no Stop, and took a second prompt (acp.attached
+                    // has carried the same pair since its own version of this bug).
+                    busy = !now.Exited && live is { TurnInFlight: true },
+                    pendingInput = !now.Exited && live is not null
+                        && Volatile.Read(ref live.PendingInputRequest) is not null,
+                    // What a Resume must name: the SDK's id for the conversation, which is not this
+                    // entry's key once the chat has been resumed before.
+                    agentSessionId = now.AgentSessionId,
+                };
             }, cancellationToken);
-
-            // A synthesized created, carrying THIS attach's correlation id, ahead of the replay —
-            // the same ordering AcpRpcHandler.HandleAttach guarantees. The GUI binds its sessionId
-            // on created and drops notifications for sessions it has not heard of, so the backlog
-            // must not overtake it. The transcript's own original created is replayed too, but with
-            // the previous correlation id, which the GUI ignores.
-            await client.WriteLineAsync(
-                JsonRpcProtocol.SerializeNotification("copilot.created", new { sessionId, correlationId }),
-                cancellationToken);
-
-            await AgentSessionAttach.ReplayAsync(entry, client, claim.ReplayWindow, cancellationToken);
-        }
-        finally
-        {
-            // See AcpRpcHandler.HandleAttach: a failure before the drain must not leave it open.
-            entry.CancelReplay(claim.ReplayWindow);
-        }
-
-        // What is live NOW, after the history — the same closing statement acp.attach makes. A
-        // recovered transcript replays like a live one, so without this the chat has no way to
-        // learn that the agent it just watched talk is gone with a previous daemon.
-        // Read again, after the replay: "now" is when this is sent, and a session that exited
-        // while its backlog was being replayed must not be reported as running.
-        var now = entry.Summarize();
-        _sessions.TryGetValue(sessionId, out var live);
-        await client.WriteLineAsync(
-            JsonRpcProtocol.SerializeNotification("copilot.attached", new
-            {
-                sessionId,
-                correlationId,
-                exited = now.Exited,
-                recovered = now.Recovered,
-                recoveredFromDaemonInstanceId = now.RecoveredFromDaemonInstanceId,
-                // A turn the reattaching window did not start is still a turn: without these the
-                // composer opened mid-answer, with no Stop, and took a second prompt (acp.attached
-                // has carried the same pair since its own version of this bug).
-                busy = !now.Exited && live is { TurnInFlight: true },
-                pendingInput = !now.Exited && live is not null
-                    && Volatile.Read(ref live.PendingInputRequest) is not null,
-                // What a Resume must name: the SDK's id for the conversation, which is not this
-                // entry's key once the chat has been resumed before.
-                agentSessionId = now.AgentSessionId,
-            }), cancellationToken);
-        ServerLog.Log($"Copilot session attached: id={sessionId} client={client.Id[..Math.Min(8, client.Id.Length)]}");
     }
 
     /// <summary>Gives up ownership without disposing the session.</summary>
