@@ -431,6 +431,50 @@ describe('pty:created error handling', () => {
   });
 });
 
+describe('pty:created from another window', () => {
+  beforeEach(() => {
+    handlers.clear();
+    mockSend.mockClear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+  });
+
+  // The reply to a correlated request is a broadcast. Adopting one nothing here asked for added
+  // the same terminal as a tile in EVERY window; the window that asked adopts its own reply.
+  it('adds no tile for a correlated reply this window did not ask for', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    const before = desktopStore.desktops[0].processes.length;
+
+    emit('pty:created', {
+      correlationId: 'someone-elses-attach', sessionId: 'pty-x', command: 'htop', name: 'htop',
+      pid: 1, cols: 80, rows: 24, cwd: '/', desktopId
+    });
+
+    expect(desktopStore.desktops[0].processes).toHaveLength(before);
+  });
+
+  it('still adds a tile for an uncorrelated pty:created', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    const before = desktopStore.desktops[0].processes.length;
+
+    emit('pty:created', { sessionId: 'pty-y', command: 'htop', name: 'htop', pid: 1, cols: 80, rows: 24, cwd: '/', desktopId });
+
+    expect(desktopStore.desktops[0].processes).toHaveLength(before + 1);
+    expect(desktopStore.desktops[0].processes.some((p) => p.sessionId === 'pty-y')).toBe(true);
+  });
+
+  it('adopts a reply handed over by the window that asked', () => {
+    const desktopId = desktopStore.desktops[0].id;
+    desktopStore.adoptAttachedPty({
+      correlationId: 'mine', sessionId: 'pty-z', command: 'top', name: 'top', pid: 2, cols: 80, rows: 24,
+      cwd: '/', desktopId
+    });
+    expect(desktopStore.desktops[0].processes.some((p) => p.sessionId === 'pty-z')).toBe(true);
+  });
+});
+
 describe('connection:stateChanged detaches processes on the failed connection key', () => {
   beforeEach(() => {
     handlers.clear();

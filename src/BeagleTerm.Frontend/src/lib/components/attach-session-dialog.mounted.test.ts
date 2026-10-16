@@ -10,10 +10,11 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const { handlers, mockSend, mockAdopt } = vi.hoisted(() => ({
+const { handlers, mockSend, mockAdopt, mockAdoptPty } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
-  mockAdopt: vi.fn()
+  mockAdopt: vi.fn(),
+  mockAdoptPty: vi.fn()
 }));
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
@@ -33,7 +34,11 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 }));
 vi.mock('$lib/stores/connection.svelte', () => ({ remoteConnectionKey: () => 'u@box:22' }));
 vi.mock('$lib/stores/desktop.svelte', () => ({
-  desktopStore: { activeDesktopId: 'd1', adoptAttachedSession: (...a: unknown[]) => mockAdopt(...a) }
+  desktopStore: {
+    activeDesktopId: 'd1',
+    adoptAttachedSession: (...a: unknown[]) => mockAdopt(...a),
+    adoptAttachedPty: (...a: unknown[]) => mockAdoptPty(...a)
+  }
 }));
 
 import { mount, unmount, tick } from 'svelte';
@@ -106,6 +111,9 @@ describe('attaching a remote session waits for the answer', () => {
     deliver('pty:created', { correlationId, sessionId: 'pty-local-1' });
     await settle();
     expect(onClose).toHaveBeenCalledOnce();
+    // The terminal becomes a tile in the window that asked — from its own reply.
+    expect(mockAdoptPty).toHaveBeenCalledWith(expect.objectContaining({ correlationId, sessionId: 'pty-local-1' }));
+    expect(mockAdoptPty).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'pty-x' }));
   });
 
   it('shows connection:attach:error in the dialog, and Retry sends the attach again', async () => {

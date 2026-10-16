@@ -161,6 +161,8 @@
       // broadcast every window receives; adopting it from the bus opened the tab in all of them.
       const created = outcome.value as { type?: string } & Parameters<typeof desktopStore.adoptAttachedSession>[0];
       if (created?.type === 'ps') desktopStore.adoptAttachedSession(created);
+      // A PTY's reply (`pty:created`) likewise: adopted here, never from the bus.
+      else desktopStore.adoptAttachedPty(outcome.value as Parameters<typeof desktopStore.adoptAttachedPty>[0]);
       attaching = null;
       onClose();
       return;

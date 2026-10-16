@@ -955,6 +955,33 @@ function createDesktopStore() {
     }
   });
 
+  /**
+   * Adds a tile for a PTY the backend created that no pending tile was waiting for — an
+   * uncorrelated `pty:created`, or the attach dialog handing over its own correlated reply.
+   */
+  function adoptCreatedPty(payload: PtyCreatedPayload): string | null {
+    const targetDesktopId = payload.desktopId || activeDesktopId;
+    if (!targetDesktopId || !payload.sessionId) return null;
+    const processId = crypto.randomUUID();
+    const process: DesktopProcess = {
+      id: processId, sessionId: payload.sessionId, type: 'pty',
+      name: payload.name || payload.command, command: payload.command,
+      state: 'running',
+      source: {
+        kind: payload.transport === 'ssh' ? 'ssh' :
+               payload.transport === 'wsl' ? 'wsl' :
+               payload.transport === 'workspace' ? 'workspace' : 'local',
+        hostname: payload.host !== 'local' ? payload.host : undefined,
+        cwd: payload.cwd
+      },
+      startedAt: new Date().toISOString(), pid: payload.pid
+    };
+    addProcess(targetDesktopId, process);
+    // Called from a WS handler or an awaited reply, both outside a Svelte event (flush-sync rule).
+    flushSync();
+    return processId;
+  }
+
   /** See ProcessStateDeps.endInlinePtys. */
   function endProcessInlinePtys(processId: string, opts: { spawnsOnly?: boolean } = {}) {
     const state = processStates.get(processId);
@@ -1213,26 +1240,12 @@ function createDesktopStore() {
           }
         }
 
-        if (targetDesktopId) {
-          const processId = crypto.randomUUID();
-          const process: DesktopProcess = {
-            id: processId, sessionId: payload.sessionId, type: 'pty',
-            name: payload.name || payload.command, command: payload.command,
-            state: 'running',
-            source: {
-              kind: payload.transport === 'ssh' ? 'ssh' :
-                     payload.transport === 'wsl' ? 'wsl' :
-                     payload.transport === 'workspace' ? 'workspace' : 'local',
-              hostname: payload.host !== 'local' ? payload.host : undefined,
-              cwd: payload.cwd
-            },
-            startedAt: new Date().toISOString(), pid: payload.pid
-          };
-          // flushSync: adds a new PTY process from a WS handler — paint now.
-          flushSync(() => {
-            addProcess(targetDesktopId, process);
-          });
-        }
+        // A reply to a correlated request that no pending tile here claimed is another window's
+        // (or this window's attach dialog's, which adopts its own reply). The reply is a
+        // broadcast; adopting it from the bus added the same terminal as a tile in EVERY window.
+        if (payload.correlationId) return;
+
+        adoptCreatedPty(payload);
       })
     );
 
@@ -1491,6 +1504,7 @@ function createDesktopStore() {
     dockTerminal: ptyDock.dockTerminal,
     /** A PowerShell session this window attached (AttachSessionDialog's own reply) becomes a tab. */
     adoptAttachedSession: sessions.adoptAttachedSession,
+    adoptAttachedPty: adoptCreatedPty,
     findDesktopForNotificationSource
   };
 }
