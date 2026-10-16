@@ -355,7 +355,7 @@ public class AttachTakeoverTests
         sessions[session.Id] = session;
         var managers = new ConcurrentDictionary<string, SessionManagerInstance>();
         return new SessionRpcHandler(sessions, new ConcurrentDictionary<string, ServerClient>(), managers,
-            new PsRpcHandler(managers, new ConcurrentDictionary<string, HashSet<string>>()));
+            new PsRpcHandler(new SessionManagerRegistry(managers)));
     }
 
     private static JsonRpcRequest Request(string method, string paramsBody)

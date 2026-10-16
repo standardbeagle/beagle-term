@@ -18,13 +18,15 @@ public sealed class SmStopTests : IAsyncLifetime
     private readonly ConcurrentDictionary<string, string> _index = new();
     private readonly MemoryStream _output = new();
     private readonly ServerClient _client;
+    private readonly SessionManagerRegistry _registry;
     private readonly SmRpcHandler _handler;
 
     public SmStopTests()
     {
         _client = new ServerClient(new StreamReader(new MemoryStream()),
             new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
-        _handler = new SmRpcHandler(_managers, _clients, _index);
+        _registry = new SessionManagerRegistry(_managers, _clients, _index);
+        _handler = new SmRpcHandler(_registry);
     }
 
     private async Task<JsonElement> Call(string method, object payload, SmRpcHandler? handler = null)
@@ -55,7 +57,7 @@ public sealed class SmStopTests : IAsyncLifetime
     [Fact]
     public async Task Stop_WaitsForTheSameKeyConnectGate()
     {
-        var gates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_connectGates");
+        var gates = _registry.KeyLocksForTest;
         using var gate = new SemaphoreSlim(0, 1);
         gates["key:pending"] = gate;
         var stop = Call("sm.stop", new { sessionKey = "pending" });
@@ -63,6 +65,32 @@ public sealed class SmStopTests : IAsyncLifetime
         gate.Release();
         Assert.True((await stop).GetProperty("result").GetProperty("stopped").GetBoolean());
         Assert.Empty(_managers);
+    }
+
+    [Fact]
+    public async Task Stop_WaitingOnARetiredConnectGate_WaitsForItsReplacement()
+    {
+        // The re-check sm.connect has (EnterConnectGateAsync): a gate retired and replaced while
+        // a stop waited on it is not the key's lock any more. Holding the retired one, the stop
+        // ran beside a connect holding the replacement, and its transcript delete could land
+        // after the new manager had bound that transcript — every later append silently lost.
+        var gates = _registry.KeyLocksForTest;
+        var retired = new SemaphoreSlim(0, 1);
+        gates["key:raced"] = retired;
+        var stop = Call("sm.stop", new { sessionKey = "raced" });
+        Assert.False(stop.IsCompleted);
+
+        // Retired and replaced; a connect for the key now holds the replacement.
+        var replacement = new SemaphoreSlim(0, 1);
+        gates["key:raced"] = replacement;
+        retired.Release();
+
+        await Task.Delay(300);
+        Assert.False(stop.IsCompleted, "the stop ran under a retired gate beside the current holder");
+
+        replacement.Release();
+        var reply = await stop.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(reply.GetProperty("result").GetProperty("stopped").GetBoolean());
     }
 
     [Fact]
@@ -191,7 +219,7 @@ public sealed class SmStopTests : IAsyncLifetime
             await store.FlushAsync();
             child.BindTranscriptPersistence(store, new TranscriptHeader());
             await store.FlushAsync();
-            var handler = new SmRpcHandler(_managers, _clients, _index, store);
+            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
             using var entered = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
             var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -351,7 +379,7 @@ public sealed class SmStopTests : IAsyncLifetime
             store.Append("console", "key:keep-history", "console history");
             child.BindTranscriptPersistence(store, new TranscriptHeader());
             store.Append("pipes", model.Id, "chat history");
-            var handler = new SmRpcHandler(_managers, _clients, _index, store);
+            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
             var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
             object selector = mode switch
             {
@@ -442,7 +470,7 @@ public sealed class SmStopTests : IAsyncLifetime
                 if (!release.Wait(TimeSpan.FromSeconds(30))) throw new TimeoutException();
                 return header;
             });
-            var handler = new SmRpcHandler(_managers, _clients, _index, store);
+            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
             try
             {
                 Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
@@ -525,30 +553,29 @@ public sealed class SmStopTests : IAsyncLifetime
     }
 
     [Fact]
-    public void ForgetSessionState_DropsIdleStateAndKeepsAHeldConnectGate()
+    public async Task KeyLocks_RetireWhenIdleAndUnindexed_AndSurviveWhileHeldOrIndexed()
     {
-        var connectGates = Field<ConcurrentDictionary<string, SemaphoreSlim>>(_handler, "_connectGates");
-        var keyByManager = Field<ConcurrentDictionary<string, string>>(_handler, "_connectKeyByManager");
-        var failedStops = Field<ConcurrentDictionary<string, byte>>(_handler, "_failedStops");
+        // Each of these only grew: a daemon that lived for weeks kept one semaphore for every
+        // key it had ever seen. A lock goes when its last lease ends with nothing indexed under
+        // the key, and not before.
+        using (await _registry.EnterKeyLockAsync("key:idle", CancellationToken.None)) { }
+        Assert.False(_registry.KeyLocksForTest.ContainsKey("key:idle"));
 
-        connectGates["key:idle"] = new SemaphoreSlim(1, 1);
-        keyByManager["m-idle"] = "key:idle";
-        failedStops["m-idle"] = 0;
+        // Indexed: a connect or stop for the key must find the same lock next time.
+        _index["key:indexed"] = "m-indexed";
+        using (await _registry.EnterKeyLockAsync("key:indexed", CancellationToken.None)) { }
+        Assert.True(_registry.KeyLocksForTest.ContainsKey("key:indexed"));
 
-        var held = new SemaphoreSlim(1, 1);
-        held.Wait();
-        connectGates["key:held"] = held;
-        keyByManager["m-held"] = "key:held";
+        // Held by someone else: retiring it now would let a second holder run beside the first.
+        var first = await _registry.EnterKeyLockAsync("key:held", CancellationToken.None);
+        var held = _registry.KeyLocksForTest["key:held"];
+        Assert.False(_registry.TryWithKeyLock("key:held", () => { }));
+        Assert.Same(held, _registry.KeyLocksForTest["key:held"]);
+        first.Dispose();
+        Assert.False(_registry.KeyLocksForTest.ContainsKey("key:held"));
 
-        _handler.ForgetSessionState("m-idle");
-        _handler.ForgetSessionState("m-held");
         _handler.ForgetSessionState("never-existed");
-
-        Assert.False(connectGates.ContainsKey("key:idle"));
-        Assert.False(failedStops.ContainsKey("m-idle"));
-        // Someone is inside the gate (a connect in progress): retiring it now would let a second
-        // connect for the same key run beside it.
-        Assert.Same(held, connectGates["key:held"]);
+        Assert.Equal(0, _handler.StateCountsForTest.FailedStops);
     }
 
     [Fact]

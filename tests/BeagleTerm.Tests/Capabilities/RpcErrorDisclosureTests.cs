@@ -125,9 +125,7 @@ public sealed class RpcErrorDisclosureTests
     public async Task PsHandlers_DoNotDiscloseExceptionDetail(string method, string rawParams)
     {
         const string secret = "/home/__PS_SENTINEL__/.local/share/powershell";
-        var handler = new PsRpcHandler(
-            new ConcurrentDictionary<string, SessionManagerInstance>(),
-            new ConcurrentDictionary<string, HashSet<string>>())
+        var handler = new PsRpcHandler(new SessionManagerRegistry())
         {
             // The shape a runspace-construction or history-file IO fault takes: host paths in
             // the message. These catch-alls forwarded ex.Message verbatim.
@@ -146,9 +144,7 @@ public sealed class RpcErrorDisclosureTests
     public async Task PsHandlers_ReportABusyRunspaceAsBusy()
     {
         // The one runspace state a client is told about: it is fixed text and retryable.
-        var handler = new PsRpcHandler(
-            new ConcurrentDictionary<string, SessionManagerInstance>(),
-            new ConcurrentDictionary<string, HashSet<string>>())
+        var handler = new PsRpcHandler(new SessionManagerRegistry())
         {
             FaultHookForTest = _ => throw new RunspaceBusyException(),
         };

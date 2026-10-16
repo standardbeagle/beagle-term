@@ -31,7 +31,7 @@ public sealed class SmExecRecoveryTests : IAsyncLifetime
 
     public SmExecRecoveryTests()
     {
-        _handler = new SmRpcHandler(_managers, _clients, _index);
+        _handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index));
     }
 
     private (ServerClient Client, WireCapture Wire) NewClient()

@@ -28,9 +28,12 @@ public sealed class SessionServer : IAsyncDisposable
     /// the exposure is real only for the SSH-forwarded-socket case this daemon also serves.
     /// </summary>
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
-    private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers = new();
-    private readonly ConcurrentDictionary<string, HashSet<string>> _clientPsSessions = new();
-    private readonly ConcurrentDictionary<string, string> _reattachIndex = new();
+    /// <summary>Session managers, their reattach index, client holdings and key locks.</summary>
+    private readonly SessionManagerRegistry _managerRegistry = new();
+    private ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers => _managerRegistry.Managers;
+
+    /// <summary>The session-manager registry. Test seam.</summary>
+    internal SessionManagerRegistry ManagerRegistryForTest => _managerRegistry;
 
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
@@ -151,13 +154,13 @@ public sealed class SessionServer : IAsyncDisposable
 #pragma warning restore CS0618
         AuthKey = TerminalSocketAuth.GenerateKey();
         _transcripts = OpenTranscripts();
-        _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
+        _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler();
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
-        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
@@ -209,13 +212,13 @@ public sealed class SessionServer : IAsyncDisposable
 #pragma warning restore CS0618
             _transcripts = new TranscriptStore(Path.Combine(_isolatedStateRoot, "transcripts"));
         }
-        _psHandler = new PsRpcHandler(_sessionManagers, _clientPsSessions);
+        _psHandler = new PsRpcHandler(_managerRegistry);
         _fileHandler = new FileRpcHandler();
         _aiHandler = new AiRpcHandler(_aiManager, _clients);
         _copilotHandler = new CopilotRpcHandler(_clients, _transcripts);
         _acpHandler = new AcpRpcHandler(_clients, _transcripts);
         _processHandler = new ProcessRpcHandler(_sessionManagers, _clients, _transcripts);
-        _smHandler = new SmRpcHandler(_sessionManagers, _clientPsSessions, _reattachIndex, _transcripts);
+        _smHandler = new SmRpcHandler(_managerRegistry, _transcripts);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
@@ -363,38 +366,26 @@ public sealed class SessionServer : IAsyncDisposable
             // Everything above was read without a lock, and sm.connect reattaches a detached
             // manager at any moment: a reconnect landing between those reads and the removal got
             // back the id of a manager this sweep then disposed under it. The reattach runs under
-            // its index key's connect gate, so the verdict is re-read and acted on under that same
-            // gate. A gate that is busy means a connect (or a stop) for this key is in flight
-            // right now — the manager is left for the next sweep rather than waited for.
+            // its key's lock, so the verdict is re-read and acted on under that same lock. A lock
+            // that is busy means a connect, a stop or a takeover for this key is in flight right
+            // now — the manager is left for the next sweep rather than waited for.
             var reaped = false;
-            _smHandler.TryUnderConnectGate(sm.IndexKey, () =>
+            _managerRegistry.TryWithKeyLock(SessionManagerRegistry.LockKeyOf(sm), () =>
             {
                 if (sm.DisconnectedAt is not { } stillAt || stillAt >= cutoff || sm.HasLiveWork)
                     return;
-                // By value: only the manager that was judged, never a replacement under its id.
-                if (!_sessionManagers.TryRemove(new KeyValuePair<string, SessionManagerInstance>(id, sm)))
+                // By value, everywhere: only the manager that was judged, never a replacement
+                // under its id or rebound to its reattach key (orphaning one of those from the
+                // index made the next reconnect lose cwd/env/history and build a third runspace).
+                if (!_managerRegistry.TryRemove(sm))
                     return;
-
-                // Remove by the namespaced IndexKey the session was registered under (set at
-                // connect). The old raw-ConnectionUri removal missed sessionKey-keyed sessions
-                // entirely, and would never match the now-namespaced keys.
-                //
-                // Value-conditional remove: only drop the index entry if it STILL points at this
-                // swept SM. An unconditional remove of an entry rebound to a fresh live SM (SM-B)
-                // would orphan SM-B from the reattach index — the next reconnect would then lose
-                // cwd/env/history and spawn a third runspace. Mirrors the close path in
-                // SmRpcHandler (T-…:567).
-                if (sm.IndexKey is { } reattachKey)
-                    _reattachIndex.TryRemove(new KeyValuePair<string, string>(reattachKey, id));
                 try { sm.Dispose(); } catch { /* best effort */ }
                 reaped = true;
             });
             if (!reaped) continue;
 
-            // SmRpcHandler keeps per-session-manager state (exec gate, failed-stop mark, and
-            // the connect gate of the swept manager's index key) that only its own close path
-            // used to drop; a sweep left it behind for the daemon's lifetime. After the gate is
-            // released: forgetting retires that gate, which needs it free.
+            // SmRpcHandler keeps per-session-manager state (the failed-stop mark) that only its
+            // own close path used to drop; a sweep left it behind for the daemon's lifetime.
             RunCleanupStep("sm.forget", () => _smHandler.ForgetSessionState(id));
             ServerLog.Log($"Swept abandoned session manager {id} (detached > {AbandonedSessionTtl.TotalMinutes:F0}min)");
         }
@@ -850,7 +841,7 @@ public sealed class SessionServer : IAsyncDisposable
                 // (a PTY's keystrokes, a session's command queue, one agent conversation) and
                 // lets unrelated streams proceed. See ClientDispatchScheduler.
                 var orderingKey = DispatchOrdering.KeyFor(request, client.IsAuthenticated,
-                    key => _reattachIndex.TryGetValue("key:" + key, out var liveId) ? liveId : null);
+                    key => _managerRegistry.TryGetIndexed("key:" + key, out var live) ? live.Id : null);
                 // The heartbeat starts HERE, at enqueue, not inside DispatchAsync. A request that
                 // is queued behind another on the same ordering key has not started running, and
                 // it is exactly as slow from the client's side as one that has — but a heartbeat
@@ -1385,7 +1376,7 @@ public sealed class SessionServer : IAsyncDisposable
         {
             RunDisposeStep($"session-manager {id[..Math.Min(8, id.Length)]}", sm.Dispose);
         }
-        _sessionManagers.Clear();
+        _managerRegistry.Clear();
 
         // Dispose all AI sessions
         RunDisposeStep("ai", _aiManager.Dispose);
