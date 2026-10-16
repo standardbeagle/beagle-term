@@ -474,6 +474,14 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         if (_wiredContexts.ContainsKey(ctx))
             return;
         PruneDeadForwarding();
+        WireForwarding(ctx);
+    }
+
+    /// <summary>Wires <paramref name="ctx"/>'s forwarding once. No pruning: see <see cref="LiveRoute"/>.</summary>
+    private void WireForwarding(BridgeSessionContext ctx)
+    {
+        if (_wiredContexts.ContainsKey(ctx))
+            return;
 
         EventHandler<WorkspaceNotificationEventArgs> handler = (_, e) =>
         {
@@ -511,6 +519,56 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private void PruneDeadForwarding()
     {
+        UnwireDisposed();
+
+        // The routes of those contexts follow their session manager to its live context, or go.
+        foreach (var (sessionId, ctx) in _remoteSessions)
+        {
+            if (ctx.IsDisposed) LiveRoute(sessionId, ctx);
+        }
+    }
+
+    /// <summary>
+    /// The context a routed session is served by NOW. A route is recorded against the context the
+    /// session was created or attached on, and a session manager that reconnects has that context
+    /// disposed and a new one registered under its id. The route used to stay pinned to the
+    /// disposed one: input still went out over its stale bridge reference, but its notification
+    /// handlers had been removed and nothing wired the new context's — a chat that could ask and
+    /// never hear the answer — and the dead context was held for the life of the window.
+    ///
+    /// <para>
+    /// So a disposed context's route is rebound to the live context registered under the same
+    /// session-manager id (forwarding wired on it), and when there is none the route is DROPPED:
+    /// the session manager is not connected, which is "unbound" — the chat is told so and offers a
+    /// reattach — never a send through a context that has been torn down.
+    /// </para>
+    /// </summary>
+    private BridgeSessionContext? LiveRoute(string sessionId, BridgeSessionContext ctx)
+    {
+        if (!ctx.IsDisposed) return ctx;
+        UnwireDisposed();
+
+        if (!string.IsNullOrEmpty(ctx.SessionManagerId)
+            && _contextManager.TryGetContext(ctx.SessionManagerId) is BridgeSessionContext current
+            && !current.IsDisposed)
+        {
+            // Wired before the route moves, so no notification for the session finds the route on
+            // a context that cannot forward it.
+            WireForwarding(current);
+            _remoteSessions.TryUpdate(sessionId, current, ctx);
+        }
+        else
+        {
+            _remoteSessions.TryRemove(new KeyValuePair<string, BridgeSessionContext>(sessionId, ctx));
+        }
+
+        // Whatever a concurrent rebind left behind, provided it is live.
+        return _remoteSessions.TryGetValue(sessionId, out var now) && !now.IsDisposed ? now : null;
+    }
+
+    /// <summary>Unwires the forwarding of every disposed context; its handlers are dead already.</summary>
+    private void UnwireDisposed()
+    {
         foreach (var (ctx, _) in _wiredContexts)
         {
             if (!ctx.IsDisposed) continue;
@@ -520,6 +578,9 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
 
     /// <summary>Test seam: how many bridge contexts have Copilot forwarding wired.</summary>
     internal int WiredContextCountForTest => _wiredContexts.Count;
+
+    /// <summary>Test seam: how many sessions hold a remote route.</summary>
+    internal int RemoteSessionCountForTest => _remoteSessions.Count;
 
     /// <summary>
     /// Where an existing session is served: its remote route, the in-GUI service when that holds
@@ -536,7 +597,12 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
     /// </summary>
     private CopilotRoute? RouteFor(string sessionId)
     {
-        if (_remoteSessions.TryGetValue(sessionId, out var ctx)) return new CopilotRoute(ctx);
+        if (_remoteSessions.TryGetValue(sessionId, out var ctx))
+        {
+            // A route through a disposed context is rebound to its manager's live one, or is no
+            // route at all — never a send through the dead context (see LiveRoute).
+            return LiveRoute(sessionId, ctx) is { } live ? new CopilotRoute(live) : null;
+        }
         return _copilotService.HasSession(sessionId) ? new CopilotRoute(null) : null;
     }
 
