@@ -164,7 +164,12 @@ public sealed class CopilotService : IAsyncDisposable
                             break;
 
                         case SessionErrorEvent err:
-                            ErrorOccurred?.Invoke(sessionId, err.Data.Message ?? "Unknown error");
+                            // Security rule 3, as in the daemon's CopilotRpcHandler: the SDK's
+                            // text is logged, and what reaches the client is allowlisted.
+                            BeagleTerm.App.DiagnosticLog.Log(
+                                $"[CopilotService] session {sessionId} error ({err.Data.ErrorType}): {err.Data.Message}");
+                            ErrorOccurred?.Invoke(sessionId, BeagleTerm.Acp.AcpService.PublicFailureText(
+                                new InvalidOperationException(err.Data.Message ?? string.Empty)));
                             break;
                     }
                 }

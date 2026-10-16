@@ -90,8 +90,10 @@ internal sealed class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
             _surface.SendGated(sid, "acp.toolStart", new { sessionId = sid, toolCallId = callId, toolName = title, args });
         Action<string, string, string, string> onToolComplete = (sid, callId, title, status) =>
             _surface.SendGated(sid, "acp.toolComplete", new { sessionId = sid, toolCallId = callId, toolName = title, result = status });
+        // Gated like the rest: the agent asks about the tool call it just announced, and must not
+        // overtake it during the gate's drain or reach a chat that has not bound the session.
         Action<string, string> onPermission = (sid, request) =>
-            _surface.Send(sid, "acp.permissionRequest", new { sessionId = sid, request });
+            _surface.SendGated(sid, "acp.permissionRequest", new { sessionId = sid, request });
         // The agent is gone, but the SESSION is not forgotten here: a client that was
         // disconnected at this moment must still learn of the exit when it reattaches, so the
         // entry and its transcript linger until the retention sweep or an explicit close.

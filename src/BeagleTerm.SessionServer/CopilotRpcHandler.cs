@@ -701,99 +701,110 @@ internal sealed class CopilotRpcHandler : RpcHandlerBase, IAsyncDisposable
     }
 
     private void WireSessionEvents(CopilotSession session, string sessionId, SessionWrapper wrapper)
+        => session.On(evt => OnSessionEvent(sessionId, wrapper, evt));
+
+    /// <summary>Test seam: delivers an SDK event to the id's live wrapper, as the session would.</summary>
+    internal void RaiseSessionEventForTest(string sessionId, SessionEvent evt)
+        => OnSessionEvent(sessionId, _sessions[sessionId], evt);
+
+    /// <summary>Test seam: the session's copilot.created has gone out, as a successful create's has.</summary>
+    internal void MarkCreatedForTest(string sessionId) => _surface.MarkCreated(sessionId);
+
+    private void OnSessionEvent(string sessionId, SessionWrapper wrapper, SessionEvent evt)
     {
-        session.On(evt =>
+        try
         {
-            try
+            switch (evt)
             {
-                switch (evt)
+                case AssistantMessageDeltaEvent delta:
+                    wrapper.TurnInFlight = true;
+                    SendToOwner(sessionId, "copilot.delta", new
+                    {
+                        sessionId,
+                        content = delta.Data.DeltaContent ?? ""
+                    });
+                    break;
+
+                case AssistantReasoningDeltaEvent reasoning:
+                    SendToOwner(sessionId, "copilot.reasoning", new
+                    {
+                        sessionId,
+                        content = reasoning.Data.DeltaContent ?? ""
+                    });
+                    break;
+
+                case ToolExecutionStartEvent toolStart:
                 {
-                    case AssistantMessageDeltaEvent delta:
-                        wrapper.TurnInFlight = true;
-                        SendToOwner(sessionId, "copilot.delta", new
-                        {
-                            sessionId,
-                            content = delta.Data.DeltaContent ?? ""
-                        });
-                        break;
-
-                    case AssistantReasoningDeltaEvent reasoning:
-                        SendToOwner(sessionId, "copilot.reasoning", new
-                        {
-                            sessionId,
-                            content = reasoning.Data.DeltaContent ?? ""
-                        });
-                        break;
-
-                    case ToolExecutionStartEvent toolStart:
+                    var callId = toolStart.Data.ToolCallId ?? "";
+                    var name = toolStart.Data.ToolName ?? "unknown";
+                    if (!string.IsNullOrEmpty(callId))
+                        wrapper.ToolCallIdToName[callId] = name;
+                    SendToOwner(sessionId, "copilot.toolStart", new
                     {
-                        var callId = toolStart.Data.ToolCallId ?? "";
-                        var name = toolStart.Data.ToolName ?? "unknown";
-                        if (!string.IsNullOrEmpty(callId))
-                            wrapper.ToolCallIdToName[callId] = name;
-                        SendToOwner(sessionId, "copilot.toolStart", new
-                        {
-                            sessionId,
-                            toolCallId = callId,
-                            toolName = name,
-                            args = ""
-                        });
-                        break;
-                    }
-
-                    case ToolExecutionCompleteEvent toolDone:
-                    {
-                        var doneCallId = toolDone.Data.ToolCallId ?? "unknown";
-                        wrapper.ToolCallIdToName.TryRemove(doneCallId, out var doneName);
-                        SendToOwner(sessionId, "copilot.toolComplete", new
-                        {
-                            sessionId,
-                            toolCallId = doneCallId,
-                            toolName = doneName ?? "unknown",
-                            result = toolDone.Data.Result?.Content ?? ""
-                        });
-                        break;
-                    }
-
-                    case SessionCompactionStartEvent:
-                        SendToOwner(sessionId, "copilot.compactionStart", new { sessionId });
-                        break;
-
-                    case SessionCompactionCompleteEvent:
-                        SendToOwner(sessionId, "copilot.compactionComplete", new { sessionId });
-                        break;
-
-                    case SessionIdleEvent:
-                        wrapper.TurnInFlight = false;
-                        SendToOwner(sessionId, "copilot.idle", new { sessionId });
-                        // A one-shot has had its one turn. Its page closes it on this idle — unless
-                        // the page reloaded mid-answer: the GUI's bridge survives a reload, so no
-                        // disconnect ever reaches CleanupClient, and the session would run on unseen.
-                        // Off this callback: disposing the session from inside its own event
-                        // dispatch would re-enter the SDK.
-                        if (wrapper.Ephemeral) _ = Task.Run(() => EndFinishedOneShotAsync(sessionId, wrapper));
-                        break;
-
-                    case SessionErrorEvent err:
-                        // A turn-level error; the session itself is still usable, so this is
-                        // reported, not treated as an exit.
-                        SendToOwner(sessionId, "copilot.error", new
-                        {
-                            sessionId,
-                            error = err.Data.Message ?? "Unknown error"
-                        });
-                        break;
-
-                    case SessionShutdownEvent:
-                        OnSessionShutdown(sessionId, wrapper);
-                        break;
+                        sessionId,
+                        toolCallId = callId,
+                        toolName = name,
+                        args = ""
+                    });
+                    break;
                 }
+
+                case ToolExecutionCompleteEvent toolDone:
+                {
+                    var doneCallId = toolDone.Data.ToolCallId ?? "unknown";
+                    wrapper.ToolCallIdToName.TryRemove(doneCallId, out var doneName);
+                    SendToOwner(sessionId, "copilot.toolComplete", new
+                    {
+                        sessionId,
+                        toolCallId = doneCallId,
+                        toolName = doneName ?? "unknown",
+                        result = toolDone.Data.Result?.Content ?? ""
+                    });
+                    break;
+                }
+
+                case SessionCompactionStartEvent:
+                    SendToOwner(sessionId, "copilot.compactionStart", new { sessionId });
+                    break;
+
+                case SessionCompactionCompleteEvent:
+                    SendToOwner(sessionId, "copilot.compactionComplete", new { sessionId });
+                    break;
+
+                case SessionIdleEvent:
+                    wrapper.TurnInFlight = false;
+                    SendToOwner(sessionId, "copilot.idle", new { sessionId });
+                    // A one-shot has had its one turn. Its page closes it on this idle — unless
+                    // the page reloaded mid-answer: the GUI's bridge survives a reload, so no
+                    // disconnect ever reaches CleanupClient, and the session would run on unseen.
+                    // Off this callback: disposing the session from inside its own event
+                    // dispatch would re-enter the SDK.
+                    if (wrapper.Ephemeral) _ = Task.Run(() => EndFinishedOneShotAsync(sessionId, wrapper));
+                    break;
+
+                case SessionErrorEvent err:
+                    // A turn-level error; the session itself is still usable, so this is
+                    // reported, not treated as an exit.
+                    // Security rule 3: the SDK's text names what it failed on (paths, tokens,
+                    // endpoints). Logged here; the client gets the filter ACP's errors pass.
+                    ServerLog.Log($"Copilot session {sessionId} error ({err.Data.ErrorType}): {err.Data.Message}");
+                    SendToOwner(sessionId, "copilot.error", new
+                    {
+                        sessionId,
+                        error = BeagleTerm.Acp.AcpService.PublicFailureText(
+                            new InvalidOperationException(err.Data.Message ?? string.Empty)),
+                    });
+                    break;
+
+                case SessionShutdownEvent:
+                    OnSessionShutdown(sessionId, wrapper);
+                    break;
             }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"Copilot event handler error for session {sessionId}: {ex.Message}");
-            }
-        });
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Copilot event handler error for session {sessionId}: {ex.Message}");
+        }
     }
 
     /// <summary>

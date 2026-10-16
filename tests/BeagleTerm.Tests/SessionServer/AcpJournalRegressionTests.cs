@@ -68,8 +68,8 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     {
         var owner = Client(out var ownerOutput);
         var other = Client(out var otherOutput);
-        var entry = _journal.Register("s", owner.Id, "original-command", "original-cwd");
-        _journal.SetAgentSessionId("s", "original-provider");
+        var entry = _journal.ReserveCreate("s", owner.Id, "original-command", "original-cwd", out _)!;
+        _journal.CommitCreate(entry, "original-provider");
         _handler.MarkCreatedForTest("s");
         _journal.RecordAndResolveOwner("s", "original-transcript");
         if (caller == "detached") _journal.DetachClient(owner.Id);
@@ -513,6 +513,33 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         var idle = lines.FindIndex(l => l.Contains("acp.idle", StringComparison.Ordinal));
         Assert.True(attached >= 0 && attached < idle, string.Join("\n", lines));
         Assert.Equal(1, lines.Count(l => l.Contains("acp.idle", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A permission request is part of the stream like any other update: the agent asks it about
+    /// the tool call it just announced. It bypassed the created-gate, so during the gate's drain it
+    /// could overtake the very <c>tool_call</c> it was about — or reach a chat that had not bound
+    /// the session yet and be dropped, leaving the agent blocked on a question nobody saw.
+    /// </summary>
+    [Fact]
+    public async Task APermissionRequest_StaysBehindTheCreatedGate_InOrder()
+    {
+        var client = Client(out var output);
+        _journal.Register("s", client.Id, null, null);
+        SendGated("tool-call");
+
+        var acp = (BeagleTerm.Acp.AcpService)typeof(AcpRpcHandler)
+            .GetField("_acp", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
+        var permissionRequested = (Action<string, string>)typeof(BeagleTerm.Acp.AcpService)
+            .GetField("PermissionRequested", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(acp)!;
+        permissionRequested("s", """{"requestId":"r1"}""");
+
+        Assert.Empty(output.ToArray());
+        _handler.MarkCreatedForTest("s");
+        if (Chain() is { } tail) await tail.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(new[] { "tool-call", "acp.permissionRequest" }, Encoding.UTF8.GetString(output.ToArray())
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
     }
 
     private static async Task<List<string>> WaitForLinesAsync(MemoryStream output, Func<List<string>, bool> done)

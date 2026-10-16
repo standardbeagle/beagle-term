@@ -269,6 +269,49 @@ public sealed class CopilotSessionExitTests
         Assert.Equal(0, entry.GetProperty("bufferedNotifications").GetInt32());
     }
 
+    /// <summary>
+    /// Security rule 3: a turn error the SDK reports names whatever it failed on — a path under
+    /// the user's home, a token file, an internal endpoint — and went to the client verbatim. It
+    /// goes through the same filter ACP's turn errors do, and the original is logged.
+    /// </summary>
+    [Fact]
+    public async Task ASessionError_ReachesTheClientAsAllowlistedText()
+    {
+        var clients = new ConcurrentDictionary<string, ServerClient>();
+        var handler = new CopilotRpcHandler(clients);
+        var output = new MemoryStream();
+        await using var owner = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+        clients[owner.Id] = owner;
+        handler.SeedOwnedNullSessionForTest("err-1", owner.Id);
+        handler.MarkCreatedForTest("err-1");
+
+        handler.RaiseSessionEventForTest("err-1", new GitHub.Copilot.SDK.SessionErrorEvent
+        {
+            Data = new GitHub.Copilot.SDK.SessionErrorData
+            {
+                ErrorType = "io",
+                Message = "EACCES: open '/home/alice/.copilot/token.json'",
+            },
+        });
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        JsonElement error;
+        while (true)
+        {
+            var line = Encoding.UTF8.GetString(output.ToArray())
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault(l => l.Contains("copilot.error", StringComparison.Ordinal));
+            if (line is not null) { error = JsonDocument.Parse(line).RootElement.Clone(); break; }
+            Assert.True(DateTime.UtcNow < deadline, "copilot.error was never sent");
+            await Task.Delay(20);
+        }
+        var text = error.GetProperty("params").GetProperty("error").GetString();
+        Assert.DoesNotContain("alice", text);
+        Assert.DoesNotContain("token", text);
+        Assert.Equal(BeagleTerm.Acp.AcpService.PublicFailureText(new InvalidOperationException("x")), text);
+    }
+
     [Fact]
     public async Task ShutdownIsReplayedToADetachedOwnerOnAttach()
     {
