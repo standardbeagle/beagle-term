@@ -121,6 +121,12 @@ public sealed class SshPtyTransport : IPtyTransport
     /// </summary>
     internal int CredentialPromptTimeoutMs { get; set; } = CredentialPrompter.DefaultPromptTimeoutMs;
 
+    /// <summary>
+    /// Budget for the TCP connect alone (<see cref="WorkspaceConnection.SshTcpConnectTimeoutMs"/>),
+    /// inside <see cref="AuthTimeoutMs"/>. Settable for tests.
+    /// </summary>
+    internal int TcpConnectTimeoutMs { get; set; } = WorkspaceConnection.ResolveTcpConnectTimeoutMs();
+
     public async Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
     {
         var destination = SshDestinationBuilder.Build(_config);
@@ -135,6 +141,9 @@ public sealed class SshPtyTransport : IPtyTransport
         using var authCts = CancellationTokenSource.CreateLinkedTokenSource(ct, machine.Token);
         var prompter = CredentialPrompter.Create(
             PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs, machine);
+        // The TCP connect's own shorter clock, as on the workspace:// path — an unanswered SYN is
+        // "host not responding" in seconds, not the whole machine budget.
+        using var tcpWatch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(TcpConnectTimeoutMs));
         try
         {
             var explicitSettings = await SshSettingsBuilder
@@ -146,14 +155,22 @@ public sealed class SshPtyTransport : IPtyTransport
                 throw new InvalidOperationException("ConnectOverride completed; it exists only to exercise the failure paths");
             }
             _client = explicitSettings is not null
-                ? new SshClient(explicitSettings)
-                : new SshClient(destination, SshSettingsBuilder.Build(_config, prompter));
-            await _client.ConnectAsync(authCts.Token);
+                ? new SshClient(explicitSettings, tcpWatch)
+                : new SshClient(destination, SshSettingsBuilder.Build(_config, prompter), tcpWatch);
+            await WorkspaceConnection.ConnectWithinTcpBudgetAsync(
+                _client.ConnectAsync, tcpWatch, $"{_config.Hostname}:{_config.Port}", Host, authCts.Token);
         }
         catch (CredentialPromptTimeoutException ex) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException(
                 $"SSH credential prompt for {Host} was not answered within {CredentialPromptTimeoutMs / 1000}s", ex);
+        }
+        catch (ConnectionFailedException ex) when (ex.Reason == ConnectionFailureReason.HostUnreachable)
+        {
+            // Same exception shape the machine budget below has always produced for this PTY.
+            throw new TimeoutException(
+                $"SSH host {Host} is not responding: no answer to the TCP connect within " +
+                $"{TcpConnectTimeoutMs / 1000.0:0.#}s (host unreachable)", ex);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && machine.IsExpired)
         {
@@ -473,14 +490,15 @@ internal static class SshSettingsBuilder
     /// it was diagnosing.</para>
     /// </summary>
     public static async Task<SshClient> CreateClientAsync(
-        WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct)
+        WorkspaceTransportConfig config, CredentialPrompter? prompter, CancellationToken ct,
+        SshTcpConnectWatch? tcpWatch = null)
     {
         var explicitSettings = await BuildExplicitClientSettingsIfNeededAsync(config, prompter, ct)
             .ConfigureAwait(false);
         if (explicitSettings is not null)
-            return new SshClient(explicitSettings);
+            return new SshClient(explicitSettings, tcpWatch);
 
-        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter));
+        return new SshClient(SshDestinationBuilder.Build(config), Build(config, prompter), tcpWatch);
     }
 
     /// <summary>Legacy-provider adapter; see <see cref="CredentialPrompter.FromLegacy"/>.</summary>

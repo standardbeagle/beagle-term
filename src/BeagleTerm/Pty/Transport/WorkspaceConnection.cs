@@ -137,13 +137,54 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>
     /// MACHINE budget for TCP connect + SSH handshake + key auth (the ssh:connect stage).
     /// SSH handshake over a slow VPN can take several seconds; 15s covers worst-case
-    /// key negotiation without letting a bad host hang indefinitely. It does NOT bound a person:
+    /// key negotiation without letting a bad host hang indefinitely. The TCP connect inside it has
+    /// its own shorter budget, <see cref="SshTcpConnectTimeoutMs"/>, so a host that never answers
+    /// is reported in seconds rather than after the whole figure. It does NOT bound a person:
     /// the ssh:connect clock is suspended while a credential prompt is on screen, and the prompt
     /// is bounded by <see cref="CredentialPromptTimeoutMs"/> instead (see
     /// <see cref="CredentialPrompter"/>). <see cref="SshPtyTransport"/> uses the same pair so an
     /// ssh:// PTY and a workspace:// connection behave alike.
     /// </summary>
     internal const int SshAuthTimeoutMs = 15_000;
+
+    /// <summary>
+    /// Budget for the TCP connect alone, inside the ssh:connect stage (<see cref="SshTcpConnectWatch"/>).
+    /// A host that is down, or behind a VPN that is down, drops the SYN rather than refusing it, and
+    /// under the single 15s figure that read as 15.0s of "Connecting..." on every attempt. A TCP
+    /// connect that will succeed answers in one round trip — milliseconds, a second or two over a
+    /// congested VPN — so 5s still leaves a wide margin, and a refused connect (RST) fails at once
+    /// regardless. The handshake and auth that follow keep <see cref="SshAuthTimeoutMs"/>.
+    /// Override: <see cref="TcpConnectTimeoutEnvVar"/>.
+    /// </summary>
+    internal const int SshTcpConnectTimeoutMs = 5_000;
+
+    /// <summary>
+    /// Seconds override for <see cref="SshTcpConnectTimeoutMs"/>, read like
+    /// <c>BEAGLE_CONNECT_TIMEOUT_SECONDS</c>: for a link whose round trip really is that slow, and
+    /// for a test that needs an unreachable host to stay "Connecting" longer.
+    /// </summary>
+    internal const string TcpConnectTimeoutEnvVar = "BEAGLE_SSH_TCP_CONNECT_TIMEOUT_SECONDS";
+
+    /// <summary>The TCP connect budget: the env override when it parses, else the default.</summary>
+    internal static int ResolveTcpConnectTimeoutMs() =>
+        ParseTcpConnectTimeoutMs(Environment.GetEnvironmentVariable(TcpConnectTimeoutEnvVar));
+
+    /// <summary>
+    /// Pure half of <see cref="ResolveTcpConnectTimeoutMs"/>. An override is accepted only below
+    /// <see cref="SshAuthTimeoutMs"/>: the TCP connect is a part of the ssh:connect stage, and a
+    /// longer sub-budget than the stage's own would never fire.
+    /// </summary>
+    internal static int ParseTcpConnectTimeoutMs(string? raw)
+    {
+        if (!string.IsNullOrWhiteSpace(raw)
+            && double.TryParse(raw, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+            && seconds > 0 && seconds * 1000 < SshAuthTimeoutMs)
+        {
+            return (int)(seconds * 1000);
+        }
+        return SshTcpConnectTimeoutMs;
+    }
 
     /// <summary>
     /// Timeout for the remote probe command (arch, dotnet, version, socket status).
@@ -235,6 +276,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <see cref="CredentialPrompter.DefaultPromptTimeoutMs"/>. Settable for tests.
     /// </summary>
     internal int CredentialPromptTimeoutMs { get; set; } = CredentialPrompter.DefaultPromptTimeoutMs;
+
+    /// <summary>The TCP connect budget (<see cref="SshTcpConnectTimeoutMs"/>). Settable for tests.</summary>
+    internal int TcpConnectTimeoutMs { get; set; } = ResolveTcpConnectTimeoutMs();
 
     /// <summary>
     /// Ceiling on the ssh:auth stage. The stage does no network work — it builds settings and
@@ -368,19 +412,23 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
             var prompter = CredentialPrompter.Create(
                 PasswordProvider, CancellablePasswordProvider, CredentialPromptTimeoutMs,
                 sshConnectDeadline, ConnectDeadline);
+            // The TCP connect's own, shorter clock, nested inside ssh:connect. It never contains a
+            // credential prompt — every prompt comes after the socket is up — so nothing suspends it.
+            using var tcpWatch = new SshTcpConnectWatch(TimeSpan.FromMilliseconds(TcpConnectTimeoutMs));
 
             phase = "ssh:auth";
             Log($"Phase: Resolving SSH keys for {Host}");
             progress?.Report(new ConnectionProgress("ssh:auth", "Resolving SSH keys..."));
             _client = await RunWithStageTimeoutAsync(ct, SshAuthStageCeilingMs, "ssh:auth",
-                c => CreateSshClientAsync(prompter, c));
+                c => CreateSshClientAsync(prompter, c, tcpWatch));
 
             phase = "ssh:connect";
             Log($"Phase: SSH connecting to {Host}");
             progress?.Report(new ConnectionProgress("ssh:connect", $"Connecting to {Host}..."));
             sshConnectClockHeld.Dispose();
             await RunWithStageDeadlineAsync(ct, sshConnectDeadline, "ssh:connect",
-                c => _client.ConnectAsync(c));
+                c => ConnectWithinTcpBudgetAsync(_client.ConnectAsync, tcpWatch,
+                    $"{_config.Hostname}:{_config.Port}", Host, c));
             Log($"Phase: SSH connected to {Host}");
 
             phase = "bootstrap";
@@ -586,8 +634,42 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader
     /// <summary>Test seam: an SSH client built exactly as a connect builds one (no prompter).</summary>
     internal Task<SshClient> CreateSshClientForTestAsync(CancellationToken ct) => CreateSshClientAsync(null, ct);
 
-    private Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct)
-        => SshSettingsBuilder.CreateClientAsync(_config, prompter, ct);
+    private Task<SshClient> CreateSshClientAsync(CredentialPrompter? prompter, CancellationToken ct,
+        SshTcpConnectWatch? tcpWatch = null)
+        => SshSettingsBuilder.CreateClientAsync(_config, prompter, ct, tcpWatch);
+
+    /// <summary>
+    /// Runs the SSH connect with <paramref name="tcpWatch"/>'s TCP budget folded into its token, and
+    /// reports a connect that never got a TCP answer as what it is: the host is not responding.
+    /// That is <see cref="ConnectionFailureReason.HostUnreachable"/>, not
+    /// <see cref="ConnectionFailureReason.Timeout"/> — under the single 15s budget it surfaced as a
+    /// generic stage timeout, indistinguishable from a handshake that stalled on a live server.
+    /// A refused connect is untouched: the socket error arrives long before the budget.
+    /// </summary>
+    /// <param name="target">host:port as dialled, for the diagnostic log.</param>
+    /// <param name="host">The host the client asked for, named in the user-facing message.</param>
+    /// <param name="ct">The ssh:connect stage token; its own expiry or a caller cancel is not translated.</param>
+    internal static async Task ConnectWithinTcpBudgetAsync(
+        Func<CancellationToken, Task> connect, SshTcpConnectWatch tcpWatch, string target, string host,
+        CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, tcpWatch.Expired);
+        try
+        {
+            await connect(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (tcpWatch.HasExpired && !ct.IsCancellationRequested)
+        {
+            throw new ConnectionFailedException(ConnectionFailureReason.HostUnreachable,
+                detail: $"{target} did not answer the TCP connect within {tcpWatch.Budget.TotalSeconds:0.#}s: " +
+                        "the host is not responding (it is down, or the network or VPN that reaches it is)",
+                inner: ex, stage: "ssh:connect", host: host);
+        }
+        finally
+        {
+            tcpWatch.Stop();
+        }
+    }
 
     /// <summary>
     /// Result of the single SSH probe call.
