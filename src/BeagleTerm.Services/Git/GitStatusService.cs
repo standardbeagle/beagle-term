@@ -8,11 +8,10 @@ namespace BeagleTerm.PowerShell.Git;
 /// <summary>
 /// Git status, staging, and diff operations.
 /// </summary>
-public sealed class GitStatusService : GitServiceBase
+public sealed partial class GitStatusService : GitServiceBase
 {
-    private static readonly Regex HunkHeaderRegex = new(
-        @"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@",
-        RegexOptions.Compiled);
+    [GeneratedRegex(@"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")]
+    private static partial Regex HunkHeaderRegex();
 
     public GitStatusService() { }
 
@@ -43,35 +42,35 @@ public sealed class GitStatusService : GitServiceBase
 
         foreach (var line in result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (line.StartsWith("# branch.head "))
+            if (line.StartsWith("# branch.head ", StringComparison.Ordinal))
             {
                 branch = line["# branch.head ".Length..];
             }
-            else if (line.StartsWith("# branch.upstream "))
+            else if (line.StartsWith("# branch.upstream ", StringComparison.Ordinal))
             {
                 trackingBranch = line["# branch.upstream ".Length..];
             }
-            else if (line.StartsWith("# branch.ab "))
+            else if (line.StartsWith("# branch.ab ", StringComparison.Ordinal))
             {
                 var ab = line["# branch.ab ".Length..].Split(' ');
                 if (ab.Length >= 2)
                 {
-                    int.TryParse(ab[0], out ahead);    // +N
-                    int.TryParse(ab[1], out behind);    // -N
+                    int.TryParse(ab[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out ahead);    // +N
+                    int.TryParse(ab[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out behind);    // -N
                     ahead = Math.Abs(ahead);
                     behind = Math.Abs(behind);
                 }
             }
-            else if (line.StartsWith("1 ") || line.StartsWith("2 "))
+            else if (line.StartsWith("1 ", StringComparison.Ordinal) || line.StartsWith("2 ", StringComparison.Ordinal))
             {
                 ParsePorcelainV2Entry(line, staged, unstaged);
             }
-            else if (line.StartsWith("u "))
+            else if (line.StartsWith("u ", StringComparison.Ordinal))
             {
                 hasConflicts = true;
                 ParsePorcelainV2Unmerged(line, staged);
             }
-            else if (line.StartsWith("? "))
+            else if (line.StartsWith("? ", StringComparison.Ordinal))
             {
                 var path = line[2..];
                 untracked.Add(new GitFileStatus
@@ -343,25 +342,55 @@ public sealed class GitStatusService : GitServiceBase
         _ => GitFileState.Modified,
     };
 
+    /// <summary>
+    /// Parses unified <c>git diff</c> output. One forward scan over the lines, ordinal
+    /// comparisons only.
+    ///
+    /// <para>
+    /// It used to <c>Regex.Split</c> the output into per-file sections with a multiline
+    /// lookahead, <c>Split('\n')</c> each section again, and test every line with
+    /// culture-sensitive <c>StartsWith</c> — at the 8 MB capture cap that was seconds of CPU per
+    /// request (GitOutputBoundsTests' 8 MB diff: see the commit for numbers). The result is
+    /// field-for-field what that parser produced (<c>GitDiffParserTests</c> checks it
+    /// differentially against the old implementation), including one inherited quirk: each
+    /// file's section ended in a newline, so its last hunk closes with an empty context line.
+    /// </para>
+    /// </summary>
     internal static GitDiffResult ParseDiffOutput(string output, bool truncated = false)
     {
         var files = new List<GitFileDiff>();
         var totalInsertions = 0;
         var totalDeletions = 0;
+        DiffFileBuilder? file = null;
 
-        // Split on diff headers
-        var fileSections = Regex.Split(output, @"(?=^diff --git )", RegexOptions.Multiline);
-
-        foreach (var section in fileSections)
+        var span = output.AsSpan();
+        var pos = 0;
+        while (true)
         {
-            if (!section.StartsWith("diff --git "))
-                continue;
+            var nl = span[pos..].IndexOf('\n');
+            var line = nl < 0 ? span[pos..] : span.Slice(pos, nl);
 
-            var fileDiff = ParseFileDiff(section);
-            files.Add(fileDiff);
-            totalInsertions += fileDiff.Insertions;
-            totalDeletions += fileDiff.Deletions;
+            if (line.StartsWith("diff --git ", StringComparison.Ordinal))
+            {
+                if (file is not null)
+                {
+                    // The old per-section split saw the newline before this header as one more,
+                    // empty, line of the previous file.
+                    file.Accept(ReadOnlySpan<char>.Empty);
+                    Finish(file);
+                }
+                file = new DiffFileBuilder(line);
+            }
+            else
+            {
+                file?.Accept(line);
+            }
+
+            if (nl < 0) break;
+            pos += nl + 1;
         }
+
+        if (file is not null) Finish(file);
 
         return new GitDiffResult
         {
@@ -374,170 +403,225 @@ public sealed class GitStatusService : GitServiceBase
                 Deletions = totalDeletions,
             },
         };
+
+        void Finish(DiffFileBuilder builder)
+        {
+            var fileDiff = builder.Build();
+            files.Add(fileDiff);
+            totalInsertions += fileDiff.Insertions;
+            totalDeletions += fileDiff.Deletions;
+        }
     }
 
-    private static GitFileDiff ParseFileDiff(string section)
+    [GeneratedRegex(@"diff --git a/(.+) b/(.+)")]
+    private static partial Regex DiffHeaderPathsRegex();
+
+    /// <summary>One file's section of a diff, fed a line at a time.</summary>
+    private sealed class DiffFileBuilder
     {
-        var lines = section.Split('\n');
-        string? path = null;
-        string? oldPath = null;
-        var isBinary = false;
-        var hunks = new List<GitHunk>();
-        var insertions = 0;
-        var deletions = 0;
+        private string? _path;
+        private string? _oldPath;
+        private bool _isBinary;
+        private bool _inHeader = true;
+        private readonly List<GitHunk> _hunks = [];
+        private GitHunk? _hunk;
+        private int _oldLine;
+        private int _newLine;
+        private int _insertions;
+        private int _deletions;
 
-        var i = 0;
-
-        // Parse header lines
-        while (i < lines.Length)
+        public DiffFileBuilder(ReadOnlySpan<char> headerLine)
         {
-            var line = lines[i];
-
-            if (line.StartsWith("diff --git "))
+            // Fast path for the shape git prints, "diff --git a/<old> b/<new>": the regex's greedy
+            // (.+) takes the LAST " b/" that still leaves a non-empty tail. Anything else (no
+            // a/ prefix, quoted paths, no such " b/") goes to the regex itself, so the answer is
+            // the regex's in every case.
+            const string prefix = "diff --git a/";
+            if (headerLine.StartsWith(prefix, StringComparison.Ordinal))
             {
-                // diff --git a/path b/path
-                var match = Regex.Match(line, @"diff --git a/(.+) b/(.+)");
-                if (match.Success)
+                var rest = headerLine[prefix.Length..];
+                var k = rest.LastIndexOf(" b/", StringComparison.Ordinal);
+                while (k >= 1 && k + 3 >= rest.Length)
+                    k = rest[..k].LastIndexOf(" b/", StringComparison.Ordinal);
+                if (k >= 1)
                 {
-                    oldPath = match.Groups[1].Value;
-                    path = match.Groups[2].Value;
+                    _oldPath = rest[..k].ToString();
+                    _path = rest[(k + 3)..].ToString();
+                    return;
                 }
-                i++;
             }
-            else if (line.StartsWith("rename from "))
+
+            var match = DiffHeaderPathsRegex().Match(headerLine.ToString());
+            if (match.Success)
             {
-                oldPath = line["rename from ".Length..];
-                i++;
-            }
-            else if (line.StartsWith("rename to "))
-            {
-                path = line["rename to ".Length..];
-                i++;
-            }
-            else if (line.StartsWith("Binary files"))
-            {
-                isBinary = true;
-                i++;
-            }
-            else if (line.StartsWith("@@"))
-            {
-                break;
-            }
-            else
-            {
-                i++;
+                _oldPath = match.Groups[1].Value;
+                _path = match.Groups[2].Value;
             }
         }
 
-        // If not a rename, clear oldPath (it's the same as path)
-        if (oldPath == path)
-            oldPath = null;
-
-        // Parse hunks
-        while (i < lines.Length)
+        public void Accept(ReadOnlySpan<char> line)
         {
-            if (!lines[i].StartsWith("@@"))
+            if (_inHeader)
             {
-                i++;
-                continue;
+                if (line.StartsWith("rename from ", StringComparison.Ordinal))
+                    _oldPath = line["rename from ".Length..].ToString();
+                else if (line.StartsWith("rename to ", StringComparison.Ordinal))
+                    _path = line["rename to ".Length..].ToString();
+                else if (line.StartsWith("Binary files", StringComparison.Ordinal))
+                    _isBinary = true;
+                else if (line.StartsWith("@@", StringComparison.Ordinal))
+                {
+                    // Header over: the old parser cleared a non-rename's oldPath here.
+                    _inHeader = false;
+                    if (_oldPath == _path) _oldPath = null;
+                    StartHunk(line);
+                }
+                return;
             }
 
-            var hunkMatch = HunkHeaderRegex.Match(lines[i]);
-            if (!hunkMatch.Success)
+            if (line.StartsWith("@@", StringComparison.Ordinal))
             {
-                i++;
-                continue;
+                StartHunk(line);
+                return;
             }
 
-            var oldStart = int.Parse(hunkMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-            var oldCount = hunkMatch.Groups[2].Success
-                ? int.Parse(hunkMatch.Groups[2].Value, CultureInfo.InvariantCulture) : 1;
-            var newStart = int.Parse(hunkMatch.Groups[3].Value, CultureInfo.InvariantCulture);
-            var newCount = hunkMatch.Groups[4].Success
-                ? int.Parse(hunkMatch.Groups[4].Value, CultureInfo.InvariantCulture) : 1;
+            // Lines after a header that is not a valid hunk header belong to no hunk.
+            if (_hunk is null) return;
 
-            var hunk = new GitHunk
+            if (line.IsEmpty)
             {
-                Header = lines[i],
+                _hunk.Lines.Add(new GitDiffLine
+                {
+                    Type = GitDiffLineType.Context,
+                    Content = string.Empty,
+                    OldLineNumber = _oldLine++,
+                    NewLineNumber = _newLine++,
+                });
+            }
+            else if (line[0] == '+')
+            {
+                _hunk.Lines.Add(new GitDiffLine
+                {
+                    Type = GitDiffLineType.Addition,
+                    Content = line[1..].ToString(),
+                    NewLineNumber = _newLine++,
+                });
+                _insertions++;
+            }
+            else if (line[0] == '-')
+            {
+                _hunk.Lines.Add(new GitDiffLine
+                {
+                    Type = GitDiffLineType.Deletion,
+                    Content = line[1..].ToString(),
+                    OldLineNumber = _oldLine++,
+                });
+                _deletions++;
+            }
+            else if (line[0] == ' ')
+            {
+                _hunk.Lines.Add(new GitDiffLine
+                {
+                    Type = GitDiffLineType.Context,
+                    Content = line[1..].ToString(),
+                    OldLineNumber = _oldLine++,
+                    NewLineNumber = _newLine++,
+                });
+            }
+            // Anything else ("\ No newline at end of file", noise) is not a diff line.
+        }
+
+        private void StartHunk(ReadOnlySpan<char> line)
+        {
+            var header = line.ToString();
+            int oldStart, oldCount, newStart, newCount;
+            if (!TryParseHunkHeader(line, out oldStart, out oldCount, out newStart, out newCount))
+            {
+                var match = HunkHeaderRegex().Match(header);
+                if (!match.Success)
+                {
+                    _hunk = null;
+                    return;
+                }
+
+                oldStart = int.Parse(match.Groups[1].ValueSpan, CultureInfo.InvariantCulture);
+                oldCount = match.Groups[2].Success
+                    ? int.Parse(match.Groups[2].ValueSpan, CultureInfo.InvariantCulture) : 1;
+                newStart = int.Parse(match.Groups[3].ValueSpan, CultureInfo.InvariantCulture);
+                newCount = match.Groups[4].Success
+                    ? int.Parse(match.Groups[4].ValueSpan, CultureInfo.InvariantCulture) : 1;
+            }
+
+            _hunk = new GitHunk
+            {
+                Header = header,
                 OldStart = oldStart,
                 OldCount = oldCount,
                 NewStart = newStart,
                 NewCount = newCount,
             };
-
-            i++;
-            var oldLine = oldStart;
-            var newLine = newStart;
-
-            while (i < lines.Length && !lines[i].StartsWith("@@") && !lines[i].StartsWith("diff --git "))
-            {
-                var hunkLine = lines[i];
-                if (hunkLine.Length == 0)
-                {
-                    // Empty context line
-                    hunk.Lines.Add(new GitDiffLine
-                    {
-                        Type = GitDiffLineType.Context,
-                        Content = string.Empty,
-                        OldLineNumber = oldLine,
-                        NewLineNumber = newLine,
-                    });
-                    oldLine++;
-                    newLine++;
-                }
-                else if (hunkLine[0] == '+')
-                {
-                    hunk.Lines.Add(new GitDiffLine
-                    {
-                        Type = GitDiffLineType.Addition,
-                        Content = hunkLine[1..],
-                        NewLineNumber = newLine,
-                    });
-                    newLine++;
-                    insertions++;
-                }
-                else if (hunkLine[0] == '-')
-                {
-                    hunk.Lines.Add(new GitDiffLine
-                    {
-                        Type = GitDiffLineType.Deletion,
-                        Content = hunkLine[1..],
-                        OldLineNumber = oldLine,
-                    });
-                    oldLine++;
-                    deletions++;
-                }
-                else if (hunkLine[0] == ' ')
-                {
-                    hunk.Lines.Add(new GitDiffLine
-                    {
-                        Type = GitDiffLineType.Context,
-                        Content = hunkLine[1..],
-                        OldLineNumber = oldLine,
-                        NewLineNumber = newLine,
-                    });
-                    oldLine++;
-                    newLine++;
-                }
-                else if (hunkLine.StartsWith("\\ No newline at end of file"))
-                {
-                    // Skip this marker
-                }
-
-                i++;
-            }
-
-            hunks.Add(hunk);
+            _hunks.Add(_hunk);
+            _oldLine = oldStart;
+            _newLine = newStart;
         }
 
-        return new GitFileDiff
+        /// <summary>
+        /// <see cref="HunkHeaderRegex"/> without the regex, for the ASCII shape git prints. Returns
+        /// false for anything outside that shape (the caller then asks the regex, which also
+        /// matches non-ASCII \d digits), so it accepts only what the regex accepts, with the
+        /// same captures.
+        /// </summary>
+        private static bool TryParseHunkHeader(ReadOnlySpan<char> line,
+            out int oldStart, out int oldCount, out int newStart, out int newCount)
         {
-            Path = path ?? string.Empty,
-            OldPath = oldPath,
-            Hunks = hunks,
-            Insertions = insertions,
-            Deletions = deletions,
-            IsBinary = isBinary,
-        };
+            oldStart = oldCount = newStart = newCount = 0;
+            if (!line.StartsWith("@@ -", StringComparison.Ordinal)) return false;
+            var rest = line[4..];
+
+            if (!TakeRange(ref rest, out oldStart, out oldCount)) return false;
+            if (!rest.StartsWith(" +", StringComparison.Ordinal)) return false;
+            rest = rest[2..];
+            if (!TakeRange(ref rest, out newStart, out newCount)) return false;
+            return rest.StartsWith(" @@", StringComparison.Ordinal);
+
+            static bool TakeRange(ref ReadOnlySpan<char> s, out int start, out int count)
+            {
+                start = 0;
+                count = 1;
+                var n = Digits(s);
+                if (n == 0) return false;
+                start = int.Parse(s[..n], NumberStyles.None, CultureInfo.InvariantCulture);
+                s = s[n..];
+                if (!s.IsEmpty && s[0] == ',')
+                {
+                    var m = Digits(s[1..]);
+                    if (m == 0) return false;
+                    count = int.Parse(s.Slice(1, m), NumberStyles.None, CultureInfo.InvariantCulture);
+                    s = s[(1 + m)..];
+                }
+                return true;
+            }
+
+            static int Digits(ReadOnlySpan<char> s)
+            {
+                var i = 0;
+                while (i < s.Length && char.IsAsciiDigit(s[i])) i++;
+                return i;
+            }
+        }
+
+        public GitFileDiff Build()
+        {
+            if (_inHeader && _oldPath == _path) _oldPath = null;
+            return new GitFileDiff
+            {
+                Path = _path ?? string.Empty,
+                OldPath = _oldPath,
+                Hunks = _hunks,
+                Insertions = _insertions,
+                Deletions = _deletions,
+                IsBinary = _isBinary,
+            };
+        }
     }
 }

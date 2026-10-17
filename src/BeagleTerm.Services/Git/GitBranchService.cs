@@ -580,7 +580,7 @@ public sealed class GitBranchService : GitServiceBase
         int i = 0;
         while (i < lines.Length)
         {
-            if (lines[i].StartsWith("<<<<<<<"))
+            if (lines[i].StartsWith("<<<<<<<", StringComparison.Ordinal))
             {
                 var oursLabel = lines[i].Length > 7 ? lines[i][8..].Trim() : "";
                 var startLine = i;
@@ -590,9 +590,9 @@ public sealed class GitBranchService : GitServiceBase
                 List<string>? baseLines = null;
                 bool inBase = false;
 
-                while (i < lines.Length && !lines[i].StartsWith("======="))
+                while (i < lines.Length && !lines[i].StartsWith("=======", StringComparison.Ordinal))
                 {
-                    if (lines[i].StartsWith("|||||||"))
+                    if (lines[i].StartsWith("|||||||", StringComparison.Ordinal))
                     {
                         baseLines = new List<string>();
                         inBase = true;
@@ -609,7 +609,7 @@ public sealed class GitBranchService : GitServiceBase
                 if (i < lines.Length) i++; // skip =======
 
                 var theirsLines = new List<string>();
-                while (i < lines.Length && !lines[i].StartsWith(">>>>>>>"))
+                while (i < lines.Length && !lines[i].StartsWith(">>>>>>>", StringComparison.Ordinal))
                 {
                     theirsLines.Add(lines[i]);
                     i++;

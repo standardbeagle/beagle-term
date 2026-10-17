@@ -96,16 +96,16 @@ public sealed class GitBlameService : GitServiceBase
                     break;
                 }
 
-                if (line.StartsWith("author "))
+                if (line.StartsWith("author ", StringComparison.Ordinal))
                     author = line["author ".Length..];
-                else if (line.StartsWith("author-mail "))
+                else if (line.StartsWith("author-mail ", StringComparison.Ordinal))
                     email = line["author-mail ".Length..].Trim('<', '>');
-                else if (line.StartsWith("author-time "))
+                else if (line.StartsWith("author-time ", StringComparison.Ordinal))
                 {
                     if (long.TryParse(line["author-time ".Length..], CultureInfo.InvariantCulture, out var epoch))
                         date = DateTimeOffset.FromUnixTimeSeconds(epoch).UtcDateTime;
                 }
-                else if (line.StartsWith("filename "))
+                else if (line.StartsWith("filename ", StringComparison.Ordinal))
                     origPath = line["filename ".Length..];
 
                 i++;
