@@ -910,7 +910,11 @@ connection singletons need a serial collection or a bound — gated, with a shri
   process's std handles**, so the original ones are saved and restored — without that, a
   supervisor capturing the dev backend's stdout loses it and a healthy process looks dead.
   If a console already exists (terminal launch, `dotnet run`) it is left alone: it is the user's.
-- Frontend bundle >500KB Vite warning is pre-existing.
+- Frontend bundle >500KB Vite warning is pre-existing, from two chunks: `main` (~1.0 MB — app
+  code plus xterm, kept eager because PTY blocks restore at startup) and the lazy `FileEditor`
+  chunk (~0.8 MB of CodeMirror). CodeMirror, marked + KaTeX + DOMPurify, and `yaml` load through
+  `import()` only (`lazy-components.ts`, `markdown-renderer.svelte.ts`); main was 2.3 MB when
+  they were static. `startup-bundle.test.ts` fails on a static import that would pull one back.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).

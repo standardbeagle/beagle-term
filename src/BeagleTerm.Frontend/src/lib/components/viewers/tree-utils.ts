@@ -1,4 +1,9 @@
 import { parse as parseYaml } from 'yaml';
+import type { DataFormat } from './tree-format';
+
+// Startup code (viewer routing) imports detectFormat from tree-format directly; this module is
+// only reached through the lazily loaded TreeViewer, so `yaml` stays out of the main chunk.
+export { detectFormat, type DataFormat } from './tree-format';
 
 export interface TreeNodeData {
   key: string;
@@ -6,20 +11,6 @@ export interface TreeNodeData {
   value: unknown;
   childCount: number;
   children?: TreeNodeData[];
-}
-
-export type DataFormat = 'json' | 'yaml' | 'xml';
-
-const JSON_EXTENSIONS = ['json', 'jsonl', 'json5'];
-const YAML_EXTENSIONS = ['yaml', 'yml'];
-const XML_EXTENSIONS = ['xml', 'xsl', 'xsd', 'svg'];
-
-export function detectFormat(filePath: string): DataFormat | null {
-  const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
-  if (JSON_EXTENSIONS.includes(ext)) return 'json';
-  if (YAML_EXTENSIONS.includes(ext)) return 'yaml';
-  if (XML_EXTENSIONS.includes(ext)) return 'xml';
-  return null;
 }
 
 export function parseContent(content: string, format: DataFormat): unknown {

@@ -1,4 +1,4 @@
-import { detectFormat } from './tree-utils';
+import { detectFormat } from './tree-format';
 
 export type ViewerKind = 'tree' | 'iframe' | 'external';
 
