@@ -1219,7 +1219,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     internal static string AcquireDeployLockScript(DeployLockOwner owner, int waitSeconds) =>
         DeployLockPathScript + "; _held=0; _i=0; " +
-        $"while [ $_i -lt {Math.Max(1, waitSeconds * 2)} ]; do " +
+        $"while [ $_i -lt {DeployLockAttempts(waitSeconds)} ]; do " +
         "  if mkdir \"$_LOCK\" 2>/dev/null; then _held=1; break; fi; " +
         // Abandoned holder: only when its age is READABLE and past the timeout. An unreadable
         // mtime is "cannot tell", and cannot tell must not break another process's lock.
@@ -1245,13 +1245,19 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "      [ -e \"$_LOCK\" ] || mv \"$_S\" \"$_LOCK\" 2>/dev/null; rm -rf \"$_S\" 2>/dev/null; " +
         "    fi; " +
         "  fi; " +
-        "  _i=$((_i+1)); sleep 0.5; " +
+        // Sleeps only BETWEEN attempts. After the last one there is nothing left to wait for, and
+        // the single no-wait attempt TakeDeployLockAsync makes first (waitSeconds 0) used to spend
+        // half a second here before it could even report who holds the lock.
+        $"  _i=$((_i+1)); [ $_i -lt {DeployLockAttempts(waitSeconds)} ] && sleep 0.5; " +
         "done; " +
         "if [ $_held -eq 1 ]; then " +
         $"  printf '%s at=%s\\n' '{owner.ToOwnerLine()}' \"$(date +%s)\" > \"$_LOCK/owner\" 2>/dev/null; " +
         $"  echo \"{DeployLockHeldMarker}\"; " +
         $"else echo \"{DeployLockBusyMarker}\"; " +
         $"  printf '{DeployLockOwner.BusyOwnerPrefix}'; cat \"$_LOCK/owner\" 2>/dev/null; echo; fi";
+
+    /// <summary>How many times <see cref="AcquireDeployLockScript"/> tries <c>mkdir</c>, 0.5s apart.</summary>
+    private static int DeployLockAttempts(int waitSeconds) => Math.Max(1, waitSeconds * 2);
 
     /// <summary>
     /// Removes the deploy lock IF the named token holds it. Idempotent; safe when it was never
