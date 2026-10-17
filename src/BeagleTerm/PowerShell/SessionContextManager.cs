@@ -47,7 +47,8 @@ public sealed class SessionContextManager : IDisposable
     private readonly SessionManager _sessionManager;
     private readonly BridgeManagerSet _bridges;
     private readonly LocalSessionBridgeManager? _localBridgeManager;
-    private bool _disposed;
+    private readonly HashSet<TaskCompletionSource> _contextWaiters = new();
+    private volatile bool _disposed;
 
     public SessionContextManager(
         SessionManager sessionManager,
@@ -127,6 +128,7 @@ public sealed class SessionContextManager : IDisposable
             DaemonListedId = string.IsNullOrEmpty(daemonListedId) ? sessionId : daemonListedId,
         };
         _bridgeSessions[sessionId] = context;
+        WakeContextWaiters();
     }
 
     /// <summary>
@@ -160,6 +162,90 @@ public sealed class SessionContextManager : IDisposable
 
         if (!string.IsNullOrEmpty(sessionManagerId) && sessionManagerId != sessionId)
             _sessionManagerAliases[sessionManagerId] = sessionId;
+
+        // After BOTH the context and its alias are in place, so a waiter on the session-manager
+        // id that wakes here finds it.
+        WakeContextWaiters();
+    }
+
+    /// <summary>
+    /// Waits up to <paramref name="timeout"/> for <paramref name="sessionId"/> (either id-space)
+    /// to name a live context, and returns it — or null on timeout, cancellation, or disposal.
+    /// <para>
+    /// For the requests that establish a session's host (agent create / attach / list): a reload
+    /// restore sends <c>createSession</c>, which registers the context after an await on the
+    /// bridge, and the agent request back to back, and the dispatcher runs them concurrently. This
+    /// replaced a 50ms polling loop in each agent handler: a registration now wakes its waiter
+    /// at once, and a waiter costs nothing while it waits.
+    /// </para>
+    /// </summary>
+    public async Task<BridgeSessionContext?> WaitForContextAsync(
+        string sessionId, TimeSpan timeout, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(sessionId);
+
+        if (TryGetLiveContext(sessionId) is { } ready) return ready;
+        if (timeout <= TimeSpan.Zero) return null;
+
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            // Enlist BEFORE checking: a registration that lands between the check and the
+            // enlistment would otherwise complete nobody and the waiter would sleep the full
+            // timeout on a context that already exists.
+            var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_contextWaiters) _contextWaiters.Add(signal);
+            try
+            {
+                if (_disposed) return null;
+                if (TryGetLiveContext(sessionId) is { } ctx) return ctx;
+
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero) return null;
+                try
+                {
+                    await signal.Task.WaitAsync(remaining, ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    return TryGetLiveContext(sessionId);
+                }
+                catch (OperationCanceledException)
+                {
+                    return null;
+                }
+                // Woken by SOME registration — loop and re-check whether it was ours.
+            }
+            finally
+            {
+                lock (_contextWaiters) _contextWaiters.Remove(signal);
+            }
+        }
+    }
+
+    /// <summary>Waiters currently enlisted by <see cref="WaitForContextAsync"/>. For tests.</summary>
+    internal int PendingContextWaiters
+    {
+        get { lock (_contextWaiters) return _contextWaiters.Count; }
+    }
+
+    private BridgeSessionContext? TryGetLiveContext(string sessionId)
+        => TryGetContext(sessionId) is BridgeSessionContext { IsDisposed: false } ctx ? ctx : null;
+
+    /// <summary>
+    /// Wakes every waiter so each re-checks its own id. Registrations are rare (one per
+    /// connect) and waiters few (a restore burst), so a broadcast is simpler than per-id
+    /// bookkeeping across two id-spaces and costs nothing that matters.
+    /// </summary>
+    private void WakeContextWaiters()
+    {
+        TaskCompletionSource[] waiters;
+        lock (_contextWaiters)
+        {
+            if (_contextWaiters.Count == 0) return;
+            waiters = _contextWaiters.ToArray();
+        }
+        foreach (var waiter in waiters) waiter.TrySetResult();
     }
 
     /// <summary>
@@ -324,6 +410,9 @@ public sealed class SessionContextManager : IDisposable
             context.Dispose();
         _bridgeSessions.Clear();
         _sessionManagerAliases.Clear();
+
+        // Release anyone waiting on a registration that can no longer happen.
+        WakeContextWaiters();
     }
 
     private ISessionBridgeManager ResolveBridgeManager(TransportConfig config)

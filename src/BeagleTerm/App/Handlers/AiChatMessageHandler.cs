@@ -127,14 +127,7 @@ internal sealed class AiChatMessageHandler : IMessageHandler, IDisposable
         var remote = ResolveRemoteContext(sessionManagerId);
         if (remote is not null || string.IsNullOrEmpty(sessionManagerId)) return remote;
 
-        var deadline = DateTime.UtcNow + ContextWait;
-        while (DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50);
-            remote = ResolveRemoteContext(sessionManagerId);
-            if (remote is not null) return remote;
-        }
-        return null;
+        return await _contextManager.WaitForContextAsync(sessionManagerId, ContextWait);
     }
 
     /// <summary>

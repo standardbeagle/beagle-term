@@ -215,15 +215,9 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         var channel = ResolveChannel(sessionManagerId);
         if (channel is not null || string.IsNullOrEmpty(sessionManagerId)) return channel;
 
-        var deadline = DateTime.UtcNow + ContextWait;
-        while (DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(50);
-            if (_disposed == 1) return null;
-            channel = ResolveChannel(sessionManagerId);
-            if (channel is not null) return channel;
-        }
-        return null;
+        if (await _contextManager.WaitForContextAsync(sessionManagerId, ContextWait) is null) return null;
+        if (_disposed == 1) return null;
+        return ResolveChannel(sessionManagerId);
     }
 
     /// <summary>
