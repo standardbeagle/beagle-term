@@ -523,8 +523,10 @@ public class SshBridgeDisconnectTests : IAsyncLifetime
     {
         var source = ReadSourceFileOrSkip("WorkspaceConnection.cs");
 
-        Assert.True(source.Contains("SshSettingsBuilder.Build"),
-            "Must use SshSettingsBuilder.Build for keepalive configuration.");
+        // The client is built in ONE place (SshSettingsBuilder.CreateClientAsync, which applies
+        // SshSettingsBuilder.Build's keepalive configuration); a hand-built client would skip it.
+        Assert.True(source.Contains("SshSettingsBuilder.CreateClientAsync"),
+            "Must build the SSH client through SshSettingsBuilder.CreateClientAsync for keepalive configuration.");
 
         Assert.True(source.Contains("SshProcessLineReader"),
             "Must use SshProcessLineReader for reading SSH stdout. " +
