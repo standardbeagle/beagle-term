@@ -4,6 +4,10 @@
 param(
     [int]$Port = 5280,
     [switch]$NoWatch,
+    # Start the build already on disk: no restore, no build, no watch. For a restart whose
+    # sources cannot have changed — run-e2e.ps1 between batches, where a restore plus a watch
+    # build was 25-46s of every restart. Without a build on disk it fails rather than builds.
+    [switch]$NoBuild,
     # Point the app at tests/playwright/.ssh-test-state so the `beagle-test-ssh*`
     # host aliases resolve to the Docker fixtures. Required for SSH E2E against a
     # hand-started backend: playwright.config.ts only injects these for the backend
@@ -147,6 +151,12 @@ if ($AcpMock) {
     }
     $env:BEAGLE_ACP_COMMAND = "node $acpMockPath"
     Write-Host "ACP mock: $env:BEAGLE_ACP_COMMAND" -ForegroundColor Gray
+}
+
+if ($NoBuild) {
+    Write-Host "Starting the existing build on port $Port (no restore, no build)..." -ForegroundColor Cyan
+    dotnet run --project src/BeagleTerm/BeagleTerm.csproj --no-build --no-restore -- --dev-server --port $Port
+    exit $LASTEXITCODE
 }
 
 Write-Host "Restoring packages..." -ForegroundColor Gray

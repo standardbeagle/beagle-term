@@ -135,15 +135,33 @@ function Get-BackendCapacity {
 # endpoint reports liveness, not capacity to do more work. A restart costs ~20-30s against
 # batches that take minutes, so it is cheaper to pay it every time than to guess. The capacity
 # probe is still consulted, purely to say WHY in the log.
+#
+# Only the first restart of a run builds. The sources do not change under a run, and a restart
+# through the alias as-is paid a `dotnet restore` plus a `dotnet watch` build every time — 25-46s
+# of each restart, most of the "~20-30s" above. Once a built backend has come up healthy, the
+# rest start that same build (-NoBuild), and health is polled every second, not every five.
+$script:backendBuilt = $false
 function Restart-Backend {
     param([string]$Why)
-    Write-Host "[e2e] restarting backend: $Why" -ForegroundColor Yellow
-    Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend-e2e' -WindowStyle Hidden
-    $deadline = (Get-Date).AddSeconds(300)
+    $runArgs = @('run', '--name', 'backend', '--replace', '--alias', 'backend-e2e')
+    if ($script:backendBuilt) { $runArgs += '-NoBuild' }
+    Write-Host "[e2e] restarting backend$(if ($script:backendBuilt) { ' (no build)' }): $Why" -ForegroundColor Yellow
+    $started = Get-Date
+    Start-Process tman -ArgumentList $runArgs -WindowStyle Hidden
+    # Down first, then up: polled every second, the OLD backend answers /health until --replace
+    # has killed it, and that answer must not be read as the new one's. (HttpListener's port is
+    # owned by System, so the listener's pid cannot tell them apart.)
+    $goneBy = $started.AddSeconds(60)
+    while ((Test-Url $backendHealth) -and (Get-Date) -lt $goneBy) { Start-Sleep -Seconds 1 }
+    $deadline = $started.AddSeconds(300)
     do {
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 1
         $ok = Test-Url $backendHealth
     } while (-not $ok -and (Get-Date) -lt $deadline)
+    if ($ok) {
+        $script:backendBuilt = $true
+        Write-Host ("[e2e] backend healthy after {0:n0}s" -f ((Get-Date) - $started).TotalSeconds) -ForegroundColor DarkGray
+    }
     return $ok
 }
 
