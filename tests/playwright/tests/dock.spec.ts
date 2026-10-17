@@ -54,6 +54,20 @@ async function addSecondProcess(page: Page): Promise<number> {
   return expected;
 }
 
+/**
+ * Empty the rail through the UI. It is persisted through ui:pref, so it survives resetAppState
+ * and carries over from the previous test — on any page, since every page shows the same
+ * backend-owned desktops. Left alone, the next test starts with a card already docked.
+ */
+async function emptyDock(page: Page): Promise<void> {
+  for (let i = 0; i < 10; i++) {
+    const card = dockCards(page).first();
+    if (!(await card.isVisible({ timeout: 1_000 }).catch(() => false))) break;
+    await card.locator('.dock-restore').click();
+  }
+  await expect(dockSidebar(page)).toHaveCount(0, { timeout: 5_000 });
+}
+
 /** Dock (or restore) the Nth taskbar process through its context menu. */
 async function contextMenuAction(page: Page, nth: number, label: RegExp): Promise<void> {
   await page.locator('.process-taskbar .process-tab').nth(nth).click({ button: 'right' });
@@ -65,16 +79,8 @@ async function contextMenuAction(page: Page, nth: number, label: RegExp): Promis
 test.describe('Process docking', () => {
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
-
-    // The rail is persisted through ui:pref, so it survives resetAppState and carries over
-    // from the previous test — which would leave a process already docked and make the
-    // context menu offer "Restore from dock" instead. Empty it through the UI.
-    for (let i = 0; i < 10; i++) {
-      const card = dockCards(localPage).first();
-      if (!(await card.isVisible({ timeout: 1_000 }).catch(() => false))) break;
-      await card.locator('.dock-restore').click();
-    }
-    await expect(dockSidebar(localPage)).toHaveCount(0, { timeout: 5_000 });
+    // A process left docked would make the context menu offer "Restore from dock" instead.
+    await emptyDock(localPage);
   });
 
   test('dock reduces a process to a right-rail card and restore brings it back', async ({
@@ -209,6 +215,8 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
     test.setTimeout(180_000);
     const page = wslPage!;
     await resetAppState(page);
+    // The local docking tests above leave cards on the same desktops this page shows.
+    await emptyDock(page);
 
     // Docked from the BLOCK, not the taskbar: on a one-process tab the taskbar (and its menu) is
     // not even on screen, and its menu docks desktop processes, which this terminal is not.
