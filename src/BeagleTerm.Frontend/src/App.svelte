@@ -49,7 +49,7 @@
   import { capabilityRegistry } from '$lib/stores/capabilities.svelte';
   import { fileTreeStore } from '$lib/stores/filetree.svelte';
   import { createOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import { on, send } from '$lib/stores/messages';
+  import { on } from '$lib/stores/messages';
   import { connectionKindFromString } from '$lib/utils/connection';
   import { processStore } from '$lib/stores/process.svelte';
   import type {
@@ -507,7 +507,8 @@
       ...authPromptStore.subscribe()
     ];
 
-    send('listJobs', {});
+    // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
+    // reach the handler above.
     authPromptStore.resync();
 
     return () => {
