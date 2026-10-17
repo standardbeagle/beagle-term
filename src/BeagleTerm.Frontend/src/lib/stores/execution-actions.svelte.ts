@@ -10,6 +10,7 @@ import {
   perfCommandStarted,
   perfCommandFirstOutput,
   perfCommandComplete,
+  perfCommandRouted,
 } from '$lib/perf/perf';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
@@ -57,6 +58,19 @@ interface SmExecStartedPayload {
   clientExecutionId?: string;
 }
 
+/**
+ * `sm:exec:routed` — the backend decided a `routePty` exec needs a terminal and did NOT run it.
+ * `resolvedCommand` is what an alias or wrapper expands to; null when the typed command is
+ * already the executable.
+ */
+interface SmExecRoutedPayload {
+  sessionId?: string;
+  executionId?: string;
+  clientExecutionId?: string;
+  route: 'pty';
+  resolvedCommand?: string | null;
+}
+
 interface SmExecErrorPayload {
   sessionId: string;
   executionId: string;
@@ -74,6 +88,14 @@ export interface ExecutionTarget {
   desktopId: string;
   processId: string;
 }
+
+/**
+ * Spawns the terminal for a command the backend routed to a PTY (`sm:exec:routed`), given what to
+ * run (`resolvedCommand`, or null for the command as typed). Returns the new block's id, or null
+ * when nothing was spawned. Supplied by whoever knows how a PTY is opened for the target
+ * (Terminal.svelte); passing one is what makes `executeOn` ask the backend to route.
+ */
+export type PtyRouteHandler = (resolvedCommand: string | null) => string | null;
 
 /** Why a command was dropped instead of run — see `reportDroppedCommand`. */
 export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-manager';
@@ -156,6 +178,7 @@ export function createExecutionActions(ctx: DesktopContext) {
   // What this module holds per execution, retired with it (process-runtime.ts).
   ctx.onRetireExecution((executionId) => {
     pendingExecRequests.delete(executionId);
+    ptyRouteHandlers.delete(executionId);
     earlyEvents.disown(executionId);
     clearedPending.delete(executionId);
   });
@@ -255,21 +278,37 @@ export function createExecutionActions(ctx: DesktopContext) {
    * Runs `command` on the process `target` names — wherever the user has since gone. Returns
    * false when nothing was sent: the target is gone (reported), or its session is not up yet.
    */
-  function executeOn(target: ExecutionTarget, command: string, bashMode = true, submittedAtMs?: number): boolean {
+  function executeOn(
+    target: ExecutionTarget,
+    command: string,
+    bashMode = true,
+    submittedAtMs?: number,
+    onPtyRoute?: PtyRouteHandler
+  ): boolean {
     if (!command.trim()) return false;
     const proc = resolveTarget(target);
     if (!proc) {
       reportDroppedCommand(command);
       return false;
     }
-    return submit(proc, command, bashMode, submittedAtMs);
+    return submit(proc, command, bashMode, submittedAtMs, onPtyRoute);
   }
 
   /**
-   * @param submittedAtMs `performance.now()` at the keypress, when the command was routed (an
-   *   awaited `pty:resolveCommand`) before reaching here; the `fe.cmd.*` marks run from it.
+   * @param submittedAtMs `performance.now()` at the keypress, when work ran between it and here
+   *   (slash-command checks); the `fe.cmd.*` marks run from it.
+   * @param onPtyRoute When given, the backend decides in this same request whether the command
+   *   needs a terminal (`routePty`): a PowerShell command starts as usual, one that needs a PTY is
+   *   answered `sm:exec:routed` without running and is spawned through this. This replaced a
+   *   separate `pty:resolveCommand` round trip before every submit.
    */
-  function submit(proc: DesktopProcess, command: string, bashMode: boolean, submittedAtMs?: number): boolean {
+  function submit(
+    proc: DesktopProcess,
+    command: string,
+    bashMode: boolean,
+    submittedAtMs?: number,
+    onPtyRoute?: PtyRouteHandler
+  ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
     // legacy attach, a connect that never finished binding) has nowhere to send `sm:exec`; this
@@ -312,12 +351,15 @@ export function createExecutionActions(ctx: DesktopContext) {
     });
 
     perfCommandSubmitted(submittedAtMs);
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false });
+    const routePty = onPtyRoute !== undefined;
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: false, routePty });
+    if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
       command: trimmed,
       bashMode,
-      executionId: pendingId
+      executionId: pendingId,
+      ...(routePty ? { routePty: true } : {})
     });
     return true;
   }
@@ -327,7 +369,14 @@ export function createExecutionActions(ctx: DesktopContext) {
    * longer knows the session manager can be sent again after the rebind. Removed once the
    * execution starts or fails for good.
    */
-  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean }>();
+  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean }>();
+  /**
+   * How each in-flight `routePty` exec is spawned if the backend routes it to a PTY. Kept apart
+   * from `pendingExecRequests` because clearing the screen drops the retry request but not the
+   * command: a cleared pending block that turns out to need a terminal still opens one. Dropped
+   * when the exec starts, routes, fails or completes.
+   */
+  const ptyRouteHandlers = new Map<string, PtyRouteHandler>();
   /** sm:* frames that beat the `sm:exec:started` naming their execution. */
   const earlyEvents = createEarlyExecutionEvents();
   /** Stop / Dismiss for every running block — see execution-stops.svelte.ts. */
@@ -366,7 +415,8 @@ export function createExecutionActions(ctx: DesktopContext) {
         sessionManagerId,
         command: request.command,
         bashMode: request.bashMode,
-        executionId
+        executionId,
+        ...(request.routePty ? { routePty: true } : {})
       });
     });
     return true;
@@ -1020,7 +1070,10 @@ export function createExecutionActions(ctx: DesktopContext) {
       on<SmExecStartedPayload>('sm:exec:started', (payload) => {
         const { sessionId, executionId, clientExecutionId } = payload;
         perfCommandStarted(executionId);
-        if (clientExecutionId) pendingExecRequests.delete(clientExecutionId);
+        if (clientExecutionId) {
+          pendingExecRequests.delete(clientExecutionId);
+          ptyRouteHandlers.delete(clientExecutionId);
+        }
 
         // A block the user dismissed stays dismissed: its start must not append a fresh block
         // (the fallback below would, by session manager). If it was dismissed while still pending,
@@ -1108,6 +1161,58 @@ export function createExecutionActions(ctx: DesktopContext) {
       })
     );
 
+    /**
+     * `sm:exec:routed` — a `routePty` exec the backend found needs a terminal. It never ran: the
+     * pending block it was given is replaced, in place, by the PTY block the handler spawns, which
+     * is the same block `createInlinePtyExecution` has always made for a TUI. A block the user
+     * dismissed or stopped while it waited is not spawned behind their back.
+     */
+    unsubs.push(
+      on<SmExecRoutedPayload>('sm:exec:routed', (payload) => {
+        const pendingId = payload.clientExecutionId ?? payload.executionId;
+        if (!pendingId) return;
+        perfCommandRouted();
+        const spawn = ptyRouteHandlers.get(pendingId);
+        ptyRouteHandlers.delete(pendingId);
+        pendingExecRequests.delete(pendingId);
+        const cleared = clearedPending.get(pendingId);
+        clearedPending.delete(pendingId);
+        stops.onSettled(pendingId);
+        if (stops.isDismissed(pendingId)) return;
+
+        const processId = ctx.getExecutionProcess(pendingId) ?? cleared?.processId;
+        if (!processId) return;
+
+        let index = -1;
+        let stopped = false;
+        ctx.updateProcessState(processId, (state) => {
+          state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== pendingId);
+          index = state.executions.findIndex((e) => e.id === pendingId);
+          const pending = index >= 0 ? state.executions[index] : undefined;
+          if (pending?.stopRequested) {
+            // Stopped before it was ever started: it ends here, as stopped, with nothing spawned.
+            stopped = true;
+            pending.endTime = new Date();
+            return;
+          }
+          if (index >= 0) state.executions.splice(index, 1);
+        });
+        if (!stopped) ctx.deleteExecutionProcess(pendingId);
+
+        const ptyId = stopped || !spawn ? null : spawn(payload.resolvedCommand ?? null);
+        if (ptyId && index >= 0) {
+          // Where the pending block stood, not after commands typed while the route was decided.
+          ctx.updateProcessState(processId, (state) => {
+            const at = state.executions.findIndex((e) => e.id === ptyId);
+            if (at < 0 || at === index) return;
+            const [block] = state.executions.splice(at, 1);
+            state.executions.splice(Math.min(index, state.executions.length), 0, block);
+          });
+        }
+        flushSync();
+      })
+    );
+
     // sm:* handlers — route session-manager execution output to the same pipeline
     unsubs.push(
       on<SmOutputPayload>('sm:output', function onSmOutput(payload) {
@@ -1147,6 +1252,7 @@ export function createExecutionActions(ctx: DesktopContext) {
         if (!executionId) return;
         clearedPending.delete(executionId);
         pendingExecRequests.delete(executionId);
+        ptyRouteHandlers.delete(executionId);
         stops.onSettled(executionId);
         const processId = ctx.getExecutionProcess(executionId);
         if (!processId) return;
@@ -1164,6 +1270,7 @@ export function createExecutionActions(ctx: DesktopContext) {
       })
     );
     unsubs.push(() => clearedPending.clear());
+    unsubs.push(() => ptyRouteHandlers.clear());
 
     unsubs.push(
       on<SmExecErrorPayload>('sm:exec:error', function onSmExecError(payload) {
@@ -1175,6 +1282,7 @@ export function createExecutionActions(ctx: DesktopContext) {
             && retryAfterSessionManagerGone(processId, payload.executionId, () =>
               reportExecError(processId, payload.executionId, payload.error))) return;
         pendingExecRequests.delete(payload.executionId);
+        ptyRouteHandlers.delete(payload.executionId);
         reportExecError(processId, payload.executionId, payload.error);
       })
     );
@@ -1305,11 +1413,14 @@ export function createExecutionActions(ctx: DesktopContext) {
     /** A re-initialize: nothing this module holds per execution survives it. */
     reset() {
       pendingExecRequests.clear();
+      ptyRouteHandlers.clear();
       clearedPending.clear();
     },
     /** Test seam: the retry map is private, and its leaks are inert to every public flow
      *  until the map has grown for the page's whole life. Same contract as the daemon's
      *  ClientDisconnectObservedForTest. */
-    pendingExecRequestCountForTest: () => pendingExecRequests.size
+    pendingExecRequestCountForTest: () => pendingExecRequests.size,
+    /** Test seam: the same, for the PTY-route handlers of in-flight `routePty` execs. */
+    ptyRouteHandlerCountForTest: () => ptyRouteHandlers.size
   };
 }

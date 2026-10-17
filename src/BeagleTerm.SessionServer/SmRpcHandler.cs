@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -53,7 +54,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
 
         Register("sm.connect", HandleSmConnect);
         Register("sm.reconcile", HandleSmReconcile);
-        Register("sm.exec", HandleSmExec);
+        Register("sm.exec", (c, r, ct) => HandleSmExec(c, r, ct, routePty: false));
+        Register(ExecRoutedMethod, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
         Register("sm.cancel", HandleSmCancel);
         Register("sm.getHistory", HandleSmGetHistory);
         Register("sm.clearHistory", HandleSmClearHistory);
@@ -398,8 +400,32 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         return validSchemes.Any(s => uri.StartsWith(s, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// <c>sm.exec</c> that first asks where the command belongs. A command that needs a terminal
+    /// (a native executable, a TUI, an alias of one) is NOT executed: the reply is
+    /// <c>{ sessionId, route: "pty", resolvedCommand }</c> and the caller spawns it as a PTY. Any
+    /// other command is queued exactly as <c>sm.exec</c> queues it and answered
+    /// <c>{ sessionId, executionId, route: "ps" }</c>.
+    ///
+    /// <para>
+    /// This folds the <c>ps.resolveCommand</c> round trip into the exec itself: a submitted command
+    /// used to cost resolve-then-exec, two sequential trips to the host, of which the first decided
+    /// nothing for a PowerShell command. The routing is the same decision
+    /// (<see cref="CommandAliasResolver"/>, the single source of truth) asked in the same runspace,
+    /// on the same ordering chain, with the same wait: <see cref="SessionManagerInstance.ResolveCommandForPty"/>
+    /// waits for a running command (30s) rather than answering "busy". Decided before the command
+    /// is queued, so a routed command and the plain ones typed after it keep their order.
+    /// </para>
+    /// <para>
+    /// A separate METHOD, not a flag on <c>sm.exec</c>, because an older daemon would ignore a flag
+    /// and run <c>vim</c> in the PowerShell host. An older daemon answers an unknown method with
+    /// MethodNotFound and runs nothing, which the GUI answers by resolving first, as it used to.
+    /// </para>
+    /// </summary>
+    internal const string ExecRoutedMethod = "sm.execRouted";
+
     private async Task HandleSmExec(ServerClient client, JsonRpcRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool routePty)
     {
         var command = request.GetStringParam("command");
         if (string.IsNullOrEmpty(command))
@@ -460,6 +486,38 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         }
         var sessionId = sm.Id;
 
+        // Routing first, before ownership, exactly where the separate ps.resolveCommand used to
+        // run: a command that becomes a PTY never claims the manager, as it never did.
+        if (routePty)
+        {
+            CommandAliasResolver.PtyRoutingDecision decision;
+            try
+            {
+                var fast = CommandAliasResolver.TryResolveWithoutRunspace(command);
+                decision = fast.HasValue
+                    ? new CommandAliasResolver.PtyRoutingDecision(fast.Value, null)
+                    // Under the runspace gate, as ps.resolveCommand: a Get-Command against a
+                    // runspace mid-command is the concurrency error.
+                    : await Task.Run(() => sm.ResolveCommandForPty(command, cancellationToken), cancellationToken);
+            }
+            catch (RunspaceBusyException)
+            {
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                        RunspaceBusyException.UserMessage, cancellationToken);
+                return;
+            }
+
+            if (decision.UsePty)
+            {
+                if (!request.IsNotification)
+                    await client.WriteResponseAsync(request.Id,
+                        new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand },
+                        cancellationToken);
+                return;
+            }
+        }
+
         if (sm.IsOwnedBy(client.Id) && sm.DisconnectedAt is null)
         {
             sm.BindNotificationClient(client);
@@ -517,7 +575,8 @@ internal sealed class SmRpcHandler : RpcHandlerBase
         {
             if (!request.IsNotification)
                 await client.WriteResponseAsync(request.Id,
-                    new { sessionId, executionId }, cancellationToken);
+                    routePty ? new { sessionId, executionId, route = "ps" } : (object)new { sessionId, executionId },
+                    cancellationToken);
             acked.TrySetResult(true);
         }
         catch

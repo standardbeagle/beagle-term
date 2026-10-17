@@ -171,6 +171,94 @@ public class CommandPathLatencyProbe
         AppendToReport(lines);
     }
 
+    /// <summary>
+    /// Submit → acknowledged, before and after the routing fold, through an in-process daemon.
+    ///
+    /// <list type="bullet">
+    /// <item><b>before</b> — what the GUI sent for a command the static fast path cannot classify:
+    /// <c>ps.resolveCommand</c>, and only once that answered, <c>sm.exec</c>. Two sequential daemon
+    /// trips (each one a network RTT on SSH/WSL).</item>
+    /// <item><b>after</b> — one <c>sm.execRouted</c>, which routes and queues in the same request.</item>
+    /// <item><b>Write-Output 1</b> — statically PowerShell, so the GUI already answered its
+    /// resolve inline and the daemon saw one <c>sm.exec</c> before and after. What the fold removes
+    /// for it is the frontend↔GUI WebSocket trip of <c>pty:resolveCommand</c>, which this
+    /// in-process probe cannot see; the fe.cmd.resolve span measured it in the page.</item>
+    /// </list>
+    /// </summary>
+    [Fact]
+    public async Task SubmitRouting_BeforeAfter_LatencyReport()
+    {
+        var (server, bridge) = await BeagleTerm.Tests.Integration.InProcessSessionServer.CreateAsync();
+        await using var _ = server;
+        var completes = new System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource>();
+        TaskCompletionSource Done(string id) => completes.GetOrAdd(id,
+            _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        bridge.NotificationReceived += (_, e) =>
+        {
+            if (e.Method == "sm.complete" && e.Params is { } p
+                && p.TryGetProperty("executionId", out var x) && x.GetString() is { } id)
+                Done(id).TrySetResult();
+        };
+
+        var connect = await bridge.SendRequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "routing-probe" });
+        Assert.False(connect.IsError, connect.Error?.Message);
+        var smId = connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+
+        async Task<string?> SendAsync(string method, string command)
+        {
+            var reply = await bridge.SendRequestAsync(method, new { command, sessionId = smId, bashMode = false });
+            Assert.False(reply.IsError, reply.Error?.Message);
+            return reply.Result!.Value.TryGetProperty("executionId", out var id) ? id.GetString() : null;
+        }
+        async Task CompleteAsync(string? executionId)
+        {
+            if (executionId is not null) await Done(executionId).Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        // A user function: not a cmdlet, so only Get-Command in this runspace can classify it.
+        await CompleteAsync(await SendAsync("sm.exec", "function probe-fn { 1 }"));
+
+        async Task<List<double>> MeasureAsync(Func<Task<string?>> submit)
+        {
+            for (var i = 0; i < 3; i++) await CompleteAsync(await submit());
+            var samples = new List<double>();
+            for (var i = 0; i < ExecRuns; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                var executionId = await submit();
+                samples.Add(sw.Elapsed.TotalMilliseconds);
+                await CompleteAsync(executionId);
+            }
+            return samples;
+        }
+
+        var fnBefore = await MeasureAsync(async () =>
+        {
+            await bridge.SendRequestAsync("ps.resolveCommand", new { command = "probe-fn", sessionId = smId });
+            return await SendAsync("sm.exec", "probe-fn");
+        });
+        var fnAfter = await MeasureAsync(() => SendAsync("sm.execRouted", "probe-fn"));
+        var ptyBefore = await MeasureAsync(async () =>
+        {
+            await bridge.SendRequestAsync("ps.resolveCommand", new { command = "htop", sessionId = smId });
+            return null;
+        });
+        var ptyAfter = await MeasureAsync(() => SendAsync("sm.execRouted", "htop"));
+        var trivial = await MeasureAsync(() => SendAsync("sm.exec", "Write-Output 1"));
+
+        var lines = new[]
+        {
+            $"--- submit routing, submit -> ack  {DateTime.Now:yyyy-MM-dd HH:mm:ss}  ---",
+            Line($"before 'probe-fn' resolve+exec (2 trips)", fnBefore),
+            Line($"after  'probe-fn' execRouted (1 trip)", fnAfter),
+            Line($"before 'htop' resolve (1 trip)", ptyBefore),
+            Line($"after  'htop' execRouted (1 trip)", ptyAfter),
+            Line($"'Write-Output 1' sm.exec (1 trip, both)", trivial),
+        };
+        foreach (var l in lines) _out.WriteLine(l);
+        AppendToReport(lines);
+    }
+
     private static Task RunTrivialAsync(PowerShellHost host)
         => host.ExecuteAsync("$null", _ => { }, _ => { }, _ => { });
 

@@ -166,9 +166,9 @@ const sawFirstOutput = new Set<string>();
 
 /**
  * Call immediately before the execute message is sent, with the moment the user SUBMITTED the
- * command (the Enter keypress) when that was earlier. A command whose routing had to ask the
- * backend first (`pty:resolveCommand`) reaches `sm:exec` a round trip after the keypress; marking
- * submit at send time hid that round trip from every `fe.cmd.*` number.
+ * command (the Enter keypress) when that was earlier. Work between the keypress and the send (a
+ * slash-command check, an awaited handler) is then part of every `fe.cmd.*` number rather than
+ * hidden from it.
  */
 export function perfCommandSubmitted(submittedAtMs: number = performance.now()): void {
   if (!enabled) return;
@@ -184,6 +184,18 @@ export function perfCommandStarted(executionId: string): void {
   sawFirstOutput.delete(executionId);
   // executionId is per-command, so it goes in `detail`, not the bucket key.
   perfMark('fe.cmd.started', performance.now() - t0, undefined, executionId);
+}
+
+/**
+ * Call on `sm:exec:routed`: the submit was answered "needs a terminal" and becomes a PTY spawn, so
+ * it never starts as an execution. Consumes its submit (or every later start would be matched to
+ * the wrong keypress) and records submit→routed, the time a PTY command spent deciding.
+ */
+export function perfCommandRouted(): void {
+  if (!enabled) return;
+  const t0 = submitQueue.shift();
+  if (t0 === undefined) return;
+  perfMark('fe.cmd.routed', performance.now() - t0);
 }
 
 /** Call on any output for an execution. Records submit→first byte, scored once. */

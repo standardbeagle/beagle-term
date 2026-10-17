@@ -783,9 +783,10 @@ describe('sm:exec:started handler', () => {
     return { ctx, actions };
   }
 
-  it('measures fe.cmd.started from the keypress, so the routing lookup before sm:exec is counted', () => {
-    // The submit mark used to be taken in submit(), AFTER pty:resolveCommand had come back — so
-    // the round trip every non-fast-path command pays before sm:exec was invisible to fe.cmd.*.
+  it('measures fe.cmd.started from the keypress, so work before sm:exec is counted', () => {
+    // The submit mark used to be taken in submit(), AFTER a pty:resolveCommand round trip had come
+    // back — invisible to fe.cmd.*. Routing now rides sm:exec itself; the mark still starts at the
+    // keypress so anything awaited before the send is counted.
     const { actions } = setup();
     setPerfEnabled(true);
     perfReset();
@@ -2061,5 +2062,207 @@ describe('Stop / Dismiss on a running block', () => {
     expect(exec(ctx, 'x-stopped')!.abandoned).toBeFalsy();
     expect(exec(ctx, 'x-stuck')).toMatchObject({ abandoned: true, exitCode: -1 });
     unsubs.forEach((u) => u());
+  });
+});
+
+/**
+ * `routePty`: the PTY routing that used to be a `pty:resolveCommand` round trip before every
+ * submit is decided inside the `sm:exec` request. A PowerShell command is one request; a command
+ * that needs a terminal comes back as `sm:exec:routed` and is spawned through the submit's handler,
+ * in place of the pending block it was given.
+ */
+describe('sm:exec with PTY routing', () => {
+  const processId = 'proc-route';
+  const desktopId = 'desktop-route';
+  const target = { desktopId, processId };
+
+  function setup() {
+    handlers.clear();
+    mockSend.mockClear();
+    const desktop: Desktop = {
+      id: desktopId,
+      name: 'Test',
+      processes: [{
+        id: processId,
+        sessionId: 'sess-1',
+        sessionManagerId: 'sm-1',
+        type: 'powershell',
+        name: 'PS',
+        command: 'pwsh',
+        state: 'running',
+        source: { kind: 'local' },
+        startedAt: new Date().toISOString()
+      }],
+      foregroundProcessId: processId,
+      outputStream: [],
+      createdAt: new Date().toISOString()
+    };
+    const ctx = createMockContext();
+    ctx.setDesktops([desktop]);
+    ctx.processStates.set(processId, createDefaultTabState());
+    ctx.getForegroundProcessId = () => processId;
+    ctx.getActiveDesktop = () => desktop;
+    const actions = createExecutionActions(ctx);
+    actions.subscribeTerminalEvents();
+    // What Terminal.svelte's ptyRouteFor does: open an inline terminal on the captured tab.
+    const spawned: Array<string | null> = [];
+    const routeFor = (command: string) => vi.fn((resolved: string | null) => {
+      spawned.push(resolved);
+      const [executable, ...args] = (resolved ?? command).split(' ');
+      return actions.createPtyExecutionOn(target, command, { command: executable, args });
+    });
+    return { ctx, actions, routeFor, spawned };
+  }
+
+  const sentExec = () => mockSend.mock.calls.filter((c: unknown[]) => c[0] === 'sm:exec').map((c) => c[1]);
+  const state = (ctx: ReturnType<typeof createMockContext>) => ctx.processStates.get(processId)!;
+
+  it('a PowerShell command is ONE request — no pty:resolveCommand, and it starts as before', () => {
+    const { ctx, actions, routeFor } = setup();
+    const onRoute = routeFor('Write-Output 1');
+
+    expect(actions.executeOn(target, 'Write-Output 1', false, undefined, onRoute)).toBe(true);
+
+    expect(mockSend.mock.calls.map((c: unknown[]) => c[0])).toEqual(['sm:exec']);
+    expect(mockSend).not.toHaveBeenCalledWith('pty:resolveCommand', expect.anything());
+    const [request] = sentExec();
+    expect(request).toMatchObject({ sessionManagerId: 'sm-1', command: 'Write-Output 1', routePty: true });
+
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'ex-1', clientExecutionId: request.executionId });
+
+    expect(onRoute).not.toHaveBeenCalled();
+    expect(state(ctx).executions.map((e) => e.id)).toEqual(['ex-1']);
+    expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+  });
+
+  it('a routed command replaces its pending block with the terminal the handler spawns', () => {
+    const { ctx, actions, routeFor, spawned } = setup();
+    const onRoute = routeFor('htop');
+    actions.executeOn(target, 'htop', false, undefined, onRoute);
+    const pendingId = sentExec()[0].executionId;
+
+    emit('sm:exec:routed', { sessionId: 'sm-1', route: 'pty', resolvedCommand: null, clientExecutionId: pendingId, correlationId: 'c1' });
+
+    expect(spawned).toEqual([null]);
+    const s = state(ctx);
+    expect(s.executions).toHaveLength(1);
+    expect(s.executions[0].id).not.toBe(pendingId);
+    expect(s.executions[0].command).toBe('htop');
+    expect(s.executions[0].outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'htop', args: [] })]);
+    expect(s.pendingCommandQueue).toEqual([]);
+    expect(s.activeExecutionIds).toEqual([]);
+    expect(ctx.executionProcessMap.has(pendingId)).toBe(false);
+    expect(ctx.executionProcessMap.get(s.executions[0].id)).toBe(processId);
+    expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+  });
+
+  it('spawns what an alias resolves to, labelled with what was typed', () => {
+    const { ctx, actions, routeFor, spawned } = setup();
+    actions.executeOn(target, 'lg', false, undefined, routeFor('lg'));
+    const pendingId = sentExec()[0].executionId;
+
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: 'lazygit --debug', clientExecutionId: pendingId });
+
+    expect(spawned).toEqual(['lazygit --debug']);
+    expect(state(ctx).executions[0]).toMatchObject({ command: 'lg' });
+    expect(state(ctx).executions[0].outputs[0]).toMatchObject({ type: 'pty', command: 'lazygit', args: ['--debug'] });
+  });
+
+  it('keeps the terminal where the pending block stood, ahead of commands typed after it', () => {
+    const { ctx, actions, routeFor } = setup();
+    actions.executeOn(target, 'htop', false, undefined, routeFor('htop'));
+    actions.executeOn(target, 'Get-Date', false, undefined, routeFor('Get-Date'));
+    const [htop, getDate] = sentExec().map((r) => r.executionId);
+
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: htop });
+
+    expect(state(ctx).executions.map((e) => e.command)).toEqual(['htop', 'Get-Date']);
+    expect(state(ctx).executions[1].id).toBe(getDate);
+    expect(state(ctx).pendingCommandQueue).toEqual([getDate]);
+  });
+
+  it('never spawns for a pending block the user dismissed', () => {
+    const { ctx, actions, routeFor } = setup();
+    const onRoute = routeFor('htop');
+    actions.executeOn(target, 'htop', false, undefined, onRoute);
+    const pendingId = sentExec()[0].executionId;
+    actions.dismissExecution(pendingId);
+
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+
+    expect(onRoute).not.toHaveBeenCalled();
+    expect(state(ctx).executions.every((e) => !e.outputs.some((o) => o.type === 'pty'))).toBe(true);
+    expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+  });
+
+  it('never spawns for a pending block the user stopped; the block ends as stopped', () => {
+    const { ctx, actions, routeFor } = setup();
+    const onRoute = routeFor('htop');
+    actions.executeOn(target, 'htop', false, undefined, onRoute);
+    const pendingId = sentExec()[0].executionId;
+    actions.stopExecution(pendingId);
+
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+
+    expect(onRoute).not.toHaveBeenCalled();
+    const [block] = state(ctx).executions;
+    expect(block).toMatchObject({ id: pendingId, stopRequested: true });
+    expect(block.endTime).toBeDefined();
+    expect(state(ctx).pendingCommandQueue).toEqual([]);
+  });
+
+  it('a resend after the daemon forgot the session manager still asks for the route', async () => {
+    const { ctx, actions, routeFor } = setup();
+    ctx.rebindProcess = vi.fn(async () => 'sm-new');
+    actions.executeOn(target, 'htop', false, undefined, routeFor('htop'));
+    const pendingId = sentExec()[0].executionId;
+    mockSend.mockClear();
+
+    emit('sm:exec:error', { sessionId: 'sm-1', executionId: pendingId, error: 'Session manager not found', code: 'session-manager-gone' });
+    await Promise.resolve(); await Promise.resolve();
+
+    expect(sentExec()).toEqual([{ sessionManagerId: 'sm-new', command: 'htop', bashMode: false, executionId: pendingId, routePty: true }]);
+    // ...and its route is still answered by the same handler.
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+    expect(state(ctx).executions[0].outputs[0]).toMatchObject({ type: 'pty', command: 'htop' });
+  });
+
+  it('an exec error settles the route handler with the block', () => {
+    const { actions, routeFor } = setup();
+    actions.executeOn(target, 'htop', false, undefined, routeFor('htop'));
+    const pendingId = sentExec()[0].executionId;
+
+    emit('sm:exec:error', { sessionId: 'sm-1', executionId: pendingId, error: 'The session is busy running a command' });
+
+    expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+    expect(actions.pendingExecRequestCountForTest()).toBe(0);
+  });
+
+  it('without a route handler the request is the plain exec it always was', () => {
+    const { actions } = setup();
+    actions.executeOn(target, 'htop', false);
+    expect(sentExec()[0]).not.toHaveProperty('routePty');
+  });
+
+  it('consumes the submit mark on a route, so the next start is timed from its own keypress', () => {
+    const { actions, routeFor } = setup();
+    setPerfEnabled(true);
+    perfReset();
+    try {
+      actions.executeOn(target, 'htop', false, performance.now() - 10_000, routeFor('htop'));
+      actions.executeOn(target, 'Get-Date', false, performance.now(), routeFor('Get-Date'));
+      const [htop, getDate] = sentExec().map((r) => r.executionId);
+
+      emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: htop });
+      emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'ex-date', clientExecutionId: getDate });
+
+      expect(perfEvents('fe.cmd.routed')).toHaveLength(1);
+      const [started] = perfEvents('fe.cmd.started');
+      expect(started.durationMs).toBeLessThan(10_000);
+    } finally {
+      perfReset();
+      setPerfEnabled(false);
+    }
   });
 });
