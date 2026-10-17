@@ -9,6 +9,7 @@ import {
   acpChatInput,
   acpChatCloseBtn,
   checkSshFixture,
+  closeAllSessions,
   runCommand,
   executionOutput,
 } from '../fixtures';
@@ -18,9 +19,8 @@ const AGENT = 'opencode';
 test.describe.configure({ mode: 'serial' });
 
 // Over SSH the agent runs on the REMOTE host, through the session server deployed there
-// (AcpMessageHandler -> bridge -> AcpRpcHandler). The Docker SSH fixture has no coding agent
-// installed, so what is verified here is that the channel reaches the remote host and reports
-// its outcome — rather than hanging, which is the failure mode that started all of this.
+// (AcpMessageHandler -> bridge -> AcpRpcHandler). The fixture image carries a mock agent, so a
+// full conversation is verified, and a missing one (opencode) must be reported, not hung on.
 test.describe('/acp over SSH', () => {
   // `workspace://user@host`, not `ssh://host`. Both schemes PARSE — this is not valid vs
   // invalid. They select different transports: `ssh://` yields SshTransportConfig, which has
@@ -42,21 +42,13 @@ test.describe('/acp over SSH', () => {
     sshAvailable = await checkSshFixture();
     if (!sshAvailable) return;
 
+    // A fresh page restores every desktop earlier specs left in the E2E database and reconnects
+    // them beside this one; start from none. A connect that then fails is a failure, not a
+    // missing fixture — the fixture is up — so it is not caught into a skip.
+    await closeAllSessions();
     ctx = await browser.newContext();
     page = await ctx.newPage();
-    try {
-      await Promise.race([
-        waitForSession(page, `/?auto-session=${encodeURIComponent(SSH_URI)}`),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('workspace connection timeout')), 60_000)
-        ),
-      ]);
-    } catch {
-      await ctx.close();
-      ctx = undefined!;
-      page = undefined!;
-      sshAvailable = false;
-    }
+    await waitForSession(page, `/?auto-session=${encodeURIComponent(SSH_URI)}`);
   });
 
   test.afterAll(async () => {
@@ -82,38 +74,19 @@ test.describe('/acp over SSH', () => {
     ).toContainText('REMOTE_IS_LINUX', { timeout: 15_000 });
   });
 
-  // Both tests below are blocked by ONE defect, so the marker sits on the describe: with the
-  // first test skipped the second simply inherits the cold daemon and hangs the same way.
-  test.fixme();
-
   // The agent is baked into the fixture image (fixtures/ssh/mock-acp.py) precisely so this
   // can assert a working session. Without an agent on the remote host, an SSH test can only
   // show that a failure is reported — never that the channel carries a conversation.
   const REMOTE_AGENT = '/usr/bin/python3 /usr/local/bin/mock-acp.py';
 
-  // KNOWN BUG — remote acp.create times out against a COLD remote daemon.
-  //
-  // test.fixme() rather than a skip: this keeps the bug described and its test committed and
-  // visible, without adding a flaky failure to every run. Remove the marker to work on it.
-  //
-  // Observed 2026-08-15, 5 failures / 1 pass. The single pass came immediately after another
-  // spec had already exercised the same host, which is what points at cold start rather than
-  // a dead code path. Established while reproducing:
-  //
-  //   * the request reaches the remote host: the header shows the named CLI, and the agent
-  //     process IS spawned there (`ps` in the container shows mock-acp.py running)
-  //   * ...but acp.create does not return in time, so the GUI reports
-  //     "Failed to start remote ACP agent: A task was canceled." — a cancelled bridge RPC
-  //   * the spawned agent then survives the dead connection: an orphan nothing reaps
-  //   * NOT AgentExecutableResolver: reproduces with an absolute interpreter path, which the
-  //     resolver returns untouched without probing anything
-  //   * the deployed server is current and does register acp.create (AcpRpcHandler,
-  //     AcpService and AcpConnection are all in the container's binaries)
-  //   * the agent is fine: run by hand in the container as the SSH user, it completes the
-  //     initialize + session/new handshake instantly
-  //
-  // So the fault is a timeout budget in the remote ACP create path, in the same family as the
-  // documented WSL cold-boot probe timeouts. Local and WSL /acp are unaffected and verified.
+  // This sat behind test.fixme() from 2026-08-15 as "a timeout budget against a cold remote
+  // daemon". It was neither: it failed warm, every time. AcpConnection wrote the agent's stdin
+  // as Encoding.UTF8, which on Linux puts a byte-order mark ahead of the first message, so the
+  // agent's first line was `\uFEFF{"jsonrpc":…"initialize"…}`; a strict JSON parser drops it
+  // and the agent waits for a request that, as far as it can tell, never came ("started but
+  // sent nothing for 120 seconds"). By hand in a terminal there is no BOM, which is why the
+  // agent "completed the handshake instantly" there. Windows writes no BOM, so local /acp never
+  // showed it — and every ACP agent on a WSL or SSH host did.
   test('runs a full ACP session on the remote host', async () => {
     test.setTimeout(120_000);
 
